@@ -1,6 +1,7 @@
 use super::history::Account;
+use crate::hub;
 use crate::platform::{child_job, in_background};
-use crate::windows::{limit_readings::plausible, proxy};
+use crate::windows::{limit_readings::plausible, proxy, shared_limits::reset_ends};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,11 +30,12 @@ pub(super) struct Window {
 pub(super) struct Snapshot {
     pub checked: DateTime<Utc>,
     pub windows: Vec<Window>,
-    pub quota_session: Option<Window>,
     pub account: Option<Account>,
     pub plan: Option<String>,
     pub credits: Option<Credits>,
     pub reset_credits: Option<NonZeroU64>,
+    /// When these expire, the first one first.
+    pub reset_ends: Vec<DateTime<Utc>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,7 +112,7 @@ fn plan_of(value: &Value) -> Option<String> {
     named.then(|| plan.to_owned())
 }
 
-fn reset_credits(value: &Value) -> Option<NonZeroU64> {
+fn reset_credits(value: &Value) -> Option<(NonZeroU64, Vec<DateTime<Utc>>)> {
     fn reading(value: &Value) -> Option<&Value> {
         ["rateLimitResetCredits", "rate_limit_reset_credits"]
             .into_iter()
@@ -156,7 +158,9 @@ fn reset_credits(value: &Value) -> Option<NonZeroU64> {
     if !(1.0..=9_007_199_254_740_991.0).contains(&count) {
         return None;
     }
-    NonZeroU64::new(count.floor() as u64)
+    let ends = hub::limits::reset_credits(reading);
+    let ends = ends.map_or(Vec::new(), |resets| reset_ends(&resets));
+    Some((NonZeroU64::new(count.floor() as u64)?, ends))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -222,36 +226,7 @@ fn window(value: &Value, bucket: Option<String>) -> Option<Window> {
     })
 }
 
-fn alert_session(bucket: &Bucket) -> Option<Window> {
-    if bucket.limit_id.as_ref().is_some_and(|id| id != "codex") {
-        return None;
-    }
-    let mut session = None;
-    for rate in [bucket.primary.as_ref(), bucket.secondary.as_ref()]
-        .into_iter()
-        .flatten()
-    {
-        if !rate.is_object() {
-            return None;
-        }
-        let parsed = window(rate, None)?;
-        if parsed.minutes == 300 {
-            if session.is_some() || parsed.reset.is_none() {
-                return None;
-            }
-            session = Some(parsed);
-        }
-    }
-    session
-}
-
-fn parse(value: &Value) -> Result<(Vec<Window>, Option<Window>), Error> {
-    let raw_canonical = value
-        .get("rateLimitsByLimitId")
-        .or_else(|| value.get("rate_limits_by_limit_id"))
-        .and_then(|buckets| buckets.get("codex"))
-        .or_else(|| value.get("rateLimits"))
-        .or_else(|| value.get("rate_limits"));
+fn parse(value: &Value) -> Result<Vec<Window>, Error> {
     let reading = Reading::deserialize(value).map_err(|_| Error::Unavailable)?;
     if reading.rate_limits.is_none() && reading.rate_limits_by_limit_id.is_none() {
         return Err(Error::Unavailable);
@@ -266,11 +241,6 @@ fn parse(value: &Value) -> Result<(Vec<Window>, Option<Window>), Error> {
         }
     });
     let canonical = by_id.remove("codex").or(direct);
-    let quota_session = if raw_canonical.is_some_and(Value::is_object) {
-        canonical.as_ref().and_then(alert_session)
-    } else {
-        None
-    };
     let named = by_id.into_iter().filter_map(|(id, bucket)| {
         let label: String = bucket
             .limit_name
@@ -296,7 +266,7 @@ fn parse(value: &Value) -> Result<(Vec<Window>, Option<Window>), Error> {
         })
         .take(24)
         .collect();
-    Ok((windows, quota_session))
+    Ok(windows)
 }
 
 #[cfg(unix)]
@@ -307,7 +277,7 @@ fn executable() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn executable() -> Option<PathBuf> {
+pub(super) fn executable() -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     let (package, target) = if cfg!(target_arch = "aarch64") {
         ("codex-win32-arm64", "aarch64-pc-windows-msvc")
@@ -333,6 +303,16 @@ fn executable() -> Option<PathBuf> {
         .find(|path| path.is_absolute() && path.is_file())
 }
 
+/// Lets Codex use only the sign-in in `home`.
+pub(super) fn in_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
+    command
+        .env("CODEX_HOME", home)
+        .env_remove(hub::SECRET_ENV)
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("CODEX_API_KEY")
+        .env_remove("CODEX_ACCESS_TOKEN")
+}
+
 pub(super) fn read(
     home: &Path,
     cancelled: &AtomicBool,
@@ -345,7 +325,7 @@ pub(super) fn read(
     let mut command = Command::new(&exe);
     #[cfg(unix)]
     crate::windows::tool_limits::cli::add_folder(&mut command, &exe);
-    command
+    in_home(&mut command, home)
         .args([
             "-s",
             "read-only",
@@ -355,11 +335,6 @@ pub(super) fn read(
             "--listen",
             "stdio://",
         ])
-        .env("CODEX_HOME", home)
-        .env_remove(crate::hub::SECRET_ENV)
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("CODEX_API_KEY")
-        .env_remove("CODEX_ACCESS_TOKEN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -422,9 +397,9 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
     )?;
     let response = response(&mut output, 2, &mut account_changed)?;
     let credits = credits(&response);
-    let (windows, quota_session) = match parse(&response) {
+    let windows = match parse(&response) {
         Ok(windows) => windows,
-        Err(_) if credits.is_some() => (Vec::new(), None),
+        Err(_) if credits.is_some() => Vec::new(),
         Err(error) => return Err(error),
     };
     let reset_credits = if windows.is_empty() && credits.is_none() {
@@ -432,6 +407,7 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
     } else {
         reset_credits(&response)
     };
+    let (reset_credits, reset_ends) = reset_credits.unzip();
     let checked = Utc::now();
     let account = if before.is_some() && !account_changed {
         let after = match read_account(&mut input, &mut output, 4, &mut account_changed) {
@@ -445,12 +421,12 @@ fn exchange(mut input: impl Write, output: impl Read) -> Result<Snapshot, Error>
     Ok(Snapshot {
         checked,
         windows,
-        quota_session,
         account,
         // A quota can come without a plan, and then the account says which one it is.
         plan: plan(&response).or(named.filter(|_| !account_changed)),
         credits,
         reset_credits,
+        reset_ends: reset_ends.unwrap_or_default(),
     })
 }
 
@@ -555,7 +531,7 @@ mod tests {
 
     #[test]
     fn canonical_bucket_wins_and_named_windows_keep_their_labels() {
-        let (windows, quota_session) = parse(&json!({
+        let windows = parse(&json!({
             "rateLimits": {"primary": {"usedPercent": 99, "windowDurationMins": 300}},
             "rateLimitsByLimitId": {
                 "codex": {"secondary": {"usedPercent": 20.5, "windowDurationMins": 10080, "resetsAt": 1800000000}},
@@ -569,39 +545,6 @@ mod tests {
         assert_eq!(windows[1].bucket.as_deref(), Some("Other model"));
         assert_eq!(windows[1].used, 100.0);
         assert_eq!(windows[1].reset, None);
-        assert!(quota_session.is_none());
-    }
-
-    #[test]
-    fn quota_alerts_require_an_unambiguous_canonical_session() {
-        let complete = json!({"usedPercent": 0, "windowDurationMins": 300, "resetsAt": 1800000000});
-        for malformed in [
-            json!({"usedPercent": 105, "windowDurationMins": 300, "resetsAt": 1800000000}),
-            json!({"windowDurationMins": 300, "resetsAt": 1800000000}),
-            complete.clone(),
-        ] {
-            let (display, session) = parse(&json!({"rateLimits": {
-                "primary": malformed, "secondary": complete.clone(),
-            }}))
-            .unwrap();
-            assert!(!display.is_empty());
-            assert!(session.is_none());
-        }
-        for positional in [
-            json!({"rateLimits": {"primary": [0.0, 300, 1800000000]}}),
-            json!({"rateLimits": [null, null, complete.clone(), null]}),
-        ] {
-            assert!(parse(&positional).unwrap().1.is_none());
-        }
-        let mislabeled = json!({"rateLimitsByLimitId": {
-            "codex": {"limitId": "other", "primary": complete.clone()},
-        }});
-        assert!(parse(&mislabeled).unwrap().1.is_none());
-        let parsed = parse(&json!({"rateLimits": {"primary": complete}}))
-            .unwrap()
-            .1
-            .unwrap();
-        assert_eq!((parsed.minutes, parsed.used), (300, 0.0));
     }
 
     #[test]
@@ -633,7 +576,7 @@ mod tests {
         assert!(exchange(Vec::new(), error.as_slice()).is_err());
         assert!(parse(&json!({"unrelated": true})).is_err());
         // Milliseconds where the protocol has seconds.
-        let (windows, _) = parse(&json!({"rateLimits": {"primary": {
+        let windows = parse(&json!({"rateLimits": {"primary": {
             "usedPercent": 5, "windowDurationMins": 300, "resetsAt": 1_800_000_000_000_i64
         }}}))
         .unwrap();
@@ -669,11 +612,32 @@ mod tests {
 
     #[test]
     fn reset_credits_accept_main_bucket_and_direct_aliases() {
-        let count = |value| reset_credits(&value).map(NonZeroU64::get);
+        let count = |value| reset_credits(&value).map(|(count, _)| count.get());
         assert_eq!(
             count(json!({"rateLimits":{"rateLimitResetCredits":{"available":1}}})),
             Some(1)
         );
+        let ends = |resets: Value| {
+            let ends = reset_credits(&json!({"rateLimitResetCredits": resets}))
+                .unwrap()
+                .1;
+            ends.iter().map(DateTime::timestamp).collect::<Vec<_>>()
+        };
+        let credits = json!([
+            {"status": "available", "expiresAt": 1_800_000_600},
+            {"status": "redeemed", "expiresAt": 1_800_000_100},
+            {"status": "available", "expires_at": "2027-01-15T08:00:00Z"},
+            {"status": "available", "expiresAt": null},
+        ]);
+        assert_eq!(
+            ends(json!({"availableCount": 3, "credits": credits})),
+            [1_800_000_000, 1_800_000_600]
+        );
+        assert_eq!(
+            ends(json!({"availableCount": 2, "nextExpiresAt": 1_800_000_600})),
+            [1_800_000_600]
+        );
+        assert!(ends(json!({"availableCount": 2, "credits": null})).is_empty());
         assert_eq!(
             count(json!({"rate_limits":{"rate_limit_reset_credits":{"remaining_count":3}}})),
             Some(3)

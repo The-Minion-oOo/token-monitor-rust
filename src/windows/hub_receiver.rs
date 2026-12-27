@@ -32,7 +32,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-pub(super) use sync_view::{AGE_REFRESH, Devices, online, synced, this_icon};
+pub(super) use sync_view::{AGE_REFRESH, Devices, SPEND, online, spend_row, synced, this_icon};
 use title_sharing::Sharing;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -55,6 +55,9 @@ pub(super) enum Command {
         id: u64,
     },
     ShareUsage {
+        enabled: bool,
+    },
+    ShareSpend {
         enabled: bool,
     },
     ShareSessions {
@@ -387,6 +390,18 @@ impl Receiver {
         }
     }
 
+    fn share_spend(&mut self, enabled: bool) {
+        let Some(id) = self.active else { return };
+        if enabled && self.sending_to_own_hub() {
+            return;
+        }
+        if let Err(error) = self.profiles.share_spend(id, enabled) {
+            self.error = Some(error);
+        }
+        // With a yes, the next upload doesn't wait either.
+        self.cancel_upload();
+    }
+
     fn share_sessions(&mut self, enabled: bool) {
         let Some(id) = self.active else { return };
         if enabled && self.sending_to_own_hub() {
@@ -489,6 +504,11 @@ impl Receiver {
     pub(super) fn shares_details(&self) -> bool {
         self.active
             .is_some_and(|id| self.profiles.shares_details(id))
+    }
+
+    /// Whether the Hub also gets what was spent from balances.
+    pub(super) fn shares_spend(&self) -> bool {
+        self.active.is_some_and(|id| self.profiles.shares_spend(id))
     }
 
     /// Gives Hubs that must forget the names of projects a last summary without them.
@@ -850,6 +870,7 @@ impl Receiver {
             Command::Select { id } => self.select(id, ctx),
             Command::Remove { id } => self.remove(id),
             Command::ShareUsage { enabled } => self.share_usage(enabled),
+            Command::ShareSpend { enabled } => self.share_spend(enabled),
             Command::ShareSessions { enabled } => self.share_sessions(enabled),
             Command::ShareDetails { enabled } => self.share_details(enabled),
             Command::ShareProjects { enabled } => self.share_projects(enabled),

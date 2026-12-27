@@ -2,20 +2,34 @@
 
 I used Quota alerts from Javis v0.108.0 to check how an existing plugin fits the Rust app. It has one Settings view, a JavaScript backend, and its own three-field settings schema. The manifest suggests running in the background. Low quota and recovery alerts start off, with the threshold set to 10%. [Quota alerts source](https://github.com/Javis603/token-monitor/tree/v0.108.0/plugins/quota-alerts)
 
-The Rust package check reads format 2 manifests, verifies declared files, and returns the same package and content hashes as Javis. I checked Quota alerts, OpenAI API Credit, and the upstream placement fixture. I also ran the original Quota alerts UI and backend tests with generated data and test notifications. [Package format](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/plugins/package.js) · [Quota alerts tests](https://github.com/Javis603/token-monitor/tree/v0.108.0/tests/plugin-quota-alerts)
+The Rust package check reads format 2 manifests, verifies declared files, and returns the same package and content hashes as Javis. I checked Quota alerts, OpenAI API Credits, and the upstream placement fixture. I also ran the original Quota alerts UI and backend tests with generated data and test notifications. [Package format](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/plugins/package.js) · [Quota alerts tests](https://github.com/Javis603/token-monitor/tree/v0.108.0/tests/plugin-quota-alerts)
 
 | Package | Verified in Rust | Open work |
 | --- | --- | --- |
-| Quota alerts | Native Settings view on Windows, macOS, and Linux. Low, restored, and full Codex session alerts on Windows. | Background notifications and other verified quota sources. |
+| Quota alerts | Native Settings view on Windows, macOS, and Linux. Windows notifications when a session window of any provider is low, recovered, or full. | Notifications on macOS and Linux. |
 | Model Intelligence 0.1.0 | Its Dashboard page on Windows, with the scores of the package, newer scores, score history, and **My models**. | The **Refresh now** button. |
-| OpenAI API Credit | The package review shows one Settings view, package settings, and one Limits module. It can't be installed, and the review says so. | The balance display settings, credentials, and balance retrieval. |
+| OpenAI API Credits | What is left in AI Tool Limits on Windows, with the session you paste, and the two ways to show it. | A check with a real account, macOS, and Linux. |
 | Placement fixture | The package review shows six declared surfaces and nine targets. | Mounting views, changing content slots, and registering tray actions. |
 
 Open **Plugins** on Windows, macOS, or Linux and review a local `.tmplugin` file. The verified Quota alerts packages, 0.1.0 and 0.1.1, offer **Add to Settings**. An installed 0.1.0 keeps working. Reviewing 0.1.1 offers **Update**, which keeps the switch and the preferences. Its three preferences stay local and carry over if you remove and add the view again.
 
 On Windows, **Settings → Plugins** can also add the package with **Install from file**. The review shows its icon, author, version and purpose. Choose **Install and enable**, or **Install only** to leave it off. The switch on the card turns Quota alerts on or off, and **More plugin actions → Enable plugins** pauses every plugin without changing its own switch. Both choices are saved. **Settings** opens the preferences, where you can also restore the defaults or uninstall the plugin. **Keep saved plugin data** is on by default. Clear it to reset the preferences and delete the alert history as well.
 
-On Windows, turn on **Show alerts in Codex Limits** and choose low quota, recovery, or both. Alerts appear in the Codex Limits page after a refresh with a verified account and a current session window while the plugin is enabled. Removing the plugin turns delivery off. The same low quota episode stays quiet after a restart. Background notifications and alerts from Claude Code, macOS, and Linux are pending.
+On Windows, choose low quota, recovery, or both, and where the alerts show. Everything starts off. **Show alerts in Codex Limits** shows a line on the Limits page while it is open, only for the selected Codex profile. A profile that had it on keeps it and gets nothing else. **Show alerts as Windows notifications** is a choice of its own for every provider. The app then looks at the session window of every account in AI Tool Limits, also while its windows are closed. That includes accounts that only another device reads. The alerts use the readings the app has anyway. For Codex and Claude Code they also keep the reading going that the tray uses. No reading or alert leaves the computer. An account whose name is a mail address is called by its number in an alert.
+
+Each window says once that it is low, that it recovered, and that it is full, also after a restart. The next window counts as a new one, and so does one that was full in between. Javis’s plugin warns again whenever a window falls below the threshold after a recovery. If a reading doesn’t say whose it is, as with Claude Code, the app only warns about a low quota, because another account could have caused the rise.
+
+Notifications come from the tray icon, so they need it to be shown, and they respect Do Not Disturb. **Send test notification** shows one without changing anything. Several alerts at once share one notification. Removing the plugin turns them off.
+
+## OpenAI API Credits
+
+On Windows, install the original `.tmplugin` file, 0.1.0 or 0.1.1, with **Install from file**. The package brings no credential and asks nothing by itself. OpenAI then appears under **Settings → AI Tool Limits**. Turn it on there and add an account with the Authorization value and the organization ID from the billing page of the OpenAI Platform. The form says where to find both. It needs a session of the website and refuses an API key.
+
+The app sends the session only to `https://api.openai.com/v1/dashboard/billing/credit_grants`, the address that Javis’s plugin uses. It follows no redirect and uses your proxy setting. The session is encrypted for the current Windows user like the other credentials.
+
+The page shows what is left as a share of the credits you can use now, with the amounts and the dates when they expire. If you also bought credits, or the grants don’t add up to the balance, OpenAI doesn’t say what the whole is, so only the balance is shown. **Balance only** in the settings of the plugin always does that.
+
+As in Javis’s app, these credits stay on this computer. They have no history and don’t go to a Hub. Without the plugin, or while it is off, the app asks nothing and hides OpenAI. **Uninstall** keeps the saved session unless you clear **Keep saved plugin data**. I tested this with generated answers and haven’t checked it with a real account.
 
 ## Model Intelligence
 

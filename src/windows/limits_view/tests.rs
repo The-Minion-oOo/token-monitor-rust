@@ -1,8 +1,11 @@
 use super::list::{List, Parts};
 use super::*;
+use crate::desktop_look::rows::clicked;
+use crate::hub::limits::SharedLimits;
 use crate::windows::hub_receiver::{AccountProvider, Receiver};
 use crate::windows::limit_credentials::Credentials;
 use crate::windows::limit_providers::CATALOG;
+use crate::windows::shared_limits::Shared;
 use crate::windows::tool_limits::{self, Reports};
 use egui::accesskit::{Action, ActionRequest, Node, Role, TreeId};
 
@@ -106,8 +109,28 @@ struct Profile {
     credentials: Credentials,
     reports: Reports,
     hub: Receiver,
+    shared: Shared,
     history_closed: bool,
+    try_out: super::list::TryOut,
     changes: usize,
+}
+
+/// The key says how the provider answers.
+fn answer(
+    check: &str,
+    credential: tool_limits::Credential,
+    _: &std::sync::atomic::AtomicBool,
+) -> (tool_limits::Credential, Result<(), Status>) {
+    assert_eq!(check, "deepseek");
+    let is = |key: &str| credential == tool_limits::Credential::new(key.into(), String::new());
+    let result = if is("refused") {
+        Err(Status::Rejected)
+    } else if is("offline") {
+        Err(Status::Unavailable)
+    } else {
+        Ok(())
+    };
+    (credential, result)
 }
 
 impl Profile {
@@ -120,10 +143,21 @@ impl Profile {
             credentials: Credentials::open(root.path()),
             reports: Reports::default(),
             hub: Receiver::open(root.path(), &Default::default()),
+            shared: Shared::default(),
             history_closed: false,
+            try_out: answer,
             changes: 0,
             root,
         }
+    }
+
+    /// Waits for the provider's answer to the credential that is saved.
+    fn saved(&mut self, screen: &mut Screen) {
+        while self.list.testing() {
+            std::thread::yield_now();
+            screen.frame(Vec::new(), |ui| self.ui(ui, &[]));
+        }
+        screen.frame(Vec::new(), |ui| self.ui(ui, &[]));
     }
 
     fn ui(&mut self, ui: &mut Ui, accounts: &[Account]) {
@@ -133,7 +167,9 @@ impl Profile {
             reports: &mut self.reports,
             hub: &mut self.hub,
             accounts,
+            shared: &self.shared,
             history_closed: self.history_closed,
+            try_out: self.try_out,
         };
         self.changes += usize::from(self.list.ui(ui, &mut parts, |_, _| ()));
     }
@@ -224,6 +260,9 @@ fn sample() -> Vec<Account> {
         plan: Some("Plus".into()),
         credits: Some("12.50".into()),
         reset_credits: Some(2),
+        reset_ends: [-1, 3, 12]
+            .map(|days| Utc::now() + TimeDelta::days(days))
+            .into(),
         ..Default::default()
     });
     let kimi = |slot, used| State {
@@ -247,7 +286,9 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
     let accounts = sample();
     let mut asked = Vec::new();
     for _ in 0..4 {
-        screen.frame(Vec::new(), |ui| asked.extend(page(ui, &accounts)));
+        screen.frame(Vec::new(), |ui| {
+            asked.extend(page(ui, &accounts, Beside::default()))
+        });
     }
     for text in [
         "Codex",
@@ -278,6 +319,23 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
     let spark = ["Spark Session", "95% left", "Reset 2h 30m"];
     assert_eq!(rows[0][6..9], spark);
     assert_eq!(rows[0][9..], ["Credits", "12.50", "2 resets"]);
+    let ends = [End::Reset, End::Expiry, End::Mixed].map(|end| {
+        let now = Utc::now();
+        let text = |left| reset_text(Language::English, end, now + left, now);
+        (text(TimeDelta::days(3)), text(TimeDelta::zero()))
+    });
+    let words = ["Reset", "Expires", "Changes"].map(|word| {
+        let to = if word == "Changes" { " in" } else { "" };
+        (format!("{word}{to} 3d 0h"), format!("{word} now"))
+    });
+    assert_eq!(ends, words);
+    // Each of the resets to come has its date.
+    let dates = reset_dates(Language::English, accounts[0].details(), Utc::now());
+    let days: Vec<_> = dates.lines().collect();
+    assert!(days.len() == 2 && days[0].ends_with(" · Expires 3d 0h"));
+    assert!(days[1].ends_with(" · Expires 12d 0h"), "{days:?}");
+    let shown = resets(Language::English, accounts[0].details(), Utc::now()).unwrap();
+    assert_eq!(shown.1, "Expires 3d 0h · 12d 0h");
     assert!(asked.is_empty());
     // The countdowns are drawn again within a minute and nothing sooner.
     assert!(
@@ -286,9 +344,119 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
         screen.repaint
     );
     limit_settings::tests::mask(&screen.ctx);
-    screen.click("Refresh Kimi", |ui| asked.extend(page(ui, &accounts)));
-    assert_eq!(asked, ["kimi"]);
+    let name = "Refresh Kimi · Account 1";
+    screen.click(name, |ui| {
+        asked.extend(page(ui, &accounts, Beside::default()))
+    });
+    assert_eq!(
+        asked
+            .iter()
+            .map(|&own| accounts[own].slot)
+            .collect::<Vec<_>>(),
+        [Some(3)]
+    );
+    let mut refreshed = |status| {
+        let refreshes = &[Refresh::of(&accounts[1], status)];
+        let beside = Beside {
+            plans: None,
+            refreshes,
+        };
+        let mut again = Vec::new();
+        screen.frame(Vec::new(), |ui| again.extend(page(ui, &accounts, beside)));
+        let button = screen.nodes.iter().filter_map(|(_, node)| node.label());
+        let button = button
+            .filter(|label| label.starts_with(name))
+            .collect::<Vec<_>>();
+        let button = button[0].strip_prefix(name).unwrap().trim().to_owned();
+        let click = button.clone();
+        screen.click(format!("{name} {click}").trim(), |ui| {
+            again.extend(page(ui, &accounts, beside));
+        });
+        assert!(click.is_empty() || screen.text.lines().any(|line| line == click));
+        (button, again.len())
+    };
+    assert_eq!(refreshed(None), (String::new(), 0), "one at a time");
+    assert_eq!(
+        refreshed(Some(Status::Unavailable)),
+        ("Refresh failed".into(), 1)
+    );
+    let cooling = "Cooling down, try later".to_owned();
+    assert_eq!(refreshed(Some(Status::RateLimited)), (cooling, 1));
     assert!(screen.text.contains("w***k@example.com") && !screen.text.contains("work@"));
+}
+
+#[test]
+fn the_alerts_get_every_session_window_and_no_other() {
+    let now = Utc::now();
+    let timed = |minutes| {
+        let reset = now + TimeDelta::minutes(90) + TimeDelta::seconds(20);
+        Window::timed(minutes, 92.0, Some(reset))
+    };
+    let kimi = |slot| State {
+        account: Some(slot),
+        ..state("kimi", Status::Ready, vec![timed(300), timed(10080)])
+    };
+    let mut stale = state("codex", Status::Ready, vec![timed(300)]);
+    stale.quota.as_mut().unwrap().stale = true;
+    let states = vec![
+        kimi(3),
+        kimi(4),
+        state("grok", Status::Ready, vec![timed(300)]),
+        stale,
+    ];
+    let name = |slot| (slot == Some(4)).then(|| "work@example.com".to_owned());
+    let accounts = accounts(states, |slot, _| (None, name(slot)));
+    let ctx = egui::Context::default();
+    let sessions = accounts
+        .iter()
+        .flat_map(|own| own.sessions(&ctx, None, now));
+    let sessions: Vec<_> = sessions.collect();
+    let names: Vec<_> = sessions.iter().map(|own| own.name.as_str()).collect();
+    // Its name is an address, which no notification says.
+    assert_eq!(names, ["Kimi · Account 1", "Kimi · Account 2", "Grok"]);
+    let first = &sessions[0];
+    assert_eq!(first.text, "Session: 8% left · Reset 1h 30m");
+    assert_eq!(first.remaining, 8.0);
+    assert_eq!(first.window, sessions[1].window);
+    assert!(first.account != sessions[1].account && sessions[2].account.is_none());
+}
+
+#[test]
+fn addresses_that_look_the_same_get_a_mark() {
+    let states = [9 << 60, 7 << 60].map(|slot| State {
+        account: Some(slot),
+        ..state("kimi", Status::Ready, vec![Window::timed(300, 1.0, None)])
+    });
+    let titles = |names: [&str; 2], masked: bool| {
+        let named = |slot| names[usize::from(slot == Some(7 << 60))].to_owned();
+        let accounts = accounts(states.to_vec(), |slot, _| (None, Some(named(slot))));
+        // The surfaces outside the window say the same.
+        let owners: Vec<_> = owned(&accounts).map(|quota| quota.owner).collect();
+        let labels = owners.iter().enumerate();
+        let labels = labels.map(|(index, own)| own.label(Language::English, index, masked));
+        let labels: Vec<_> = labels.collect();
+        clicked(None, |ui| {
+            if masked {
+                limit_settings::tests::mask(ui.ctx());
+            }
+            let titles: Vec<_> = accounts.iter().map(|own| own.title(ui)).collect();
+            assert_eq!(titles, labels);
+        });
+        labels
+    };
+    let (javis, jonas) = ("javis@example.com", "Jonas@example.com");
+    assert_eq!(titles([javis, jonas], false), [javis, jonas]);
+    let marked = ["j***s@example.com · #900000", "J***s@example.com · #700000"];
+    assert_eq!(titles([javis, jonas], true), marked);
+    // One address with two workspaces looks the same without a mask too.
+    let twice = ["javis@example.com · #900000", "javis@example.com · #700000"];
+    assert_eq!(titles([javis, javis], false), twice);
+    let masked = ["j***s@example.com · #900000", "j***s@example.com · #700000"];
+    assert_eq!(titles([javis, javis], true), masked);
+    // Other names stay as they are.
+    let apart = ["j***s@example.com", "k***m@example.com"];
+    assert_eq!(titles([javis, "kim@example.com"], true), apart);
+    assert_eq!(titles(["Work", "Work"], true), ["Work", "Work"]);
 }
 
 #[test]
@@ -301,7 +469,7 @@ fn a_mark_shows_which_codex_account_is_signed_in_here() {
     let mut screen = Screen::new(420.0);
     let mut marks = |states: Vec<State>| {
         let accounts = accounts(states, |_, _| (None, None));
-        screen.frame(vec![], |ui| _ = page(ui, &accounts));
+        screen.frame(vec![], |ui| _ = page(ui, &accounts, Beside::default()));
         let names = screen.nodes.iter().filter_map(|(_, node)| node.value());
         let marks = names.filter(|name| name.ends_with(" · Local"));
         marks.map(ToOwned::to_owned).collect::<Vec<_>>()
@@ -326,7 +494,7 @@ fn the_only_third_party_account_goes_by_its_own_name() {
             headings = [false, true]
                 .map(|names| accounts[0].heading(ui, names))
                 .into();
-            provider(ui, &accounts);
+            provider(ui, &accounts, Beside::default());
         });
         headings.push(screen.text.lines().next().unwrap_or_default().to_owned());
         headings
@@ -363,7 +531,7 @@ fn accounts_show_the_logo_of_the_service_behind_them() {
                 };
                 compact::dashboard(ui, &accounts, options, 0.0);
             } else {
-                provider(ui, &accounts);
+                provider(ui, &accounts, Beside::default());
             }
         });
         let textures = screen.ctx.tex_manager();
@@ -407,7 +575,7 @@ fn a_failure_keeps_the_last_reading_and_a_passed_reset_shows_no_percentage() {
     quota.checked = Utc::now() - TimeDelta::seconds(7 * 60 + 40);
     let mut accounts = accounts(vec![old], |_, _| (None, None));
     screen.frame(Vec::new(), |ui| {
-        page(ui, &accounts);
+        page(ui, &accounts, Beside::default());
     });
     assert_eq!(accounts[0].rows(&screen.ctx)[1..], ["—", "Reset now"]);
     for text in ["Stale · 8m ago", "—", "Reset now"] {
@@ -416,7 +584,7 @@ fn a_failure_keeps_the_last_reading_and_a_passed_reset_shows_no_percentage() {
     let quota = accounts[0].quota.as_mut().unwrap();
     quota.checked = Utc::now() - TimeDelta::minutes(100);
     screen.frame(Vec::new(), |ui| {
-        page(ui, &accounts);
+        page(ui, &accounts, Beside::default());
     });
     assert!(screen.text.contains("Stale · 2h ago"), "{}", screen.text);
     assert!(!screen.text.contains('%'));
@@ -496,6 +664,8 @@ fn a_typed_key_is_never_shown_and_removing_an_account_asks_first() {
     let other = "For another person's key, add an account instead.";
     assert!(!screen.text.contains(other));
     screen.click("Save", &mut settings);
+    profile.saved(&mut screen);
+    let mut settings = |ui: &mut Ui| profile.ui(ui, &[]);
     assert!(screen.find("Save").is_none());
     assert!(screen.text.lines().any(|line| line == "Work"));
 
@@ -588,6 +758,153 @@ fn accounts_are_paused_and_moved() {
 }
 
 #[test]
+fn a_key_and_a_console_session_of_opencode_show_as_one_account_once_joined() {
+    let mut screen = Screen::new(420.0);
+    let mut profile = Profile::new(&["opencode"]);
+    let [go, console] =
+        [("opencode", "Key"), ("opencode-console", "Console")].map(|(check, name)| {
+            let key = tool_limits::Credential::new(format!("fixture-{name}"), String::new());
+            let slot = profile.credentials.save(None, check, &key).unwrap();
+            profile.credentials.rename(slot, name).unwrap();
+            slot
+        });
+    let window = |used| Window::timed(300, used, None);
+    let balance = || {
+        let mut balance = Window::timed(0, 0.0, None);
+        balance.money = Some(("USD".into(), "12.5".into()));
+        balance
+    };
+    let own = |id, slot, status, windows| State {
+        account: Some(slot),
+        ..state(id, status, windows)
+    };
+    let states = |key: Status, session: Status| {
+        let read = |status, windows| {
+            if status == Status::Ready {
+                windows
+            } else {
+                Vec::new()
+            }
+        };
+        vec![
+            own("opencode", go, key, read(key, vec![window(20.0)])),
+            own(
+                "opencode-console",
+                console,
+                session,
+                read(session, vec![window(30.0), balance()]),
+            ),
+        ]
+    };
+    let shown = |profile: &mut Profile, key, session| {
+        let mut states = states(key, session);
+        profile.providers.join(&mut states, Utc::now());
+        let shown = states.into_iter().map(|own| {
+            let windows = own.quota.map(|quota| quota.windows).unwrap_or_default();
+            let windows = windows.iter().map(|own| (own.used, own.money.is_some()));
+            (
+                own.account,
+                own.provider.id(),
+                own.status,
+                windows.collect::<Vec<_>>(),
+            )
+        });
+        shown.collect::<Vec<_>>()
+    };
+    // Saved accounts stay apart until the user joins them.
+    let ready = Status::Ready;
+    assert_eq!(shown(&mut profile, ready, ready).len(), 2);
+    assert_eq!(profile.providers.joined_with(go), None);
+
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    screen.click("OpenCode", |ui| profile.ui(ui, &[]));
+    screen.click("Account actions", |ui| profile.ui(ui, &[]));
+    screen.click("Same account as Console", |ui| profile.ui(ui, &[]));
+    assert_eq!(profile.changes, 1);
+    let pair = [go, console].map(|slot| profile.providers.joined_with(slot));
+    assert_eq!(pair, [Some(console), Some(go)]);
+
+    let (used, money) = ((Some(20.0), false), (Some(0.0), true));
+    let one = |status, windows| vec![(Some(go), "opencode", status, windows)];
+    // The key says the windows and the session the balance.
+    assert_eq!(
+        shown(&mut profile, ready, ready),
+        one(ready, vec![used, money])
+    );
+    // Without the one the other still counts, and the settings say what is wrong with it.
+    let refused = Status::Rejected;
+    assert_eq!(shown(&mut profile, ready, refused), one(ready, vec![used]));
+    assert_eq!(profile.providers.joined_status(console), Some(refused));
+    let session = vec![(Some(30.0), false), money];
+    assert_eq!(shown(&mut profile, refused, ready), one(ready, session));
+    assert_eq!(shown(&mut profile, refused, refused), one(refused, vec![]));
+
+    // A paused half leaves the other alone.
+    let mut alone = states(ready, ready);
+    alone.remove(0);
+    profile.providers.join(&mut alone, Utc::now());
+    assert_eq!(alone[0].account, Some(console));
+
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    assert!(screen.text.contains("Same account as Key"));
+    screen.click("Account actions", |ui| profile.ui(ui, &[]));
+    screen.click("Separate the accounts", |ui| profile.ui(ui, &[]));
+    assert_eq!(profile.providers.joined_with(go), None);
+    assert_eq!(shown(&mut profile, ready, ready).len(), 2);
+    assert!(
+        [go, console]
+            .iter()
+            .all(|slot| profile.credentials.name(*slot).is_some())
+    );
+}
+
+#[test]
+fn a_credential_is_tried_out_before_it_is_saved() {
+    let mut screen = Screen::new(420.0);
+    let mut profile = Profile::new(&["deepseek"]);
+    let count = |profile: &Profile| profile.credentials.accounts("deepseek").count();
+    let try_out = |screen: &mut Screen, profile: &mut Profile, key: &str| {
+        screen.click("+ Add DeepSeek account", |ui| profile.ui(ui, &[]));
+        screen.type_in("DeepSeek API key", key, |ui| profile.ui(ui, &[]));
+        screen.click("Save", |ui| profile.ui(ui, &[]));
+        profile.saved(screen);
+    };
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    screen.click("DeepSeek", |ui| profile.ui(ui, &[]));
+    try_out(&mut screen, &mut profile, "refused");
+    assert_eq!(count(&profile), 0);
+    assert!(screen.text.contains("rejected the credential"));
+    assert!(screen.find("Save").is_some() && screen.find("Save anyway").is_none());
+    // Another text isn't refused yet.
+    screen.type_in("DeepSeek API key", "x", |ui| profile.ui(ui, &[]));
+    assert!(!screen.text.contains("rejected the credential"));
+    screen.click("Cancel", |ui| profile.ui(ui, &[]));
+
+    try_out(&mut screen, &mut profile, "offline");
+    assert_eq!(count(&profile), 0);
+    screen.click("Save anyway", |ui| profile.ui(ui, &[]));
+    assert_eq!(count(&profile), 1);
+    try_out(&mut screen, &mut profile, "good");
+    assert_eq!(count(&profile), 2);
+    assert!(screen.find("Cancel").is_none());
+
+    // Closing the settings forgets the credential and stops the check.
+    profile.try_out = |_, credential, cancelled| {
+        while !cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::yield_now();
+        }
+        (credential, Ok(()))
+    };
+    screen.click("+ Add DeepSeek account", |ui| profile.ui(ui, &[]));
+    screen.type_in("DeepSeek API key", "good", |ui| profile.ui(ui, &[]));
+    screen.click("Save", |ui| profile.ui(ui, &[]));
+    assert!(screen.text.contains("Checking…"));
+    profile.list.close();
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    assert_eq!(count(&profile), 2);
+}
+
+#[test]
 fn a_saved_account_waits_for_the_keyring_and_the_page_does_not() {
     let mut screen = Screen::new(420.0);
     let mut profile = Profile::new(&["deepseek"]);
@@ -599,7 +916,7 @@ fn a_saved_account_waits_for_the_keyring_and_the_page_does_not() {
     screen.click("+ Add DeepSeek account", |ui| profile.ui(ui, &[]));
     screen.type_in("DeepSeek API key", SECRET, |ui| profile.ui(ui, &[]));
     screen.click("Save", |ui| profile.ui(ui, &[]));
-    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    profile.saved(&mut screen);
     assert!(screen.text.contains("Waiting for the keyring"));
     assert_eq!(count(&profile), 0);
     answer.send(true).unwrap();
@@ -704,6 +1021,52 @@ fn providers_are_found_switched_and_moved() {
 }
 
 #[test]
+fn the_settings_say_what_other_devices_read_and_which_items_are_hidden() {
+    let timed = |minutes| Window::timed(minutes, 10.0, None);
+    let mut screen = Screen::new(420.0);
+    let mut profile = Profile::new(&["codex"]);
+    let mut shared = Shared::default();
+    let own = [state("kimi", Status::Ready, vec![timed(300)])];
+    shared.update(&own, "laptop", Duration::from_secs(300));
+    let mut limits = shared.upload(false).unwrap();
+    limits["providers"][0]["sourceDeviceId"] = "laptop".into();
+    let devices = serde_json::json!([{"deviceId": "laptop", "hostname": "Laptop"}]);
+    let limits = SharedLimits::read(&limits, &devices);
+    profile
+        .shared
+        .add_others(Vec::new(), None, Some(&limits), "desk");
+
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    screen.type_in("Search providers", "nothing", |ui| profile.ui(ui, &[]));
+    assert!(screen.text.contains("No matching entries"));
+    let mut screen = Screen::new(420.0);
+    profile.list = List::default();
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &[]));
+    screen.type_in("Search providers", "kimi", |ui| profile.ui(ui, &[]));
+    assert!(!screen.text.contains("No matching entries"));
+    assert!(screen.find("Kimi · Readings available · Laptop").is_some());
+
+    profile.list = List::default();
+    profile.list.open = Some("codex");
+    for item in ["Weekly", "Gone"] {
+        profile.providers.show_item("codex", item, false).unwrap();
+    }
+    let windows = vec![timed(300), timed(10080)];
+    let mut read = vec![state("codex", Status::Ready, windows)];
+    profile.providers.trim(&mut read);
+    let accounts = accounts(read, |_, _| (None, None));
+    screen.frame(Vec::new(), |ui| profile.ui(ui, &accounts));
+    for name in ["Session", "Weekly", "Gone (not reported now)"] {
+        assert!(screen.find(name).is_some(), "{name}");
+    }
+    let changes = profile.changes;
+    screen.click("Show all again", |ui| profile.ui(ui, &accounts));
+    assert_eq!(profile.changes, changes + 1);
+    assert!(screen.find("Gone (not reported now)").is_none());
+    assert!(screen.find("Show all again").is_none());
+}
+
+#[test]
 fn every_language_fits_a_narrow_window() {
     let profile_root = tempfile::tempdir().unwrap();
     for language in ["en", "zh-TW", "zh-CN", "ko", "ja", "pt-BR", "es"] {
@@ -721,7 +1084,7 @@ fn every_language_fits_a_narrow_window() {
                 profile.ui(ui, &accounts);
                 compact::home(ui, &accounts, compact::Options::DASHBOARD);
                 widest = ui.min_rect().right();
-                page(ui, &accounts);
+                page(ui, &accounts, Beside::default());
             });
         }
         assert!(widest <= 300.5, "{language}: {widest}");
@@ -751,7 +1114,7 @@ fn a_reading_of_another_computer_says_where_it_comes_from() {
     );
     let mut accounts = accounts(vec![here, own], |_, _| (None, None));
     let mut screen = Screen::new(420.0);
-    screen.frame(vec![], |ui| _ = page(ui, &accounts));
+    screen.frame(vec![], |ui| _ = page(ui, &accounts, Beside::default()));
     assert!(
         screen.text.contains("person@example.com"),
         "{}",
@@ -759,15 +1122,15 @@ fn a_reading_of_another_computer_says_where_it_comes_from() {
     );
     assert!(!screen.text.contains("Laptop"), "{}", screen.text);
     limit_settings::tests::mask(&screen.ctx);
-    screen.frame(vec![], |ui| _ = page(ui, &accounts));
+    screen.frame(vec![], |ui| _ = page(ui, &accounts, Beside::default()));
     assert!(!screen.text.contains("person@"), "{}", screen.text);
     limit_settings::tests::name_sources(&screen.ctx);
-    screen.frame(vec![], |ui| _ = page(ui, &accounts));
+    screen.frame(vec![], |ui| _ = page(ui, &accounts, Beside::default()));
     assert!(screen.text.contains(" · Web\n"), "{}", screen.text);
     assert!(screen.text.contains(" · OAuth · Laptop"), "{}", screen.text);
     // An old reading only names the computer.
     accounts[1].status = Status::Unavailable;
-    screen.frame(vec![], |ui| _ = page(ui, &accounts));
+    screen.frame(vec![], |ui| _ = page(ui, &accounts, Beside::default()));
     assert!(!screen.text.contains("OAuth"), "{}", screen.text);
     assert!(screen.text.contains(" · Laptop"), "{}", screen.text);
 }
@@ -825,7 +1188,7 @@ fn a_meter_shows_its_history_under_the_pointer() {
     ] {
         let accounts = accounts(vec![state], |_, _| (None, None));
         let mut screen = Screen::new(400.0);
-        let draw = |ui: &mut Ui| assert!(page(ui, &accounts).is_none());
+        let draw = |ui: &mut Ui| assert!(page(ui, &accounts, Beside::default()).is_none());
         screen.frame(Vec::new(), draw);
         assert!(!screen.text.contains(text));
         let at = egui::pos2(60.0, 58.0);
@@ -850,7 +1213,7 @@ fn a_history_opens_on_a_click_and_shows_the_window_chosen_in_it() {
     };
     let accounts = accounts(vec![state], |_, _| (None, None));
     let mut screen = Screen::new(400.0);
-    let draw = |ui: &mut Ui| assert!(page(ui, &accounts).is_none());
+    let draw = |ui: &mut Ui| assert!(page(ui, &accounts, Beside::default()).is_none());
     let open = |screen: &mut Screen, history, clicked: bool| {
         limit_settings::tests::open_history(&screen.ctx, history);
         let at = egui::pos2(60.0, 58.0);
@@ -946,11 +1309,11 @@ fn workbuddy_has_a_total_only_when_every_account_fits() {
     assert_eq!(workbuddy_total(&both[..1]), None);
 
     let mut screen = Screen::new(420.0);
-    screen.frame(vec![], |ui| _ = page(ui, &both));
+    screen.frame(vec![], |ui| _ = page(ui, &both, Beside::default()));
     assert!(!screen.text.contains("Total credits"));
     assert_eq!(with_workbuddy_total(&screen.ctx, both.clone()), both);
     limit_settings::tests::total_workbuddy(&screen.ctx);
-    screen.frame(vec![], |ui| _ = page(ui, &both));
+    screen.frame(vec![], |ui| _ = page(ui, &both, Beside::default()));
     for text in ["Total credits", "60% left", "90% left", "50% left"] {
         assert!(screen.text.lines().any(|line| line == text), "{text}");
     }
@@ -959,6 +1322,15 @@ fn workbuddy_has_a_total_only_when_every_account_fits() {
 
 #[test]
 fn a_subscription_is_offered_every_account_but_no_name() {
+    let money = |amount: &str| {
+        let shown = Some(format!("${amount}"));
+        let mut window = Window::named("Credits".into(), None, None, shown, None);
+        window.money = Some(("USD".into(), amount.into()));
+        window
+    };
+    let (mut spent, mut plan, left) = (money("9"), money("7.5"), money("12.5"));
+    spent.spent = true;
+    plan.reset = Some(Utc::now());
     let kimi = |slot| State {
         account: Some(slot),
         ..state("kimi", Status::Ready, vec![Window::timed(300, 1.0, None)])
@@ -968,11 +1340,7 @@ fn a_subscription_is_offered_every_account_but_no_name() {
         kimi(1),
         kimi(2),
         kimi(3),
-        state(
-            "deepseek",
-            Status::Ready,
-            vec![Window::timed(300, 1.0, None)],
-        ),
+        state("deepseek", Status::Ready, vec![spent, plan, left]),
         state("zai", Status::NotSetUp, Vec::new()),
     ];
     let name = |slot| match slot {
@@ -1000,9 +1368,116 @@ fn a_subscription_is_offered_every_account_but_no_name() {
         ("deepseek", false),
     ];
     assert_eq!(found, expected);
+    // What was bought comes before the part that starts again, and nothing else counts.
+    assert_eq!(offered[4].balance, Some(("USD".into(), 12.5)));
+    assert!(offered[4].only_money && !offered[1].only_money);
+    assert_eq!(offered[1].balance, None);
     assert_eq!(offered[0].shown.as_deref(), Some("you@example.com"));
     assert_eq!(offered[1].shown.as_deref(), Some("Work"));
     assert_ne!(offered[1].binding, offered[2].binding);
     // It stays the same when this computer gets another name.
     assert_eq!(billing_accounts(&known, "laptop"), offered);
+}
+
+#[test]
+fn the_card_over_a_name_shows_the_saved_plan_and_what_the_usage_was_worth() {
+    use crate::windows::billing_summary::{Cost, Data, Frame, Key, Overview};
+    use crate::windows::subscriptions::tests::{day, period, record, shared, top_ups};
+    use serde_json::json;
+
+    let known = sample();
+    let mut offered = billing_accounts(&known, "desk");
+    let kimi = offered.iter_mut().filter(|own| own.service == "kimi");
+    kimi.for_each(|own| own.balance = Some(("USD".into(), 5.0)));
+    let kimi: Vec<_> = offered.iter().filter(|own| own.service == "kimi").collect();
+    let bound = |mut value: serde_json::Value, key: &str| {
+        value["bindingMode"] = json!("account");
+        value["binding"]["accountKey"] = json!(key);
+        record(value)
+    };
+    let plan = |id: &str, provider: &str, name: &str, amount| {
+        let mut period = period("per_1", "2026-01-10", amount);
+        period["planName"] = json!(name);
+        let mut value = shared(id, provider, json!([period]));
+        value["note"] = json!("me@example.com pays");
+        value
+    };
+    let stopped = |mut value: serde_json::Value| {
+        value["periods"][0]["autoRenew"] = json!(false);
+        value["periods"][0]["endDate"] = json!("2026-04-10");
+        value["autoRenew"] = json!(false);
+        value["endDate"] = json!("2026-04-10");
+        value
+    };
+    let paid = json!([
+        {"id": "top_1", "date": "2026-01-01", "amountMinor": 1000},
+        {"id": "top_2", "date": "2026-03-02", "amountMinor": 1500}
+    ]);
+    let records = [
+        bound(plan("a", "codex", "Plus", 2000), ""),
+        bound(
+            stopped(plan("b", "kimi", "Moderato", 1900)),
+            &kimi[0].binding.account_key,
+        ),
+        bound(top_ups("c", "kimi", paid), &kimi[0].binding.account_key),
+    ];
+    let mut month = [Cost::default(); billing_services::SERVICES.len()];
+    for (service, usd) in [("codex", 90.0), ("kimi", 17.0)] {
+        let partial = service == "kimi";
+        month[billing_services::index(service).unwrap()] = Cost { usd, partial };
+    }
+    let today = day("2026-03-20");
+    let frame = Frame {
+        day: today,
+        rates: crate::windows::currency::Settings::open(std::path::Path::new("none"))
+            .billing_rates(),
+        month: Some(month),
+        year: None,
+    };
+    let key = Key {
+        revision: 0,
+        today,
+        frame,
+    };
+    let overview = Overview::new(&records, &key);
+    let data = Data {
+        records: &records,
+        accounts: &offered,
+        overview: &overview,
+        key: &key,
+    };
+    let computer = "desk";
+    let beside = Beside {
+        plans: Some(Plans { data, computer }),
+        refreshes: &[],
+    };
+    let mut screen = Screen::new(420.0);
+    limit_settings::tests::mask(&screen.ctx);
+    screen.frame(Vec::new(), |ui| _ = page(ui, &known, Beside::default()));
+    let cards = |screen: &Screen| {
+        let labels = screen.nodes.iter().filter_map(|(_, node)| node.value());
+        let cards = labels.filter(|label| label.contains("Price") || label.contains("/ mo"));
+        cards.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert!(cards(&screen).is_empty());
+    screen.frame(Vec::new(), |ui| _ = page(ui, &known, beside));
+    let codex = "Price $20 / mo, Next charge Apr 10 · 21d left, Subscribed 2 mo · $60 to date, \
+        ***@example.com pays, This month at API prices $90, Value 4.5×";
+    let kimi = "Total 2 · $34 / mo, This month at API prices $17 (partial) · all accounts, \
+        Value ≥0.5×";
+    let account = "Moderato, Price $19 / mo, Valid until Apr 10 · 21d left, Auto-renew Off, \
+        Subscribed 2 mo · $57 to date, ***@example.com pays, \
+        Top-ups, Last top-up Mar 2 · $15, This month $15, Total $25 · 2 entries, \
+        Balance $5, Spend per day $0.26, Runs out Apr 8 · 19d left";
+    // The other account of Kimi has no record.
+    assert_eq!(cards(&screen), [codex, kimi, account]);
+    assert!(!screen.text.contains("Next charge"));
+    let over = egui::Event::PointerMoved(egui::pos2(300.0, 8.0));
+    screen.frame(vec![over], |ui| _ = page(ui, &known, beside));
+    for _ in 0..60 {
+        screen.frame(Vec::new(), |ui| _ = page(ui, &known, beside));
+    }
+    for text in ["Next charge", "Apr 10 · 21d left", "4.5×"] {
+        assert!(screen.text.lines().any(|line| line == text), "{text}");
+    }
 }

@@ -460,7 +460,7 @@ fn reset_grant(input: &Value) -> Option<Value> {
     Some(Value::Object(fields.collect()))
 }
 
-fn reset_credits(input: &Value) -> Option<Value> {
+pub(crate) fn reset_credits(input: &Value) -> Option<Value> {
     if !input.is_object() {
         return None;
     }

@@ -21,6 +21,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use zeroize::Zeroizing;
 
+pub(super) mod renewals;
+
+const FILE: &str = "limit-credentials.json";
 const VERSION: u8 = 1;
 const FILE_LIMIT: u64 = 4 * 1024 * 1024;
 /// The desktop app stops at the same number for one provider.
@@ -214,7 +217,7 @@ impl Keyring {
 
 impl Credentials {
     pub(super) fn open(state_root: &Path) -> Self {
-        let saved = Stored::open(state_root.join("limit-credentials.json"), load);
+        let saved = Stored::open(state_root.join(FILE), load);
         let mut credentials = Self {
             saved,
             names: BTreeMap::new(),
@@ -222,6 +225,7 @@ impl Credentials {
             keyring: Keyring::default(),
         };
         credentials.read_names();
+        credentials.tidy();
         credentials
     }
 
@@ -437,7 +441,16 @@ impl Credentials {
             return Err(self.saved.message.unwrap_or(SAVE_ERROR));
         }
         self.read_names();
+        self.tidy();
         Ok(())
+    }
+
+    fn tidy(&self) {
+        if !self.saved.unreadable
+            && let Some(folder) = self.saved.path.parent()
+        {
+            renewals::Renewals::new(folder).tidy(&self.saved.value.accounts);
+        }
     }
 
     pub(super) fn message(&self) -> Option<&'static str> {

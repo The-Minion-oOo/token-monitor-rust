@@ -1,4 +1,5 @@
 use super::appearance::Palette;
+use super::hub_receiver::{SPEND, spend_row};
 use super::own_hub::Choices;
 use super::secret_clipboard;
 use crate::desktop_locale::{self, Language, fill, phrase};
@@ -40,6 +41,9 @@ struct SavedPairing {
     protected_secret: Vec<u8>,
     #[serde(default)]
     accept_titles: bool,
+    /// Whether the limits have what was spent from balances.
+    #[serde(default)]
+    share_spend: bool,
     /// What this computer shows of its own sessions on this Hub.
     #[serde(default)]
     share_sessions: bool,
@@ -87,6 +91,7 @@ impl SavedPairing {
     /// The details and the names of projects belong to the sessions.
     fn choices(&self) -> Choices {
         Choices {
+            spend: self.share_spend,
             sessions: self.share_sessions,
             details: self.share_sessions && self.share_details,
             projects: self.share_sessions && self.share_projects,
@@ -94,6 +99,7 @@ impl SavedPairing {
     }
 
     fn choose(&mut self, choices: Choices) {
+        self.share_spend = choices.spend;
         self.share_sessions = choices.sessions;
         self.share_details = choices.sessions && choices.details;
         self.share_projects = choices.sessions && choices.projects;
@@ -452,6 +458,7 @@ impl AndroidSync {
             address: SocketAddrV4::new(address, port),
             protected_secret,
             accept_titles: self.accepts_titles(),
+            share_spend: false,
             share_sessions: false,
             share_details: false,
             share_projects: false,
@@ -570,6 +577,8 @@ impl AndroidSync {
         let old = self.choices();
         let mut choices = old;
         note(ui, "What this computer adds to the Hub it hosts:");
+        spend_row(ui, &mut choices.spend);
+        note(ui, SPEND);
         switch_row(ui, "Session usage", &mut choices.sessions);
         note(ui, "Send token counts for each session without its name.");
         ui.add_enabled_ui(choices.sessions, |ui| {
@@ -601,6 +610,7 @@ impl AndroidSync {
             // An end to the sharing counts for this run even if it can't be saved.
             let both = |old, new| old && new;
             saved.choose(Choices {
+                spend: both(old.spend, choices.spend),
                 sessions: both(old.sessions, choices.sessions),
                 details: both(old.details, choices.details),
                 projects: both(old.projects, choices.projects),
@@ -988,13 +998,19 @@ mod tests {
     }
 
     #[test]
-    fn sessions_on_the_own_hub_are_three_choices_that_start_off() {
+    fn what_the_own_hub_shows_of_this_computer_starts_off() {
         let profile = profile();
         let mut saved = pairing(false, Ipv4Addr::LOCALHOST, DEFAULT_PORT);
         saved.accept_titles = true;
         // A file from before has none of them.
         let mut file = serde_json::to_value(&saved).unwrap();
-        for field in ["share_sessions", "share_details", "share_projects"] {
+        let fields = [
+            "share_spend",
+            "share_sessions",
+            "share_details",
+            "share_projects",
+        ];
+        for field in fields {
             file.as_object_mut().unwrap().remove(field);
         }
         fs::write(profile.0.join("android-sync.json"), file.to_string()).unwrap();
@@ -1006,6 +1022,7 @@ mod tests {
         assert!(!labels["Session details"] && !labels["Project names"]);
 
         let all = Choices {
+            spend: true,
             sessions: true,
             details: true,
             projects: true,
@@ -1014,14 +1031,17 @@ mod tests {
         assert_eq!(AndroidSync::open(&profile.0).0.choices(), all);
         let labels = rows::drawn(|ui| sync.sessions_ui(ui));
         assert!(labels["Session details"] && labels["Project names"]);
-        // Without the sessions, the other two are off as well.
+        // Without the sessions, their details and projects are off as well.
         sync.choose(Choices {
             sessions: false,
             ..all
         });
         assert_eq!(
             AndroidSync::open(&profile.0).0.choices(),
-            Choices::default()
+            Choices {
+                spend: true,
+                ..Choices::default()
+            }
         );
     }
 
@@ -1032,6 +1052,7 @@ mod tests {
             address: SocketAddrV4::new(ip, port),
             protected_secret: dpapi::protect(new_secret().unwrap().as_bytes(), None).unwrap(),
             accept_titles: false,
+            share_spend: false,
             share_sessions: false,
             share_details: false,
             share_projects: false,

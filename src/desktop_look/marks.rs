@@ -75,6 +75,7 @@ impl Mark<'_> {
             "mcode" => "minimax",
             "mimo" => "xiaomi",
             "muse" => "meta",
+            "openai" => "codex",
             "qodercn" => "qoder",
             "zcode" | "zaiteam" => "zai",
             _ => id,

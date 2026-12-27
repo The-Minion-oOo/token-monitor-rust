@@ -34,6 +34,18 @@ pub const MODEL_INTELLIGENCE: [Reviewed; 1] = [Reviewed {
     digest: "91889217db1b892324907215a8d35c171d5ca58c8832f9bd0fb133800352aa08",
 }];
 
+/// The reviewed OpenAI API Credits packages, oldest first.
+pub const OPENAI_CREDITS: [Reviewed; 2] = [
+    Reviewed {
+        version: "0.1.0",
+        digest: "603b436f91310a129e620d26b9ceab656c1821021a52672bb864d5003acd56be",
+    },
+    Reviewed {
+        version: "0.1.1",
+        digest: "60bd3e1344991421a5f91afb0ba96d9f524bc9aa29c47b7e65fc28637e0ee699",
+    },
+];
+
 /// A package revision whose behavior the app draws natively.
 pub struct Reviewed {
     pub version: &'static str,

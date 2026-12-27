@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 /// An upload that was already on its way when the sharing ended has arrived by then.
 const LATE_UPLOAD: Duration = Duration::from_secs(5);
 
-/// What this computer shows of its sessions on the Hub that the app runs itself.
+/// What this computer shows of its spend and its sessions on the Hub that the app runs itself.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct Choices {
+    pub spend: bool,
     pub sessions: bool,
     pub details: bool,
     pub projects: bool,

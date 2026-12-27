@@ -427,6 +427,8 @@ fn usage<A: Ask>(
         Some(found) => chosen_limits(questions, &settings.limits, found)?,
         None => String::new(),
     };
+    settings.limits_spend =
+        !settings.limits.is_empty() && questions.yes(Text::ShareSpend, settings.limits_spend)?;
     let scanner = if settings.scanner.as_os_str().is_empty() {
         &computer.scanner
     } else {
@@ -490,6 +492,9 @@ fn review(settings: &Settings, role: Role, language: Language) -> Vec<(&'static 
         add(Text::Tools, settings.clients.clone());
         if !settings.limits.is_empty() {
             add(Text::Limits, settings.limits.clone());
+        }
+        if settings.limits_spend {
+            add(Text::Spend, Text::SpendShared.of(language).to_owned());
         }
         add(Text::ScannerPath, settings.scanner.display().to_string());
         let interval = settings.interval.to_string();
@@ -671,21 +676,27 @@ mod tests {
             let settings = Settings::open(root.path()).unwrap();
             let read = settings.collector(root.path()).unwrap().limits;
             assert_eq!(read.join(","), settings.limits);
-            (settings.limits, shown)
+            assert!(!settings.limits_spend || !settings.limits.is_empty());
+            (settings.limits, settings.limits_spend, shown)
         };
         let found = || Some(vec!["codex", "kiro"]);
-        let (limits, shown) = set_up(&[""], found());
+        let (limits, _, shown) = set_up(&[""], found());
         assert!(limits.is_empty() && !shown.contains("Limits to read"));
-        assert_eq!(set_up(&["y", ""], found()).0, "codex,kiro");
-        let (limits, shown) = set_up(&["", "codex,manus", " claude , kiro"], found());
-        assert_eq!(limits, "claude,kiro");
+        assert!(!shown.contains("spent from balances"));
+        assert_eq!(set_up(&["y", "", ""], found()).0, "codex,kiro");
+        let (limits, spend, shown) = set_up(&["", "codex,manus", " claude , kiro", ""], found());
+        assert!(limits == "claude,kiro" && !spend);
+        assert!(shown.contains("spent from balances") && !shown.contains("Spend "));
         assert!(shown.contains("Use only IDs from the list"), "{shown}");
         assert!(shown.contains("Limits            claude,kiro"), "{shown}");
         // What was chosen stays, and a no takes it back.
-        assert_eq!(set_up(&["", ""], found()).0, "claude,kiro");
+        let (limits, spend, shown) = set_up(&["", "", "y"], found());
+        assert!(limits == "claude,kiro" && spend);
+        assert!(shown.contains("Spend             shared"), "{shown}");
+        assert!(set_up(&["", "", ""], found()).1);
         assert_eq!(set_up(&["n"], found()).0, "");
         // Without the code for them there is no question, and nothing stays that can't be read.
-        set_up(&["y", ""], found());
+        set_up(&["y", "", "y"], found());
         assert_eq!(set_up(&[], None).0, "");
     }
 

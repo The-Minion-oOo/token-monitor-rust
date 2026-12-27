@@ -585,15 +585,15 @@ fn detail(language: Language, record: &Record, data: Data<'_>) -> String {
         return date;
     }
     let code = &record.terms.currency;
-    let price = |minor| currency::spoken_price(language, code, minor);
+    let price = |code: &str, minor| currency::spoken_price(language, code, minor);
     let mut parts = Vec::new();
-    if let Some(reading) = record.balance(today, data.key.frame.rates) {
-        let left = price(reading.balance);
+    if let Some(reading) = data.balance(record) {
+        let left = price(&reading.currency, reading.balance);
         parts.push(language.fill("Balance {balance}", &[("balance", &left)]));
         let days = reading.runs_out.map(|day| (day - today).num_days());
         parts.extend(days.map(|days| language.fill("~{days} days left", &[("days", &days)])));
     } else if record.kind == super::subscriptions::Kind::TopUp {
-        let month = price(record.topped_up_in_month(today));
+        let month = price(code, record.topped_up_in_month(today));
         parts.push(language.fill("{total} this month", &[("total", &month)]));
         let last = record.payments().iter().map(|entry| entry.date).max();
         let last = last.map(|day| language.named_date(day, today));

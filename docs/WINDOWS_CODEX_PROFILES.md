@@ -1,8 +1,26 @@
 # Codex profiles in Windows Limits
 
-Open **Settings → AI Tool Limits → Codex** to select the profile that Token Monitor uses for Codex quota checks. Open **Add an existing Codex profile**, enter a label and its full local folder path, and save it.
+Open **Settings → AI Tool Limits → Codex** to select the profile that Token Monitor uses for Codex quota checks.
 
-Prepare a separate folder for each sign-in. In a separate PowerShell session, set `CODEX_HOME` to the new folder and sign in using Codex. The CLI handles the sign-in and credential storage for that folder. [Codex authentication](https://learn.chatgpt.com/docs/auth#credential-storage)
+## Add an account
+
+**Add Codex account** runs `codex login` of the installed Codex, only after a click. It uses the saved proxy. Codex opens the browser, and the settings show its link and what it prints.
+
+Each account gets a new folder in the profile of Token Monitor that only your Windows account can open. Codex writes the new sign-in there. The one in your own Codex folder stays as it is. Token Monitor doesn’t open, log or send what Codex writes. After **Cancel**, a failure, ten minutes without an end or a closed app, the folder is deleted. If the app crashes during a sign-in, the next start deletes it.
+
+Javis also lists the workspaces of the new sign-in, for which it reads and sends its token. Token Monitor doesn’t. The account keeps the workspace that Codex signed in to. [Codex authentication](https://learn.chatgpt.com/docs/auth)
+
+## Remove an added account
+
+**Remove** under an account that was added here asks first. Then Token Monitor stops reading it, runs `codex logout` for its folder and deletes the folder. If Codex can’t sign out, the folder is deleted all the same, and the settings say that OpenAI may keep the session until it expires. To remove the selected profile, select another one first.
+
+Only a folder that this app made for an account is deleted. Your own Codex folder, a folder you prepared yourself and a link in place of the folder stay, and Codex isn’t started for them.
+
+I tested adding and removing with a stand-in program, and not with a real sign-in.
+
+## Add a folder of your own
+
+Open **Add an existing Codex profile**, enter a label and its full local folder path, and save it. Prepare a separate folder for each sign-in. In a separate PowerShell session, set `CODEX_HOME` to the new folder and sign in using Codex. The CLI handles the sign-in and credential storage for that folder. [Codex authentication](https://learn.chatgpt.com/docs/auth#credential-storage)
 
 ```powershell
 $env:CODEX_HOME = Join-Path $env:USERPROFILE '.codex-work'

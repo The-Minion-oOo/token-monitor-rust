@@ -335,8 +335,7 @@ impl Billing {
                 account_key: key.clone(),
                 ..Binding::default()
             },
-            shown: None,
-            own: String::new(),
+            ..Account::default()
         });
         let mut accounts: Vec<Account> = codex.collect();
         for account in &self.limit_accounts {
@@ -347,6 +346,8 @@ impl Billing {
                 Some(known) => {
                     known.shown = known.shown.take().or(account.shown.clone());
                     known.own.clone_from(&account.own);
+                    known.balance.clone_from(&account.balance);
+                    known.only_money = account.only_money;
                 }
                 None => accounts.push(account.clone()),
             }
@@ -483,6 +484,22 @@ impl Billing {
         let outcome = self.drawer(ui, &held, view);
         self.finish(ui.ctx(), outcome);
         self.overview = Some(held);
+    }
+
+    /// Lets `read` see the records and what they add up to.
+    pub(super) fn with_data<T>(
+        &mut self,
+        ctx: &Context,
+        frame: Option<Frame>,
+        read: impl FnOnce(Option<Data<'_>>) -> T,
+    ) -> T {
+        let Some(frame) = frame else {
+            return read(None);
+        };
+        let held = self.overview(ctx, frame);
+        let result = read(Some(self.data(&held)));
+        self.overview = Some(held);
+        result
     }
 
     pub(super) fn revision(&self) -> u64 {
@@ -734,7 +751,7 @@ impl Billing {
             let terms = record
                 .current(today)
                 .map_or(&record.terms, |plan| &plan.terms);
-            let balance = record.balance(today, data.key.frame.rates);
+            let balance = data.balance(record);
             RecordReport {
                 id: record.id.clone(),
                 service: record.service_key(),

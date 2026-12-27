@@ -446,6 +446,7 @@ fn an_item_reads_the_chosen_account() {
         quota.owner = limit_readings::Owner {
             id,
             name: (id == 7).then(|| "ada@example.com".into()),
+            mark: None,
             away,
         };
         quota

@@ -2,8 +2,8 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
 
 use super::{Amount, Error, Reading, field, meter, plan_name, time};
-use crate::windows::currency::written;
-use crate::windows::tool_limits::readings::{balance, money, shown};
+use crate::windows::limit_readings::{Counter, Spend};
+use crate::windows::tool_limits::readings::{balance, shown};
 
 /// The console's answer without its envelope.
 pub(in crate::windows::tool_limits::web) fn mimo_body(mut body: Value) -> Result<Value, Error> {
@@ -116,18 +116,20 @@ pub(in crate::windows::tool_limits::web) fn mimo_console(
             rows.push(row);
         }
     }
+    if expired {
+        rows.push(meter("Token Plan", Amount::Ended, None));
+    }
     let mut row = balance("Balance", &currency, total);
     let cost = field(spend, &["costUsage", "cost_usage"]);
-    let spent = |names: &[&str], period: &str| {
-        let spent = money(amount(field(cost, names))?);
-        Some(format!("{} spent {period}", written(&currency, &spent)))
+    let total = amount(field(cost, &["totalCost", "total_cost"]));
+    let spend = Spend {
+        currency,
+        counter: total.map(Counter::Spent),
+        month: amount(field(cost, &["currentMonthCost", "current_month_cost"])),
+        total,
+        ..Spend::default()
     };
-    let parts = [
-        spent(&["currentMonthCost", "current_month_cost"], "this month"),
-        spent(&["totalCost", "total_cost"], "in total"),
-    ];
-    let parts: Vec<_> = parts.into_iter().flatten().collect();
-    row.detail = (!parts.is_empty()).then(|| parts.join(" · "));
+    row.spend = (spend.month.or(total).is_some()).then_some(spend);
     rows.push(row);
 
     let plan = if active || expired {

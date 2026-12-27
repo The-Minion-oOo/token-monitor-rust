@@ -247,12 +247,13 @@ impl TrayApp {
             let own = sync.choices();
             [
                 sync.accepts_titles(),
+                own.spend,
                 own.sessions,
                 own.details,
                 own.projects,
             ]
         });
-        let host_switches = host_switches.as_ref().map(<[bool; 4]>::as_slice);
+        let host_switches = host_switches.as_ref().map(<[bool; 5]>::as_slice);
         let mut change = Change::None;
         let listed = self.hub.is_some() || (client && self.hub_receiver.lists_this_device());
         wide_frame(ui, |ui| {

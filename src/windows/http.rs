@@ -84,6 +84,7 @@ pub(super) fn get_public(host: &str, route: &str) -> Result<Vec<u8>, Error> {
     call.send(&Policy::default())
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Auth<'a> {
     Bearer(&'a str, Option<&'a str>),
     ApiKey(&'a str),

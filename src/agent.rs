@@ -63,6 +63,8 @@ struct Options {
     clients: Vec<ScannerClient>,
     /// The tools whose limits go along.
     limits: Vec<&'static str>,
+    /// Whether they have what was spent from balances.
+    limits_spend: bool,
     name: String,
     interval: Duration,
     once: bool,
@@ -78,6 +80,7 @@ impl Options {
             state: PathBuf::from("agent-data"),
             clients: parse_clients("codex,claude")?,
             limits: Vec::new(),
+            limits_spend: false,
             name: "Token Monitor Agent".to_owned(),
             interval: Duration::from_secs(300),
             once: false,
@@ -759,6 +762,7 @@ impl Sender {
             name,
             interval,
             once,
+            limits_spend,
             ..
         } = &self.options;
         let scanner = self.scanner()?;
@@ -783,7 +787,7 @@ impl Sender {
             )?;
             report.scanned(overview, started.elapsed());
             if let Some(limits) = &limits {
-                add_limits(&mut body, limits).await;
+                add_limits(&mut body, limits, *limits_spend).await;
             }
             Ok(body)
         };
@@ -824,12 +828,12 @@ impl Sender {
 /// How long an upload waits for the first answers. Later ones take what is there.
 const FIRST_ANSWERS: Duration = Duration::from_secs(30);
 
-async fn add_limits(body: &mut Value, limits: &RefCell<Limits>) {
+async fn add_limits(body: &mut Value, limits: &RefCell<Limits>, spend: bool) {
     let start = Instant::now();
     while limits.borrow().waits() && start.elapsed() < FIRST_ANSWERS {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    if let Some(limits) = limits.borrow().upload() {
+    if let Some(limits) = limits.borrow().upload(spend) {
         body["limits"] = limits;
     }
 }
@@ -1090,8 +1094,8 @@ mod tests {
         let limits = RefCell::new(limits);
         let shown = Shown(RefCell::default());
         let mut body = serde_json::json!({"deviceId": "generated"});
-        assert!(limits.borrow().upload().is_none());
-        beside(Some(&limits), &shown, add_limits(&mut body, &limits)).await;
+        assert!(limits.borrow().upload(false).is_none());
+        beside(Some(&limits), &shown, add_limits(&mut body, &limits, false)).await;
         assert_eq!(body["limits"]["providers"][0]["provider"], "kiro");
         assert_eq!(body["limits"]["providers"][0]["status"], "ok");
         // The dashboard gets them with the next look.

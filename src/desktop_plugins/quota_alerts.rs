@@ -1,37 +1,52 @@
+//! Which session windows get an alert. The app sends it as a notification of the system.
+
 use super::Preferences;
-use crate::desktop_locale::{self, Language, phrase};
+use crate::desktop_locale::Language;
 use crate::profile_json;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
-const LEDGER_LIMIT: u64 = 16 * 1024;
-const ACCOUNT_LIMIT: usize = 32;
-const READING_AGE: TimeDelta = TimeDelta::minutes(5);
-const DISPLAY_TIME: Duration = Duration::from_secs(12);
+const LEDGER_LIMIT: u64 = 64 * 1024;
+const WINDOW_LIMIT: usize = 128;
+const KEY_LIMIT: usize = 200;
+const READING_AGE: TimeDelta = TimeDelta::minutes(15);
+/// Providers that say how long a window still runs give the same reset a little differently each
+/// time.
+const SAME_RESET: TimeDelta = TimeDelta::minutes(5);
 
-pub(crate) struct Reading<'a> {
-    pub(crate) account: &'a str,
+/// The session window of one account.
+#[derive(Clone, Debug)]
+pub(crate) struct Reading {
+    /// Tells it from the other windows of its provider.
+    pub(crate) window: String,
+    /// `None` when nobody says whose it is.
+    pub(crate) account: Option<String>,
+    /// The provider, with the account when there are several.
+    pub(crate) name: String,
+    /// The window with what is left and its reset, in the language of the app.
+    pub(crate) text: String,
     pub(crate) checked: DateTime<Utc>,
-    pub(crate) reset: DateTime<Utc>,
+    pub(crate) reset: Option<DateTime<Utc>>,
     pub(crate) remaining: f64,
+    /// It is of the Codex profile that is read here, and Codex said whose it is.
+    pub(crate) codex: bool,
 }
 
-impl Reading<'_> {
+impl Reading {
+    fn key(&self) -> String {
+        format!("{}/{}", self.window, self.account.as_deref().unwrap_or("-"))
+    }
+
     fn usable(&self, now: DateTime<Utc>) -> bool {
-        valid_account(self.account)
+        self.key().len() <= KEY_LIMIT
             && self.checked <= now
             && now - self.checked < READING_AGE
-            && self.reset > now
+            && self.reset.is_none_or(|reset| reset > now)
             && (0.0..=100.0).contains(&self.remaining)
     }
-}
-
-fn valid_account(account: &str) -> bool {
-    account.len() == 64 && account.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -42,76 +57,110 @@ pub(crate) enum Kind {
     Full,
 }
 
-#[derive(Clone, Copy)]
-struct Alert {
-    kind: Kind,
-    remaining: f64,
-    until: Instant,
+#[derive(Clone, Debug)]
+pub(crate) struct Alert {
+    pub(crate) kind: Kind,
+    name: String,
+    pub(crate) text: String,
+    pub(super) codex: bool,
 }
 
 impl Alert {
-    fn message(self, language: Language) -> String {
-        let text = match self.kind {
-            Kind::Low => "Codex session quota is low · {left}% left",
-            Kind::Restored => "Codex session quota recovered · {left}% left",
-            Kind::Full => "Codex session quota is full",
+    pub(crate) fn title(&self, language: Language) -> String {
+        let title = match self.kind {
+            Kind::Low => "{provider}: quota low",
+            Kind::Restored => "{provider}: quota recovered",
+            Kind::Full => "{provider}: quota full",
         };
-        let left = language.decimal(format!("{:.1}", self.remaining));
-        language.fill(text, &[("left", &left)])
+        language.fill(title, &[("provider", &self.name)])
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-struct Seen {
-    checked: DateTime<Utc>,
-    low: bool,
+/// A window that got below the threshold. It is remembered until the window ends or is full.
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+struct Low {
+    at: DateTime<Utc>,
+    reset: Option<DateTime<Utc>>,
+    /// It has not been back above the threshold.
+    still: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+impl Low {
+    /// Whether the reading is of the window that was low.
+    fn goes_on(&self, reading: &Reading) -> bool {
+        match (self.reset, reading.reset) {
+            (Some(was), _) if was <= reading.checked => false,
+            (Some(was), Some(is)) => (is - was).abs() < SAME_RESET,
+            _ => reading.remaining < 100.0 && self.still,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct Ledger {
     version: u8,
     revision: u64,
-    accounts: BTreeMap<String, Seen>,
+    low: BTreeMap<String, Low>,
 }
 
 impl Ledger {
     fn empty(revision: u64) -> Self {
         Self {
-            version: 1,
+            version: 2,
             revision,
-            accounts: BTreeMap::new(),
+            low: BTreeMap::new(),
         }
     }
 
     fn load(path: &Path, revision: u64) -> io::Result<Self> {
-        let disk: Self = match profile_json::read_limited(path, LEDGER_LIMIT) {
-            Ok(value) => value,
+        #[derive(Deserialize)]
+        struct Version {
+            version: u8,
+        }
+        let version = match profile_json::read_limited::<Version>(path, LEDGER_LIMIT) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self::empty(revision));
             }
-            Err(error) => return Err(error),
+            version => version?.version,
         };
-        if disk.version != 1
-            || disk.accounts.len() > ACCOUNT_LIMIT
-            || !disk.accounts.keys().all(|key| valid_account(key))
+        // The first version knew only the active Codex account.
+        if version == 1 {
+            return Ok(Self::empty(revision));
+        }
+        let disk: Self = profile_json::read_limited(path, LEDGER_LIMIT)?;
+        if disk.version != 2
+            || disk.low.len() > WINDOW_LIMIT
+            || disk.low.keys().any(|key| key.len() > KEY_LIMIT)
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        if disk.revision == revision {
-            Ok(disk)
+        Ok(if disk.revision == revision {
+            disk
         } else {
-            Ok(Self::empty(revision))
-        }
+            Self::empty(revision)
+        })
+    }
+
+    /// Whether this window was low already under a reading that did or didn't name the account.
+    fn knows_unnamed(&self, reading: &Reading) -> bool {
+        self.low.iter().any(|(key, low)| {
+            let account = key.strip_prefix(&reading.window);
+            let account = account.and_then(|rest| rest.strip_prefix('/'));
+            account.is_some_and(|account| account == "-" || reading.account.is_none())
+                && low.reset.is_some()
+                && low.goes_on(reading)
+        })
     }
 }
 
 pub(super) struct Monitor {
     path: PathBuf,
     revision: Option<u64>,
+    /// The last reading of each window in this run.
     baseline: BTreeMap<String, (DateTime<Utc>, f64)>,
-    alert: Option<Alert>,
     last: Option<Kind>,
     accepted: u64,
+    sent: u64,
     failed: bool,
 }
 
@@ -121,9 +170,9 @@ impl Monitor {
             path,
             revision: None,
             baseline: BTreeMap::new(),
-            alert: None,
             last: None,
             accepted: 0,
+            sent: 0,
             failed: false,
         }
     }
@@ -131,7 +180,6 @@ impl Monitor {
     pub(super) fn stop(&mut self) {
         self.revision = None;
         self.baseline.clear();
-        self.alert = None;
         self.last = None;
         self.failed = false;
     }
@@ -145,124 +193,145 @@ impl Monitor {
         }
     }
 
-    pub(super) fn close_limits(&mut self) {
-        self.alert = None;
-    }
-
     pub(super) fn pause(&mut self) {
-        self.close_limits();
         self.failed = true;
     }
 
+    fn is_new(&self, reading: &Reading) -> bool {
+        let before = self.baseline.get(&reading.key());
+        before.is_none_or(|(checked, _)| reading.checked > *checked)
+    }
+
+    /// Whether there is anything to look at. The readings come again with every view.
+    pub(super) fn wants(&self, readings: &[Reading], now: DateTime<Utc>) -> bool {
+        let mut readings = readings.iter();
+        readings.any(|reading| reading.usable(now) && self.is_new(reading))
+    }
+
+    /// What there is to say about the readings. It is saved first, so an alert that can't be
+    /// shown isn't tried again.
     pub(super) fn accept(
         &mut self,
         revision: u64,
         preferences: Preferences,
-        reading: Reading<'_>,
+        mut readings: Vec<Reading>,
         now: DateTime<Utc>,
-    ) {
+    ) -> Vec<Alert> {
         if self.revision != Some(revision) {
             self.stop();
             self.revision = Some(revision);
         }
-        if !reading.usable(now) {
-            return;
-        }
-        self.failed = self.evaluate(revision, preferences, reading).is_err();
+        readings.retain(|reading| reading.usable(now));
+        // The lowest of two windows with one name counts.
+        readings.sort_by(|a, b| a.remaining.total_cmp(&b.remaining));
+        let alerts = self.evaluate(revision, preferences, readings, now);
+        self.failed = alerts.is_err();
+        alerts.unwrap_or_default()
     }
 
     fn evaluate(
         &mut self,
         revision: u64,
         preferences: Preferences,
-        reading: Reading<'_>,
-    ) -> io::Result<()> {
-        let mut ledger = Ledger::load(&self.path, revision)?;
-        let previous = ledger.accounts.get(reading.account).copied();
-        if previous.is_some_and(|seen| reading.checked <= seen.checked) {
-            return Ok(());
-        }
-        if previous.is_none() && ledger.accounts.len() == ACCOUNT_LIMIT {
-            let oldest = ledger
-                .accounts
-                .iter()
-                .min_by_key(|(_, seen)| seen.checked)
-                .map(|(key, _)| key.clone())
-                .ok_or(io::ErrorKind::InvalidData)?;
-            ledger.accounts.remove(&oldest);
-        }
+        readings: Vec<Reading>,
+        now: DateTime<Utc>,
+    ) -> io::Result<Vec<Alert>> {
+        let saved = Ledger::load(&self.path, revision)?;
+        let mut ledger = saved.clone();
+        ledger
+            .low
+            .retain(|_, low| now - low.at < TimeDelta::days(35));
+        let mut baseline = self.baseline.clone();
+        baseline.retain(|_, (checked, _)| now - *checked < TimeDelta::days(1));
         let threshold = f64::from(preferences.threshold);
-        let low = reading.remaining < threshold;
-        let baseline = self.baseline.get(reading.account).filter(|(checked, _)| {
-            // Another window may have advanced the ledger since the last local observation.
-            previous.is_some_and(|seen| seen.checked == *checked)
-        });
-        let kind = if low {
-            (preferences.low_quota && !previous.is_some_and(|seen| seen.low)).then_some(Kind::Low)
-        } else if let Some((_, remaining)) = baseline.filter(|_| preferences.recovery) {
-            if reading.remaining == 100.0 && *remaining < 100.0 {
-                Some(Kind::Full)
-            } else if *remaining < threshold {
-                Some(Kind::Restored)
+        let mut alerts = Vec::new();
+        let mut accepted = 0;
+        for reading in readings {
+            if !self.is_new(&reading) {
+                continue;
+            }
+            let key = reading.key();
+            if baseline
+                .get(&key)
+                .is_some_and(|(at, _)| *at == reading.checked)
+            {
+                continue;
+            }
+            accepted += 1;
+            // Another account can have taken the place of one that nobody names.
+            let before = baseline.get(&key).filter(|_| reading.account.is_some());
+            let before = before.map(|(_, remaining)| *remaining);
+            baseline.insert(key.clone(), (reading.checked, reading.remaining));
+            let known = ledger.low.get(&key).copied();
+            let goes_on = known.filter(|low| low.goes_on(&reading));
+            let kind = if reading.remaining < threshold {
+                let told = goes_on.is_some() || ledger.knows_unnamed(&reading);
+                if goes_on.is_none() {
+                    let low = Low {
+                        at: reading.checked,
+                        reset: reading.reset,
+                        still: true,
+                    };
+                    ledger.low.insert(key, low);
+                }
+                (!told && preferences.low_quota).then_some(Kind::Low)
             } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        ledger.accounts.insert(
-            reading.account.into(),
-            Seen {
-                checked: reading.checked,
-                low,
-            },
-        );
-        profile_json::write(&self.path, &ledger)?;
-        self.baseline
-            .retain(|account, _| ledger.accounts.contains_key(account));
-        self.baseline
-            .insert(reading.account.into(), (reading.checked, reading.remaining));
-        self.accepted = self.accepted.saturating_add(1);
-        if let Some(kind) = kind {
-            self.last = Some(kind);
-            self.alert = Some(Alert {
+                let full = reading.remaining == 100.0;
+                match goes_on.filter(|_| !full && reading.reset.is_some()) {
+                    Some(low) => {
+                        _ = ledger.low.insert(
+                            key,
+                            Low {
+                                still: false,
+                                ..low
+                            },
+                        )
+                    }
+                    None => _ = ledger.low.remove(&key),
+                }
+                let again = goes_on.is_some_and(|low| !low.still);
+                match before.filter(|_| preferences.recovery) {
+                    Some(before) if full && before < 100.0 => Some(Kind::Full),
+                    Some(before) if before < threshold && !again => Some(Kind::Restored),
+                    _ => None,
+                }
+            };
+            alerts.extend(kind.map(|kind| Alert {
                 kind,
-                remaining: reading.remaining,
-                until: Instant::now() + DISPLAY_TIME,
-            });
+                name: reading.name,
+                text: reading.text,
+                codex: reading.codex,
+            }));
         }
-        Ok(())
-    }
-
-    pub(super) fn show(&mut self, ui: &mut eframe::egui::Ui) {
-        let Some(alert) = self.alert else { return };
-        let now = Instant::now();
-        if now >= alert.until {
-            self.alert = None;
-            return;
+        while ledger.low.len() > WINDOW_LIMIT {
+            let oldest = ledger.low.iter().min_by_key(|(_, low)| low.at);
+            let Some(oldest) = oldest.map(|(key, _)| key.clone()) else {
+                break;
+            };
+            ledger.low.remove(&oldest);
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(alert.message(desktop_locale::language(ui)));
-            if ui.button(phrase(ui, "Dismiss")).clicked() {
-                self.alert = None;
-            }
-        });
-        ui.ctx().request_repaint_after(alert.until - now);
+        if ledger != saved {
+            profile_json::write(&self.path, &ledger)?;
+        }
+        self.baseline = baseline;
+        self.accepted += accepted;
+        self.sent += alerts.len() as u64;
+        self.last = alerts.last().map(|alert| alert.kind).or(self.last);
+        Ok(alerts)
     }
 
     pub(super) fn status(&self) -> &'static str {
         if self.failed {
             "Could not save the alert state. Alerts are paused until the state is available."
         } else if self.baseline.is_empty() {
-            "Waiting for a verified reading from Windows Codex Limits."
+            "Waiting for a reading with a session window."
         } else {
-            "Checking verified readings from Windows Codex Limits."
+            "Checking the session windows in AI Tool Limits."
         }
     }
 
     pub(super) fn evidence(&self) -> serde_json::Value {
-        serde_json::json!({"accepted":self.accepted,"last":self.last,"visible":self.alert.is_some(),"failed":self.failed})
+        serde_json::json!({"accepted":self.accepted,"last":self.last,"sent":self.sent,"failed":self.failed})
     }
 }
 
@@ -270,67 +339,131 @@ impl Monitor {
 mod tests {
     use super::*;
 
-    const FIRST: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const PREFERENCES: Preferences = Preferences {
+        low_quota: true,
+        threshold: 10,
+        recovery: true,
+    };
 
-    fn preferences() -> Preferences {
-        Preferences {
-            low_quota: true,
-            threshold: 10,
-            recovery: true,
+    fn reading(checked: DateTime<Utc>, remaining: f64) -> Reading {
+        Reading {
+            window: "codex session".into(),
+            account: Some("first".into()),
+            name: "Codex".into(),
+            text: format!("Session: {remaining}% left"),
+            checked,
+            reset: Some(checked + TimeDelta::hours(1)),
+            remaining,
+            codex: true,
         }
     }
 
-    fn reading(checked: DateTime<Utc>, remaining: f64) -> Reading<'static> {
-        Reading {
-            account: FIRST,
-            checked,
-            reset: checked + TimeDelta::hours(1),
-            remaining,
-        }
+    fn kinds(monitor: &mut Monitor, readings: Vec<Reading>) -> Vec<Kind> {
+        let now = readings.iter().map(|reading| reading.checked).max();
+        let alerts = monitor.accept(3, PREFERENCES, readings, now.unwrap());
+        alerts.iter().map(|alert| alert.kind).collect()
+    }
+
+    fn monitor(directory: &tempfile::TempDir) -> Monitor {
+        Monitor::new(directory.path().join("ledger.json"))
     }
 
     #[test]
     fn crossing_and_full_restore_match_the_stock_plugin() {
         let directory = tempfile::tempdir().unwrap();
-        let mut monitor = Monitor::new(directory.path().join("ledger.json"));
+        let mut monitor = monitor(&directory);
         let start = Utc::now();
-        let expected = [
-            Some(Kind::Low),
-            None,
-            Some(Kind::Restored),
-            Some(Kind::Full),
-            None,
+        let steps = [
+            (9.0, Some(Kind::Low)),
+            (9.0, None),
+            (10.0, Some(Kind::Restored)),
+            // The same window says each thing once.
+            (9.0, None),
+            (12.0, None),
+            (100.0, Some(Kind::Full)),
+            (100.0, None),
+            (9.0, Some(Kind::Low)),
         ];
-        for (offset, (remaining, expected)) in [9.0, 9.0, 10.0, 100.0, 100.0]
-            .into_iter()
-            .zip(expected)
-            .enumerate()
-        {
-            let now = start + TimeDelta::seconds(offset as i64);
-            monitor.close_limits();
-            monitor.accept(3, preferences(), reading(now, remaining), now);
-            assert_eq!(monitor.alert.map(|alert| alert.kind), expected);
+        for (offset, (remaining, expected)) in steps.into_iter().enumerate() {
+            let at = start + TimeDelta::seconds(offset as i64);
+            let kinds = kinds(&mut monitor, vec![reading(at, remaining)]);
+            assert_eq!(kinds, Vec::from_iter(expected), "{offset}");
         }
+        assert_eq!((monitor.accepted, monitor.sent), (8, 4));
+    }
+
+    #[test]
+    fn the_next_window_gets_its_own_alert_and_so_does_every_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut monitor = monitor(&directory);
+        let start = Utc::now();
+        let low = reading(start, 9.0);
+        let other = Reading {
+            account: Some("second".into()),
+            remaining: 4.0,
+            ..low.clone()
+        };
+        // Two windows with one name are one, and the lowest counts.
+        let twice = Reading {
+            remaining: 60.0,
+            ..low.clone()
+        };
+        let both = kinds(&mut monitor, vec![twice, low.clone(), other]);
+        assert_eq!(both, [Kind::Low; 2]);
+        // It went by unseen that the window started again.
+        let next = reading(start + TimeDelta::minutes(61), 9.0);
+        assert_eq!(kinds(&mut monitor, vec![next]), [Kind::Low]);
+        // Without a reset, only a recovery makes room for another one.
+        for (minutes, remaining, expected) in [
+            (0, 9.0, vec![Kind::Low]),
+            (400, 8.0, vec![]),
+            (401, 30.0, vec![Kind::Restored]),
+            (402, 8.0, vec![Kind::Low]),
+        ] {
+            let endless = Reading {
+                window: "kiro session".into(),
+                reset: None,
+                ..reading(start + TimeDelta::minutes(minutes), remaining)
+            };
+            assert_eq!(kinds(&mut monitor, vec![endless]), expected, "{minutes}");
+        }
+    }
+
+    #[test]
+    fn a_reading_without_an_account_only_warns_and_not_twice() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut monitor = monitor(&directory);
+        let start = Utc::now();
+        let at = |seconds, remaining, account: Option<&str>| Reading {
+            account: account.map(Into::into),
+            reset: Some(start + TimeDelta::hours(1)),
+            ..reading(start + TimeDelta::seconds(seconds), remaining)
+        };
+        let mut one = |reading| kinds(&mut monitor, vec![reading]);
+        assert_eq!(one(at(0, 9.0, None)), [Kind::Low]);
+        assert!(one(at(1, 9.0, Some("first"))).is_empty());
+        assert!(one(at(2, 8.0, None)).is_empty());
+        assert!(one(at(3, 100.0, None)).is_empty());
     }
 
     #[test]
     fn restart_retains_the_low_latch_but_requires_a_new_recovery_baseline() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("ledger.json");
         let now = Utc::now();
-        let mut first = Monitor::new(path.clone());
-        first.accept(3, preferences(), reading(now, 9.0), now);
-        assert_eq!(first.last, Some(Kind::Low));
-
-        let mut second = Monitor::new(path);
-        second.accept(3, preferences(), reading(now, 9.0), now);
-        assert_eq!(second.accepted, 0);
-        let later = now + TimeDelta::seconds(1);
-        second.accept(3, preferences(), reading(later, 9.0), later);
-        assert_eq!(second.last, None);
-        let later = later + TimeDelta::seconds(1);
-        second.accept(3, preferences(), reading(later, 100.0), later);
-        assert_eq!(second.last, Some(Kind::Full));
+        assert_eq!(
+            kinds(&mut monitor(&directory), vec![reading(now, 9.0)]),
+            [Kind::Low]
+        );
+        let mut second = monitor(&directory);
+        let after = |seconds| now + TimeDelta::seconds(seconds);
+        assert!(kinds(&mut second, vec![reading(after(1), 9.0)]).is_empty());
+        assert!(!second.wants(&[reading(after(1), 9.0)], after(1)));
+        assert_eq!(
+            kinds(&mut second, vec![reading(after(2), 100.0)]),
+            [Kind::Full]
+        );
+        let mut third = monitor(&directory);
+        assert!(kinds(&mut third, vec![reading(after(3), 100.0)]).is_empty());
     }
 
     #[test]
@@ -339,27 +472,32 @@ mod tests {
         let path = directory.path().join("ledger.json");
         let now = Utc::now();
         let mut monitor = Monitor::new(path.clone());
-        for invalid in [
+        let invalid = [
             reading(now - READING_AGE, 9.0),
             reading(now + TimeDelta::seconds(1), 9.0),
             Reading {
-                reset: now,
+                reset: Some(now),
                 ..reading(now, 9.0)
             },
             Reading {
-                account: "",
+                account: Some("x".repeat(KEY_LIMIT)),
                 ..reading(now, 9.0)
             },
             reading(now, f64::NAN),
-        ] {
-            monitor.accept(3, preferences(), invalid, now);
-        }
-        assert_eq!(monitor.accepted, 0);
-        assert!(!path.exists());
+        ];
+        assert!(!monitor.wants(&invalid, now));
+        assert!(
+            monitor
+                .accept(3, PREFERENCES, invalid.into(), now)
+                .is_empty()
+        );
+        assert!(monitor.accepted == 0 && !path.exists());
         std::fs::write(&path, b"{invalid").unwrap();
-        monitor.accept(3, preferences(), reading(now, 9.0), now);
-        assert!(monitor.failed);
-        assert_eq!(monitor.last, None);
-        assert_eq!(std::fs::read(path).unwrap(), b"{invalid");
+        assert!(kinds(&mut monitor, vec![reading(now, 9.0)]).is_empty());
+        assert!(monitor.failed && monitor.last.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{invalid");
+        // The history of the first version starts again.
+        std::fs::write(&path, br#"{"version":1,"revision":3,"accounts":{}}"#).unwrap();
+        assert_eq!(kinds(&mut monitor, vec![reading(now, 9.0)]), [Kind::Low]);
     }
 }

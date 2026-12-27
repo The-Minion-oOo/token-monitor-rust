@@ -1,4 +1,5 @@
 use super::*;
+use crate::windows::limit_readings::Counter;
 
 fn mimo_fixtures() -> Value {
     serde_json::from_str(include_str!("../../../benchmarks/mimo_quota_fixtures.json")).unwrap()
@@ -380,6 +381,51 @@ fn kimi_legacy_label_does_not_replace_a_distinct_window() {
         assert_eq!(actual.rows[1].label, label);
         assert_eq!(used(&actual), [20.0, 90.0]);
     }
+}
+
+#[test]
+fn a_glm_key_has_a_balance_with_or_without_a_plan() {
+    let plan = &fixture()["glm_global"];
+    let cash = json!({"data": {"availableBalance": "7.5", "totalSpendAmount": 2.5}});
+    let check = |source, quota: &Value, cash: Option<&Value>| {
+        let mut asked = 0;
+        let result = check_api_with(
+            source,
+            "fixture-key",
+            &Team::default(),
+            &AtomicBool::new(false),
+            |_, route, _| {
+                asked += 1;
+                let answer = if route.contains("/monitor/") {
+                    Some(quota)
+                } else {
+                    cash
+                };
+                let answer = answer.ok_or(http::Error::Status(500))?;
+                Ok(serde_json::to_vec(answer).unwrap())
+            },
+        );
+        (result, asked)
+    };
+    let balance = |snapshot: &Snapshot| {
+        let row = snapshot.rows.last().unwrap();
+        let counter = row.spend.as_ref().and_then(|spend| spend.counter);
+        (row.window().amount, counter)
+    };
+    let spent = Some(Counter::Spent(2.5));
+    let with_plan = check(Source::ZaiGlobal, plan, Some(&cash)).0.unwrap();
+    let rows = check(Source::ZaiGlobal, plan, None).0.unwrap().rows.len();
+    assert_eq!(with_plan.rows.len(), rows + 1);
+    assert_eq!(balance(&with_plan), (Some("$7.50".into()), spent));
+    let none = json!({"code": 500, "success": false});
+    let without = check(Source::ZaiChina, &none, Some(&cash)).0.unwrap();
+    assert_eq!(
+        (without.rows.len(), balance(&without)),
+        (1, (Some("¥7.50".into()), spent))
+    );
+    assert!(check(Source::ZaiChina, &none, None).0.is_err());
+    let (refused, asked) = check(Source::ZaiChina, &json!({"code": 401}), Some(&cash));
+    assert_eq!((refused.err(), asked), (Some(Error::Unauthorized), 1));
 }
 
 #[test]

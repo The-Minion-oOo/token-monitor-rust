@@ -38,7 +38,7 @@ fn spent(label: &'static str, pool: &Value, reset: Option<DateTime<Utc>>) -> Opt
     if limit.is_none() && used <= 0.0 {
         return None;
     }
-    let mut row = usd(label, used / 100.0);
+    let mut row = super::spent(label, used / 100.0);
     row.resets_at = reset;
     row.detail = limit.map(|limit| {
         let left = pool["remaining"].as_f64().unwrap_or(limit - used).max(0.0);

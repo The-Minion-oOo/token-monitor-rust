@@ -184,6 +184,8 @@ pub(super) struct Settings {
     selected: Page,
     error: Option<&'static str>,
     unreadable: bool,
+    /// Whether a provider of the Limits page is on.
+    limits: bool,
 }
 
 fn load(path: &Path) -> io::Result<Layout> {
@@ -222,20 +224,30 @@ impl Settings {
             selected,
             error,
             unreadable,
+            limits: true,
         }
     }
 
+    /// Without a provider the Limits page leaves the menu. Its place there is kept.
+    pub(super) fn offer_limits(&mut self, offered: bool) {
+        self.limits = offered;
+    }
+
+    fn offered(&self) -> impl Iterator<Item = Page> + '_ {
+        let shown = self.saved.shown();
+        shown.filter(|page| self.limits || *page != Page::Limits)
+    }
+
     pub(super) fn visible(&self) -> impl Iterator<Item = (Page, Text)> + '_ {
-        self.saved.shown().map(|view| (view, label(view)))
+        self.offered().map(|view| (view, label(view)))
     }
 
     pub(super) fn first(&self) -> Page {
-        self.saved.shown().next().unwrap_or(Page::Usage)
+        self.offered().next().unwrap_or(Page::Usage)
     }
 
     pub(super) fn return_view(&self, view: Page) -> Page {
-        self.saved
-            .shown()
+        self.offered()
             .find(|&page| page == view)
             .unwrap_or_else(|| self.first())
     }
@@ -256,7 +268,7 @@ impl Settings {
     }
 
     pub(super) fn summary(&self, language: Language) -> String {
-        let shown = self.visible().count();
+        let shown = self.saved.shown().count();
         let gaps: [(&str, &dyn Display); 2] = [("visible", &shown), ("total", &VIEWS.len())];
         language.fill("{visible}/{total} views", &gaps)
     }
@@ -522,6 +534,24 @@ mod tests {
         );
         assert_eq!(settings.saved.hidden, [Page::Tools]);
         assert_eq!(settings.saved.order.len(), VIEWS.len());
+    }
+
+    #[test]
+    fn limits_leave_the_menu_while_no_provider_is_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("workspace-views.json");
+        std::fs::write(&path, r#"{"order":["limits","sessions"]}"#).unwrap();
+        let mut settings = Settings::open(folder.path(), false);
+        let limits = |settings: &Settings| {
+            let mut pages = settings.visible().map(|(page, _)| page);
+            pages.any(|page| page == Page::Limits)
+        };
+        assert!(limits(&settings) && settings.first() == Page::Limits);
+        settings.offer_limits(false);
+        assert!(!limits(&settings) && settings.first() == Page::Sessions);
+        assert_eq!(settings.return_view(Page::Limits), Page::Sessions);
+        settings.offer_limits(true);
+        assert_eq!(settings.first(), Page::Limits);
     }
 
     #[test]

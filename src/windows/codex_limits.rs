@@ -1,6 +1,10 @@
 pub(super) mod accounts;
 pub(super) mod claude;
 pub(super) mod history;
+#[cfg(windows)]
+mod login;
+#[cfg(windows)]
+mod removal;
 mod rpc;
 
 use super::hub_receiver::{AccountIdentity, AccountProvider};
@@ -12,8 +16,6 @@ use super::limit_readings::{
 use super::{BenchmarkEvent, emit_benchmark};
 use super::{limit_settings, proxy};
 use crate::desktop_look::rows;
-#[cfg(windows)]
-use crate::desktop_plugins::QuotaReading;
 use accounts::{Action, Beside, Choice, Profiles};
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{Context, Ui};
@@ -23,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 const MAX_AGE: TimeDelta = TimeDelta::minutes(5);
 
@@ -52,7 +54,7 @@ enum State {
 enum Latest {
     #[default]
     Unknown,
-    Read(Quota),
+    Read(Box<Quota>),
     SignedOut(DateTime<Utc>),
     OtherAccount,
 }
@@ -70,6 +72,8 @@ pub(super) struct Limits {
     timing: Timing,
     /// Keep checking while the page is closed.
     background: bool,
+    /// When the sign-in file was written that Codex called signed out.
+    signed_out: Option<Option<SystemTime>>,
     /// How the last check ended, and when.
     outcome: Option<(Status, DateTime<Utc>)>,
     accounts: Option<Profiles>,
@@ -173,6 +177,7 @@ impl rpc::Snapshot {
                 rpc::Credits::Unlimited => "∞".into(),
             }),
             reset_credits: self.reset_credits.map(NonZeroU64::get),
+            reset_ends: self.reset_ends.clone(),
             origin: None,
         }];
         quota
@@ -214,6 +219,7 @@ impl Limits {
             polling: None,
             attempted: None,
             timing: Timing::default(),
+            signed_out: None,
             background: false,
             outcome: None,
             accounts,
@@ -297,16 +303,24 @@ impl Limits {
         }
     }
 
-    /// Reads the limits again once the refresh interval has passed.
-    pub fn refresh_when_due(&mut self, ctx: &Context) {
-        let now = Instant::now();
+    fn next_check(&self, now: Instant) -> Option<Instant> {
         let due = if self.background {
             self.timing.due(self.settings, now)
         } else {
-            let interval = self.timing.interval(self.settings);
-            self.attempted.map(|attempted| attempted + interval)
+            self.attempted? + self.timing.interval(self.settings)
         };
-        let Some(due) = due else {
+        Some(match self.signed_out {
+            // After a sign-in in a terminal the limits come without a click.
+            Some(before) if self.sign_in_written() != before => now,
+            Some(_) => due.min(now + limit_checks::LOOK),
+            None => due,
+        })
+    }
+
+    /// Reads the limits again once the refresh interval has passed.
+    pub fn refresh_when_due(&mut self, ctx: &Context) {
+        let now = Instant::now();
+        let Some(due) = self.next_check(now) else {
             return;
         };
         if self.polling.is_some()
@@ -339,6 +353,11 @@ impl Limits {
         }
     }
 
+    /// How the last read ended.
+    pub fn status(&self) -> Status {
+        self.outcome.map_or(Status::Idle, |(status, _)| status)
+    }
+
     /// Returns false when these limits can't be read now.
     pub fn refresh(&mut self, ctx: &Context) -> bool {
         if !self.enabled() || self.switching.is_some() {
@@ -358,9 +377,21 @@ impl Limits {
         true
     }
 
+    /// Only the time of the file is looked at.
+    fn sign_in_written(&self) -> Option<SystemTime> {
+        let accounts = self.accounts.as_ref();
+        let home = accounts.and_then(|accounts| accounts.home(accounts.active()));
+        let file = match self.source {
+            Source::Codex => home.unwrap_or(&self.home).join("auth.json"),
+            Source::Claude => return None,
+        };
+        file.metadata().and_then(|file| file.modified()).ok()
+    }
+
     fn read_current(&mut self, ctx: &Context) -> Result<Request, rpc::Error> {
         let now = Instant::now();
         self.attempted = Some(now);
+        self.signed_out = None;
         self.timing.started(now);
         if self
             .accounts
@@ -487,7 +518,10 @@ impl Limits {
     fn fail(&mut self, error: rpc::Error) {
         let status = error.status();
         match error {
-            rpc::Error::SignedOut => self.latest = Latest::SignedOut(Utc::now()),
+            rpc::Error::SignedOut => {
+                self.latest = Latest::SignedOut(Utc::now());
+                self.signed_out = Some(self.sign_in_written());
+            }
             rpc::Error::DifferentAccount => self.latest = Latest::OtherAccount,
             _ => (),
         }
@@ -502,6 +536,34 @@ impl Limits {
         let result = result.map_err(Into::into);
         self.timing
             .finished(result, started, now, limit_checks::random());
+    }
+
+    /// Lets the installed Codex sign in to one more account or out of an added one, once that
+    /// was clicked.
+    #[cfg(windows)]
+    fn sign_in_or_out(&mut self, ctx: &Context) {
+        let Some(accounts) = &mut self.accounts else {
+            return;
+        };
+        let sign_in = std::mem::take(&mut accounts.logins.asked);
+        let sign_out = accounts.removals.confirmed.take();
+        if !sign_in && sign_out.is_none() {
+            return;
+        }
+        let route = self.proxy.as_ref().map(proxy::Settings::route).transpose();
+        if let Some(choice) = sign_out {
+            // Without its proxy Codex isn't started, and only the folder is deleted.
+            let exe = route.is_ok().then(rpc::executable).flatten();
+            accounts.remove(choice, exe, route.ok().flatten().flatten(), ctx);
+            return;
+        }
+        match route {
+            Ok(route) => accounts.sign_in(rpc::executable(), route.flatten(), ctx),
+            Err(_) => {
+                let error = rpc::Error::ProxyConfiguration;
+                accounts.message = Some(error.message(self.source));
+            }
+        }
     }
 
     fn start_switch(&mut self, action: Action, ctx: &Context) {
@@ -686,29 +748,6 @@ impl Limits {
             .as_deref()
     }
 
-    #[cfg(windows)]
-    pub(super) fn quota_reading(&self, now: DateTime<Utc>) -> Option<QuotaReading<'_>> {
-        if self.source != Source::Codex || self.switching.is_some() {
-            return None;
-        }
-        let State::Loaded(reading) = &self.state else {
-            return None;
-        };
-        let snapshot = &reading.snapshot;
-        if !fresh(snapshot.checked, now, MAX_AGE) {
-            return None;
-        }
-        let account = snapshot.account.as_ref()?.binding();
-        let session = snapshot.quota_session.as_ref()?;
-        let reset = session.reset.filter(|reset| *reset > now)?;
-        Some(QuotaReading {
-            account,
-            checked: snapshot.checked,
-            reset,
-            remaining: 100.0 - session.used,
-        })
-    }
-
     fn load(&mut self, reading: Box<Reading>) {
         let mut quota = reading.snapshot.quota(self.provider(), self.max_age());
         if let Some(Ok(samples)) = &reading.history {
@@ -716,7 +755,7 @@ impl Limits {
         }
         self.finish_timing(Ok(&quota));
         self.outcome = Some((Status::Ready, Utc::now()));
-        self.latest = Latest::Read(quota);
+        self.latest = Latest::Read(quota.into());
         self.state = State::Loaded(reading);
     }
 
@@ -725,6 +764,12 @@ impl Limits {
             Source::Codex => Provider::CODEX,
             Source::Claude => Provider::CLAUDE,
         }
+    }
+
+    /// Which profile is selected.
+    #[cfg(windows)]
+    pub(super) fn active_slot(&self) -> Option<u64> {
+        self.accounts.as_ref().map(Profiles::active_slot)
     }
 
     /// The provider as the limits views show it. `None` while it is turned off.
@@ -743,7 +788,7 @@ impl Limits {
                 None => Status::Idle,
             };
             let last = || match &self.latest {
-                Latest::Read(quota) => Some(quota.clone()),
+                Latest::Read(quota) => Some(Quota::clone(quota)),
                 _ => None,
             };
             let quota = current.or_else(last);
@@ -809,6 +854,14 @@ impl Limits {
     fn poll(&mut self, benchmark: bool) -> bool {
         let received = self.receive();
         let switched = self.receive_switch(benchmark);
+        #[cfg(windows)]
+        if let Some(accounts) = &mut self.accounts {
+            // A switch names its profile by the place, which a removal can change.
+            let removed = self.switching.is_none() && accounts.poll_removal();
+            if accounts.poll_login() || removed {
+                return true;
+            }
+        }
         received || switched
     }
 
@@ -821,6 +874,8 @@ impl Limits {
         {
             self.start_switch(action, ui.ctx());
         }
+        #[cfg(windows)]
+        self.sign_in_or_out(ui.ctx());
         if let State::Failed(error) = &self.state {
             rows::note(ui, error.message(self.source));
         }
@@ -1013,11 +1068,22 @@ mod tests {
         assert!(limits.polling.take().is_some());
 
         limits.fail(rpc::Error::SignedOut);
-        limits.attempted = Instant::now().checked_sub(std::time::Duration::from_secs(3600));
         limits.refresh_when_due(&ctx);
         assert!(limits.polling.is_none());
         let state = limits.state(None, Utc::now()).unwrap();
         assert_eq!((state.status, state.quota), (Status::SignedOut, None));
+        let next = |limits: &Limits| {
+            let now = Instant::now();
+            limits.next_check(now).unwrap() - now
+        };
+        limits.attempted = None;
+        limits.fail(rpc::Error::SignedOut);
+        assert!(next(&limits) <= limit_checks::LOOK && !next(&limits).is_zero());
+        // A sign-in in a terminal writes the file, and nobody has to press Refresh.
+        limits.source = Source::Codex;
+        std::fs::write(root.path().join("auth.json"), "generated").unwrap();
+        assert!(next(&limits).is_zero());
+        limits.source = Source::Claude;
         limits.check_again();
         limits.refresh_when_due(&ctx);
         assert!(limits.polling.is_some());
@@ -1094,7 +1160,7 @@ mod tests {
         let mut limits = Limits::new(Source::Codex, root.path().into(), history, every(1));
         let windows = [Window::timed(300, 10.0, None)];
         let now = Utc::now();
-        limits.latest = Latest::Read(Quota::read(Provider::CODEX, now, MAX_AGE, windows));
+        limits.latest = Latest::Read(Quota::read(Provider::CODEX, now, MAX_AGE, windows).into());
         let later = now + TimeDelta::minutes(20);
         assert!(limits.choose(None, later).is_none());
         limits.configure(every(30), true);
@@ -1230,11 +1296,11 @@ mod tests {
                         used: 20.0,
                         reset: None,
                     }],
-                    quota_session: None,
                     account: Some(account(name)),
                     plan: Some("plus".into()),
                     credits: Some(rpc::Credits::Balance(12.5)),
                     reset_credits: NonZeroU64::new(2),
+                    reset_ends: Vec::new(),
                 },
                 history: None,
             })

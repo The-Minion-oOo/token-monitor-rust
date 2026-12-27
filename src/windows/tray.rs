@@ -31,7 +31,8 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
-    NIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SM_CXSMICON};
 use windows_sys::w;
@@ -940,7 +941,18 @@ impl Surface {
             && let Some(icon) = &self.icon
         {
             let title = language.phrase("Refresh failed");
-            notify(icon.window_handle(), title, language.phrase(error));
+            notify(icon.window_handle(), title, language.phrase(error), true);
+        }
+    }
+
+    /// Whether Windows takes notifications from the icon.
+    pub(super) fn notifies(&self) -> bool {
+        self.icon.is_some() && self.presence().show_icon
+    }
+
+    pub(super) fn notify(&self, title: &str, text: &str, warning: bool) {
+        if let Some(icon) = self.icon.as_ref().filter(|_| self.notifies()) {
+            notify(icon.window_handle(), title, text, warning);
         }
     }
 
@@ -1179,12 +1191,13 @@ impl Surface {
 }
 
 /// Shows a notification from the tray icon of this window.
-fn notify(window: HWND, title: &str, text: &str) {
+fn notify(window: HWND, title: &str, text: &str, warning: bool) {
+    let kind = if warning { NIIF_WARNING } else { NIIF_INFO };
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: window,
         uFlags: NIF_INFO,
-        dwInfoFlags: NIIF_WARNING | NIIF_RESPECT_QUIET_TIME,
+        dwInfoFlags: kind | NIIF_RESPECT_QUIET_TIME,
         ..Default::default()
     };
     write_text(&mut data.szInfoTitle, title);

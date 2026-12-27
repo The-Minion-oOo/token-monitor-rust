@@ -38,6 +38,24 @@ impl PrivateFolder {
         &self.0
     }
 
+    /// Keeps it for good, under a name that [`clean_up`] doesn't look for.
+    pub(super) fn keep(self, prefix: &str) -> io::Result<PathBuf> {
+        let name = self.0.file_name().and_then(|name| name.to_str());
+        let number = name.map_or("", |name| &name[name.len().saturating_sub(DIGITS)..]);
+        let kept = self.0.with_file_name(format!("{prefix}{number}"));
+        // A virus scanner can hold a new file for a moment.
+        let mut tries = 0;
+        while let Err(error) = fs::rename(&self.0, &kept) {
+            if tries == 5 {
+                return Err(error);
+            }
+            tries += 1;
+            thread::sleep(Duration::from_millis(50));
+        }
+        std::mem::forget(self);
+        Ok(kept)
+    }
+
     /// Like dropping it, but says whether something stayed.
     pub(super) fn remove(self) -> io::Result<()> {
         remove(&self.0)
@@ -50,23 +68,54 @@ impl Drop for PrivateFolder {
     }
 }
 
+/// What is at a path that should be a kept folder.
+#[derive(Debug, PartialEq)]
+pub(super) enum Place {
+    Ours,
+    Gone,
+    /// A link, or a folder from somewhere else.
+    Foreign,
+}
+
+/// Whether [`PrivateFolder::keep`] could have given the folder this name.
+pub(super) fn is_named(path: &Path, prefix: &str) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let number = name.and_then(|name| name.strip_prefix(prefix));
+    number.is_some_and(|number| {
+        number.len() == DIGITS && number.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+/// Looks whether `path` is a folder that was made in `parent` and kept with `prefix`.
+pub(super) fn place(parent: &Path, prefix: &str, path: &Path) -> Place {
+    let folder = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Place::Gone,
+        // A link to a folder isn't a folder here.
+        found => found.is_ok_and(|found| found.is_dir()),
+    };
+    let inside = || {
+        let resolved = path.canonicalize().ok()?;
+        Some(resolved.parent()? == parent.canonicalize().ok()?)
+    };
+    if folder && is_named(path, prefix) && inside() == Some(true) {
+        Place::Ours
+    } else {
+        Place::Foreign
+    }
+}
+
 /// Removes the folders that stayed because the app ended before it could. Only for a time
 /// when none is in use.
 pub(super) fn clean_up(parent: &Path, prefix: &str) {
     for folder in fs::read_dir(parent).into_iter().flatten().flatten() {
-        let name = folder.file_name();
-        let number = name.to_str().and_then(|name| name.strip_prefix(prefix));
-        let ours = number.is_some_and(|number| {
-            number.len() == DIGITS && number.bytes().all(|byte| byte.is_ascii_hexdigit())
-        });
         // A link to a folder isn't a folder here.
-        if ours && folder.file_type().is_ok_and(|kind| kind.is_dir()) {
+        if is_named(&folder.path(), prefix) && folder.file_type().is_ok_and(|kind| kind.is_dir()) {
             let _ = remove(&folder.path());
         }
     }
 }
 
-fn remove(path: &Path) -> io::Result<()> {
+pub(super) fn remove(path: &Path) -> io::Result<()> {
     // A virus scanner can hold a new file for a moment.
     let mut tries = 0;
     loop {

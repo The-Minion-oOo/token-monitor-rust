@@ -2,8 +2,9 @@ use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 
 use super::{
     Error, MAX_KEY_LENGTH, cli,
-    readings::{Amount, Snapshot, meter},
+    readings::{Amount, Reading, Snapshot, meter},
 };
+use crate::windows::limit_readings::End;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -176,13 +177,37 @@ pub(super) fn import(report: &str, observed: DateTime<Utc>) -> Result<Snapshot, 
         reset,
     );
     row.detail = Some(format!("{used} of {total} credits used"));
+    let rows = [Some(row), bonus(report, observed)];
     Ok(Snapshot {
-        rows: vec![row],
+        rows: rows.into_iter().flatten().collect(),
         observed,
         spending_enabled: None,
         plan: None,
         notices: vec!["Imported from the pasted report."],
     })
+}
+
+/// Credits that go after some days, such as `Bonus credits: 5.00/10 credits used, expires in 7
+/// days`. A frame can put the numbers on the next line.
+fn bonus(report: &str, observed: DateTime<Utc>) -> Option<Reading> {
+    let (_, text) = report.split_once("Bonus credits")?;
+    let (before, after) = text.split_once('/')?;
+    let part = |ch: char| !ch.is_ascii_digit() && !matches!(ch, '.' | ',');
+    if before.contains(char::is_alphabetic) {
+        return None;
+    }
+    let used = credit_count(before.rsplit(part).next()?).ok()?;
+    let total = credit_count(after.split(part).next()?.trim_end_matches([',', '.'])).ok()?;
+    let share = used / Some(total).filter(|total| *total > 0.0)? * 100.0;
+    let days = after.split_once("expires in ").and_then(|(_, days)| {
+        let (days, unit) = days.split_once(' ')?;
+        let days = days.parse().ok().filter(|_| unit.starts_with("day"))?;
+        observed.checked_add_days(Days::new(days))
+    });
+    let mut row = meter("Bonus", Amount::Used(share.min(100.0)), days);
+    row.end = End::Expiry;
+    row.detail = Some(format!("{used} of {total} credits used"));
+    Some(row)
 }
 
 fn credit_count(value: &str) -> Result<f64, Error> {
@@ -265,6 +290,35 @@ mod tests {
             import(&decimal, observed).unwrap().rows[0].amount,
             Amount::Used(4.375)
         );
+    }
+
+    #[test]
+    fn bonus_credits_expire_instead_of_starting_again() {
+        let fixture: Value = serde_json::from_str(REPORTS).unwrap();
+        let estimated = fixture["estimated"].as_str().unwrap();
+        let observed = "2026-12-15T12:00:00Z".parse().unwrap();
+        let bonus = |text: &str| {
+            let snapshot = import(&format!("{estimated}\n{text}"), observed).unwrap();
+            let mut rows = snapshot.rows.into_iter().skip(1);
+            rows.next().map(|own| (own.amount, own.resets_at, own.end))
+        };
+        let seven = Some("2026-12-22T12:00:00Z".parse().unwrap());
+        let expected = Some((Amount::Used(50.0), seven, End::Expiry));
+        for text in [
+            "Bonus credits: 5.00/10 credits used, expires in 7 days",
+            "┃ Bonus credits:     ┃\n┃ 5/10 credits used, expires in 7 days  ┃",
+        ] {
+            assert_eq!(bonus(text), expected);
+        }
+        let open = Some((Amount::Used(50.0), None, End::Expiry));
+        assert_eq!(bonus("Bonus credits: 5/10"), open);
+        for text in [
+            "Bonus credits: none, see a/b",
+            "Bonus credits: 5/0",
+            "5/10 credits used",
+        ] {
+            assert_eq!(bonus(text), None);
+        }
     }
 
     #[test]

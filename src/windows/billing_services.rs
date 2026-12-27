@@ -5,6 +5,7 @@ use super::display_options::Options;
 use super::service_icon;
 use super::subscriptions::{Binding, Record};
 use super::theme;
+use super::top_ups::Live;
 use crate::desktop_locale::{self, Language};
 use crate::desktop_look::{Look, bold_font, marks};
 use crate::usage::{ByTool, Tool};
@@ -199,7 +200,7 @@ pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, id: &str, name: &str, color:
 }
 
 /// An account this PC can name for a service.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Account {
     pub service: String,
     pub binding: Binding,
@@ -208,6 +209,10 @@ pub(super) struct Account {
     pub shown: Option<String>,
     /// A key that this computer made for it. Records have it when the provider gave none.
     pub own: String,
+    /// What is left there now, when the provider says it.
+    pub balance: Option<Live>,
+    /// It has no quota besides money, so it is topped up and has no plan.
+    pub only_money: bool,
 }
 
 impl Account {
@@ -334,8 +339,7 @@ pub(super) fn choices(records: &[Record], accounts: &[Account]) -> Vec<Account> 
             choices.push(Account {
                 service: record.provider.clone(),
                 binding: record.binding.clone(),
-                shown: None,
-                own: String::new(),
+                ..Account::default()
             });
         }
     }
@@ -357,8 +361,7 @@ mod tests {
                 profile_name: name.into(),
                 ..Binding::default()
             },
-            shown: None,
-            own: String::new(),
+            ..Account::default()
         }
     }
 

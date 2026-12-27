@@ -6,6 +6,7 @@ mod kiro;
 mod minimax_code;
 mod opencode_local;
 mod readings;
+mod renew;
 mod sign_in;
 #[cfg(test)]
 mod tests;
@@ -26,8 +27,10 @@ use zeroize::{Zeroize, Zeroizing};
 use super::http;
 use super::hub_receiver::{AccountIdentity, AccountProvider};
 use super::limit_checks::{Failure, Job, Origin};
+use super::limit_credentials::renewals::Renewals;
 use super::limit_readings::{Quota, State, Status};
-use readings::Snapshot;
+pub(super) use readings::money;
+use readings::{Reading, Snapshot};
 
 pub(super) fn read_cli_version(path: &Path) -> Option<Vec<u8>> {
     let mut command = Command::new(path);
@@ -89,6 +92,8 @@ pub(super) fn credits(amount: f64) -> f64 {
 
 /// The estimate from the messages OpenCode saved on this computer.
 pub(super) const OPENCODE_LOCAL: &str = "opencode-local";
+/// Its session can be the same account as a saved key of OpenCode Go.
+pub(super) const OPENCODE_CONSOLE: &str = "opencode-console";
 
 struct Provider {
     id: &'static str,
@@ -177,7 +182,7 @@ pub(super) fn credential_action(id: &str, status: Status) -> Option<&'static str
 }
 
 /// One background check. A saved credential is decrypted here, on the check's own thread.
-pub(super) fn check_in_background(job: &Job) -> Result<Quota, Failure> {
+pub(super) fn check_in_background(job: &Job, renewals: &Renewals) -> Result<Quota, Failure> {
     let provider = Provider::find(job.wanted.check).ok_or(Status::NotSetUp)?;
     let source = provider.source;
     let read = |credential: &Credential| source.check(credential, &job.cancelled);
@@ -187,16 +192,45 @@ pub(super) fn check_in_background(job: &Job) -> Result<Quota, Failure> {
         Origin::Cli if source.local_command().is_none() => return Err(Status::NotSetUp.into()),
         Origin::Cli => read(&Credential::default())?,
         Origin::Saved(record) => {
-            let credential = record.open().map_err(|error| match error.kind() {
+            let credential = renewals.open(record).map_err(|error| match error.kind() {
                 std::io::ErrorKind::InvalidData => Status::Rejected,
                 std::io::ErrorKind::PermissionDenied if cfg!(unix) => Status::Locked,
                 _ => Status::Unavailable,
             })?;
-            read(&credential).map_err(|error| saved_failure(source, error))?
+            renew::check(source, record, &credential, renewals, &job.cancelled, read)
+                .map_err(|error| saved_failure(source, error))?
         }
-        Origin::SignIn => check_sign_in(&sign_in::read(source)?, job.refused, read)?,
+        Origin::SignIn => {
+            let credential = sign_in::read(source)?;
+            let snapshot = check_sign_in(&credential, job.refused, read)?;
+            let spends =
+                |row: &Reading| row.spend.as_ref().is_some_and(|own| own.counter.is_some());
+            let sign_in = snapshot.rows.iter().any(spends);
+            let mut quota = snapshot.quota(provider.id, job.max_age);
+            quota.sign_in = sign_in.then(|| credential.fingerprint());
+            return Ok(quota);
+        }
     };
     Ok(snapshot.quota(provider.id, job.max_age))
+}
+
+/// Asks with a credential before it is saved. The credential comes back, because a token that
+/// had ended was renewed.
+pub(super) fn try_out(
+    check: &str,
+    credential: Credential,
+    cancelled: &AtomicBool,
+) -> (Credential, Result<(), Status>) {
+    let Some(Provider { source, .. }) = Provider::find(check) else {
+        return (credential, Err(Status::Unavailable));
+    };
+    let read = |credential: &Credential| source.check(credential, cancelled);
+    let (credential, result) = renew::try_out(*source, credential, read);
+    let result = result.map(|_| ());
+    (
+        credential,
+        result.map_err(|error| saved_failure(*source, error).status),
+    )
 }
 
 fn saved_failure(source: Source, error: Error) -> Failure {
@@ -395,6 +429,11 @@ const PROVIDERS: &[Provider] = &[
         "ollama-web",
         "Ollama web session",
         Source::Web(web::Provider::Ollama),
+    ),
+    Provider::new(
+        "openai-credits",
+        "OpenAI API credits",
+        Source::Web(web::Provider::OpenAi),
     ),
     Provider::new(
         "opendesign",
@@ -712,6 +751,17 @@ const FACTORY_HOST: &str = "api.factory.ai";
 const FACTORY_IDENTITY: &str = "/api/app/auth/me";
 const MAX_KEY_LENGTH: usize = 8192;
 
+/// A token in an answer, which is wiped after its use.
+#[derive(Default, Deserialize)]
+#[serde(from = "String")]
+struct Token(Zeroizing<String>);
+
+impl From<String> for Token {
+    fn from(token: String) -> Self {
+        Self(Zeroizing::new(token.trim().into()))
+    }
+}
+
 fn valid_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= MAX_KEY_LENGTH
@@ -933,6 +983,12 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
     };
     let edit = egui::TextEdit::singleline(&mut credential.key).password(true);
     private_field(ui, ("limit-key", id), label, edit);
+    if source == Source::Web(web::Provider::OpenAi) {
+        let text = "On the billing page, open the developer tools of your browser (F12) and reload. Choose the request credit_grants under Network. Copy the values of Authorization and OpenAI-Organization from its request headers. This is a session of the website, not an API key, so paste it again when it has expired.";
+        rows::note(ui, phrase(ui, text));
+        let page = phrase(ui, "OpenAI billing page ↗");
+        ui.hyperlink_to(egui::RichText::new(page).small(), web::OPENAI_BILLING);
+    }
     if let Source::Web(web) = source
         && let Some(cookies) = web::missing_cookies(web, &credential.key)
     {
@@ -1252,7 +1308,36 @@ fn check_api_with(
             })
         },
         cli::check,
-    )?;
+    );
+    // An API key without a plan has only a balance. A refused key is refused for both.
+    let cash = match source {
+        Source::ZaiGlobal => Some("USD"),
+        Source::ZaiChina => Some("CNY"),
+        _ => None,
+    };
+    if let (Some(currency), Some((host, ..))) = (cash, source.endpoint())
+        && matches!(snapshot, Ok(_) | Err(Error::Invalid | Error::Unavailable))
+        && !cancel.load(Ordering::Relaxed)
+    {
+        let route = "/api/biz/account/query-customer-account-report";
+        let body = request_for(host, route, key).ok();
+        let body = body.and_then(|body| serde_json::from_slice(&body).ok());
+        if let Some(row) = body.and_then(|body| readings::cash(&body, currency)) {
+            match &mut snapshot {
+                Ok(snapshot) => snapshot.rows.push(row),
+                Err(_) => {
+                    snapshot = Ok(Snapshot {
+                        rows: vec![row],
+                        observed: Utc::now(),
+                        spending_enabled: None,
+                        plan: None,
+                        notices: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+    let mut snapshot = snapshot?;
     let account = match source {
         Source::ZaiTeam => {
             if cancel.load(Ordering::Relaxed) {

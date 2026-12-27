@@ -1,0 +1,494 @@
+//! Adds a Codex account with the sign-in of the installed Codex, in a new folder of its own.
+//! What Codex writes into the folder is never opened here.
+
+use super::accounts::{Profile, Profiles, TAKEN};
+use super::rpc::{self, Error};
+use crate::desktop_locale::{fill, language_of, phrase};
+use crate::desktop_look::rows;
+use crate::platform::in_background;
+use crate::windows::private_folder::{self, PrivateFolder};
+use crate::windows::proxy;
+use eframe::egui::{self, Context, Ui};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// The start of the name of a folder without a finished sign-in, and of one with it.
+const PENDING: &str = "pending-";
+pub(super) const SIGNED_IN: &str = "account-";
+const TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
+const OUTPUT_LIMIT: usize = 8000;
+/// The only page of a sign-in that is offered as a link.
+const PAGE: &str = "https://auth.openai.com/oauth/authorize?";
+
+/// The sign-in that runs, and what the settings show of one.
+#[derive(Default)]
+pub(super) struct Logins {
+    running: Option<Login>,
+    /// The name for the next account.
+    label: String,
+    /// The button was clicked.
+    pub(super) asked: bool,
+    /// What Codex printed at a sign-in that failed.
+    output: String,
+}
+
+struct Login {
+    label: String,
+    output: String,
+    events: Receiver<Event>,
+    cancelled: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+enum Event {
+    Output(String),
+    Ended(Result<PrivateFolder, &'static str>),
+}
+
+impl Login {
+    fn start(
+        exe: PathBuf,
+        root: PathBuf,
+        label: String,
+        route: Option<proxy::Route>,
+        time_limit: Duration,
+        ctx: &Context,
+    ) -> Option<Self> {
+        let (send, events) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
+        let ctx = ctx.clone();
+        let say = move |event| {
+            let _ = send.send(event);
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        };
+        let run = move || {
+            let ended = run(&exe, &root, route.as_ref(), time_limit, &stop, &say);
+            say(Event::Ended(ended));
+        };
+        let worker = thread::Builder::new().name("codex-login".into()).spawn(run);
+        Some(Self {
+            label,
+            output: String::new(),
+            events,
+            cancelled,
+            worker: Some(worker.ok()?),
+        })
+    }
+
+    /// Takes what Codex printed. Returns how the sign-in ended, once it has.
+    fn poll(&mut self) -> Option<Result<PrivateFolder, &'static str>> {
+        loop {
+            match self.events.try_recv() {
+                Ok(Event::Output(text)) => {
+                    let shown = |c: &char| *c == '\n' || !c.is_control();
+                    self.output.extend(text.chars().filter(shown));
+                    while self.output.len() > OUTPUT_LIMIT {
+                        self.output.remove(0);
+                    }
+                }
+                Ok(Event::Ended(ended)) => return Some(ended),
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => return Some(Err(FAILED)),
+            }
+        }
+    }
+
+    fn link(&self) -> Option<&str> {
+        // Its last part can still be on the way.
+        let (whole, _) = self.output.rsplit_once(char::is_whitespace)?;
+        let mut words = whole.split_whitespace();
+        words.find(|word| word.starts_with(PAGE))
+    }
+}
+
+impl Drop for Login {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+const FAILED: &str = "Codex didn’t finish the sign-in.";
+
+fn run(
+    exe: &Path,
+    root: &Path,
+    route: Option<&proxy::Route>,
+    time_limit: Duration,
+    cancelled: &AtomicBool,
+    say: &(impl Fn(Event) + Clone + Send + 'static),
+) -> Result<PrivateFolder, &'static str> {
+    let folder = fs::create_dir_all(root).and_then(|()| PrivateFolder::create(root, PENDING));
+    let folder = folder.map_err(|_| "Could not create a folder for the Codex account.")?;
+    let mut command = Command::new(exe);
+    rpc::in_home(&mut command, folder.path())
+        .arg("login")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(route) = route {
+        route.apply(&mut command);
+    }
+    let child = in_background(&mut command).spawn();
+    let mut child = child.map_err(|_| Error::Start.message(super::Source::Codex))?;
+    let mut readers = Vec::new();
+    readers.extend(child.stdout.take().map(|pipe| pass_on(pipe, say.clone())));
+    readers.extend(child.stderr.take().map(|pipe| pass_on(pipe, say.clone())));
+    let ended = wait(&mut child, time_limit, cancelled);
+    // A browser can keep the pipes open, so nothing waits for the readers for long.
+    let last = Instant::now();
+    while last.elapsed() < Duration::from_millis(500)
+        && readers.iter().any(|reader| !reader.is_finished())
+    {
+        thread::sleep(Duration::from_millis(5));
+    }
+    ended.map(|()| folder)
+}
+
+/// Waits for Codex, and ends it when it was cancelled or takes too long.
+pub(super) fn wait(
+    child: &mut Child,
+    time_limit: Duration,
+    cancelled: &AtomicBool,
+) -> Result<(), &'static str> {
+    let started = Instant::now();
+    let ended = loop {
+        if cancelled.load(Ordering::Relaxed) {
+            break Err("The sign-in was cancelled.");
+        }
+        if started.elapsed() > time_limit {
+            break Err("The sign-in took too long. Try again.");
+        }
+        match child.try_wait() {
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Ok(Some(status)) if status.success() => break Ok(()),
+            _ => break Err(FAILED),
+        }
+    };
+    // Only Codex itself. The browser it opened stays.
+    let _ = child.kill();
+    let _ = child.wait();
+    ended
+}
+
+fn pass_on(
+    mut pipe: impl Read + Send + 'static,
+    say: impl Fn(Event) + Send + 'static,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buffer = [0; 1024];
+        while let Ok(length @ 1..) = pipe.read(&mut buffer) {
+            say(Event::Output(
+                String::from_utf8_lossy(&buffer[..length]).into(),
+            ));
+        }
+    })
+}
+
+impl Profiles {
+    pub(super) fn login_root(&self) -> PathBuf {
+        self.path.with_file_name("codex-accounts")
+    }
+
+    /// Removes what a sign-in left behind when the app ended during it.
+    pub(super) fn clean_up_logins(&self) {
+        private_folder::clean_up(&self.login_root(), PENDING);
+    }
+
+    /// Starts the sign-in with `exe`, which is the installed Codex. An empty name gets a number.
+    pub(super) fn sign_in(
+        &mut self,
+        exe: Option<PathBuf>,
+        route: Option<proxy::Route>,
+        ctx: &Context,
+    ) {
+        if self.logins.running.is_some() {
+            return;
+        }
+        self.logins.output.clear();
+        let mut label = self.logins.label.trim().to_owned();
+        if label.is_empty() {
+            let language = language_of(ctx);
+            let number = |number| language.fill("Account {number}", &[("number", &number)]);
+            let mut free = (self.count() + 1..).map(number);
+            let free = free.find(|label| self.check(label) != Err(TAKEN));
+            label = free.unwrap_or_default();
+        }
+        let checked = self.check(&label);
+        let exe = checked.and_then(|()| exe.ok_or(Error::Missing.message(super::Source::Codex)));
+        let login = exe.and_then(|exe| {
+            Login::start(exe, self.login_root(), label, route, TIME_LIMIT, ctx).ok_or(FAILED)
+        });
+        self.message = login.as_ref().err().copied();
+        self.logins.running = login.ok();
+    }
+
+    /// Takes what a sign-in brought. Returns whether it added a profile.
+    pub(super) fn poll_login(&mut self) -> bool {
+        let Some(login) = &mut self.logins.running else {
+            return false;
+        };
+        let Some(ended) = login.poll() else {
+            return false;
+        };
+        let label = std::mem::take(&mut login.label);
+        let output = std::mem::take(&mut login.output);
+        self.logins.running = None;
+        let added = ended.and_then(|folder| {
+            // The last look before the folder stays.
+            self.check(&label)?;
+            let folder = folder.keep(SIGNED_IN);
+            let home = folder.map_err(|_| "Could not keep the folder of the Codex account.")?;
+            let added = self.add(Profile::new(label, home.clone()));
+            if added.is_err() {
+                let _ = fs::remove_dir_all(home);
+            }
+            added
+        });
+        match added {
+            Ok(()) => {
+                self.logins.label.clear();
+                self.message = Some("Added the Codex account.");
+            }
+            Err(message) => {
+                self.message = Some(message);
+                self.logins.output = output;
+            }
+        }
+        added.is_ok()
+    }
+
+    pub(super) fn login_ui(&mut self, ui: &mut Ui) {
+        if let Some(login) = &self.logins.running {
+            rows::note(ui, "Finish the sign-in in the browser.");
+            let link = login.link();
+            let mut cancel = false;
+            ui.horizontal_wrapped(|ui| {
+                if let Some(link) = link {
+                    if ui.button(phrase(ui, "Open sign-in page")).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(link));
+                    }
+                    if ui.button(phrase(ui, "Copy link")).clicked() {
+                        ui.ctx().copy_text(link.to_owned());
+                    }
+                }
+                cancel = ui.button(phrase(ui, "Cancel")).clicked();
+            });
+            output(ui, &login.output);
+            if cancel {
+                login.cancelled.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        let label = ui.label(phrase(ui, "Profile name"));
+        let number = self.count() + 1;
+        let hint = fill(ui, "Account {number}", &[("number", &number)]);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.logins.label)
+                .id_salt("codex-login-name")
+                .hint_text(hint)
+                .char_limit(64),
+        )
+        .labelled_by(label.id);
+        if ui.button(phrase(ui, "Add Codex account")).clicked() {
+            self.logins.asked = true;
+        }
+        rows::note(
+            ui,
+            "Runs the sign-in of the installed Codex in a new folder of this app. Your own Codex sign-in stays as it is.",
+        );
+        output(ui, &self.logins.output);
+    }
+}
+
+/// What Codex printed, with a long link cut short.
+fn output(ui: &mut Ui, text: &str) {
+    let lines = text.lines().filter(|line| !line.trim().is_empty());
+    let lines: Vec<_> = lines
+        .map(|line| match line.find(PAGE) {
+            Some(at) => format!("{}{PAGE}…", &line[..at]),
+            None => line.to_owned(),
+        })
+        .collect();
+    if !lines.is_empty() {
+        let text = egui::RichText::new(lines.join("\n")).monospace().small();
+        ui.add(egui::Label::new(text).wrap());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop_look::rows::clicked;
+
+    struct Fixture {
+        root: tempfile::TempDir,
+        profiles: Profiles,
+        ctx: Context,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let default = root.path().join("default");
+            fs::create_dir(&default).unwrap();
+            let profiles = Profiles::open(root.path().join("profiles.json"), default);
+            let ctx = Context::default();
+            Self {
+                root,
+                profiles,
+                ctx,
+            }
+        }
+
+        /// Starts a sign-in with a stand-in for Codex.
+        fn sign_in(&mut self, does: &str) {
+            let exe = self.root.path().join("codex.cmd");
+            let script = format!("@echo off\r\necho %1>\"%~dp0args.txt\"\r\n{does}\r\n");
+            fs::write(&exe, script).unwrap();
+            self.profiles.sign_in(Some(exe), None, &self.ctx);
+        }
+
+        fn until(&mut self, done: impl Fn(&Self) -> bool) -> bool {
+            let started = Instant::now();
+            let mut added = false;
+            while !done(self) {
+                assert!(started.elapsed() < Duration::from_secs(20));
+                added |= self.profiles.poll_login();
+                thread::sleep(Duration::from_millis(5));
+            }
+            added
+        }
+
+        fn end(&mut self) -> bool {
+            self.until(|own| own.profiles.logins.running.is_none())
+        }
+
+        fn folders(&self) -> Vec<String> {
+            let folders = fs::read_dir(self.profiles.login_root()).unwrap();
+            let names = folders.map(|own| own.unwrap().file_name().into_string().unwrap());
+            names.collect()
+        }
+
+        fn click(&mut self, name: &str) {
+            let profiles = &mut self.profiles;
+            clicked(Some(name), |ui| profiles.login_ui(ui));
+        }
+    }
+
+    const SIGNS_IN: &str = "echo Starting local login server on http://localhost:1455.\r\n\
+        echo https://auth.openai.com/oauth/authorize?state=fixture 1>&2\r\n\
+        echo {\"tokens\":\"fixture-token\"}>\"%CODEX_HOME%\\auth.json\"";
+    /// Prints the link and stays until it is ended.
+    const WAITS: &str =
+        "echo https://auth.openai.com/oauth/authorize?state=fixture 1>&2\r\n:a\r\ngoto a";
+
+    #[test]
+    fn a_sign_in_adds_an_account_in_a_folder_of_its_own() {
+        let mut test = Fixture::new();
+        test.sign_in(SIGNS_IN);
+        assert!(test.end());
+        assert_eq!(test.profiles.message, Some("Added the Codex account."));
+        let args = fs::read_to_string(test.root.path().join("args.txt")).unwrap();
+        assert_eq!(args.trim(), "login");
+        let beside = test.profiles.beside();
+        assert_eq!(
+            (beside.len(), test.profiles.name(2)),
+            (1, Some("Account 2"))
+        );
+        assert!(beside[0].home.join("auth.json").is_file());
+        assert!(!test.root.path().join("default/auth.json").exists());
+        let folders = test.folders();
+        assert!(folders.len() == 1 && folders[0].starts_with(SIGNED_IN));
+        // It stays at the next start, and nothing of the sign-in is in the saved list.
+        let path = test.root.path().join("profiles.json");
+        assert!(!fs::read_to_string(&path).unwrap().contains("fixture"));
+        let again = Profiles::open(path, test.root.path().join("default"));
+        assert!(again.beside()[0].home.join("auth.json").is_file());
+
+        // A name that is taken starts nothing.
+        test.profiles.logins.label = "account 2".into();
+        test.sign_in(SIGNS_IN);
+        assert_eq!(test.profiles.message, Some(TAKEN));
+        assert!(test.profiles.logins.running.is_none() && test.folders().len() == 1);
+    }
+
+    #[test]
+    fn an_unfinished_sign_in_leaves_no_folder() {
+        let mut test = Fixture::new();
+        test.sign_in("echo Codex says no\r\necho x>\"%CODEX_HOME%\\auth.json\"\r\nexit /b 1");
+        assert!(!test.end());
+        assert_eq!(test.profiles.message, Some(FAILED));
+        assert!(test.profiles.beside().is_empty() && test.folders().is_empty());
+        assert!(test.profiles.logins.output.contains("Codex says no"));
+
+        // The link shows while it runs, and cancelling ends it.
+        test.sign_in(WAITS);
+        let linked = |own: &Fixture| {
+            own.profiles
+                .logins
+                .running
+                .as_ref()
+                .unwrap()
+                .link()
+                .is_some()
+        };
+        test.until(linked);
+        assert_eq!(test.folders().len(), 1);
+        test.click("Cancel");
+        assert!(!test.end() && test.folders().is_empty());
+        assert_eq!(test.profiles.message, Some("The sign-in was cancelled."));
+
+        // So does the end of the app.
+        test.sign_in(WAITS);
+        test.until(linked);
+        test.profiles.logins.running = None;
+        assert!(test.folders().is_empty());
+
+        test.profiles.sign_in(None, None, &test.ctx);
+        assert!(
+            test.profiles
+                .message
+                .unwrap()
+                .starts_with("Codex was not found.")
+        );
+    }
+
+    #[test]
+    fn a_sign_in_takes_only_so_long_and_links_only_to_its_page() {
+        let mut test = Fixture::new();
+        let exe = test.root.path().join("codex.cmd");
+        fs::write(&exe, format!("@echo off\r\n{WAITS}")).unwrap();
+        let stop = AtomicBool::new(false);
+        let ended = run(&exe, test.root.path(), None, Duration::ZERO, &stop, &|_| ());
+        assert_eq!(ended.err(), Some("The sign-in took too long. Try again."));
+
+        test.sign_in(WAITS);
+        let login = test.profiles.logins.running.as_mut().unwrap();
+        for (output, link) in [
+            ("open https://auth.openai.com/oauth/authorize?a=1", None),
+            (
+                "open https://auth.openai.com/oauth/authorize?a=1\n",
+                Some("https://auth.openai.com/oauth/authorize?a=1"),
+            ),
+            (
+                "https://auth.openai.com.example/oauth/authorize?a=1\n",
+                None,
+            ),
+            ("http://auth.openai.com/oauth/authorize?a=1\n", None),
+        ] {
+            login.output = output.into();
+            assert_eq!(login.link(), link);
+        }
+    }
+}

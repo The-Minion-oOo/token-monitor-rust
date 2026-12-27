@@ -49,13 +49,19 @@ pub(super) struct Balance {
     pub extra: Map<String, Value>,
 }
 
+/// What the provider says is left, in its currency.
+pub(super) type Live = (String, f64);
+
 /// The latest balance set against what was paid in before it.
 #[derive(Debug, PartialEq)]
 pub(super) struct Reading {
     pub balance: u64,
+    pub currency: String,
     pub day: NaiveDate,
     /// The part of the credited money that is left.
     pub share: Option<f64>,
+    /// What a day took since the first top-up.
+    pub per_day: Option<u64>,
     /// When it is used up at the pace since the first top-up, unless that day has passed.
     pub runs_out: Option<NaiveDate>,
 }
@@ -81,8 +87,17 @@ impl Record {
         total(entries.filter(|entry| month(entry.date) == month(today)))
     }
 
-    /// The latest balance, until a later top-up adds to it.
-    pub(super) fn balance(&self, today: NaiveDate, rates: BillingRates) -> Option<Reading> {
+    /// The balance of the account now, or else the latest one typed here.
+    pub(super) fn balance(
+        &self,
+        today: NaiveDate,
+        rates: BillingRates,
+        live: Option<&Live>,
+    ) -> Option<Reading> {
+        if let Some((currency, left)) = live.filter(|_| self.kind == Kind::TopUp) {
+            let left = (left * 100.0).round().max(0.0) as u64;
+            return Some(self.set_against(left, currency, today, today, rates));
+        }
         // The last of several entries on one day is the newest.
         let made = self.balances.iter().filter(|entry| entry.date <= today);
         let latest = made.max_by_key(|entry| entry.date)?;
@@ -90,45 +105,58 @@ impl Record {
         if self.payments().iter().any(later) {
             return None;
         }
+        let (left, currency) = (latest.amount_minor, &self.terms.currency);
+        Some(self.set_against(left, currency, latest.date, today, rates))
+    }
+
+    /// A balance seen on `day` against what was paid in until then.
+    fn set_against(
+        &self,
+        balance: u64,
+        currency: &str,
+        day: NaiveDate,
+        today: NaiveDate,
+        rates: BillingRates,
+    ) -> Reading {
         let mut reading = Reading {
-            balance: latest.amount_minor,
-            day: latest.date,
+            balance,
+            currency: currency.into(),
+            day,
             share: None,
+            per_day: None,
             runs_out: None,
         };
-        let before = self
-            .payments()
-            .iter()
-            .filter(|entry| entry.date <= latest.date);
-        // Only a credit in another currency is converted, so the rest stays exact.
+        let before = self.payments().iter().filter(|entry| entry.date <= day);
+        // Only an amount in another currency is converted, so the rest stays exact.
         let ledger = self.terms.currency.as_str();
-        let credited: f64 = before
-            .clone()
-            .map(
-                |entry| match (entry.credited(), entry.credited_in(ledger)) {
-                    (None, _) => entry.amount_minor as f64,
-                    (Some(minor), code) if code == ledger => minor as f64,
-                    (Some(minor), code) => {
-                        100.0 * usd(rates, minor, code) / usd(rates, 100, ledger)
-                    }
-                },
-            )
-            .sum();
-        let left = latest.amount_minor as f64;
+        let credited = before.clone().map(|entry| {
+            let (minor, code) = match entry.credited() {
+                Some(minor) => (minor, entry.credited_in(ledger)),
+                None => (entry.amount_minor, ledger),
+            };
+            if code == currency {
+                minor as f64
+            } else {
+                100.0 * usd(rates, minor, code) / usd(rates, 100, currency)
+            }
+        });
+        let credited: f64 = credited.sum();
+        let left = balance as f64;
         if credited > 0.0 {
             reading.share = Some((left / credited).clamp(0.0, 1.0));
             let days = before
-                .map(|entry| (latest.date - entry.date).num_days())
+                .map(|entry| (day - entry.date).num_days())
                 .max()
                 .unwrap_or(0);
             let spent = credited - left;
             if days > 0 && spent > 0.0 {
                 let remaining = (left * days as f64 / spent).floor();
-                let day = latest.date.checked_add_days(Days::new(remaining as u64));
-                reading.runs_out = day.filter(|day| *day >= today);
+                let end = day.checked_add_days(Days::new(remaining as u64));
+                reading.runs_out = end.filter(|end| *end >= today);
+                reading.per_day = Some((spent / days as f64).round() as u64);
             }
         }
-        Some(reading)
+        reading
     }
 }
 

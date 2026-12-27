@@ -1,11 +1,11 @@
 //! The history of the background checks. Its keys can't be guessed without a secret that
 //! only this user can open.
 
-use super::{Accounts, FILE_LIMIT, SEEN, Sample, VISIBLE, add, drop_oldest, expire, hash};
+use super::{Accounts, FILE_LIMIT, SEEN, VISIBLE, add, add_up, drop_oldest, expire, hash};
 use crate::windows::codex_limits::rpc;
 use crate::windows::limit_checks::{Job, Origin};
 use crate::windows::limit_credentials::{seal, unseal, vault};
-use crate::windows::limit_readings::Quota;
+use crate::windows::limit_readings::{Quota, Window};
 use crate::windows::profile_json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -163,13 +163,12 @@ impl Archive {
     }
 
     /// Adds a background reading to the history of its account and keeps that beside the
-    /// reading. The file has percentages and reset times, and no names. A sign-in on this
-    /// computer can change without notice, so it has a history only when the provider says
-    /// whose it is.
+    /// reading, with what the account spent. The file has percentages, amounts and reset
+    /// times, and no names. A sign-in on this computer can change without notice, so it has a
+    /// history only when the provider says whose it is, or when it is an API key.
     pub(in crate::windows) fn keep(&self, job: &Job, quota: &mut Quota) {
-        if let Ok(Some(samples)) = self.record(job, quota, Utc::now()) {
-            quota.history = Arc::from(samples);
-        }
+        // Without it only the chart and the spend are missing.
+        let _ = self.record(job, quota, Utc::now());
     }
 
     /// Settings wait for this lock, so it isn't held while the file is read or written.
@@ -178,39 +177,39 @@ impl Archive {
         saved.as_ref().is_some_and(|saved| !saved.contains(&id))
     }
 
-    fn record(
-        &self,
-        job: &Job,
-        quota: &Quota,
-        now: DateTime<Utc>,
-    ) -> io::Result<Option<Vec<Sample>>> {
+    fn record(&self, job: &Job, quota: &mut Quota, now: DateTime<Utc>) -> io::Result<()> {
         let account = quota.accounts.first().and_then(|own| own.key.as_ref());
         let saved = match &job.wanted.origin {
             Origin::Saved(record) => Some(record.id),
             _ => None,
         };
-        if quota.accounts.len() > 1 || (saved.is_none() && account.is_none()) {
-            return Ok(None);
+        let known = account.is_some() || quota.sign_in.is_some();
+        if quota.accounts.len() > 1 || (saved.is_none() && !known) {
+            return Ok(());
         }
         let _file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
         // Its account can be removed while the check still runs.
         if saved.is_some_and(|id| self.gone(id)) || job.cancelled.load(Ordering::Relaxed) {
-            return Ok(None);
+            return Ok(());
         }
         let (secret, mut file) = self.read_or_start()?;
-        let unnamed = account.is_none();
-        let account = account.map_or("", |key| key.key.as_str());
-        let fields = [job.wanted.check.as_bytes(), account.as_bytes()];
+        let unnamed = account.is_none() && quota.sign_in.is_none();
+        let account = match (account, &quota.sign_in) {
+            (Some(key), _) => key.key.as_bytes(),
+            (None, Some(sign_in)) => sign_in,
+            _ => &[],
+        };
+        let fields = [job.wanted.check.as_bytes(), account];
         let owner = saved.map_or(Some(LOCAL.into()), |id| owner(&secret, id));
         let account = hash(Some(&secret), b"account", &fields);
         let Some((owner, account)) = owner.zip(account) else {
-            return Ok(None);
+            return Ok(());
         };
         let account = format!("{owner}/{account}");
         // The provider named the account before, so only that request failed this time.
         let mut known = file.accounts.keys().filter(|key| key.starts_with(&owner));
         if unnamed && known.any(|key| *key != account) {
-            return Ok(None);
+            return Ok(());
         }
         // A provider can name a window after a workspace, so its label isn't in the file.
         let label = |label: &str| {
@@ -231,8 +230,28 @@ impl Archive {
             })
         });
         let windows: Vec<_> = windows.collect();
-        let (changed, mut samples) =
-            add(&mut file.accounts, &account, quota.checked, &windows, now);
+        let counter = |window: &Window| {
+            let spend = window.spend.as_ref()?;
+            let bucket = format!("{} {}", window.label, spend.currency);
+            Some((label(&bucket)?, spend.counter?))
+        };
+        let counters: Vec<_> = quota.windows.iter().filter_map(counter).collect();
+        let (changed, mut samples) = add(
+            &mut file.accounts,
+            &account,
+            quota.checked,
+            &windows,
+            &counters,
+            now,
+        );
+        let all = file.accounts.get(&account).map_or(&[][..], Vec::as_slice);
+        let spends = quota.windows.iter().map(|window| {
+            let (bucket, _) = counter(window)?;
+            let mut spend = window.spend.clone()?;
+            add_up(all, &bucket, &mut spend, now);
+            Some(spend)
+        });
+        let spends: Vec<_> = spends.collect();
         if changed {
             self.write(file)?;
         }
@@ -240,7 +259,12 @@ impl Archive {
             let label = window.bucket.as_ref().and_then(|key| labels.get(key));
             window.bucket = label.map(|label| (*label).into());
         }
-        Ok(Some(samples))
+        drop(labels);
+        quota.history = Arc::from(samples);
+        for (window, spend) in quota.windows.iter_mut().zip(spends) {
+            window.spend = spend.or(window.spend.take());
+        }
+        Ok(())
     }
 }
 

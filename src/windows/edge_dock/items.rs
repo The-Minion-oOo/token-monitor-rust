@@ -679,12 +679,8 @@ impl Item {
                             value: credits,
                             ..language.phrase("Credits").to_owned().into()
                         }));
-                        let resets = details.and_then(|account| account.reset_credits);
-                        let resets = resets.filter(|&resets| resets > 0);
-                        rows.extend(resets.map(|resets| {
-                            let text = limits_view::resets_text(language, resets);
-                            Line::caption(text, String::new())
-                        }));
+                        let resets = limits_view::resets(language, details, now);
+                        rows.extend(resets.map(|(count, ends)| Line::caption(count, ends)));
                         rows
                     };
                     let title = |quota: &Quota| Line {
@@ -917,6 +913,7 @@ pub(super) mod tests {
             quota.owner = Owner {
                 id,
                 name: Some(format!("{id}@example.com")),
+                mark: None,
                 away: false,
             };
             quota

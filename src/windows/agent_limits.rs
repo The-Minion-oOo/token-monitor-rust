@@ -3,7 +3,7 @@
 
 use super::codex_limits::{self, Limits, claude::command::Command};
 use super::limit_checks::{Checks, Failure, Job, Origin};
-use super::limit_credentials::Credentials;
+use super::limit_credentials::{Credentials, renewals::Renewals};
 use super::limit_providers::{CATALOG, CLAUDE, CODEX, Entry, Providers, find};
 use super::limit_readings::{self, Quota, State, Status};
 use super::limit_settings::Saved;
@@ -82,14 +82,15 @@ impl AgentLimits {
         computer: &str,
         interval: Duration,
     ) -> io::Result<Self> {
+        let renewals = Renewals::new(folder);
         Self::open_with(
             folder,
             chosen,
             computer,
             interval,
-            |job, history| match &job.wanted.origin {
+            move |job, history| match &job.wanted.origin {
                 Origin::Codex(profile) => codex_limits::read_beside(profile, history, job),
-                _ => tool_limits::check_in_background(job),
+                _ => tool_limits::check_in_background(job, &renewals),
             },
         )
     }
@@ -209,10 +210,11 @@ impl AgentLimits {
     }
 
     /// The limits for an upload, once there are any. Until then the Hub keeps the earlier ones.
-    pub(crate) fn upload(&self) -> Option<Value> {
+    /// `spend` adds what was spent from balances.
+    pub(crate) fn upload(&self, spend: bool) -> Option<Value> {
         let answered = |state: &State| state.status != Status::Pending;
         self.shared
-            .upload()
+            .upload(spend)
             .filter(|_| self.states.iter().any(answered))
     }
 
@@ -341,13 +343,13 @@ pub(crate) mod tests {
             .unwrap()
         };
         let mut limits = open(&["kiro", "muse"]);
-        assert!(limits.waits() && limits.upload().is_none());
+        assert!(limits.waits() && limits.upload(false).is_none());
         until(&mut limits, |limits| !limits.waits());
         let mut checks = asked.lock().unwrap().clone();
         checks.sort_unstable();
         assert_eq!(checks, ["kiro-cli", "muse"]);
 
-        let upload = limits.upload().unwrap();
+        let upload = limits.upload(false).unwrap();
         assert_eq!(upload["refreshMs"], 300_000);
         let rows = upload["providers"].as_array().unwrap();
         let seen: Vec<_> = rows
@@ -369,7 +371,7 @@ pub(crate) mod tests {
         drop(limits);
         let mut again = open(&["kiro"]);
         again.poll();
-        assert!(!again.waits() && again.upload().is_none());
+        assert!(!again.waits() && again.upload(false).is_none());
         assert_eq!(asked.lock().unwrap().len(), 2);
         fs::remove_file(root.path().join(ANSWERED)).unwrap();
         until(&mut open(&["kiro"]), |limits| !limits.waits());

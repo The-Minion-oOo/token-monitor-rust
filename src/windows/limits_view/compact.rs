@@ -1,6 +1,6 @@
 //! The limits on Home and on the Dashboard.
 
-use super::{Account, by_remaining, countdown, font, next_countdown, reading, resets_text};
+use super::{Account, by_remaining, countdown, font, next_countdown, reading, reset_dates, resets};
 use crate::desktop_locale::{Text, language, phrase, text};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold, icons, outlined, paint, scaled};
@@ -8,7 +8,7 @@ use crate::windows::appearance::Palette;
 use crate::windows::display_options::{Options as Display, home_mark, vendor_ink};
 use crate::windows::home::usage_lines::heading_line;
 use crate::windows::home::{LimitDisplay, fading_line, jump_mark, section_open, text_column};
-use crate::windows::limit_readings::{Status, Window};
+use crate::windows::limit_readings::{End, Status, Window};
 use crate::windows::limit_settings;
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Ui, vec2};
@@ -152,7 +152,8 @@ impl Row {
     fn new(ui: &Ui, window: &Window, short: bool, now: DateTime<Utc>) -> Self {
         let show_used = limit_settings::show_used(ui.ctx());
         let left = window.reset.map(|reset| reset - now);
-        let length = window.length.filter(|_| window.used.is_some());
+        let paced = window.used.is_some() && window.end == End::Reset;
+        let length = window.length.filter(|_| paced);
         let pace = left
             .zip(length)
             .map(|(left, length)| left.as_seconds_f32() / length.as_seconds_f32())
@@ -324,13 +325,14 @@ impl<'a> Panel<'a> {
         let plan = account.plan().unwrap_or_default();
         let ends = [(name.as_str(), &body, look.text), (plan, small, look.muted)];
         super::ends(ui, head, INDENT, ends);
-        let resets = account.details().and_then(|account| account.reset_credits);
-        if let Some(resets) = resets.filter(|&resets| resets > 0) {
+        let now = Utc::now();
+        let count = account.details().and_then(|account| account.reset_credits);
+        if let Some((text, _)) = resets(language(ui), account.details(), now) {
             let left = head.left() + INDENT + galley.size().x + 7.0;
             let glyph =
                 Rect::from_min_size(egui::pos2(left, head.center().y - 4.0), vec2(8.0, 8.0));
             paint(ui.painter(), icons::RESET, glyph, look.muted);
-            let count = resets.to_string();
+            let count = count.unwrap_or_default().to_string();
             let after = glyph.right() + 2.0;
             text_column(
                 ui,
@@ -346,7 +348,8 @@ impl<'a> Panel<'a> {
                 ui.scope_id().with("resets"),
                 Sense::hover(),
             );
-            hint.on_hover_text(resets_text(language(ui), resets));
+            let dates = reset_dates(language(ui), account.details(), now);
+            hint.on_hover_text(format!("{text}\n{dates}").trim_end());
         }
         for (index, (row, rect)) in rows.iter().zip(lines).enumerate() {
             let focus = ui.interact(
@@ -578,6 +581,7 @@ mod tests {
             status: Status::Pending,
             slot: None,
             name: None,
+            mark: None,
             place: (place, 1),
             signed_in: false,
             quota: None,

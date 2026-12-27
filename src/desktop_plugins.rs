@@ -7,11 +7,11 @@ mod quota_alerts;
 mod windows_settings;
 
 #[cfg(windows)]
-pub(crate) use quota_alerts::Reading as QuotaReading;
+pub(crate) use quota_alerts::{Alert as QuotaAlert, Kind as QuotaKind, Reading as QuotaReading};
 
 use crate::desktop_locale::{Text, fill, phrase, text};
 use crate::plugin_package::{
-    self, MODEL_INTELLIGENCE, QUOTA_ALERTS, Report, Reviewed, Surface, ViewMode,
+    self, MODEL_INTELLIGENCE, OPENAI_CREDITS, QUOTA_ALERTS, Report, Reviewed, Surface, ViewMode,
 };
 use crate::profile_json;
 use eframe::egui::{self, Context, Ui};
@@ -29,15 +29,21 @@ const CONFIG_LIMIT: u64 = 16 * 1024;
 pub(crate) enum Plugin {
     ModelIntelligence,
     QuotaAlerts,
+    OpenAiCredits,
 }
 
 impl Plugin {
-    const ALL: [Self; 2] = [Self::ModelIntelligence, Self::QuotaAlerts];
+    const ALL: [Self; 3] = [
+        Self::ModelIntelligence,
+        Self::QuotaAlerts,
+        Self::OpenAiCredits,
+    ];
 
     fn id(self) -> &'static str {
         match self {
             Self::ModelIntelligence => "model-intelligence",
             Self::QuotaAlerts => "quota-alerts",
+            Self::OpenAiCredits => "openai-api-credit",
         }
     }
 
@@ -45,13 +51,14 @@ impl Plugin {
         match self {
             Self::ModelIntelligence => &MODEL_INTELLIGENCE,
             Self::QuotaAlerts => &QUOTA_ALERTS,
+            Self::OpenAiCredits => &OPENAI_CREDITS,
         }
     }
 
     fn placement(self) -> Surface {
         match self {
             Self::ModelIntelligence => Surface::DashboardPage,
-            Self::QuotaAlerts => Surface::Settings,
+            Self::QuotaAlerts | Self::OpenAiCredits => Surface::Settings,
         }
     }
 
@@ -61,7 +68,7 @@ impl Plugin {
         reviewed.position(|reviewed| reviewed.digest == digest)
     }
 
-    /// Only the Windows app has the Dashboard window.
+    /// Only the Windows app has the Dashboard window and the OpenAI credits so far.
     fn available(self) -> bool {
         cfg!(windows) || self == Self::QuotaAlerts
     }
@@ -83,6 +90,10 @@ impl DashboardPage {
         }
     }
 }
+
+/// How long the Limits page shows an alert.
+#[cfg(windows)]
+const ALERT_TIME: std::time::Duration = std::time::Duration::from_secs(12);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,12 +143,20 @@ struct Saved {
     revision: u64,
     quota_alerts: Option<Installation>,
     preferences: Preferences,
+    /// The line on the Limits page, only for Codex. An earlier version had just this one.
     #[serde(default)]
     windows_quota_delivery: bool,
+    #[serde(default)]
+    quota_notifications: bool,
     #[serde(default = "on")]
     plugins_enabled: bool,
     #[serde(default)]
     model_intelligence: Option<Installation>,
+    #[serde(default)]
+    openai_credits: Option<Installation>,
+    /// Whether OpenAI API Credits shows the balance without the share that is left.
+    #[serde(default)]
+    credits_as_balance: bool,
     /// The revision that last changed Quota alerts, when a later one changed something else.
     #[serde(default)]
     quota_revision: Option<u64>,
@@ -157,6 +176,7 @@ impl Saved {
         match plugin {
             Plugin::ModelIntelligence => self.model_intelligence.as_ref(),
             Plugin::QuotaAlerts => self.quota_alerts.as_ref(),
+            Plugin::OpenAiCredits => self.openai_credits.as_ref(),
         }
     }
 
@@ -164,12 +184,13 @@ impl Saved {
         match plugin {
             Plugin::ModelIntelligence => &mut self.model_intelligence,
             Plugin::QuotaAlerts => &mut self.quota_alerts,
+            Plugin::OpenAiCredits => &mut self.openai_credits,
         }
     }
 
     /// The part that starts the Quota alerts again when it changes.
-    fn quota(&self) -> (&Option<Installation>, Preferences, bool, bool) {
-        let delivery = self.windows_quota_delivery;
+    fn quota(&self) -> (&Option<Installation>, Preferences, [bool; 2], bool) {
+        let delivery = [self.windows_quota_delivery, self.quota_notifications];
         let installed = &self.quota_alerts;
         (installed, self.preferences, delivery, self.plugins_enabled)
     }
@@ -183,8 +204,11 @@ impl Default for Saved {
             quota_alerts: None,
             preferences: Preferences::default(),
             windows_quota_delivery: false,
+            quota_notifications: false,
             plugins_enabled: true,
             model_intelligence: None,
+            openai_credits: None,
+            credits_as_balance: false,
             quota_revision: None,
             model_updates: false,
             model_usage: false,
@@ -201,7 +225,8 @@ fn load(path: &Path) -> io::Result<Saved> {
     };
     if saved.version != 1
         || !(1..=99).contains(&saved.preferences.threshold)
-        || saved.windows_quota_delivery && saved.quota_alerts.is_none()
+        || (saved.quota_notifications || saved.windows_quota_delivery)
+            && saved.quota_alerts.is_none()
         || (saved.model_updates || saved.model_usage) && saved.model_intelligence.is_none()
     {
         return Err(io::ErrorKind::InvalidData.into());
@@ -337,6 +362,14 @@ pub(crate) struct Plugins {
     #[cfg(windows)]
     quota: quota_alerts::Monitor,
     #[cfg(windows)]
+    page_alert: Option<(QuotaAlert, std::time::Instant)>,
+    #[cfg(windows)]
+    notifies: bool,
+    #[cfg(windows)]
+    test: bool,
+    #[cfg(windows)]
+    forget_session: bool,
+    #[cfg(windows)]
     models: model_intelligence::Monitor,
     #[cfg(windows)]
     view: windows_settings::View,
@@ -377,6 +410,14 @@ impl Plugins {
             } else {
                 "quota-alerts.json"
             })),
+            #[cfg(windows)]
+            page_alert: None,
+            #[cfg(windows)]
+            notifies: false,
+            #[cfg(windows)]
+            test: false,
+            #[cfg(windows)]
+            forget_session: false,
             #[cfg(windows)]
             models: model_intelligence::Monitor::new(profile),
             #[cfg(windows)]
@@ -557,9 +598,6 @@ impl Plugins {
         match Plugin::ALL.into_iter().find(|plugin| plugin.id() == id) {
             Some(plugin) if !plugin.available() => "This plugin needs the Windows app.",
             Some(_) => "This version of the plugin isn't supported yet.",
-            None if id == "openai-api-credit" => {
-                "OpenAI API Credits isn't supported yet and can't be installed."
-            }
             None => "This plugin brings its own code, which Token Monitor Rust doesn't run.",
         }
     }
@@ -638,7 +676,11 @@ impl Plugins {
                         saved.model_usage = false;
                         saved.model_asked = false;
                     }
-                    Plugin::QuotaAlerts => saved.windows_quota_delivery = false,
+                    Plugin::QuotaAlerts => {
+                        saved.quota_notifications = false;
+                        saved.windows_quota_delivery = false;
+                    }
+                    Plugin::OpenAiCredits => {}
                 }
             })
         {
@@ -709,7 +751,7 @@ impl Plugins {
     pub(crate) fn reads_models(&self, plugin: Plugin) -> bool {
         let allowed = match plugin {
             Plugin::ModelIntelligence => self.saved.model_usage,
-            Plugin::QuotaAlerts => false,
+            Plugin::QuotaAlerts | Plugin::OpenAiCredits => false,
         };
         allowed && self.running(plugin)
     }
@@ -742,6 +784,10 @@ impl Plugins {
         {
             self.settings_error = Some("Could not delete the model scores of the plugin.");
         }
+        if !keep_data && plugin == Plugin::OpenAiCredits && !self.has(plugin) {
+            self.edit(|saved| saved.credits_as_balance = false);
+            self.forget_session = true;
+        }
         if !keep_data
             && plugin == Plugin::QuotaAlerts
             && !self.has(plugin)
@@ -753,55 +799,134 @@ impl Plugins {
         }
     }
 
+    /// Where the alerts show: on the Limits page and as notifications.
     #[cfg(windows)]
-    fn set_delivery(&mut self, enabled: bool) {
+    fn set_delivery(&mut self, page: bool, notifications: bool) {
         if self.installed() {
-            self.edit(|saved| saved.windows_quota_delivery = enabled);
+            self.edit(|saved| {
+                saved.windows_quota_delivery = page;
+                saved.quota_notifications = notifications;
+            });
+        }
+    }
+
+    /// Whether OpenAI API Credits runs, and then whether it only shows the balance.
+    #[cfg(windows)]
+    pub(crate) fn credits(&self) -> Option<bool> {
+        let runs = self.valid_settings && self.running(Plugin::OpenAiCredits);
+        runs.then_some(self.saved.credits_as_balance)
+    }
+
+    /// Whether the plugin was uninstalled with its data since the last call. The session is saved
+    /// with the other credentials.
+    #[cfg(windows)]
+    pub(crate) fn take_forgotten_session(&mut self) -> bool {
+        std::mem::take(&mut self.forget_session)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn report_error(&mut self, message: &'static str) {
+        self.settings_error = Some(message);
+    }
+
+    #[cfg(windows)]
+    fn chosen(&self, delivery: bool) -> bool {
+        self.running(Plugin::QuotaAlerts)
+            && delivery
+            && (self.saved.preferences.low_quota || self.saved.preferences.recovery)
+    }
+
+    /// Whether the readings of the limits are wanted for notifications.
+    #[cfg(windows)]
+    pub(crate) fn alerts(&self) -> bool {
+        self.chosen(self.saved.quota_notifications)
+    }
+
+    /// Whether anything looks at the readings now. The Limits page does only while it is `open`.
+    #[cfg(windows)]
+    pub(crate) fn watches(&self, open: bool) -> bool {
+        self.alerts() && self.notifies || self.chosen(self.saved.windows_quota_delivery) && open
+    }
+
+    /// The alert of the Limits page, until it was there for a moment.
+    #[cfg(windows)]
+    pub(crate) fn show_quota_alert(&mut self, ui: &mut Ui) {
+        let Some((alert, until)) = &self.page_alert else {
+            return;
+        };
+        let left = until.checked_duration_since(std::time::Instant::now());
+        let title = alert.title(crate::desktop_locale::language(ui));
+        let dismissed = left.is_none_or(|left| {
+            ui.ctx().request_repaint_after(left);
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("{title} · {}", alert.text));
+                ui.button(phrase(ui, "Dismiss")).clicked()
+            })
+            .inner
+        });
+        if dismissed {
+            self.close_quota_alert();
         }
     }
 
     #[cfg(windows)]
     pub(crate) fn close_quota_alert(&mut self) {
-        self.quota.close_limits();
+        self.page_alert = None;
     }
 
+    /// The notifications for the readings, or `None` if there is no newer one. Without a yes to
+    /// notifications only Codex is looked at, for the Limits page.
     #[cfg(windows)]
     pub(crate) fn observe_quota(
         &mut self,
-        reading: Option<QuotaReading<'_>>,
+        mut readings: Vec<QuotaReading>,
+        open: bool,
         now: chrono::DateTime<chrono::Utc>,
-    ) {
-        self.close_quota_alert();
-        let Some(reading) = reading else { return };
-        if !self.running(Plugin::QuotaAlerts)
-            || !self.saved.windows_quota_delivery
-            || !(self.saved.preferences.low_quota || self.saved.preferences.recovery)
-        {
-            return;
+    ) -> Option<Vec<QuotaAlert>> {
+        let notifies = self.alerts() && self.notifies;
+        if !notifies {
+            readings.retain(|reading| reading.codex);
+        }
+        if !self.watches(open) || !self.quota.wants(&readings, now) {
+            return None;
         }
         let Ok(_lock) = profile_json::lock_directory(&self.profile, self.lock) else {
             self.quota.pause();
-            return;
+            return None;
         };
         let Ok(current) = load(&self.settings_path) else {
             self.quota.stop();
             self.valid_settings = false;
             self.settings_error = Some("Could not read plugin settings.");
-            return;
+            return None;
         };
         if current != self.saved || !self.valid_settings {
             self.adopt(current);
             self.settings_error = None;
-            return;
+            return None;
         }
         let revision = current.quota_revision.unwrap_or(current.revision);
-        self.quota
-            .accept(revision, current.preferences, reading, now);
+        let alerts = self
+            .quota
+            .accept(revision, current.preferences, readings, now);
+        if open && self.chosen(self.saved.windows_quota_delivery) {
+            let codex = alerts.iter().rfind(|alert| alert.codex).cloned();
+            let until = std::time::Instant::now() + ALERT_TIME;
+            self.page_alert = codex.map(|alert| (alert, until)).or(self.page_alert.take());
+        }
+        Some(if notifies { alerts } else { Vec::new() })
     }
 
+    /// Whether the system shows notifications of the app now.
     #[cfg(windows)]
-    pub(crate) fn show_quota_alert(&mut self, ui: &mut Ui) {
-        self.quota.show(ui);
+    pub(crate) fn set_notifies(&mut self, notifies: bool) {
+        self.notifies = notifies;
+    }
+
+    /// Whether the test notification was asked for since the last call.
+    #[cfg(windows)]
+    pub(crate) fn take_test(&mut self) -> bool {
+        std::mem::take(&mut self.test)
     }
 
     fn threshold(&mut self, threshold: Option<u8>) {
@@ -851,7 +976,7 @@ impl Plugins {
                 self.change_preferences(|preferences| preferences.recovery = value);
             }
             #[cfg(windows)]
-            Command::Delivery(value) => self.set_delivery(value),
+            Command::Delivery(value) => self.set_delivery(false, value),
             #[cfg(windows)]
             Command::Enable(value) => self.enable(Plugin::QuotaAlerts, value),
             #[cfg(windows)]
@@ -1072,7 +1197,7 @@ impl Plugins {
             status["enabled"] = json!(self.enabled(Plugin::QuotaAlerts));
             status["dashboardPages"] = json!(self.dashboard_pages());
             status["pluginsEnabled"] = json!(self.saved.plugins_enabled);
-            status["deliveryEnabled"] = json!(self.saved.windows_quota_delivery);
+            status["deliveryEnabled"] = json!(self.saved.quota_notifications);
             status["quotaAlerts"] = self.quota.evidence();
             status
         }
@@ -1192,7 +1317,7 @@ pub(crate) mod tests {
         install(&mut plugins);
         plugins.change_preferences(|preferences| preferences.low_quota = true);
         let mut previous = serde_json::to_value(&plugins.saved).unwrap();
-        for field in ["windowsQuotaDelivery", "pluginsEnabled"] {
+        for field in ["quotaNotifications", "pluginsEnabled"] {
             previous.as_object_mut().unwrap().remove(field).unwrap();
         }
         previous["quotaAlerts"]
@@ -1200,16 +1325,49 @@ pub(crate) mod tests {
             .unwrap()
             .remove("enabled")
             .unwrap();
+        // The Limits page showed the alerts of Codex. That was no yes to notifications, which
+        // are for every provider.
+        previous["windowsQuotaDelivery"] = true.into();
         profile_json::write(&plugins.settings_path, &previous).unwrap();
 
         let mut plugins = Plugins::open(profile.path(), false);
-        assert!(!plugins.saved.windows_quota_delivery);
+        assert!(!plugins.saved.quota_notifications && plugins.saved.windows_quota_delivery);
         assert!(plugins.saved.preferences.low_quota && plugins.running(Plugin::QuotaAlerts));
-        plugins.set_delivery(true);
-        assert!(plugins.saved.windows_quota_delivery);
+        plugins.set_notifies(true);
+        assert!(!plugins.alerts() && !plugins.watches(false) && plugins.watches(true));
+        let now = chrono::Utc::now();
+        let low = |name: &str, codex, remaining| QuotaReading {
+            window: name.into(),
+            account: Some(name.into()),
+            name: name.into(),
+            text: "Session".into(),
+            checked: now,
+            reset: Some(now + chrono::TimeDelta::hours(1)),
+            remaining,
+            codex,
+        };
+        let other = || low("Grok", false, 2.0);
+        assert!(plugins.observe_quota(vec![other()], true, now).is_none());
+        let both = vec![low("Codex", true, 3.0), other()];
+        assert!(plugins.observe_quota(both.clone(), false, now).is_none());
+        let sent = plugins.observe_quota(both, true, now);
+        assert!(sent.is_some_and(|sent| sent.is_empty()));
+        let (alert, _) = plugins.page_alert.clone().unwrap();
+        assert_eq!(
+            alert.title(crate::desktop_locale::Language::English),
+            "Codex: quota low"
+        );
+        crate::desktop_look::rows::clicked(Some("Dismiss"), |ui| plugins.show_quota_alert(ui));
+        assert!(plugins.page_alert.is_none());
+
+        // With notifications too, the other provider is told once.
+        plugins.set_delivery(true, true);
+        let sent = plugins.observe_quota(vec![other()], false, now).unwrap();
+        assert_eq!((sent.len(), plugins.page_alert.is_some()), (1, false));
+        assert!(plugins.saved.quota_notifications);
         plugins.remove(Plugin::QuotaAlerts);
         install(&mut plugins);
-        assert!(!plugins.saved.windows_quota_delivery);
+        assert!(!plugins.saved.quota_notifications && !plugins.saved.windows_quota_delivery);
         assert!(plugins.saved.preferences.low_quota);
     }
 }

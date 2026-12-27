@@ -84,6 +84,16 @@ pub(super) fn days_text(language: Language, days: i64) -> String {
     }
 }
 
+/// A day to come and how far away it is.
+pub(super) fn dated(
+    language: Language,
+    day: chrono::NaiveDate,
+    today: chrono::NaiveDate,
+) -> String {
+    let left = days_text(language, (day - today).num_days());
+    format!("{} · {left}", language.named_date(day, today))
+}
+
 /// When a plan starts, renews, ends or ended.
 pub(super) fn plan_date(
     language: Language,
@@ -801,8 +811,8 @@ pub(super) fn row_text(
         Status::TopUp => {
             let month = price(code, record.topped_up_in_month(today));
             parts.push(language.fill("{total} this month", &[("total", &month)]));
-            if let Some(reading) = record.balance(today, data.key.frame.rates) {
-                let left = price(code, reading.balance);
+            if let Some(reading) = data.balance(record) {
+                let left = price(&reading.currency, reading.balance);
                 parts.push(language.fill("Balance {balance}", &[("balance", &left)]));
                 parts.extend(on("Runs out {date}", reading.runs_out));
             }
@@ -939,10 +949,7 @@ pub(super) fn ring(
             let title = days_text(language, days);
             (fraction, days.to_string(), days <= SOON, title)
         }
-        Status::TopUp => match record
-            .balance(today, data.key.frame.rates)
-            .and_then(|now| now.share)
-        {
+        Status::TopUp => match data.balance(record).and_then(|now| now.share) {
             Some(share) => {
                 let label = format!("{:.0}%", share * 100.0);
                 let title = language.fill("{percent} left", &[("percent", &label)]);

@@ -3,6 +3,7 @@ mod deepseek;
 mod kimi;
 mod mimo;
 mod ollama_html;
+mod openai;
 mod opencode;
 mod workbuddy;
 
@@ -11,6 +12,7 @@ pub(super) use deepseek::deepseek;
 pub(super) use kimi::kimi;
 pub(super) use mimo::{mimo_body, mimo_console};
 pub(super) use ollama_html::ollama;
+pub(super) use openai::openai_credits;
 pub(super) use opencode::{opencode_balance, opencode_go};
 pub(super) use workbuddy::{workbuddy, workbuddy_enterprise};
 
@@ -20,7 +22,8 @@ use uuid::Uuid;
 
 use super::{Error, workspace_id};
 use crate::windows::tool_limits::readings::{
-    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, plan_name, shown, usd,
+    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, plan_name, shown, spent,
+    usd,
 };
 
 fn time(value: &Value) -> Option<DateTime<Utc>> {
@@ -711,7 +714,18 @@ fn used_from_remaining(value: &Value) -> Option<f64> {
 
 pub(super) fn stepfun(body: &Value) -> Result<Vec<Reading>, Error> {
     if body["status"].as_u64() != Some(1) {
-        return Err(Error::Unavailable);
+        // It can refuse a session in an answer that is fine otherwise.
+        let said = |field: &str| {
+            let text = body[field].as_str().unwrap_or_default().to_lowercase();
+            let about = |word| text.contains(word);
+            ["auth", "token", "login", "登录"].into_iter().any(about)
+        };
+        let refused = body["status"] == 0 && (said("message") || said("desc"));
+        return Err(if refused {
+            Error::Unauthorized
+        } else {
+            Error::Unavailable
+        });
     }
     let session = seconds(&body["five_hour_usage_reset_time"]);
     let week = seconds(&body["weekly_usage_reset_time"]);

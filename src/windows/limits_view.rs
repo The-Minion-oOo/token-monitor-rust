@@ -4,24 +4,32 @@
 pub(super) mod compact;
 mod history;
 pub(super) mod list;
+pub(super) mod plan;
+pub(super) mod refresh;
 
 use super::TrayApp;
 use super::appearance::Palette;
 use super::billing_services;
 use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
-use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
-use super::limit_readings::{self, Credits, Kind, Provider, Quota, State, Status, Window, reading};
+use super::limit_providers::{CODEX, Entry, Place, Providers};
+use super::limit_readings::{
+    self, Credits, End, Kind, Provider, Quota, Spend, State, Status, Window, reading,
+};
 use super::limit_settings::{self, QuotaHistory};
 use super::reset_forecast;
+use super::shared_limits::own_key;
 use super::subscriptions::Binding;
 use super::tool_limits;
 use crate::desktop_locale::{Language, fill, language, language_of, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons, paint};
+use crate::desktop_plugins::QuotaReading;
 use crate::hub::shared_settings::has_address;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Local, TimeDelta, Utc};
 use eframe::egui::{self, Align, Color32, FontId, Rect, Sense, Ui, vec2};
+use plan::{Line, Plans};
+use refresh::Refresh;
 use std::cmp::Ordering;
 use std::time::Duration;
 
@@ -30,14 +38,18 @@ impl TrayApp {
         self.plugins.show_quota_alert(ui);
         self.reset_forecast.follow(ui.ctx());
         self.limit_settings.keep_history_windows(ui.ctx());
-        match page(ui, &self.limit_accounts) {
-            Some(CODEX) => {
-                self.codex_limits.refresh(ui.ctx());
-                self.limit_checks.refresh(Some(CODEX));
-            }
-            Some(CLAUDE) => _ = self.claude_limits.refresh(ui.ctx()),
-            Some(tool) => self.limit_checks.refresh(Some(tool)),
-            None => (),
+        self.settle_refreshes(ui.ctx());
+        let frame = self.home_billing_frame();
+        let computer = self.hub_receiver.computer();
+        let mut billing = self.billing.lock().expect("Billing");
+        let refresh = billing.with_data(&ui.ctx().clone(), frame, |data| {
+            let plans = data.map(|data| plan::Plans { data, computer });
+            let refreshes = &self.refreshes;
+            page(ui, &self.limit_accounts, Beside { plans, refreshes })
+        });
+        drop(billing);
+        if let Some(index) = refresh {
+            self.refresh_account(ui.ctx(), index);
         }
     }
 
@@ -98,6 +110,8 @@ pub(super) struct Account {
     pub(super) slot: Option<u64>,
     /// The name from the paired Hub or from Settings.
     pub(super) name: Option<String>,
+    /// What tells its name from a similar one while addresses are masked.
+    pub(super) mark: Option<String>,
     /// Its place among the accounts of its provider, and how many there are.
     place: (usize, usize),
     /// Codex on this computer is signed in to it.
@@ -126,12 +140,70 @@ impl Account {
         u64::from_be_bytes(*first)
     }
 
+    fn owner(&self) -> limit_readings::Owner {
+        limit_readings::Owner {
+            id: self.id(),
+            name: self.name.clone(),
+            mark: self.mark.clone(),
+            away: false,
+        }
+    }
+
     /// What tells it from the other accounts of its provider.
     pub(super) fn title(&self, ui: &Ui) -> String {
-        if let Some(name) = &self.name {
-            return limit_settings::account_label(ui.ctx(), name).into_owned();
+        let mask = limit_settings::masks_emails(ui.ctx());
+        self.owner().label(language(ui), self.place.0, mask)
+    }
+
+    fn numbered(&self, language: Language) -> String {
+        language.fill("Account {number}", &[("number", &(self.place.0 + 1))])
+    }
+
+    /// Its current session windows, for the quota alerts.
+    /// `active` is the slot of the selected Codex profile. A name with an address in it stays out
+    /// of a notification, which others can see on the screen.
+    pub(super) fn sessions(
+        &self,
+        ctx: &egui::Context,
+        active: Option<u64>,
+        now: DateTime<Utc>,
+    ) -> Vec<QuotaReading> {
+        let language = language_of(ctx);
+        let mut name = String::from(language.phrase(self.entry().label));
+        if self.goes_by_name() {
+            let own = self.name.as_ref().filter(|own| !has_address(own));
+            let own = own.cloned().unwrap_or_else(|| self.numbered(language));
+            name = format!("{name} · {own}");
         }
-        fill(ui, "Account {number}", &[("number", &(self.place.0 + 1))])
+        let details = self.details();
+        let key = details.and_then(|account| Some(account.key.as_ref()?.key.clone()));
+        let codex = key.is_some() && self.entry().id == CODEX && self.slot == active;
+        let account = key.or_else(|| self.slot.map(|slot| slot.to_string()));
+        let account = account.map(|account| own_key(&["alerts", self.entry().id, &account]));
+        let quota = self.quota.iter().filter(|quota| !quota.stale);
+        let windows = quota.flat_map(|quota| quota.windows.iter().map(move |own| (quota, own)));
+        let sessions = windows.filter(|(_, window)| window.kind == Kind::Session);
+        let sessions = sessions.filter_map(|(quota, window)| {
+            let mut text = format!(
+                "{}: {}",
+                window.title(language, false),
+                reading(language, window, false)
+            );
+            if let Some(reset) = window.reset {
+                text = format!("{text} · {}", reset_text(language, window.end, reset, now));
+            }
+            Some(QuotaReading {
+                window: own_key(&["alerts", self.provider.id(), &window.label]),
+                account: account.clone(),
+                name: name.clone(),
+                text,
+                checked: quota.checked,
+                reset: window.reset,
+                remaining: 100.0 - window.used?,
+                codex: codex && window.reset.is_some(),
+            })
+        });
+        sessions.collect()
     }
 
     /// Whether its own name says more than its provider: one of several, or the only account
@@ -164,11 +236,13 @@ impl Account {
         for window in self.windows() {
             let value = value_now(language, &window, limit_settings::show_used(ctx), now);
             rows.extend([window.title(language, false), value]);
-            rows.extend(window.reset.map(|reset| reset_text(language, reset, now)));
+            rows.extend(
+                window
+                    .reset
+                    .map(|reset| reset_text(language, window.end, reset, now)),
+            );
         }
-        let resets = self.details().and_then(|account| account.reset_credits);
-        let resets = resets.filter(|&resets| resets > 0);
-        rows.extend(resets.map(|resets| resets_text(language, resets)));
+        rows.extend(resets(language, self.details(), now).map(|(count, _)| count));
         let name = self.name.as_ref();
         rows.extend(name.map(|name| limit_settings::account_label(ctx, name).into_owned()));
         rows
@@ -216,6 +290,7 @@ pub(super) fn accounts(
                 status: state.status,
                 slot: state.account,
                 name,
+                mark: None,
                 place: (0, 1),
                 signed_in: state.signed_in,
                 quota,
@@ -235,6 +310,25 @@ pub(super) fn accounts(
             account.place = (index, count);
             if mixed && account.name.is_none() {
                 account.name = Some(account.provider.label().into());
+            }
+        }
+        let names: Vec<_> = own.iter().map(|own| own.1.name.clone()).collect();
+        for (_, account) in own {
+            let id = account.id();
+            let Some(name) = &mut account.name else {
+                continue;
+            };
+            let names = || names.iter().flatten().map(String::as_str);
+            if !limit_settings::look_alike(name, names()) {
+                continue;
+            }
+            let twice = names().filter(|own| own.eq_ignore_ascii_case(name)).nth(1);
+            let mark = account.slot.unwrap_or(id);
+            let mark = limit_settings::account_mark(mark);
+            // One address can have several workspaces, which look the same without a mask too.
+            match twice {
+                Some(_) => *name = format!("{name} · {mark}"),
+                None => account.mark = Some(mark),
             }
         }
     }
@@ -316,40 +410,55 @@ pub(super) fn billing_accounts(
     accounts: &[Account],
     computer: &str,
 ) -> Vec<billing_services::Account> {
-    let used = accounts
-        .iter()
-        .filter(|account| account.quota.is_some() || account.slot.is_some());
-    let named = used.filter_map(|account| {
-        let details = account.details();
-        let origin = details.and_then(|details| details.origin.as_ref()?.key.clone());
-        let given = details.and_then(|details| Some(details.key.as_ref()?.key.clone()));
-        let service = account.entry().id;
-        // The profiles of Codex are counted. The number of any other account is random.
-        let counted = service == super::limit_providers::CODEX;
-        let owner = if counted { computer } else { "" };
-        let own = account.slot.map(|slot| {
-            super::shared_limits::own_key(&["subscription", service, owner, &slot.to_string()])
-        });
-        let own = own.unwrap_or_default();
-        let key = given.or(origin).unwrap_or_else(|| own.clone());
-        let label = account.provider.label();
-        let fixed = key.is_empty() && account.name.as_deref() == Some(label);
-        let profile = if fixed { label.into() } else { String::new() };
-        if key.is_empty() && !fixed && account.place.1 > 1 {
-            return None;
-        }
-        Some(billing_services::Account {
-            service: service.into(),
-            binding: Binding {
-                account_key: key,
-                profile_name: profile,
-                ..Binding::default()
-            },
-            shown: account.name.clone(),
-            own,
-        })
-    });
+    let accounts = accounts.iter();
+    let named = accounts.filter_map(|account| billing_account(account, computer));
     named.collect()
+}
+
+fn billing_account(account: &Account, computer: &str) -> Option<billing_services::Account> {
+    if account.quota.is_none() && account.slot.is_none() {
+        return None;
+    }
+    let windows = account.quota.iter().flat_map(|quota| &quota.windows);
+    let left = windows.clone().filter(|window| !window.spent);
+    let left = left.filter_map(|window| {
+        let (code, amount) = window.money.clone()?;
+        super::currency::price_digits(&code)?;
+        // What was bought comes before a part of the plan that starts again.
+        let again = window.reset.is_some() && window.end != End::Expiry;
+        Some((again, (code, amount.parse().ok()?)))
+    });
+    let balance = left.min_by_key(|(again, _)| *again);
+    let details = account.details();
+    let origin = details.and_then(|details| details.origin.as_ref()?.key.clone());
+    let given = details.and_then(|details| Some(details.key.as_ref()?.key.clone()));
+    let service = account.entry().id;
+    // The profiles of Codex are counted. The number of any other account is random.
+    let counted = service == super::limit_providers::CODEX;
+    let owner = if counted { computer } else { "" };
+    let own = account.slot.map(|slot| {
+        super::shared_limits::own_key(&["subscription", service, owner, &slot.to_string()])
+    });
+    let own = own.unwrap_or_default();
+    let key = given.or(origin).unwrap_or_else(|| own.clone());
+    let label = account.provider.label();
+    let fixed = key.is_empty() && account.name.as_deref() == Some(label);
+    let profile = if fixed { label.into() } else { String::new() };
+    if key.is_empty() && !fixed && account.place.1 > 1 {
+        return None;
+    }
+    Some(billing_services::Account {
+        service: service.into(),
+        binding: Binding {
+            account_key: key,
+            profile_name: profile,
+            ..Binding::default()
+        },
+        shown: account.name.clone(),
+        own,
+        only_money: balance.is_some() && windows.clone().all(|window| window.money.is_some()),
+        balance: balance.map(|(_, balance)| balance),
+    })
 }
 
 /// The readings of the accounts for the surfaces outside the window, which can show one of them.
@@ -357,11 +466,8 @@ pub(super) fn owned(accounts: &[Account]) -> impl Iterator<Item = Quota> {
     accounts.iter().filter_map(|account| {
         let mut quota = account.quota.clone()?;
         let other = |other: &Account| other.provider == account.provider && other.signed_in;
-        quota.owner = limit_readings::Owner {
-            id: account.id(),
-            name: account.name.clone(),
-            away: !account.signed_in && accounts.iter().any(other),
-        };
+        quota.owner = account.owner();
+        quota.owner.away = !account.signed_in && accounts.iter().any(other);
         Some(quota)
     })
 }
@@ -477,8 +583,15 @@ fn ends_with_room(
         .with_max_x(end.min(from + text.size().x))
 }
 
-/// The Limits page. Returns the provider to check again.
-pub(super) fn page(ui: &mut Ui, accounts: &[Account]) -> Option<&'static str> {
+/// What the page shows of an account beside its reading.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Beside<'a> {
+    plans: Option<Plans<'a>>,
+    refreshes: &'a [Refresh],
+}
+
+/// The Limits page. Returns the place of the account to check again.
+pub(super) fn page(ui: &mut Ui, accounts: &[Account], beside: Beside<'_>) -> Option<usize> {
     if accounts.is_empty() {
         crate::desktop_look::rows::note(ui, "Turn on a provider under AI Tool Limits in Settings.");
         return None;
@@ -490,47 +603,32 @@ pub(super) fn page(ui: &mut Ui, accounts: &[Account]) -> Option<&'static str> {
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let same = |a: &Account, b: &Account| a.entry().id == b.entry().id;
+            let mut before = 0;
             for (index, own) in accounts.chunk_by(same).enumerate() {
                 let id = own[0].entry().id;
                 let block = ui.push_id(id, |ui| {
                     ui.add_space(if index == 0 { -1.0 } else { 12.0 });
-                    let button = provider(ui, own);
+                    let again = provider(ui, own, beside);
                     if id == CODEX {
                         reset_forecast::ui(ui, [&font(ui, 11.0), &font(ui, 9.0)]);
                     }
                     ui.add_space(12.5);
-                    button
+                    again
                 });
                 let look = Look::of(ui);
                 let rect = block.response.rect;
                 let rule = egui::Stroke::new(1.0, look.line(0.08));
                 ui.painter().hline(rect.x_range(), rect.bottom(), rule);
-                let Some(button) = block.inner else { continue };
-                let hovered = ui.rect_contains_pointer(rect);
-                let again = refresh_button(ui, id, button, hovered, own[0].entry().label);
-                refresh = refresh.or(again.then_some(id));
+                refresh = refresh.or(block.inner.map(|own| before + own));
+                before += own.len();
             }
         });
     follow_the_clock(ui, accounts);
     refresh
 }
 
-/// Shows while the pointer is over its provider or it has the focus.
-fn refresh_button(ui: &Ui, id: &str, rect: Rect, hovered: bool, name: &str) -> bool {
-    let button = ui.interact(rect.expand(4.0), ui.scope_id().with(id), Sense::click());
-    let label = fill(ui, "Refresh {name}", &[("name", &phrase(ui, name))]);
-    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-    if hovered || button.has_focus() {
-        let look = Look::of(ui);
-        let lit = button.hovered() || button.has_focus();
-        let color = if lit { look.text } else { look.muted };
-        paint(ui.painter(), icons::REFRESH, rect, color);
-    }
-    button.on_hover_text(&label).clicked()
-}
-
-/// One provider. Returns the place of its refresh button.
-fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
+/// One provider. Returns the place of the account to check again.
+fn provider(ui: &mut Ui, own: &[Account], beside: Beside<'_>) -> Option<usize> {
     let look = Look::of(ui);
     let first = &own[0];
     let entry = first.entry();
@@ -562,6 +660,10 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
     };
     let title = (title.as_str(), &name, color);
     ends(ui, head, 20.0, [title, (&right, &meta, look.muted)]);
+    if let Some(plans) = beside.plans {
+        let at = if several { Line::Provider } else { Line::Alone };
+        plans.attach(ui, head, own, at);
+    }
     if first.status == Status::Pending && first.quota.is_none() {
         ghost(ui);
     }
@@ -573,8 +675,9 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
         ui.push_id("total", |ui| windows(ui, &total, 10.0));
         ui.add_space(8.0);
     }
-    let mut button = None;
+    let mut again = None;
     for (index, account) in own.iter().enumerate() {
+        let (mut area, mut place) = (head, None);
         if several {
             if index > 0 {
                 let gap = line(ui, 20.0);
@@ -583,6 +686,7 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
                 ui.add_space(8.0);
             }
             let rect = line(ui, 14.0);
+            area = rect;
             let title = account.title(ui);
             let right = note_of(ui, account);
             let color = name_color(ui, account);
@@ -596,43 +700,102 @@ fn provider(ui: &mut Ui, own: &[Account]) -> Option<Rect> {
             let room = if account.signed_in { 14.0 } else { 0.0 };
             let texts = [left, (&right, &meta, look.muted)];
             let title = ends_with_room(ui, rect, indent, room, texts);
+            if let Some(plans) = beside.plans {
+                plans.attach(ui, rect, std::slice::from_ref(account), Line::Member);
+            }
             if account.signed_in {
                 signed_in(ui, title, account);
             }
+            let center = title.right_center() + vec2(12.0, 0.0);
+            place = Some(Rect::from_center_size(center, vec2(10.0, 10.0)));
         }
-        let Some(quota) = &account.quota else {
-            continue;
-        };
-        let place = updated(ui, account, quota, &meta);
-        button = button.or(Some(place));
-        ui.add_space(8.5);
-        windows(ui, account, if several { 8.0 } else { 10.0 });
-        let resets = account.details().and_then(|account| account.reset_credits);
-        if let Some(resets) = resets.filter(|&resets| resets > 0) {
+        if let Some(quota) = &account.quota {
+            place = Some(updated(ui, account, quota, &meta));
+            ui.add_space(8.5);
+            windows(ui, account, if several { 8.0 } else { 10.0 });
+        }
+        let now = Utc::now();
+        if let Some((count, expiry)) = resets(language(ui), account.details(), now) {
             ui.add_space(8.0);
             let rect = line(ui, 12.0);
-            let text = resets_text(language(ui), resets);
-            let (left, right) = (
-                (text.as_str(), &font(ui, 9.0), look.muted),
-                ("", &meta, look.muted),
-            );
-            ends(ui, rect, 0.0, [left, right]);
+            let small = font(ui, 9.0);
+            let texts = [&count, &expiry].map(|text| (text.as_str(), &small, look.muted));
+            ends(ui, rect, 0.0, texts);
+            let dates = reset_dates(language(ui), account.details(), now);
+            let id = ui.scope_id().with(("resets", index));
+            let line = ui.interact(rect, id, Sense::hover());
+            line.widget_info(|| {
+                let text = format!("{count} {dates}");
+                egui::WidgetInfo::labeled(egui::Role::Label, true, text.trim_end())
+            });
+            if !dates.is_empty() {
+                line.on_hover_text(dates);
+            }
+        }
+        // Another computer has to ask for its own accounts.
+        let origin = account.details().and_then(|own| own.origin.as_ref());
+        if origin.is_some_and(|origin| origin.device.is_some()) {
+            continue;
+        }
+        // An account without a reading can be checked again too.
+        let place =
+            place.unwrap_or_else(|| Rect::from_min_size(line(ui, 12.0).min, vec2(10.0, 10.0)));
+        let hovered = ui.rect_contains_pointer(area.with_max_y(ui.min_rect().bottom()));
+        let mark = refresh::mark(beside.refreshes, account);
+        if refresh::button(ui, account, place, hovered, mark) {
+            again = Some(index);
         }
     }
-    // A provider without a reading can be checked again too.
-    button.or_else(|| {
-        let rect = line(ui, 12.0);
-        Some(Rect::from_min_size(rect.min, vec2(10.0, 10.0)))
-    })
+    again
 }
 
-pub(super) fn resets_text(language: Language, resets: u64) -> String {
-    let text = if resets == 1 {
+/// How many resets an account has saved, and when the first of them expire.
+pub(super) fn resets(
+    language: Language,
+    account: Option<&limit_readings::Account>,
+    now: DateTime<Utc>,
+) -> Option<(String, String)> {
+    let count = account?.reset_credits.filter(|&count| count > 0)?;
+    let text = if count == 1 {
         "{count} reset"
     } else {
         "{count} resets"
     };
-    language.fill(text, &[("count", &resets)])
+    let mut ends: Vec<_> = coming(account, now)
+        .map(|end| countdown(end - now))
+        .collect();
+    let more = ends.len().saturating_sub(3);
+    ends.truncate(3);
+    ends.extend((more > 0).then(|| format!("+{more}")));
+    let expiry = if ends.is_empty() {
+        String::new()
+    } else {
+        language.fill("Expires {value}", &[("value", &ends.join(" · "))])
+    };
+    Some((language.fill(text, &[("count", &count)]), expiry))
+}
+
+/// The day and time each saved reset expires, one to a line.
+fn reset_dates(
+    language: Language,
+    account: Option<&limit_readings::Account>,
+    now: DateTime<Utc>,
+) -> String {
+    let dates = coming(account, now).map(|end| {
+        let at = end.with_timezone(&Local);
+        let (day, left) = (language.numeric_day(at.date_naive()), countdown(end - now));
+        let left = language.fill("Expires {value}", &[("value", &left)]);
+        format!("{day} {} · {left}", at.format("%H:%M"))
+    });
+    dates.collect::<Vec<_>>().join("\n")
+}
+
+fn coming(
+    account: Option<&limit_readings::Account>,
+    now: DateTime<Utc>,
+) -> impl Iterator<Item = DateTime<Utc>> {
+    let ends = account.into_iter().flat_map(|account| &account.reset_ends);
+    ends.copied().filter(move |end| *end > now)
 }
 
 /// The plan of an account, or why it has no reading.
@@ -752,12 +915,17 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
             meter(ui, rect, window, color, value_color);
             // The history of the account says it too.
             let card = limit_settings::history_card(ui.ctx()) == QuotaHistory::Hover;
-            if let Some(detail) = &window.detail
-                && !(card && window.used.is_some())
-            {
+            let detail = window.detail.as_ref();
+            let detail = detail.filter(|_| !(card && window.used.is_some()));
+            let spend = window.spend.as_ref().and_then(Spend::text);
+            if detail.is_some() || spend.is_some() {
                 let id = ui.scope_id().with(("window", &window.label, window.owner));
                 let response = ui.interact(rect, id, Sense::hover());
-                response.on_hover_text(language(ui).refill(&DETAILS, detail));
+                response.on_hover_ui(|ui| {
+                    for text in spend.iter().chain(detail) {
+                        ui.label(language(ui).refill(&DETAILS, text));
+                    }
+                });
             }
         }
     }
@@ -797,9 +965,9 @@ fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32, value_color: 
     let foot = bar.bottom() + 2.0;
     if foot + 9.0 <= rect.bottom() {
         let foot = Rect::from_min_max(egui::pos2(rect.left(), foot), rect.right_bottom());
-        let text = window
-            .reset
-            .map_or_else(String::new, |reset| reset_text(language(ui), reset, now));
+        let text = window.reset.map_or_else(String::new, |reset| {
+            reset_text(language(ui), window.end, reset, now)
+        });
         let font = font(ui, 9.0);
         ends(
             ui,
@@ -820,7 +988,7 @@ fn value_now(language: Language, window: &Window, show_used: bool, now: DateTime
 
 /// What a reading says beside its percentage. The first one that fits counts, so the longer
 /// ones come first.
-const DETAILS: [&str; 16] = [
+const DETAILS: [&str; 20] = [
     "{used} of {total} credits used",
     "{count} credits used",
     "{used} of {total} requests used",
@@ -831,22 +999,31 @@ const DETAILS: [&str; 16] = [
     "{amount} remaining of {total}",
     "{amount} remaining",
     "{share}% of {total}",
+    "{amount} spent today",
+    "{amount} spent in 7 days",
     "{amount} spent this month",
     "{amount} spent in total",
+    "{amount} spent since {date}",
     "{used} of {total} used",
     "{amount} used",
     "Key expires {time}",
+    "{amount} expires {date}",
     "Monthly tool allowance",
 ];
 
-fn reset_text(language: Language, reset: DateTime<Utc>, now: DateTime<Utc>) -> String {
+fn reset_text(language: Language, end: End, reset: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let (over, later) = match end {
+        End::Reset => ("Reset now", "Reset {value}"),
+        End::Expiry => ("Expires now", "Expires {value}"),
+        End::Mixed => ("Changes now", "Changes in {value}"),
+    };
     let left = reset - now;
     if left < TimeDelta::minutes(-1) {
         String::new()
     } else if left <= TimeDelta::zero() {
-        language.phrase("Reset now").into()
+        language.phrase(over).into()
     } else {
-        language.fill("Reset {value}", &[("value", &countdown(left))])
+        language.fill(later, &[("value", &countdown(left))])
     }
 }
 

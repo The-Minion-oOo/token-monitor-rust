@@ -118,7 +118,9 @@ mod wsl_panel;
 use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{Look, icons, paint};
-use crate::desktop_plugins::{self, DashboardPage, PageAction as PluginPageAction, Plugin};
+use crate::desktop_plugins::{
+    self, DashboardPage, PageAction as PluginPageAction, Plugin, QuotaKind,
+};
 use crate::desktop_ui::{Compact, format_tokens};
 use crate::history::{History, SessionDayError};
 use crate::hub::{self, Hub, HubSettings, history::dashboard::DerivedRange};
@@ -2339,6 +2341,7 @@ struct TrayApp {
     /// What Model Intelligence was told about the usage.
     kept_models: usage_query::Kept,
     home_billing: Option<(HomeBillingKey, billing::Frame)>,
+    refreshes: Vec<limits_view::refresh::Refresh>,
     billing: Arc<std::sync::Mutex<billing::Billing>>,
     page: Page,
     /// Whether a person went to the Limits page, which can also be the first view.
@@ -2506,12 +2509,15 @@ impl TrayApp {
         );
         let history = Arc::clone(&limit_history);
         let codex_history = codex_limits.history();
+        let renewals = limit_credentials::renewals::Renewals::new(&options.config.state_root());
         let check = move |job: &limit_checks::Job| {
             if let limit_checks::Origin::Codex(profile) = &job.wanted.origin {
                 return codex_limits::read_beside(profile, &codex_history, job);
             }
-            let mut quota = tool_limits::check_in_background(job)?;
-            history.keep(job, &mut quota);
+            let mut quota = tool_limits::check_in_background(job, &renewals)?;
+            if job.wanted.tool != limit_providers::OPENAI {
+                history.keep(job, &mut quota);
+            }
             Ok(quota)
         };
         let limit_checks = limit_checks::Checks::new(check, announce);
@@ -2615,6 +2621,7 @@ impl TrayApp {
             usage_revision: 0,
             kept_models: usage_query::Kept::default(),
             home_billing: None,
+            refreshes: Vec::new(),
             workspace_views: workspace_views::Settings::open(&state_root, options.new_profile),
             billing,
             page: Page::Usage,
@@ -2684,6 +2691,7 @@ impl TrayApp {
             reported_appearance: None,
         };
         app.configure_limits();
+        app.offer_limits();
         if !options.benchmark {
             thread::spawn(tool_limits::clean_up);
         }
@@ -2842,14 +2850,17 @@ impl TrayApp {
     }
 
     /// Whether the dock, the bubble or the tray shows the Codex quota, the
-    /// Claude quota or the live rate.
+    /// Claude quota or the live rate. The quota alerts need both quotas too.
     fn surface_wants(&self) -> [bool; 3] {
         let surfaces = [
             self.edge_dock.wants(),
             self.bubble.wants(),
             self.tray.wants(),
         ];
-        std::array::from_fn(|index| surfaces.iter().any(|wanted| wanted[index]))
+        let alerts = [self.plugins.alerts(); 2];
+        std::array::from_fn(|index| {
+            surfaces.iter().any(|wanted| wanted[index]) || alerts.get(index) == Some(&true)
+        })
     }
 
     /// Every enabled provider in the saved order, with the last reading of each account.
@@ -2873,17 +2884,59 @@ impl TrayApp {
         limit_readings::arrange(shown, states)
     }
 
+    /// Sends the quota alerts of new readings as notifications. `open` is the Limits page.
+    fn send_alerts(&mut self, read: bool, open: bool, ctx: &Context) {
+        self.plugins
+            .set_notifies(self.tray.notifies() || self.benchmark);
+        let language = desktop_locale::language_of(ctx);
+        if self.plugins.take_test() && !self.benchmark {
+            let text = language.phrase("This is a test. Your quota is not low.");
+            self.tray
+                .notify(language.phrase("AI Tool Limits"), text, false);
+        }
+        self.sync_quota_demand();
+        if !read || self.quitting || !self.plugins.watches(open) {
+            return;
+        }
+        let now = Utc::now();
+        let active = self.codex_limits.active_slot();
+        let accounts = self.limit_accounts.iter();
+        let readings = accounts.flat_map(|account| account.sessions(ctx, active, now));
+        let Some(alerts) = self.plugins.observe_quota(readings.collect(), open, now) else {
+            return;
+        };
+        self.report_plugins_after_draw = true;
+        if self.benchmark || alerts.is_empty() {
+            return;
+        }
+        // Windows shows only the last of several, so one notification has them all.
+        let low = alerts.iter().any(|alert| alert.kind == QuotaKind::Low);
+        if let [alert] = &alerts[..] {
+            self.tray.notify(&alert.title(language), &alert.text, low);
+            return;
+        }
+        let lines = alerts.iter().map(|alert| alert.title(language));
+        let lines: Vec<_> = lines.collect();
+        self.tray
+            .notify(language.phrase("AI Tool Limits"), &lines.join("\n"), low);
+    }
+
     /// Reads the limits again for every view and surface.
     fn read_limits(&mut self) -> Vec<Quota> {
         self.limit_credentials.open_names();
-        let states = self.limit_states();
+        let mut states = self.limit_states();
+        self.limit_providers.join(&mut states, Utc::now());
         let computer = self.hub_receiver.computer();
         let interval = self.limit_settings.saved().interval();
         let changed = self.shared_limits.update(&states, computer, interval);
         if changed {
             self.hub_usage_version = self.hub_usage_version.wrapping_add(1);
         }
-        self.shared_limits.host(self.hub.as_mut(), changed);
+        let spend = self
+            .android_sync
+            .as_ref()
+            .is_some_and(|sync| sync.choices().spend);
+        self.shared_limits.host(self.hub.as_mut(), changed, spend);
         let own_hub = self.hub.as_ref().map(|hub| hub.address);
         let mut states = self.shared_limits.add_others(
             states,
@@ -2891,13 +2944,13 @@ impl TrayApp {
             self.hub_receiver.limits(own_hub),
             computer,
         );
-        for state in &mut states {
-            self.limit_providers.trim(state);
-        }
+        self.limit_providers.trim(&mut states);
         let hub = &self.hub_receiver;
         let accounts = limits_view::accounts(states.clone(), |slot, key| {
             let named = key.and_then(|key| hub.provider_label(key.provider, &key.key));
+            let joined = || self.limit_providers.joined_with(slot?);
             let named = named.or_else(|| self.limit_credentials.name(slot?));
+            let named = named.or_else(|| self.limit_credentials.name(joined()?));
             let named = named.or_else(|| self.codex_limits.profile_name(slot?));
             // An order of this computer comes before that of the Hub.
             let own = slot.and_then(|slot| self.limit_providers.account_place(slot));
@@ -3073,7 +3126,6 @@ impl TrayApp {
         self.claude_limits.close();
         self.limit_list.close();
         self.limit_reports.close();
-        self.plugins.close_quota_alert();
         self.bubble.flush();
         self.tray.flush();
         if self.export.in_progress() {
@@ -3085,6 +3137,7 @@ impl TrayApp {
     fn refresh(&mut self) {
         self.message = None;
         self.refresh_button.usage = self.collector.refresh();
+        self.collection_settings.refresh_cursor();
         self.refresh_limits();
     }
 
@@ -3784,6 +3837,8 @@ impl TrayApp {
             let mut device = crate::hub_wire::sender_device(id, usage, at, interval);
             // The Hub keeps the days that it has.
             device.as_object_mut()?.remove("history");
+            // It keeps the earlier limits as well, unless there are others without the spend.
+            device["limits"] = self.shared_limits.upload(false)?;
             Some(device)
         });
         let own = (self.android_sync.as_ref())
@@ -3863,6 +3918,7 @@ impl TrayApp {
             interval: self.collection_settings.interval(),
             untracked: self.collection_settings.config().untracked,
         });
+        let spend = self.hub_receiver.shares_spend();
         self.hub_receiver.offer_usage(
             observed.filter(|_| sends).map(|_| self.hub_usage_version),
             summary,
@@ -3878,7 +3934,7 @@ impl TrayApp {
                         .hub_title_owner
                         .clone()
                         .zip(self.hub_title_names.clone()),
-                    limits: self.shared_limits.upload(),
+                    limits: self.shared_limits.upload(spend),
                 })
             },
         );
@@ -4403,9 +4459,16 @@ impl TrayApp {
             .share_switches(&mut self.limit_settings);
         limit_settings::share(ctx, self.limit_settings.saved());
         self.configure_limits();
+        self.offer_limits();
         self.sync_quota_sources();
         self.dashboard_window.repaint(ctx);
         ctx.request_repaint();
+    }
+
+    /// The Limits page has something to show only while a provider is on.
+    fn offer_limits(&mut self) {
+        let any = !self.limit_providers.shown().is_empty();
+        self.workspace_views.offer_limits(any);
     }
 
     /// Benchmarks and a closing app check nothing in the background.
@@ -5356,15 +5419,8 @@ impl eframe::App for TrayApp {
         let changed = updated || checked || self.claude_quota != claude_quota;
         self.claude_quota = claude_quota;
         let due = self.readings_due(changed, ctx);
-        if open {
-            let now = Utc::now();
-            let quota = self.codex_limits.quota_reading(now);
-            if received {
-                self.plugins.observe_quota(quota, now);
-                self.report_plugins_after_draw = true;
-            } else if quota.is_none() {
-                self.plugins.close_quota_alert();
-            }
+        if open && received {
+            self.report_plugins_after_draw = true;
         }
         if self.report_hidden {
             if is_window_visible(frame) == Some(false) {
@@ -5397,7 +5453,18 @@ impl eframe::App for TrayApp {
                 });
             }
         }
+        if self.plugins.take_forgotten_session()
+            && let Err(message) = self
+                .limit_providers
+                .forget_openai(&mut self.limit_credentials)
+        {
+            self.plugins.report_error(message);
+        }
+        if self.limit_providers.set_credits(self.plugins.credits()) {
+            self.sync_limit_settings(ctx);
+        }
         let limits = due.then(|| self.read_limits());
+        self.send_alerts(due, open, ctx);
         if open && self.benchmark {
             self.codex_limits.report(&self.limit_accounts, ctx);
             self.claude_limits.report(&self.limit_accounts, ctx);

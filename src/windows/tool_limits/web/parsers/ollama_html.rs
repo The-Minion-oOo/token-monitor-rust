@@ -116,21 +116,18 @@ impl Block {
     fn rows(self) -> Vec<Reading> {
         if self.label == Label::Wallet {
             return [
-                (self.label.scope(), self.balance),
-                ("Monthly credits used", self.wallet_spent),
+                (self.label.scope(), self.balance, false),
+                ("Monthly credits used", self.wallet_spent, true),
             ]
             .into_iter()
-            .filter_map(|(label, amount)| {
-                amount.map(|amount| {
-                    meter(
-                        label,
-                        Amount::Balance {
-                            currency: "USD".into(),
-                            total: format!("{amount:.2}"),
-                        },
-                        None,
-                    )
-                })
+            .filter_map(|(label, amount, spent)| {
+                let (currency, total) = ("USD".into(), format!("{:.2}", amount?));
+                let amount = if spent {
+                    Amount::Spent { currency, total }
+                } else {
+                    Amount::Balance { currency, total }
+                };
+                Some(meter(label, amount, None))
             })
             .collect();
         }

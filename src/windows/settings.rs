@@ -463,6 +463,8 @@ impl TrayApp {
                     reports: &mut self.limit_reports,
                     hub: &mut self.hub_receiver,
                     accounts: &self.limit_accounts,
+                    shared: &self.shared_limits,
+                    try_out: super::tool_limits::try_out,
                     history_closed: self.limit_history.closed(),
                 };
                 let listed = self.limit_list.ui(ui, &mut parts, |ui, provider| {

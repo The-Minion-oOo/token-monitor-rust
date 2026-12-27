@@ -35,13 +35,17 @@ I ran the Rust checks and Javis v0.108.0 against the same synthetic responses. T
 | Sub2API account | USD 4.25 remaining | USD 4.25 remaining |
 | Custom balance, divisor 100 | EUR 2.50 remaining | EUR 2.50 remaining |
 
+A New API account also asks its server for what was spent today, in seven days and this month. Where a day begins between two whole hours of UTC, the server can’t tell the days apart, so the app doesn’t ask. A Sub2API account shows the spend of this month and in total. When a server doesn’t answer that, the balance still shows.
+
+A Sub2API access token ends after a while. With the optional refresh token beside it, the app gets the next pair when the server answers 401. A refresh token counts once, so the app first makes sure that it can save the next pair, saves it, and only then reads the balance. Don’t use the same refresh token in another app or in a second profile, because one would use up the other’s.
+
 When only one third-party account is set up and it has a name, Limits, Home and the Dashboard show that name in place of **Third-party APIs**. Home and the Dashboard put the provider before it when provider names are on.
 
 [Fixture inputs](../benchmarks/cloud_quota_fixtures.json) · [Javis replay](../benchmarks/cloud_quota_reference.cjs) · [Rust checks](../src/windows/tool_limits/cloud_tests.rs)
 
 [Third-party fixture inputs](../benchmarks/third_party_quota_fixtures.json) · [Javis third-party replay](../benchmarks/third_party_quota_reference.cjs) · [Rust routing checks](../src/windows/tool_limits/third_party/tests.rs)
 
-The checks used generated responses. Live account verification belongs to provider acceptance. Volcengine currently runs through Ark CLI profiles. A standalone signed Volcengine API connection and Ollama’s web session remain separate coverage gaps. Third-party dashboard spend and Sub2API token renewal remain open. [Provider acceptance](PARITY_CHECKLIST.md#11-remaining-tool-and-provider-matrix)
+The checks used generated responses. Live account verification belongs to provider acceptance. Volcengine currently runs through Ark CLI profiles. A standalone signed Volcengine API connection and Ollama’s web session remain separate coverage gaps. [Provider acceptance](PARITY_CHECKLIST.md#11-remaining-tool-and-provider-matrix)
 
 
 

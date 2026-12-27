@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use super::{
     Amount, Reading, epoch_ms, epoch_seconds_or_millis, identify, iso, meter, money, number,
-    percentage, shown, usd,
+    percentage, shown, spent, usd,
 };
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use crate::windows::tool_limits::Error;
@@ -158,7 +158,7 @@ pub(super) fn openrouter_key(body: &Value, observed: DateTime<Utc>) -> Result<Ve
         ("usage", "Key spend all time", None),
     ] {
         if let Some(amount) = nonnegative(&data[field]) {
-            let mut row = usd(label, amount);
+            let mut row = spent(label, amount);
             row.resets_at = reset;
             rows.push(row);
         }
