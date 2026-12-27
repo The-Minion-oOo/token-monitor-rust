@@ -453,7 +453,7 @@ impl Credentials {
             && let Some(folder) = self.saved.path.parent()
         {
             let renewals = renewals::Renewals::new(folder);
-            match renewals.tidy(&self.saved.value.accounts) {
+            match renewals.tidy() {
                 Ok(()) => self.cleanup_failed.store(false, Ordering::Relaxed),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     let failed = Arc::clone(&self.cleanup_failed);

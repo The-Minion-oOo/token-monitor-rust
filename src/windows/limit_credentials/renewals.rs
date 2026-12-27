@@ -108,15 +108,8 @@ impl Renewals {
     }
 
     /// Forgets what belongs to no saved account, without waiting for an active renewal.
-    pub(super) fn tidy(&self, saved: &[Record]) -> io::Result<()> {
-        if self
-            .read()?
-            .accounts
-            .iter()
-            .all(|entry| saved.iter().any(|record| entry.belongs(record)))
-        {
-            return Ok(());
-        }
+    pub(super) fn tidy(&self) -> io::Result<()> {
+        // A first renewal can be writing the file, even when no entry exists yet.
         let _lock = profile_json::lock_directory(&self.0, LOCK)?;
         self.tidy_latest()
     }
@@ -128,9 +121,12 @@ impl Renewals {
     }
 
     fn tidy_latest(&self) -> io::Result<()> {
-        let saved = load(&self.0.join(super::FILE))?;
         let mut renewed = self.read()?;
         let count = renewed.accounts.len();
+        if count == 0 {
+            return Ok(());
+        }
+        let saved = load(&self.0.join(super::FILE))?;
         renewed
             .accounts
             .retain(|entry| saved.accounts.iter().any(|record| entry.belongs(record)));
@@ -188,7 +184,10 @@ mod tests {
     #[test]
     fn a_renewed_credential_lasts_as_long_as_the_saved_one() {
         let root = tempfile::tempdir().unwrap();
-        let mut credentials = Credentials::open(root.path());
+        let (done, answered) = mpsc::channel();
+        let mut credentials = Credentials::open(root.path()).notify(move || {
+            let _ = done.send(());
+        });
         let id = credentials.save(None, "deepseek", &key("fixture-old"));
         let id = id.unwrap();
         let first = saved(&credentials);
@@ -231,6 +230,8 @@ mod tests {
         assert!(renewals.read().unwrap().accounts.is_empty());
         fs::write(&file, "damaged").unwrap();
         turn.ready().unwrap();
+        drop(turn);
+        answered.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     #[test]
@@ -253,5 +254,34 @@ mod tests {
         answered.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(renewals.read().unwrap().accounts.is_empty());
         assert!(credentials.message().is_none());
+    }
+
+    #[test]
+    fn removal_waits_for_a_first_renewal_that_already_read_the_old_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let (done, answered) = mpsc::channel();
+        let mut credentials = Credentials::open(root.path()).notify(move || {
+            let _ = done.send(());
+        });
+        let id = credentials
+            .save(None, "deepseek", &key("old-fixture"))
+            .unwrap();
+        let record = saved(&credentials);
+        let renewals = Renewals::new(root.path());
+        let turn = renewals.turn(&AtomicBool::new(false)).unwrap();
+        turn.ready().unwrap();
+        let pending = Renewed {
+            accounts: vec![Entry {
+                id,
+                of: record.mark(),
+                protected: seal(&scope(&record), &key("first-renewal-fixture")).unwrap(),
+            }],
+        };
+        // The renewing worker read the credential before removal, but has yet to publish.
+        credentials.remove(id).unwrap();
+        renewals.write(&pending).unwrap();
+        drop(turn);
+        answered.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(renewals.read().unwrap().accounts.is_empty());
     }
 }
