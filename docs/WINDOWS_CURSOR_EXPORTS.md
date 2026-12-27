@@ -19,13 +19,13 @@ Since October 1, 2026, Cursor reports billing usage in a new place. The sync rea
 It uses the session token that is saved for Cursor under **AI Tool Limits**, so there is no second place to paste it. **A session token gives access to the whole Cursor account, not only to usage.**
 
 - **What is sent where.** While the switch is on, the bundled Tokscale scanner sends the token to Cursor and asks for the billing usage since October 1, 2026. Until Cursor has that for the account, it also asks for the older usage list. It goes through the proxy of the app.
-- **How often.** At most once an hour, also after a restart. After failures the pause grows to 2, 4, 8, 16 and then 24 hours. If Cursor refuses a token, the app doesn’t send it again until you save a new one.
+- **How often.** By itself at most once an hour for each account, also after a restart. After failures the pause grows to 2, 4, 8, 16 and then 24 hours. **Refresh** asks at once, and so does a new token. If Cursor refuses a token, the app doesn’t send it again until you save a new one.
 - **Where the token is.** It is saved encrypted for your Windows account, like the other sign-ins. The scanner can only read a sign-in from a plain file. The app writes that file into a temporary folder that only your Windows account can open, and deletes the folder when the sync ends, also after an error. If the app crashes, the next start deletes it. The token is never in a log, in the arguments of a program or in its environment.
 - **What the scanner can’t use.** It runs with an empty home folder and `--stored-only`. It doesn’t read the sign-in of Cursor’s own programs or the cookies of a browser.
 - **Incomplete usage.** Cursor can need several syncs to hand over everything. Until then, the card says **Partly synced**, and the usage so far counts.
 - **Several accounts.** Each saved sign-in is synced by itself. An account that is saved twice is asked for once.
 
-Removing the token under **AI Tool Limits** ends a running sync and keeps the synced usage. **Delete synced usage** deletes it and turns the sync off. Days in the retained history stay on this computer without counting, until you choose **Clear retained data**.
+Removing a token under **AI Tool Limits** ends a running sync and keeps the synced usage. The other accounts stay signed in and are asked again right away. **Delete synced usage** deletes it and turns the sync off. Days in the retained history stay on this computer without counting, until you choose **Clear retained data**.
 
 There is no sign-in through the browser. In Javis it uses the client ID of Cursor’s own programs at an internal address, so I left it out on purpose.
 

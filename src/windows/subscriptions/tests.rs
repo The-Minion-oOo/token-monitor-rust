@@ -306,15 +306,37 @@ fn older_plans_and_top_ups_load_unchanged() {
     assert_eq!(goose.topped_up(), 400_000);
     assert_eq!(goose.topped_up_in_month(day("2026-02-10")), 100_000);
     let rates = super::super::currency::Settings::open(root.path()).billing_rates();
-    let reading = goose.balance(day("2026-01-20"), rates).unwrap();
+    let reading = goose.balance(day("2026-01-20"), rates, None).unwrap();
     assert_eq!((reading.balance, reading.day), (200_000, day("2026-01-11")));
     // ¥1,000 went in 10 days, so ¥2,000 lasts 20 more.
     assert!((reading.share.unwrap() - 2.0 / 3.0).abs() < 1e-9);
     assert_eq!(reading.runs_out, Some(day("2026-01-31")));
-    let on = |today| goose.balance(day(today), rates);
+    let on = |today| goose.balance(day(today), rates, None);
     assert_eq!(on("2026-01-31").unwrap().runs_out, reading.runs_out);
     // The next top-up adds to the balance, so the one noted before it no longer holds.
     assert_eq!(on("2026-02-01"), None);
+    // What the provider says does, and it can be in another currency than the ledger.
+    let live = |currency: &str, left| {
+        let live = (currency.to_owned(), left);
+        goose
+            .balance(day("2026-02-10"), rates, Some(&live))
+            .unwrap()
+    };
+    let same = live(&goose.terms.currency, 1000.0);
+    assert_eq!((same.balance, same.day), (100_000, day("2026-02-10")));
+    // ¥3,000 went in 40 days.
+    assert_eq!(same.per_day, Some(7500));
+    assert_eq!(same.runs_out, Some(day("2026-02-23")));
+    let other = live("USD", 1.0);
+    assert_eq!((other.balance, &*other.currency), (100, "USD"));
+    let share = usd(rates, 100, "USD") / usd(rates, goose.topped_up(), &goose.terms.currency);
+    assert!((other.share.unwrap() - share).abs() < 1e-9);
+    // Without a rate only the balance is known.
+    let unknown = live("XYZ", -1.0);
+    assert_eq!(
+        (unknown.balance, unknown.share, unknown.per_day),
+        (0, None, None)
+    );
 
     let saved = serde_json::to_value(&document).unwrap();
     assert_eq!(Document::parse(saved), Ok(document));
@@ -374,7 +396,11 @@ fn records_from_other_apps_are_read_the_way_javis_reads_them() {
     value["balances"] = json!([{"date": "2026-01-15", "amountMinor": 250}]);
     let root = tempfile::tempdir().unwrap();
     let rates = super::super::currency::Settings::open(root.path()).billing_rates();
-    let on = |today| record(value.clone()).balance(day(today), rates).unwrap();
+    let on = |today| {
+        record(value.clone())
+            .balance(day(today), rates, None)
+            .unwrap()
+    };
     let reading = on("2026-01-25");
     assert_eq!(
         (reading.share, reading.runs_out),
@@ -385,4 +411,19 @@ fn records_from_other_apps_are_read_the_way_javis_reads_them() {
         (on("2026-01-26").balance, on("2026-01-26").runs_out),
         (250, None)
     );
+}
+
+#[test]
+fn the_time_a_plan_ran_leaves_out_the_gaps() {
+    let one = plan("2026-01-31", json!({}));
+    assert_eq!(one.ran(day("2026-02-27")), (0, 27));
+    assert_eq!(one.ran(day("2026-03-31")), (2, 59));
+    assert_eq!(one.ran(day("2026-01-01")), (0, 0));
+    let mut first = period("per_1", "2026-01-01", 2000);
+    first["autoRenew"] = json!(false);
+    first["endDate"] = json!("2026-02-16");
+    let again = period("per_2", "2026-06-01", 2000);
+    let two = record(shared("a", "codex", json!([first, again])));
+    assert_eq!(two.ran(day("2026-03-01")), (1, 46));
+    assert_eq!(two.ran(day("2026-06-16")), (2, 61));
 }

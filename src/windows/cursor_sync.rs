@@ -82,38 +82,29 @@ struct Asked {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 struct Saved {
-    /// When the last sync of any account began.
-    asked: Option<DateTime<Utc>>,
     accounts: BTreeMap<u64, Asked>,
-}
-
-fn hour() -> TimeDelta {
-    TimeDelta::hours(1)
 }
 
 impl Saved {
     /// A time that is still to come was saved before the clock was set back. Counting from
     /// now on keeps the pause at least as long as it was.
     fn settle(&mut self, now: DateTime<Utc>) {
-        let accounts = self.accounts.values_mut().map(|asked| &mut asked.at);
-        for at in accounts.chain(&mut self.asked) {
-            *at = now.min(*at);
+        for asked in self.accounts.values_mut() {
+            asked.at = now.min(asked.at);
         }
     }
 
-    /// When the account can be asked for again. Never, until its sign-in is replaced, once
-    /// Cursor refused it.
-    fn due(&self, account: &Account, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let earliest = self.asked.map_or(now, |at| at + hour());
-        let Some(asked) = self.accounts.get(&account.record.id) else {
-            return Some(earliest);
+    /// How long the account still waits. A new sign-in doesn't, and `now` is all a refresh
+    /// waits for. Once Cursor refused a sign-in, it isn't asked with it again.
+    fn wait(&self, account: &Account, now: DateTime<Utc>, refresh: bool) -> Option<TimeDelta> {
+        let asked = self.accounts.get(&account.record.id);
+        let Some(asked) = asked.filter(|asked| asked.mark == account.mark) else {
+            return Some(TimeDelta::zero());
         };
-        if asked.mark != account.mark {
-            return Some(earliest);
-        }
         match asked.outcome {
             Outcome::Refused | Outcome::Nameless => None,
-            _ => Some(earliest.max(asked.at + pause(asked.failures))),
+            _ if refresh => Some(TimeDelta::zero()),
+            _ => Some(asked.at + pause(asked.failures) - now),
         }
     }
 }
@@ -124,6 +115,7 @@ fn pause(failures: u32) -> TimeDelta {
     TimeDelta::hours(hours.min(LONGEST_PAUSE).into())
 }
 
+#[derive(Clone)]
 struct Account {
     record: Record,
     mark: String,
@@ -145,8 +137,10 @@ pub(super) struct Sync {
     saved: Stored<Saved>,
     accounts: Vec<Account>,
     running: Option<Running>,
-    /// The clock can be set forward. This one can't.
-    started: Option<Instant>,
+    /// When each sign-in was last used. The clock can be set forward. This one can't.
+    started: BTreeMap<u64, (String, Instant)>,
+    /// Someone asked for new usage.
+    refresh: bool,
     left_behind: bool,
     confirming: bool,
 }
@@ -167,10 +161,33 @@ impl Sync {
             state_root,
             accounts: Vec::new(),
             running: None,
-            started: None,
+            started: BTreeMap::new(),
+            refresh: false,
             left_behind: false,
             confirming: false,
         }
+    }
+
+    /// Asks at the next look, without the pause between two syncs.
+    pub(super) fn refresh(&mut self) {
+        self.refresh = true;
+    }
+
+    fn wait(
+        &self,
+        next: &Saved,
+        account: &Account,
+        now: DateTime<Utc>,
+        refresh: bool,
+    ) -> Option<Duration> {
+        let wait = next
+            .wait(account, now, refresh)?
+            .to_std()
+            .unwrap_or_default();
+        let started = self.started.get(&account.record.id);
+        let started = started.filter(|(mark, _)| !refresh && *mark == account.mark);
+        let left = started.map(|(_, at)| HOUR.saturating_sub(at.elapsed()));
+        Some(wait.max(left.unwrap_or_default()))
     }
 
     /// Takes the answers of a sync, ends one that isn't wanted any more and, while `on`,
@@ -204,24 +221,24 @@ impl Sync {
             }
             self.take_answers();
         }
+        let refresh = std::mem::take(&mut self.refresh);
         if !on || self.running.is_some() {
             return None;
         }
         let mut next = self.saved.value.clone();
         next.settle(now);
-        let due = |account: &Account| next.due(account, now);
-        let first = self.accounts.iter().filter_map(due).min()?;
-        let wait = (first - now).to_std().unwrap_or_default();
-        let since = self.started.map(|started| started.elapsed());
-        let wait = wait.max(since.map_or(Duration::ZERO, |since| HOUR.saturating_sub(since)));
-        if !wait.is_zero() {
+        let wait = |account: &Account| self.wait(&next, account, now, refresh);
+        let due = |account: &&Account| wait(account).is_some_and(|wait| wait.is_zero());
+        let due: Vec<_> = self.accounts.iter().filter(due).cloned().collect();
+        if due.is_empty() {
+            let wait = self.accounts.iter().filter_map(wait).min()?;
             // Saved, or the next look would begin the pause again.
             if next != self.saved.value {
                 self.saved.save(next, load);
             }
             return Some(wait);
         }
-        self.start(next, folder, now, wake);
+        self.start(next, due, folder, now, wake);
         // When it couldn't start, it waits like after a sync.
         self.running.is_none().then_some(HOUR)
     }
@@ -229,18 +246,17 @@ impl Sync {
     fn start(
         &mut self,
         mut next: Saved,
+        due: Vec<Account>,
         folder: &Path,
         now: DateTime<Utc>,
         wake: impl Fn() + Send + 'static,
     ) {
-        self.started = Some(Instant::now());
         let mut waiting = BTreeMap::new();
         let mut records = Vec::new();
-        for account in &self.accounts {
-            if next.due(account, now).is_none_or(|due| due > now) {
-                continue;
-            }
+        for account in due {
             let id = account.record.id;
+            let started = (account.mark.clone(), Instant::now());
+            self.started.insert(id, started);
             let before = next.accounts.get(&id).cloned();
             let same = before.as_ref().filter(|asked| asked.mark == account.mark);
             // It counts as failed until the answer, so a crash can't make syncs more frequent.
@@ -252,10 +268,9 @@ impl Sync {
                 synced: before.as_ref().and_then(|asked| asked.synced),
             };
             next.accounts.insert(id, asked);
-            waiting.insert(id, (account.mark.clone(), before));
-            records.push(account.record.clone());
+            waiting.insert(id, (account.mark, before));
+            records.push(account.record);
         }
-        next.asked = Some(now);
         next.accounts
             .retain(|id, _| self.accounts.iter().any(|account| account.record.id == *id));
         // Nothing is asked that isn't on disk first. A file that opens again replaces `next`.
@@ -315,9 +330,11 @@ impl Sync {
             }
         };
         if ended && let Some(running) = self.running.take() {
-            // The accounts of a sync that was ended early didn't fail.
+            // The accounts of a sync that was ended early didn't fail, and don't wait for the
+            // next one either.
             if running.cancel.load(Ordering::Relaxed) {
                 for (id, (_, before)) in running.waiting {
+                    self.started.remove(&id);
                     match before {
                         Some(before) => next.accounts.insert(id, before),
                         None => next.accounts.remove(&id),

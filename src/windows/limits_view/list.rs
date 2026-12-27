@@ -5,14 +5,20 @@ use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::rows::{self, Side, note};
 use crate::desktop_look::{Look, icons, outlined, paint, scaled};
-use crate::windows::hub_receiver::{AccountProvider, Receiver};
+use crate::windows::hub_receiver::{self, AccountProvider};
 use crate::windows::limit_credentials::Credentials;
 use crate::windows::limit_providers::{CATALOG, CLAUDE, CODEX, Entry, Place, Providers};
 use crate::windows::limit_readings::Status;
+use crate::windows::limit_settings;
 use crate::windows::ordered_rows;
+use crate::windows::shared_limits::Shared;
 use crate::windows::tool_limits::{self, Credential, Reports};
 use crate::windows::tool_list::logo;
 use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, vec2};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
 
 const ROW: f32 = 33.0;
 
@@ -38,6 +44,44 @@ struct Editor {
     slot: Option<u64>,
     name: Option<String>,
     credential: Option<Credential>,
+    /// The provider is asked with the credential before it is saved.
+    trial: Option<Trial>,
+    /// The credential that couldn't be confirmed, and why.
+    failed: Option<(Credential, Status)>,
+}
+
+/// How a credential is tried out.
+pub(in crate::windows) type TryOut =
+    fn(&str, Credential, &AtomicBool) -> (Credential, Result<(), Status>);
+
+struct Trial {
+    answer: Receiver<(Credential, Result<(), Status>)>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Trial {
+    fn start(
+        ctx: egui::Context,
+        check: &'static str,
+        credential: Credential,
+        try_out: TryOut,
+    ) -> Option<Self> {
+        let (sender, answer) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
+        let run = move || {
+            let _ = sender.send(try_out(check, credential, &stop));
+            ctx.request_repaint();
+        };
+        let thread = thread::Builder::new().name("limit-trial".into()).spawn(run);
+        thread.ok().map(|_| Self { answer, cancelled })
+    }
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
 /// What the list shows and changes.
@@ -45,8 +89,10 @@ pub(in crate::windows) struct Parts<'a> {
     pub(in crate::windows) providers: &'a mut Providers,
     pub(in crate::windows) credentials: &'a mut Credentials,
     pub(in crate::windows) reports: &'a mut Reports,
-    pub(in crate::windows) hub: &'a mut Receiver,
+    pub(in crate::windows) hub: &'a mut hub_receiver::Receiver,
     pub(in crate::windows) accounts: &'a [Account],
+    pub(in crate::windows) shared: &'a Shared,
+    pub(in crate::windows) try_out: TryOut,
     /// Windows can't open the limit history.
     pub(in crate::windows) history_closed: bool,
 }
@@ -55,6 +101,13 @@ pub(super) const HISTORY_CLOSED: &str =
     "Windows could not open the limit history. New readings aren't saved until it can.";
 
 impl List {
+    #[cfg(test)]
+    pub(super) fn testing(&self) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.trial.is_some())
+    }
+
     /// Forgets what was typed.
     pub(in crate::windows) fn close(&mut self) {
         self.editor = None;
@@ -104,6 +157,13 @@ impl List {
         let on = parts.providers.shown();
         let count = on.len();
         let mut changed = false;
+        let offered = CATALOG
+            .iter()
+            .filter(|entry| parts.providers.offers(entry.id));
+        let offered: Vec<_> = offered.collect();
+        if !offered.iter().any(matches) {
+            note(ui, "No matching entries");
+        }
         heading(ui, fill(ui, "Enabled · {count}", &[("count", &count)]));
         let ids: Vec<_> = on.iter().map(|entry| entry.id).collect();
         for (index, entry) in on
@@ -114,8 +174,8 @@ impl List {
             let place = query.is_empty().then_some((index, &ids[..]));
             changed |= self.provider(ui, entry, place, parts, &mut own);
         }
-        let off: Vec<_> = CATALOG
-            .iter()
+        let off: Vec<_> = offered
+            .into_iter()
             .filter(|entry| !parts.providers.enabled(entry.id))
             .collect();
         if off.is_empty() {
@@ -177,11 +237,20 @@ impl List {
         ui.push_id(entry.id, |ui| {
             let mut on = parts.providers.enabled(entry.id);
             let own = parts.accounts.iter();
-            let status = own
+            let mut status = own
                 .filter(|account| on && account.provider.entry().id == entry.id)
                 .map(|account| tag(account))
                 .max_by_key(|(_, rank)| *rank);
-            let row = self.row(ui, entry, place, status, &mut on);
+            // Another device can have what this one doesn't ask for.
+            let devices = if on {
+                Vec::new()
+            } else {
+                parts.shared.devices(entry.id)
+            };
+            if !devices.is_empty() {
+                status = Some((("Readings available", Level::Quiet), Level::Quiet));
+            }
+            let row = self.row(ui, entry, place, (status, &devices), &mut on);
             let mut changed = false;
             if row.switched {
                 changed = parts.providers.set_enabled(entry.id, on).is_ok();
@@ -207,7 +276,7 @@ impl List {
         ui: &mut Ui,
         entry: &'static Entry,
         place: Option<(usize, &[&'static str])>,
-        status: Option<((&'static str, Level), Level)>,
+        (status, devices): (Option<Tag>, &[&str]),
         on: &mut bool,
     ) -> Pressed {
         let look = Look::of(ui);
@@ -224,11 +293,11 @@ impl List {
         let handle = ui.interact(title, id, sense);
         let ((text, level), _) = status.unwrap_or((("", Level::Quiet), Level::Quiet));
         let text = phrase(ui, text);
-        let spoken = if text.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{name} · {text}")
-        };
+        let parts = [name, text].into_iter().filter(|part| !part.is_empty());
+        let spoken = parts
+            .chain(devices.iter().copied())
+            .collect::<Vec<_>>()
+            .join(" · ");
         handle.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), &spoken)
         });
@@ -286,6 +355,11 @@ impl List {
             let dropped = ordered_rows::drop(ui, &handle, entry.id, index, ids);
             keys.map(|row| (entry.id, row)).or(dropped)
         });
+        let handle = if devices.is_empty() {
+            handle
+        } else {
+            handle.on_hover_text(devices.join("\n"))
+        };
         Pressed {
             toggled: handle.clicked(),
             switched,
@@ -358,15 +432,27 @@ impl List {
                 );
             });
         }
-        let hidden = parts.providers.items(entry.id, parts.accounts);
-        if !hidden.is_empty() {
-            rows::card(ui, "Visible usage items", |ui| {
-                for (item, mut shown) in hidden {
-                    if rows::switch_row(ui, &item, &mut shown) {
-                        changed |= parts.providers.show_item(entry.id, &item, shown).is_ok();
+        let items = parts.providers.items(entry.id, parts.accounts);
+        if !items.is_empty() {
+            let hidden = items.iter().any(|item| !item.shown);
+            let again = hidden.then(|| phrase(ui, "Show all again"));
+            let again = rows::card_with_reset(ui, "Visible usage items", again, |ui| {
+                for mut item in items {
+                    let label = if item.reported {
+                        phrase(ui, &item.name).to_owned()
+                    } else {
+                        let name = phrase(ui, &item.name);
+                        fill(ui, "{item} (not reported now)", &[("item", &name)])
+                    };
+                    if rows::switch_row(ui, &label, &mut item.shown) {
+                        let shown = parts.providers.show_item(entry.id, &item.name, item.shown);
+                        changed |= shown.is_ok();
                     }
                 }
             });
+            if again {
+                changed |= parts.providers.show_items(entry.id).is_ok();
+            }
         }
         let own = parts.accounts.iter();
         let own = own.filter(|account| account.provider.entry().id == entry.id);
@@ -407,15 +493,33 @@ impl List {
                 parts.providers.account_place(*slot).unwrap_or(usize::MAX)
             });
             let slots: Vec<_> = saved.iter().map(|(slot, _)| *slot).collect();
+            let names = saved.iter().enumerate().map(|(index, (slot, _))| {
+                let numbered = || fill(ui, "Account {number}", &[("number", &(index + 1))]);
+                let name = parts.credentials.name(*slot);
+                name.map_or_else(numbered, Into::into)
+            });
+            let names: Vec<String> = names.collect();
+            // An address that looks like another one once it is masked gets a mark.
+            let marked = names.iter().zip(&slots).map(|(name, slot)| {
+                let alike = limit_settings::look_alike(name, names.iter().map(String::as_str));
+                let shown = limit_settings::account_label(ui.ctx(), name);
+                if alike && limit_settings::masks_emails(ui.ctx()) {
+                    format!("{shown} · {}", limit_settings::account_mark(*slot))
+                } else {
+                    shown.into_owned()
+                }
+            });
+            let names: Vec<String> = marked.collect();
             for (index, &(slot, check)) in saved.iter().enumerate() {
                 ui.push_id(slot, |ui| {
-                    let name = parts.credentials.name(slot).map_or_else(
-                        || fill(ui, "Account {number}", &[("number", &(index + 1))]),
-                        Into::into,
-                    );
+                    let name = names[index].clone();
                     let moved = movable(ui, &slots, index, &name, |ui| {
                         let account = (slot, check, &name[..]);
-                        changed |= self.account(ui, entry, account, checks.len() > 1, parts);
+                        let others = saved.iter().zip(&names).filter(|own| own.0.1 != check);
+                        let others = others.filter(|_| entry.id == "opencode");
+                        let others: Vec<_> = others.map(|(own, name)| (own.0, &name[..])).collect();
+                        let more = (checks.len() > 1, &others[..]);
+                        changed |= self.account(ui, entry, account, more, parts);
                     });
                     changed |= move_account(parts, &slots, moved);
                     if self
@@ -438,6 +542,8 @@ impl List {
                     slot: None,
                     name: Some(String::new()),
                     credential: Some(Credential::default()),
+                    trial: None,
+                    failed: None,
                 });
             }
             let locked = |own: &Account| own.slot.is_some() && own.status == Status::Locked;
@@ -458,28 +564,37 @@ impl List {
         changed
     }
 
-    /// One saved account. Returns whether it was removed, paused or resumed.
+    /// One saved account. `others` can be the same one with another kind of credential.
+    /// Returns whether something changed for the checks.
     fn account(
         &mut self,
         ui: &mut Ui,
         entry: &'static Entry,
         (slot, check, name): (u64, &'static str, &str),
-        named: bool,
+        (named, others): (bool, &[(u64, &str)]),
         parts: &mut Parts,
     ) -> bool {
         let look = Look::of(ui);
+        let joined = parts.providers.joined_with(slot);
+        let joined = others.iter().find(|own| Some(own.0) == joined);
         let state = parts.accounts.iter().find(|own| own.slot == Some(slot));
         let paused = parts.providers.is_paused(slot);
         let (status, level) = match state {
             _ if paused => ("Account paused", Level::Quiet),
             Some(account) => tag(account).0,
-            None => ("", Level::Quiet),
+            None => match parts.providers.joined_status(slot) {
+                Some(status) => status_tag(check, status).0,
+                None => ("", Level::Quiet),
+            },
         };
         let mut changed = false;
-        let shown = crate::windows::limit_settings::account_label(ui.ctx(), name);
-        ui.label(crate::desktop_look::bold(ui, shown));
+        ui.label(crate::desktop_look::bold(ui, name));
         if named && let Some((_, label)) = tool_limits::provider(check) {
             ui.label(RichText::new(label).small().color(look.muted));
+        }
+        let same = |ui: &Ui, name: &str| fill(ui, "Same account as {name}", &[("name", &name)]);
+        if let Some((_, name)) = joined {
+            ui.label(RichText::new(same(ui, name)).small().color(look.muted));
         }
         let confirming = self.removing == Some(slot);
         let width = if confirming { 190.0 } else { 120.0 };
@@ -493,7 +608,13 @@ impl List {
                     if !self.waiting {
                         self.removing = None;
                         match parts.credentials.remove(slot) {
-                            Ok(()) => changed = true,
+                            Ok(()) => {
+                                if let Err(message) = parts.providers.prune_joins(parts.credentials)
+                                {
+                                    self.message = Some((entry.id, message));
+                                }
+                                changed = true;
+                            }
                             Err(message) => self.message = Some((entry.id, message)),
                         }
                     }
@@ -521,6 +642,8 @@ impl List {
                     slot: Some(slot),
                     name: None,
                     credential: None,
+                    trial: None,
+                    failed: None,
                 };
                 if ui.button(phrase(ui, "Rename")).clicked() {
                     editor.name = Some(parts.credentials.name(slot).unwrap_or_default().into());
@@ -533,6 +656,27 @@ impl List {
                     ui.close();
                     self.close();
                     self.removing = Some(slot);
+                }
+                if let Some(&(other, _)) = joined {
+                    if ui.button(phrase(ui, "Separate the accounts")).clicked() {
+                        ui.close();
+                        changed |= parts.providers.set_joined(slot, other, false).is_ok();
+                    }
+                } else {
+                    let free = |own: &&(u64, &str)| parts.providers.joined_with(own.0).is_none();
+                    let free: Vec<_> = others.iter().filter(free).collect();
+                    for &&(other, name) in &free {
+                        if ui.button(same(ui, name)).clicked() {
+                            ui.close();
+                            let session = check == tool_limits::OPENCODE_CONSOLE;
+                            let (key, session) = if session {
+                                (other, slot)
+                            } else {
+                                (slot, other)
+                            };
+                            changed |= parts.providers.set_joined(key, session, true).is_ok();
+                        }
+                    }
                 }
                 if editor.name.is_some() || editor.credential.is_some() {
                     ui.close();
@@ -557,49 +701,57 @@ impl List {
         let Some(editor) = &mut self.editor else {
             return false;
         };
-        if editor.slot.is_none() {
-            let title = fill(ui, "New {provider} account", &[("provider", &entry.label)]);
-            ui.label(rows::heading(ui, title));
-            if checks.len() > 1 {
-                let label = |check| tool_limits::provider(check).map_or(check, |(_, label)| label);
-                let before = editor.check;
-                rows::menu_with(ui, "Credential", label(before), |ui| {
-                    for &check in checks {
-                        ui.selectable_value(&mut editor.check, check, label(check));
-                    }
-                });
-                if editor.check != before {
-                    editor.credential = Some(Credential::default());
-                }
-            }
-        }
-        if let Some(name) = &mut editor.name {
-            let edit = rows::text_edit(name).char_limit(64);
-            rows::field(ui, "Name (optional)", edit);
-        }
-        if let Some(credential) = &mut editor.credential {
-            tool_limits::credential_ui(ui, editor.check, credential);
-            // The account goes on with its history.
-            if editor.slot.is_some() {
-                let text = "For another person's key, add an account instead.";
-                rows::note(ui, phrase(ui, text));
-            }
-        }
+        let passed = editor.tried();
+        let testing = editor.trial.is_some();
+        ui.add_enabled_ui(!testing, |ui| editor.fields(ui, entry, checks));
         let ready = editor.credential.as_ref();
         let ready = ready
             .is_none_or(|credential| tool_limits::destination(editor.check, credential).is_some());
+        let failed = editor.failed();
+        let anyway = failed.is_some_and(|status| !refused(status));
         let mut save = false;
         let mut cancel = false;
+        if let Some(status) = failed {
+            note(
+                ui,
+                match status {
+                    Status::NotSetUp => {
+                        "This credential cannot read the requested account or plan."
+                    }
+                    status if refused(status) => "The provider rejected the credential.",
+                    _ => "This credential could not be checked now. You can save it anyway.",
+                },
+            );
+        }
         ui.add_space(4.0);
         rows::actions(ui, |ui| {
-            let button = egui::Button::new(phrase(ui, "Save"));
-            save = ui.add_enabled(ready && !self.waiting, button).clicked() || self.waiting;
+            let label = if testing {
+                "Checking…"
+            } else if anyway {
+                "Save anyway"
+            } else {
+                "Save"
+            };
+            let button = egui::Button::new(phrase(ui, label));
+            save = ui
+                .add_enabled(ready && !testing && !self.waiting, button)
+                .clicked();
             cancel = ui.button(phrase(ui, "Cancel")).clicked();
         });
         if cancel {
             self.close();
             return false;
         }
+        if save
+            && !anyway
+            && let Some(credential) = &editor.credential
+        {
+            let ctx = ui.ctx().clone();
+            editor.trial = Trial::start(ctx, editor.check, credential.clone(), parts.try_out);
+            save = editor.trial.is_none();
+            ui.ctx().request_repaint();
+        }
+        save |= passed || self.waiting;
         self.waiting = save && !parts.credentials.answered(true);
         if self.waiting {
             note(ui, "Waiting for the keyring of this computer.");
@@ -612,12 +764,79 @@ impl List {
             Ok(()) => self.close(),
             Err(message) => self.message = Some((entry.id, message)),
         }
+        if let Err(message) = parts.providers.prune_joins(parts.credentials) {
+            self.message = Some((entry.id, message));
+        }
         // A credential can be saved even when its name is not.
         true
     }
 }
 
+/// The provider said no to a credential, so it isn't saved.
+fn refused(status: Status) -> bool {
+    matches!(
+        status,
+        Status::Rejected | Status::SignedOut | Status::NotSetUp
+    )
+}
+
 impl Editor {
+    fn fields(&mut self, ui: &mut Ui, entry: &Entry, checks: &[&'static str]) {
+        if self.slot.is_none() {
+            let title = fill(ui, "New {provider} account", &[("provider", &entry.label)]);
+            ui.label(rows::heading(ui, title));
+            if checks.len() > 1 {
+                let label = |check| tool_limits::provider(check).map_or(check, |(_, label)| label);
+                let before = self.check;
+                rows::menu_with(ui, "Credential", label(before), |ui| {
+                    for &check in checks {
+                        ui.selectable_value(&mut self.check, check, label(check));
+                    }
+                });
+                if self.check != before {
+                    self.credential = Some(Credential::default());
+                }
+            }
+        }
+        if let Some(name) = &mut self.name {
+            let edit = rows::text_edit(name).char_limit(64);
+            rows::field(ui, "Name (optional)", edit);
+        }
+        if let Some(credential) = &mut self.credential {
+            tool_limits::credential_ui(ui, self.check, credential);
+            // The account goes on with its history.
+            if self.slot.is_some() {
+                let text = "For another person's key, add an account instead.";
+                rows::note(ui, phrase(ui, text));
+            }
+        }
+    }
+
+    /// Takes the answer of the provider. Returns whether it accepted the credential.
+    fn tried(&mut self) -> bool {
+        let Some(trial) = &self.trial else {
+            return false;
+        };
+        let (credential, result) = match trial.answer.try_recv() {
+            Ok(answer) => answer,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                let credential = self.credential.clone().unwrap_or_default();
+                (credential, Err(Status::Unavailable))
+            }
+        };
+        self.trial = None;
+        self.credential = Some(credential.clone());
+        self.failed = result.err().map(|status| (credential, status));
+        self.failed.is_none()
+    }
+
+    /// Why the credential couldn't be confirmed, until it is changed.
+    fn failed(&self) -> Option<Status> {
+        let (credential, status) = self.failed.as_ref()?;
+        (self.credential.as_ref() == Some(credential)).then_some(*status)
+    }
+
     fn save(&mut self, credentials: &mut Credentials) -> Result<(), &'static str> {
         let slot = match &self.credential {
             Some(credential) => credentials.save(self.slot, self.check, credential)?,
@@ -654,8 +873,7 @@ fn movable(
     });
     ui.spacing_mut().interact_size.y = height;
     let label = desktop_locale::text(ui, Text::DashboardProviderOrderMove);
-    let name = crate::windows::limit_settings::account_label(ui.ctx(), name);
-    let label = label.replace("{name}", &name);
+    let label = label.replace("{name}", name);
     let handle = ordered_rows::quiet_grip(ui, line.response.rect, line.inner?, &label);
     handle.dnd_set_drag_payload(slot);
     let keys = ordered_rows::keys(ui, &handle, index, slots.len() - 1);
@@ -713,14 +931,19 @@ impl Level {
 
 /// The status beside a provider or an account. The last value is what matters most when
 /// several are combined.
-fn tag(account: &Account) -> ((&'static str, Level), Level) {
-    let status = account.status;
+type Tag = ((&'static str, Level), Level);
+
+fn tag(account: &Account) -> Tag {
+    status_tag(account.provider.id(), account.status)
+}
+
+fn status_tag(check: &str, status: Status) -> Tag {
     let (text, level) = match status {
         Status::Ready => ("Live", Level::Good),
         Status::Idle => ("", Level::Quiet),
         Status::Pending => ("Checking…", Level::Quiet),
         _ => {
-            let action = tool_limits::credential_action(account.provider.id(), status);
+            let action = tool_limits::credential_action(check, status);
             let quiet = status == Status::NotSetUp;
             let level = if quiet { Level::Quiet } else { Level::Warning };
             (action.unwrap_or(status_text(status)), level)

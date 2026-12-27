@@ -4,9 +4,11 @@ use super::windows_user::User;
 use crate::dpapi;
 use std::ffi::c_void;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -16,16 +18,23 @@ use windows_sys::Win32::Security::{
     SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorControl,
     SetSecurityDescriptorDacl,
 };
-use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_ALL_ACCESS};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GetFileInformationByHandle,
+};
 
 const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
 const DIGITS: usize = 16;
+const ACCOUNT_MARKER: &str = ".token-monitor-account";
+const ACCOUNT_MARK: &[u8] = b"token-monitor-codex-account-v1";
 
 pub(super) struct PrivateFolder(PathBuf);
 
 impl PrivateFolder {
     /// `prefix` tells [`clean_up`] later which folders these were.
     pub(super) fn create(parent: &Path, prefix: &str) -> io::Result<Self> {
+        let _parent = hold(parent)?;
         let mut number = [0; 8];
         dpapi::random(&mut number)?;
         let number = u64::from_le_bytes(number);
@@ -36,6 +45,27 @@ impl PrivateFolder {
 
     pub(super) fn path(&self) -> &Path {
         &self.0
+    }
+
+    /// Keeps it for good, under a name that [`clean_up`] doesn't look for.
+    pub(super) fn keep(self, prefix: &str) -> io::Result<PathBuf> {
+        let parent = self.0.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let _parent = hold(parent)?;
+        directory(&fs::symlink_metadata(&self.0)?)?;
+        let name = self.0.file_name().and_then(|name| name.to_str());
+        let number = name.map_or("", |name| &name[name.len().saturating_sub(DIGITS)..]);
+        let kept = self.0.with_file_name(format!("{prefix}{number}"));
+        // A virus scanner can hold a new file for a moment.
+        let mut tries = 0;
+        while let Err(error) = fs::rename(&self.0, &kept) {
+            if tries == 5 {
+                return Err(error);
+            }
+            tries += 1;
+            thread::sleep(Duration::from_millis(50));
+        }
+        std::mem::forget(self);
+        Ok(kept)
     }
 
     /// Like dropping it, but says whether something stayed.
@@ -50,26 +80,181 @@ impl Drop for PrivateFolder {
     }
 }
 
+/// What is at a path that should be a kept folder.
+#[derive(Debug, PartialEq)]
+pub(super) enum Place {
+    Ours,
+    Gone,
+    /// A link, or a folder from somewhere else.
+    Foreign,
+}
+
+/// Whether [`PrivateFolder::keep`] could have given the folder this name.
+pub(super) fn is_named(path: &Path, prefix: &str) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let number = name.and_then(|name| name.strip_prefix(prefix));
+    number.is_some_and(|number| {
+        number.len() == DIGITS && number.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+/// Looks whether `path` is a folder that was made in `parent` and kept with `prefix`.
+pub(super) fn place(parent: &Path, prefix: &str, path: &Path) -> Place {
+    if !is_named(path, prefix) {
+        return Place::Foreign;
+    }
+    let Some(direct) = path.parent() else {
+        return Place::Foreign;
+    };
+    let check = || -> io::Result<Place> {
+        let _root = hold(parent)?;
+        let _direct = hold(direct)?;
+        if direct.canonicalize()? != parent.canonicalize()? {
+            return Ok(Place::Foreign);
+        }
+        let _folder = hold(path)?;
+        Ok(Place::Ours)
+    };
+    match check() {
+        Ok(place) => place,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Place::Gone,
+        Err(_) => Place::Foreign,
+    }
+}
+
+fn directory(metadata: &fs::Metadata) -> io::Result<()> {
+    if metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+/// Opens each directory without following links. The handles deny renames while in use.
+pub(super) fn hold(path: &Path) -> io::Result<Vec<fs::File>> {
+    if !path.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let ancestors: Vec<_> = path.ancestors().collect();
+    ancestors
+        .into_iter()
+        .rev()
+        .map(|part| {
+            let handle = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(part)?;
+            directory(&handle.metadata()?)?;
+            Ok(handle)
+        })
+        .collect()
+}
+
+pub(super) fn mark_owned(path: &Path) -> io::Result<()> {
+    let _folder = hold(path)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path.join(ACCOUNT_MARKER))?
+        .write_all(ACCOUNT_MARK)
+}
+
+pub(super) fn marked(path: &Path) -> bool {
+    let read = || -> io::Result<bool> {
+        let marker = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path.join(ACCOUNT_MARKER))?;
+        let metadata = marker.metadata()?;
+        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(false);
+        }
+        let mut content = Vec::new();
+        marker
+            .take((ACCOUNT_MARK.len() + 1) as u64)
+            .read_to_end(&mut content)?;
+        Ok(content == ACCOUNT_MARK)
+    };
+    read().unwrap_or(false)
+}
+
+/// A managed home must have ordinary entries before Codex can change its sign-in.
+pub(super) fn verify_account_files(home: &Path) -> io::Result<()> {
+    let mut folders = vec![home.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let _folder = hold(&folder)?;
+        for entry in fs::read_dir(folder)? {
+            let path = entry?.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            if metadata.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    for name in ["auth.json", "config.toml"] {
+        let file = fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(home.join(name));
+        let file = match file {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // The file handle and output buffer are valid for this call.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if !file.metadata()?.is_file()
+            || info.nNumberOfLinks != 1
+            || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    Ok(())
+}
+
 /// Removes the folders that stayed because the app ended before it could. Only for a time
 /// when none is in use.
 pub(super) fn clean_up(parent: &Path, prefix: &str) {
+    clean_matching(parent, prefix, |_| true);
+}
+
+pub(super) fn clean_up_owned(parent: &Path, prefix: &str) {
+    clean_matching(parent, prefix, marked);
+}
+
+fn clean_matching(parent: &Path, prefix: &str, matches: impl Fn(&Path) -> bool) {
+    let Ok(_parent) = hold(parent) else {
+        return;
+    };
     for folder in fs::read_dir(parent).into_iter().flatten().flatten() {
-        let name = folder.file_name();
-        let number = name.to_str().and_then(|name| name.strip_prefix(prefix));
-        let ours = number.is_some_and(|number| {
-            number.len() == DIGITS && number.bytes().all(|byte| byte.is_ascii_hexdigit())
-        });
-        // A link to a folder isn't a folder here.
-        if ours && folder.file_type().is_ok_and(|kind| kind.is_dir()) {
-            let _ = remove(&folder.path());
+        let path = folder.path();
+        let owned = is_named(&path, prefix) && hold(&path).is_ok_and(|_| matches(&path));
+        if owned {
+            let _ = remove(&path);
         }
     }
 }
 
-fn remove(path: &Path) -> io::Result<()> {
+pub(super) fn remove(path: &Path) -> io::Result<()> {
     // A virus scanner can hold a new file for a moment.
     let mut tries = 0;
     loop {
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let _parent = match hold(parent) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        };
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            result => directory(&result?)?,
+        }
         match fs::remove_dir_all(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(_) if tries < 5 => tries += 1,

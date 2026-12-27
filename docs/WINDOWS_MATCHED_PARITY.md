@@ -1647,7 +1647,7 @@ Open **Settings → AI Tool Limits**. I matched the controls with the Javis v0.1
 | Refresh | Adaptive, 1, 2, 5, 15, or 30 minutes, with 5 minutes by default |
 | Adaptive | Same pace: every 5 minutes, and as often as every minute when a quota is running out |
 | Show Source | Adds **RPC** or **Local** after the update time. Off by default |
-| Mask account emails | Shows `f***t@example.com` when a Codex profile is checked, and for emails in Hub account labels, Codex profile names, plan names, and subscription or top-up accounts. Text fields still show the full email. Off by default |
+| Mask account emails | Shows `f***t@example.com` when a Codex profile is checked, and for emails in Hub account labels, Codex profile names, plan names, and subscription or top-up accounts. Two accounts whose masked addresses look the same get a short mark, such as `#3fa91c`. Text fields still show the full email. Off by default |
 | Bars show | **Remaining** by default, or **Used** |
 
 A disabled tool is not read, and it is not on the Limits page. Turning off Codex also stops the quota reading for Home, Dashboard, Tray, and Edge Dock. **Used** changes the bars and percentages in those places, and on the Limits page. Low-limit colors and quota alerts still follow what remains.
@@ -1773,9 +1773,9 @@ Open **Settings → Plugins** to install, pause, filter, and configure plugins. 
 
 | Item | Rust | Javis v0.108.0 |
 | --- | --- | --- |
-| Install from file | Shows the icon, author, version, and purpose of any package. Installs the reviewed Quota alerts and Model Intelligence packages | Accepts any valid package after you trust it |
-| Package code | Never runs. Rust has its own Quota alerts and Model Intelligence | Runs in the app |
-| Quota alerts delivery | In Codex Limits, off until you turn it on | Desktop notifications, with a background switch |
+| Install from file | Shows the icon, author, version, and purpose of any package. Installs the reviewed packages of Quota alerts, Model Intelligence, and OpenAI API Credits | Accepts any valid package after you trust it |
+| Package code | Never runs. Rust has its own version of these three | Runs in the app |
+| Quota alerts delivery | Windows notifications for every provider, also in the background, off until you turn them on | Desktop notifications, with a background switch |
 | Uninstall | Keeps the preferences and alert history unless you clear **Keep saved plugin data** | Also offers to keep placements |
 
 The Discover catalog, custom sources, automatic updates, folder import, plugin diagnostics, and version rollback are open in Rust. [Plugin compatibility](PLUGIN_COMPATIBILITY.md)

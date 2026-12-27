@@ -385,6 +385,25 @@ impl Record {
         self.plans().last()?.stop()
     }
 
+    /// The whole months its plans ran for, and the days in all.
+    pub(super) fn ran(&self, today: NaiveDate) -> (u32, i64) {
+        let (mut months, mut rest, mut days) = (0, 0, 0);
+        for plan in self.plans() {
+            let end = plan.stop().map_or(today, |stop| stop.min(today));
+            let after = |count| plan.start_date.checked_add_months(Months::new(count));
+            let whole = (1..).take_while(|&count| after(count).is_some_and(|day| day <= end));
+            let whole = whole.count() as u32;
+            months += whole;
+            rest += after(whole).map_or(0, |from| (end - from).num_days().max(0));
+            days += (end - plan.start_date).num_days().max(0);
+        }
+        // The rest of one plan is no whole month. Those of several can add up to one.
+        if self.plans().len() > 1 {
+            months += (rest / 30) as u32;
+        }
+        (months, days)
+    }
+
     /// Days since the last payment and days in the cycle it paid for.
     pub(super) fn cycle(&self, today: NaiveDate) -> Option<(i64, i64)> {
         let plan = &self.plans()[self.active(today)?];

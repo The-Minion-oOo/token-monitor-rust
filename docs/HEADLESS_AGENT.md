@@ -88,6 +88,8 @@ Limits are off until I say yes to them in setup. Then I choose the tools by thei
 
 The agent has no accounts of its own. A key or a web session that I saved in the app stays in the app. For the same reason, there is one account for each tool.
 
+After that, setup asks whether to share what was spent from balances too. That is off until I say yes, also for a setup saved in an earlier version. The agent sends only the spend that a provider itself reports, because it doesn’t add up the days.
+
 They are checked as often as the app does it, and a restart or `once` from a scheduler doesn’t ask sooner. The first upload waits up to 30 seconds for the first answers. `preview` asks the tools too, because it prints what would be sent. When the agent ends, it also ends what it started.
 
 The dashboard shows what is left of each limit and when it starts again, beside the activity. If they don’t all fit, those with the least left stay. It shows no balances and no accounts. In a terminal with 24 lines or fewer, the chart and the sessions can take the room.

@@ -4,7 +4,9 @@ Open **Home → Top-ups**, or choose **Top-ups** when adding a record on the Das
 
 A top-up has a date and the amount paid. **Credited** is optional, for services that add a different amount or use another currency. **Balance left** saves an amount you observed on that date, including zero. Something typed but not added yet is included when you save. A top-up dated ahead already counts in the total and in its month, as in Javis. A balance dated ahead counts from its date.
 
-The row shows the latest balance and the share of the credited money that is left. From the pace since the first top-up it also estimates when the balance runs out. Credits in another currency are converted for that estimate. A later top-up adds to the balance, so the row leaves the old balance out until you record a new one. A date that has passed isn’t shown.
+A ledger bound to an account under **AI Tool Limits** takes the balance the provider reports, so you don’t have to type it. This also works for an account of another device on the Hub. The balance is in the provider’s currency, and points or credits without a currency don’t count. The card over the account’s name on the Limits page shows it with the spend per day and the day it runs out. An account that has only money and no quota starts a new record as **Top-ups** when you choose it. All of this is worked out on this computer.
+
+Without a reported balance the last one you typed counts. The row shows that balance and the share of the credited money that is left. From the pace since the first top-up it also estimates when the balance runs out. Credits in another currency are converted for that estimate. A later top-up adds to the balance, so the row leaves the old balance out until you record a new one. A date that has passed isn’t shown.
 
 Codex’s App Server can also report credits. Open **Codex limits** to see its current number of credits or **Unlimited**. Credits are displayed in provider units. Balances you record stay in the ledger’s own currency.
 

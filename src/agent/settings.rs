@@ -98,6 +98,8 @@ pub(super) struct Settings {
     pub(super) clients: String,
     /// The tools whose limits are sent. None are until setup is told to.
     pub(super) limits: String,
+    /// Whether what was spent from balances goes along. It never does until setup is told to.
+    pub(super) limits_spend: bool,
     pub(super) scanner: PathBuf,
     /// Seconds.
     pub(super) interval: u64,
@@ -118,6 +120,7 @@ impl Default for Settings {
             name: String::new(),
             clients: "codex,claude".to_owned(),
             limits: String::new(),
+            limits_spend: false,
             scanner: PathBuf::new(),
             interval: 300,
             language: Language::System,
@@ -299,6 +302,7 @@ impl Settings {
             state: folder.join("state"),
             clients: parse_clients(&self.clients)?,
             limits: limits::parse(&self.limits).ok_or_else(|| self.problem(Text::BadLimits))?,
+            limits_spend: self.limits_spend,
             name: self.name.clone(),
             interval: Duration::from_secs(self.interval),
             once: false,

@@ -467,13 +467,14 @@ impl Receiver {
         let shares = self
             .active
             .filter(|id| self.profiles.usage_device(*id).is_some());
+        let spend = shares.is_some_and(|id| self.profiles.shares_spend(id));
         let sessions = shares.is_some_and(|id| self.profiles.shares_sessions(id));
         let details = shares.is_some_and(|id| self.profiles.shares_details(id));
         let projects = shares.is_some_and(|id| self.profiles.shares_projects(id));
         let titles = shares.is_some_and(|id| self.title_sharing.enabled(&self.profiles, id));
         let mut switches = host.unwrap_or_default().to_vec();
         if self.active.is_some() {
-            switches.extend([sessions, details, projects, titles]);
+            switches.extend([spend, sessions, details, projects, titles]);
         }
         let on = switches.iter().filter(|on| **on).count();
         let detail = if switches.is_empty() {
@@ -495,7 +496,8 @@ impl Receiver {
             if self.active.is_none() {
                 self.shared_titles_ui(ui);
             } else {
-                self.content_ui(ui, shares.is_some(), [sessions, details, projects, titles]);
+                let choices = [spend, sessions, details, projects, titles];
+                self.content_ui(ui, shares.is_some(), choices);
                 if on == 0 {
                     note(ui, "Additional sync is off for this Hub on this device.");
                 }
@@ -604,8 +606,20 @@ impl Receiver {
         &mut self,
         ui: &mut Ui,
         shares: bool,
-        [mut sessions, mut details, mut projects, mut titles]: [bool; 4],
+        [
+            mut spend,
+            mut sessions,
+            mut details,
+            mut projects,
+            mut titles,
+        ]: [bool; 5],
     ) {
+        ui.add_enabled_ui(shares, |ui| {
+            if spend_row(ui, &mut spend) {
+                self.share_spend(spend);
+            }
+        });
+        note(ui, SPEND);
         ui.add_enabled_ui(shares, |ui| {
             if switch_row(ui, "Session usage", &mut sessions) {
                 self.share_sessions(sessions);
@@ -685,6 +699,13 @@ impl Receiver {
             }
         });
     }
+}
+
+/// What the choice about spend sends.
+pub(in crate::windows) const SPEND: &str = "Send what was spent from each balance today, in 7 days, this month and in total, and since when.";
+
+pub(in crate::windows) fn spend_row(ui: &mut Ui, on: &mut bool) -> bool {
+    switch_row(ui, "Spend from balances", on)
 }
 
 fn upload_problem(status: &UploadStatus) -> Option<&'static str> {
@@ -997,18 +1018,20 @@ mod tests {
         );
         wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
         assert_eq!(receiver.upload_label(), "Live");
-        let labels = drawn(|ui| receiver.content_ui(ui, false, [false; 4]));
+        let labels = drawn(|ui| receiver.content_ui(ui, false, [false; 5]));
         assert!(!labels["Session usage"] && !labels["Session titles"]);
+        assert!(!labels["Spend from balances"]);
         receiver.share_usage(true);
-        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 4]));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 5]));
         assert!(labels["Session usage"] && !labels["Session titles"]);
+        assert!(labels["Spend from balances"] && !receiver.shares_spend());
         assert!(!labels["Project names"] && !labels["Session details"]);
         receiver.confirm_titles = true;
-        let labels = drawn(|ui| receiver.content_ui(ui, true, [true; 4]));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [true; 5]));
         assert!(labels["Session titles"] && labels["Enable title sync"]);
         assert!(!receiver.title_sharing.enabled(&receiver.profiles, 1));
         // The question goes away with Session usage and doesn't come back.
-        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 4]));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 5]));
         assert!(!labels.contains_key("Enable title sync") && !receiver.confirm_titles);
 
         let offer = |receiver: &mut Receiver, version| offer(receiver, version, true);

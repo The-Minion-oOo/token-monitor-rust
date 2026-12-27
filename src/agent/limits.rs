@@ -65,7 +65,7 @@ mod none {
             match *self {}
         }
 
-        pub(in crate::agent) fn upload(&self) -> Option<Value> {
+        pub(in crate::agent) fn upload(&self, _: bool) -> Option<Value> {
             match *self {}
         }
 

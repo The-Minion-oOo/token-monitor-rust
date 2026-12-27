@@ -16,7 +16,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{
-    Error, http,
+    Error, Token, http,
     readings::{Snapshot, identify},
 };
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
@@ -33,6 +33,9 @@ const QODER_TEAM_ROUTE: &str = "/api/v1/me/organization-shared-usages/big_model_
 const TRAE_TOKEN_ROUTE: &str = "/cloudide/api/v3/common/GetUserToken";
 const TRAE_SUMMARY_ROUTE: &str = "/trae/api/v2/pay/user_current_entitlement_list";
 
+const OPENAI_CREDITS: &str = "/v1/dashboard/billing/credit_grants";
+pub(super) const OPENAI_BILLING: &str =
+    "https://platform.openai.com/settings/organization/billing/overview";
 const DEEPSEEK_COST_ROUTE: &str = "/api/v0/usage/by_api_key/cost";
 const KIMI_USAGE_ROUTE: &str = "/apiv2/kimi.gateway.billing.v1.BillingService/GetUsages";
 const KIMI_PLAN_ROUTE: &str =
@@ -61,6 +64,7 @@ pub(super) enum Provider {
     Muse,
     Notion,
     Ollama,
+    OpenAi,
     OpenCodeConsole,
     OpenDesign,
     Qoder,
@@ -89,6 +93,7 @@ impl Provider {
             Self::Muse => muse::HOST,
             Self::Notion => "app.notion.com",
             Self::Ollama => "ollama.com",
+            Self::OpenAi => "api.openai.com",
             Self::OpenCodeConsole => "opencode.ai",
             Self::OpenDesign => "amr-api.open-design.ai",
             Self::Qoder => qoder_target(scope)?.0,
@@ -116,6 +121,7 @@ impl Provider {
             Self::Muse => "muse.ai request Cookie",
             Self::Notion => "Notion token_v2",
             Self::Ollama => "Ollama session Cookie",
+            Self::OpenAi => "OpenAI Platform Authorization value",
             Self::OpenCodeConsole => "OpenCode console Cookie",
             Self::OpenDesign => "OpenDesign API Cookie",
             Self::Qoder => "Qoder usage request Cookie",
@@ -132,6 +138,7 @@ impl Provider {
         match self {
             Self::Notion => Some(("Workspace ID", 36)),
             Self::Devin => Some(("Organization ID, name or address", 256)),
+            Self::OpenAi => Some(("Organization ID", 128)),
             Self::OpenCodeConsole => Some(("Workspace ID or address (optional)", 256)),
             Self::WorkBuddyCn | Self::WorkBuddyInternational => {
                 Some(("Enterprise ID/user ID (empty for a personal account)", 257))
@@ -155,6 +162,7 @@ impl Provider {
             }
             Self::Gemini => workspace.trim().is_empty() || google_account(workspace).is_some(),
             Self::Grok => grok_user_id(workspace).is_some(),
+            Self::OpenAi => valid_id(workspace.trim()),
             Self::Qoder => qoder_target(workspace).is_some(),
             _ => true,
         };
@@ -376,6 +384,15 @@ impl Provider {
                 let body = get("/v1/billing?format=credits", http::Method::Get, &headers)?;
                 parsers::grok_credits(&json(&body)?, user_id)?
             }
+            Self::OpenAi => {
+                let headers = [
+                    ("Authorization", credential.header.as_str()),
+                    ("OpenAI-Organization", workspace.trim()),
+                    ("Accept", "application/json"),
+                ];
+                let body = get(OPENAI_CREDITS, http::Method::Get, &headers)?;
+                vec![parsers::openai_credits(&json(&body)?, observed)?]
+            }
             Self::Qoder => {
                 let (_, route) = qoder_target(workspace).ok_or(Error::Invalid)?;
                 let origin = format!("https://{host}");
@@ -488,15 +505,7 @@ impl Provider {
                 parsers::trae_browser(&json(&summary)?)?
             }
             Self::StepFun => {
-                let device = credential.device.as_deref().ok_or(Error::Invalid)?;
-                let headers = [
-                    ("Cookie", credential.header.as_str()),
-                    ("Accept", "application/json"),
-                    ("oasis-appid", "10300"),
-                    ("oasis-platform", "web"),
-                    ("oasis-webid", device),
-                    ("Origin", "https://platform.stepfun.com"),
-                ];
+                let headers = stepfun_headers(&credential).ok_or(Error::Invalid)?;
                 let body = get(
                     "/api/step.openapi.devcenter.Dashboard/QueryStepPlanRateLimit",
                     empty,
@@ -1058,6 +1067,55 @@ struct Session {
     device: Option<String>,
 }
 
+fn stepfun_headers(session: &Session) -> Option<[(&str, &str); 6]> {
+    Some([
+        ("Cookie", session.header.as_str()),
+        ("Accept", "application/json"),
+        ("oasis-appid", "10300"),
+        ("oasis-platform", "web"),
+        ("oasis-webid", session.device.as_deref()?),
+        ("Origin", "https://platform.stepfun.com"),
+    ])
+}
+
+/// StepFun's session is an access token for half an hour and one that renews it for about 30
+/// days, joined by three dots. Returns the cookies with the next session.
+pub(super) fn renew_stepfun(
+    raw: &str,
+    post: impl FnOnce(&str, &str, http::Method<'_>, &[(&str, &str)]) -> Result<Vec<u8>, http::Error>,
+) -> Result<String, Error> {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Raw {
+        raw: Token,
+    }
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    struct Answer {
+        access_token: Raw,
+        refresh_token: Raw,
+    }
+    const ROUTE: &str = "/passport/proto.api.passport.v1.PassportService/RefreshToken";
+    let before = session(Provider::StepFun, raw).ok_or(Error::Unauthorized)?;
+    let headers = stepfun_headers(&before).ok_or(Error::Invalid)?;
+    let host = "platform.stepfun.com";
+    let answer = post(host, ROUTE, http::Method::PostJson(b"{}"), &headers)?;
+    let answer = Zeroizing::new(answer);
+    let answer: Answer = serde_json::from_slice(&answer).map_err(|_| Error::Invalid)?;
+    let (access, next) = (&answer.access_token.raw.0, &answer.refresh_token.raw.0);
+    let known = named_cookie(&before.header, "Oasis-Token").and_then(|old| old.split_once("..."));
+    let refresh = match next.as_str() {
+        "" => known.map_or("", |(_, refresh)| refresh),
+        next => next,
+    };
+    let token = secret(&[access, "...", refresh]);
+    let device = before.device.as_deref().unwrap_or_default();
+    let cookies = cookie_header([("Oasis-Token", token.as_str()), ("Oasis-Webid", device)]);
+    let cookies = cookies
+        .filter(|cookies| !access.is_empty() && session(Provider::StepFun, cookies).is_some());
+    Ok(cookies.ok_or(Error::Unavailable)?.to_string())
+}
+
 /// The value of the session cookie that a pasted Cursor sign-in holds.
 pub(super) fn cursor_token(raw: &str) -> Option<Zeroizing<String>> {
     let session = session(Provider::Cursor, raw)?;
@@ -1103,7 +1161,7 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
             }
             secret(&["WorkosCursorSessionToken=", value])
         }
-        Provider::DeepSeek => {
+        Provider::DeepSeek | Provider::OpenAi => {
             let token = bearer(raw);
             // A key for the API doesn't open the platform.
             (super::valid_key(token) && !token.starts_with("sk-"))

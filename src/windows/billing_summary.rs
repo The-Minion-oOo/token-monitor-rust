@@ -4,6 +4,7 @@
 use super::billing_services::{self as services, Account, SERVICES};
 use super::currency::BillingRates;
 use super::subscriptions::{Event, EventKind, Kind, Record, Status, events};
+use super::top_ups::Reading;
 use crate::recap;
 use crate::usage::{ModelReport, ModelUsage, Tool, YearUsage, empty_tool_counts};
 use chrono::{Datelike, Days, NaiveDate};
@@ -149,6 +150,15 @@ pub(super) struct Data<'a> {
     pub accounts: &'a [Account],
     pub overview: &'a Overview,
     pub key: &'a Key,
+}
+
+impl Data<'_> {
+    /// What is left of a ledger. An account that reports it knows better than the last entry.
+    pub(super) fn balance(self, record: &Record) -> Option<Reading> {
+        let account = services::matched(record, self.accounts);
+        let live = account.and_then(|account| account.balance.as_ref());
+        record.balance(self.key.today, self.key.frame.rates, live)
+    }
 }
 
 /// What was paid against what the usage would have cost.

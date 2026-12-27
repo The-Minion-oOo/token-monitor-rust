@@ -1,20 +1,30 @@
 use crate::desktop_look::rows;
 use ::http::Uri;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveTime, TimeDelta, Utc};
 use eframe::egui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
-use zeroize::Zeroize;
+use std::time::{Duration, Instant};
+use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(test)]
 mod tests;
 
 use super::{
-    AccountIdentity, AccountProvider, Error, http,
+    AccountIdentity, AccountProvider, Error, Token, http, private_field,
     readings::{Amount, Reading, Snapshot, balance, identify, meter, number, shown, usd},
     valid_key,
 };
+use crate::windows::limit_readings::Spend;
+
+#[derive(Clone, Copy)]
+enum Period {
+    Today,
+    Week,
+    Month,
+    Total,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -56,6 +66,8 @@ pub(super) struct Draft {
     currency: String,
     divisor: String,
     api_key_header: bool,
+    /// Sub2API's token for the next access token. It counts once.
+    refresh: String,
 }
 
 impl Default for Draft {
@@ -70,6 +82,7 @@ impl Default for Draft {
             currency: "USD".into(),
             divisor: "1".into(),
             api_key_header: false,
+            refresh: String::new(),
         }
     }
 }
@@ -83,6 +96,7 @@ impl Draft {
             &mut self.remaining,
             &mut self.used,
             &mut self.total,
+            &mut self.refresh,
         ] {
             text.zeroize();
         }
@@ -92,6 +106,12 @@ impl Draft {
         input(ui, "HTTPS server address", &mut self.server, 256);
         if mode == Mode::NewApiAccount {
             input(ui, "Legacy user ID (optional)", &mut self.user_id, 20);
+        }
+        if mode == Mode::Sub2Api {
+            let edit = eframe::egui::TextEdit::singleline(&mut self.refresh).password(true);
+            private_field(ui, "limit-refresh", "Refresh token (optional)", edit);
+            let text = "It renews an ended access token and counts once, so don't use it in another app too.";
+            rows::note(ui, text);
         }
         if mode == Mode::Custom {
             for (label, value, limit) in [
@@ -116,7 +136,14 @@ impl Draft {
         }
     }
 
+    pub fn renews(&self) -> bool {
+        !self.refresh.trim().is_empty()
+    }
+
     pub fn request(&self, mode: Mode) -> Option<Request> {
+        if mode == Mode::Sub2Api && self.renews() && !valid_key(self.refresh.trim()) {
+            return None;
+        }
         let origin = Destination::parse(&self.server)?;
         let route = if mode == Mode::Custom {
             custom_route(&self.endpoint)?
@@ -314,9 +341,12 @@ impl Sub2ApiAccountsFixture {
             .request(Mode::Sub2Api)
             .ok_or(Error::Invalid)?;
             let payload = serde_json::to_vec(&fixture.quota).map_err(|_| Error::Invalid)?;
-            request.check_with("fixture-key", &AtomicBool::new(false), |_, _, _, _| {
-                Ok(payload.clone())
-            })
+            request.check_with(
+                "fixture-key",
+                false,
+                &AtomicBool::new(false),
+                |_, _, _, _| Ok(payload.clone()),
+            )
         };
         let mut snapshot = check(first)?;
         snapshot.rows.extend(check(second)?.rows);
@@ -333,8 +363,8 @@ impl Request {
         }
     }
 
-    pub fn check(&self, key: &str, cancel: &AtomicBool) -> Result<Snapshot, Error> {
-        self.check_with(key, cancel, |host, port, route, auth| {
+    pub fn check(&self, key: &str, spend: bool, cancel: &AtomicBool) -> Result<Snapshot, Error> {
+        self.check_with(key, spend, cancel, |host, port, route, auth| {
             http::get_at(host, port, route, auth)
         })
     }
@@ -342,6 +372,7 @@ impl Request {
     fn check_with(
         &self,
         key: &str,
+        spend: bool,
         cancel: &AtomicBool,
         mut get: impl FnMut(&str, u16, &str, Option<http::Auth<'_>>) -> Result<Vec<u8>, http::Error>,
     ) -> Result<Snapshot, Error> {
@@ -355,6 +386,7 @@ impl Request {
             let bytes = get(&self.origin.host, self.origin.port, route, auth)?;
             serde_json::from_slice::<Value>(&bytes).map_err(|_| Error::Invalid)
         };
+        let mut exports = true;
         let unit = if matches!(self.mode, Mode::NewApiAccount | Mode::NewApiKey) {
             let base = self
                 .origin
@@ -364,6 +396,7 @@ impl Request {
             read(&format!("{base}/api/status"), None)
                 .ok()
                 .filter(|body| body["success"] != false && body["code"] != false)
+                .inspect(|body| exports = body["data"]["enable_data_export"] != false)
                 .and_then(|body| number(&body["data"]["quota_per_unit"]))
                 .filter(|&unit| unit > 0.0)
         } else {
@@ -379,7 +412,18 @@ impl Request {
             http::Auth::Bearer(key, self.user_id.as_deref())
         };
         let data = read(&self.route, Some(auth))?;
-        let rows = self.parse(&data, unit)?;
+        let mut rows = self.parse(&data, unit)?;
+        if spend && let Some(spend) = rows.first_mut().and_then(|row| row.spend.as_mut()) {
+            // The balance stands without them.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            for (route, period) in self.spend_routes(exports, Local::now()) {
+                if Instant::now() < deadline
+                    && let Ok(answer) = read(&route, Some(auth))
+                {
+                    self.add_spend(spend, period, &answer, unit);
+                }
+            }
+        }
         let rows = identify(rows, self.sub2api_identity(&data["data"]["id"]));
         let notices =
             if unit.is_none() && matches!(self.mode, Mode::NewApiAccount | Mode::NewApiKey) {
@@ -394,6 +438,117 @@ impl Request {
             plan: None,
             notices,
         })
+    }
+
+    /// Where the server says what was spent, and for how long.
+    fn spend_routes(&self, exports: bool, now: DateTime<Local>) -> Vec<(String, Period)> {
+        let Some(base) = self.route.strip_suffix(self.mode.endpoint()) else {
+            return Vec::new();
+        };
+        match self.mode {
+            Mode::NewApiAccount if exports => {
+                let today = now.date_naive();
+                let days = [
+                    (today, Period::Today),
+                    (today - TimeDelta::days(6), Period::Week),
+                    (today - TimeDelta::days(today.day0().into()), Period::Month),
+                ];
+                let starts = days.into_iter().filter_map(|(day, period)| {
+                    let start = day.and_time(NaiveTime::MIN).and_local_timezone(Local);
+                    Some((start.earliest()?.timestamp(), period))
+                });
+                // The server counts whole hours in UTC, so a day that begins within one
+                // can't be told apart from the day before.
+                let whole = starts.filter(|(start, _)| start % 3600 == 0);
+                let end = now.timestamp();
+                let route = |(start, period)| {
+                    let days = format!("start_timestamp={start}&end_timestamp={end}");
+                    (
+                        format!("{base}/api/data/self?{days}&default_time=day"),
+                        period,
+                    )
+                };
+                whole.map(route).collect()
+            }
+            Mode::Sub2Api => vec![
+                (
+                    format!("{base}/api/v1/usage/stats?period=month"),
+                    Period::Month,
+                ),
+                (
+                    format!("{base}/api/v1/usage/dashboard/stats"),
+                    Period::Total,
+                ),
+            ],
+            _ => Vec::new(),
+        }
+    }
+
+    fn add_spend(&self, spend: &mut Spend, period: Period, answer: &Value, unit: Option<f64>) {
+        let data = &answer["data"];
+        let amount = match self.mode {
+            Mode::NewApiAccount if answer["success"] != false && answer["code"] != false => {
+                let amounts = data.as_array().into_iter().flatten();
+                let amounts = amounts.map(|row| number(&row["quota"]).filter(|own| *own >= 0.0));
+                let sum: Option<f64> = amounts.sum();
+                let sum = sum.filter(|_| data.is_array());
+                sum.zip(unit).and_then(|(sum, unit)| scaled(sum, unit))
+            }
+            Mode::Sub2Api if number(&answer["code"]) == Some(0.0) => {
+                number(&data["total_actual_cost"])
+            }
+            _ => None,
+        };
+        let field = match period {
+            Period::Today => &mut spend.today,
+            Period::Week => &mut spend.week,
+            Period::Month => &mut spend.month,
+            Period::Total => &mut spend.total,
+        };
+        *field = amount.or(*field);
+    }
+
+    /// The next access token, and the fields with the next refresh token.
+    pub fn renew(
+        &self,
+        draft: &Draft,
+        post: impl FnOnce(&str, u16, &str, &[u8]) -> Result<Vec<u8>, http::Error>,
+    ) -> Result<(String, Draft), Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            refresh_token: &'a str,
+        }
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Tokens {
+            access_token: Token,
+            refresh_token: Token,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            #[serde(default)]
+            code: Value,
+            #[serde(default)]
+            data: Option<Tokens>,
+        }
+        let base = self.route.strip_suffix(self.mode.endpoint());
+        let route = format!("{}/api/v1/auth/refresh", base.ok_or(Error::Invalid)?);
+        let refresh_token = draft.refresh.trim();
+        let body = serde_json::to_vec(&Body { refresh_token }).map_err(|_| Error::Invalid)?;
+        let body = Zeroizing::new(body);
+        let answer = post(&self.origin.host, self.origin.port, &route, &body)?;
+        let answer = Zeroizing::new(answer);
+        let answer: Answer = serde_json::from_slice(&answer).map_err(|_| Error::Invalid)?;
+        let tokens = answer.data.filter(|tokens| {
+            number(&answer.code) == Some(0.0)
+                && valid_key(&tokens.access_token.0)
+                && valid_key(&tokens.refresh_token.0)
+        });
+        let tokens = tokens.ok_or(Error::Unauthorized)?;
+        let mut next = draft.clone();
+        next.refresh.zeroize();
+        next.refresh.push_str(&tokens.refresh_token.0);
+        Ok((tokens.access_token.0.to_string(), next))
     }
 
     fn sub2api_identity(&self, id: &Value) -> Option<AccountIdentity> {
@@ -528,6 +683,7 @@ impl Request {
                     (Some(used), None) => Some(format!("{used} {} used", custom.currency)),
                     _ => None,
                 };
+                row.spend_detail = row.detail.is_some();
                 vec![row]
             }
         };
@@ -557,9 +713,18 @@ fn quota_row(
     } else {
         meter(label, Amount::QuotaUnits(shown(total).to_string()), None)
     };
-    if let Some(used) = used.and_then(|value| scaled(value, divisor)) {
+    let used = used.and_then(|value| scaled(value, divisor));
+    if unit.is_some() {
+        row.spend = Some(Spend {
+            currency: "USD".into(),
+            total: used,
+            ..Spend::default()
+        });
+    }
+    if let Some(used) = used {
         let unit_label = if unit.is_some() { "USD" } else { "quota units" };
         row.detail = Some(format!("{} {unit_label} used", shown(used)));
+        row.spend_detail = unit.is_some();
     }
     Ok(row)
 }

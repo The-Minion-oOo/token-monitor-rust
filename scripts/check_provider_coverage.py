@@ -95,6 +95,8 @@ def check_rust_catalog(usage_ids, limit_ids, limits_open):
     if sorted(pending) != sorted(limits_open):
         raise SystemExit("Open quota IDs differ from the Rust account connections")
     active = {provider for provider, source in providers if source != "Pending"}
+    # A plugin adds it, so it is in PLUGIN_COMPATIBILITY.md.
+    active.discard("openai-credits")
     if missing := (QUOTA_ALIASES.keys() | {"ollama"}) - active:
         raise SystemExit(f"Missing Rust quota connection routes: {sorted(missing)}")
     canonical = {QUOTA_ALIASES.get(provider, provider) for provider in active}

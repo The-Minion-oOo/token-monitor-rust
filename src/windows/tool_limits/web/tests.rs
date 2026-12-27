@@ -1,5 +1,6 @@
 use super::*;
 use crate::windows::currency::written;
+use crate::windows::limit_readings::Spend;
 use crate::windows::tool_limits::readings::{self, Amount, Reading, parse};
 
 fn fixtures() -> Value {
@@ -784,6 +785,41 @@ fn manual_sessions_route_only_the_requested_credentials_to_their_fixed_hosts() {
 }
 
 #[test]
+fn stepfun_renews_the_first_half_of_its_session() {
+    let old = "Other=1; Oasis-Webid=fixture-device; Oasis-Token=first...second";
+    let renew = |answer: Value| {
+        renew_stepfun(old, |host, route, method, headers| {
+            assert_eq!(host, "platform.stepfun.com");
+            assert!(route.ends_with("PassportService/RefreshToken"));
+            assert!(matches!(method, http::Method::PostJson(b"{}")));
+            let sent = "Oasis-Token=first...second; Oasis-Webid=fixture-device";
+            assert!(headers.contains(&("Cookie", sent)));
+            Ok(serde_json::to_vec(&answer).unwrap())
+        })
+    };
+    let next = |token: &str| Ok(format!("Oasis-Token={token}; Oasis-Webid=fixture-device"));
+    let access = json!({"raw": "third"});
+    assert_eq!(
+        renew(json!({"accessToken": access, "refreshToken": {"raw": "fourth"}})),
+        next("third...fourth")
+    );
+    assert_eq!(
+        renew(json!({"accessToken": access})),
+        next("third...second")
+    );
+    for broken in [json!({}), json!({"accessToken": {"raw": "a;b"}})] {
+        assert_eq!(renew(broken), Err(Error::Unavailable));
+    }
+    for (message, error) in [
+        ("Token expired", Error::Unauthorized),
+        ("busy", Error::Unavailable),
+    ] {
+        let answer = json!({"status": 0, "message": message});
+        assert_eq!(parsers::stepfun(&answer).err(), Some(error));
+    }
+}
+
+#[test]
 fn command_code_labels_only_verified_user_ids() {
     let samples: Value = serde_json::from_str(include_str!(
         "../../../../benchmarks/dashboard_quota_fixtures.json"
@@ -1371,7 +1407,10 @@ fn shown(result: &Result<Snapshot, Error>) -> Vec<String> {
     rows.map(|row| {
         let amount = match &row.amount {
             Amount::Used(used) => format!("{used}%"),
-            Amount::Balance { currency, total } => written(currency, total),
+            Amount::Balance { currency, total } | Amount::Spent { currency, total } => {
+                written(currency, total)
+            }
+            Amount::Ended => "Expired".into(),
             _ => "unlimited".into(),
         };
         let detail = row.detail.as_deref();
@@ -1572,18 +1611,20 @@ fn mimo_console_shows_the_plan_and_balance_of_one_session() {
         shown(&result),
         [
             "Token Plan 25% (250 of 1000 credits used · 750 remaining)",
-            "Balance ¥1012.50 (¥3.50 spent this month)",
+            "Balance ¥1012.50",
         ]
     );
     let result = result.unwrap();
+    let spent = result.rows[1].spend.as_ref().and_then(Spend::text);
+    assert_eq!(spent.as_deref(), Some("¥3.50 spent this month"));
     assert_eq!(result.plan.as_deref(), Some("Max Monthly"));
     let end = Some("2099-01-01T08:00:00Z".parse().unwrap());
     assert_eq!(result.rows[0].resets_at, end);
 
-    // An ended plan has no pool, and only the balance is required.
+    // An ended plan says so and has no pool, and only the balance is required.
     let ended = plan("active", "2020-01-01 08:00:00");
     let (result, _) = read(&[(balance, wallet()), (detail, ended), (usage, month())]);
-    assert_eq!(shown(&result), ["Balance ¥1012.50"]);
+    assert_eq!(shown(&result), ["Token Plan Expired", "Balance ¥1012.50"]);
     let (result, _) = read(&[(balance, wallet())]);
     assert_eq!(result.unwrap().plan.as_deref(), Some("Pay-as-you-go"));
     for refused in [Err(302), Err(401), Err(403), Ok(json!({"code": 401}))] {
@@ -2043,6 +2084,72 @@ fn notion_does_not_request_allowances_for_an_unverified_workspace() {
         },
     );
     assert_eq!(invalid, Err(Error::Forbidden));
+}
+
+#[test]
+fn openai_credits_have_a_share_only_when_the_grants_explain_the_balance() {
+    let now = Utc::now();
+    let day = |days| (now + chrono::TimeDelta::days(days)).timestamp();
+    let date = |days| (now + chrono::TimeDelta::days(days)).date_naive();
+    let grant = |amount: f64, used: f64, end: Option<i64>| {
+        json!({
+            "grant_amount": amount, "used_amount": used, "effective_at": day(-9),
+            "expires_at": end, "is_scheduled": false,
+        })
+    };
+    let grants = vec![
+        grant(10.0, 4.0, Some(day(3))),
+        grant(10.0, 8.0, None),
+        // Used up, over, and not begun yet.
+        grant(50.0, 50.0, None),
+        grant(5.0, 0.0, Some(day(-1))),
+        json!({"grant_amount": 7.0, "used_amount": 0.0, "effective_at": day(2), "expires_at": null}),
+    ];
+    let mut body = json!({
+        "object": "credit_summary", "total_granted": 82.0, "total_used": 62.0,
+        "total_available": 8.0, "total_paid_available": 0.0, "grants": {"data": grants},
+    });
+    let source = Provider::OpenAi;
+    let read = |body: &Value| {
+        source.check_with(
+            "Authorization: Bearer sess-fixture",
+            " org-fixture ",
+            &AtomicBool::new(false),
+            |host, route, _, headers| {
+                assert_eq!(host, "api.openai.com");
+                assert_eq!(route, "/v1/dashboard/billing/credit_grants");
+                assert_eq!(headers[0], ("Authorization", "Bearer sess-fixture"));
+                assert_eq!(headers[1], ("OpenAI-Organization", "org-fixture"));
+                Ok(serde_json::to_vec(body).unwrap())
+            },
+        )
+    };
+    let window = |body: &Value| read(body).unwrap().rows[0].window();
+    let known = window(&body);
+    assert_eq!(known.used.map(f64::round), Some(60.0));
+    assert_eq!(known.amount.as_deref(), Some("$8.00"));
+    let detail = read(&body).unwrap().rows[0].detail.clone().unwrap();
+    let expected = format!("$8.00 remaining of $20.00 · $6.00 expires {}", date(3));
+    assert_eq!(detail, expected);
+
+    // Bought credits are not among the grants.
+    body["total_paid_available"] = json!(5.0);
+    body["total_available"] = json!(13.0);
+    let bought = window(&body);
+    assert_eq!(
+        (bought.used, bought.amount.as_deref()),
+        (None, Some("$13.00"))
+    );
+    body["total_paid_available"] = Value::Null;
+    assert_eq!(window(&body).used, None);
+    body["total_available"] = json!(-1.0);
+    assert_eq!(read(&body), Err(Error::Invalid));
+    body["object"] = json!("error");
+    assert_eq!(read(&body), Err(Error::Invalid));
+
+    assert!(source.configured("sess-fixture", "org-fixture"));
+    assert!(!source.configured("sk-fixture", "org-fixture"));
+    assert!(!source.configured("sess-fixture", "") && !source.configured("sess-fixture", "a b"));
 }
 
 #[test]

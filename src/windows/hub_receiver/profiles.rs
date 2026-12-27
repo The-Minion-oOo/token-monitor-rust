@@ -25,6 +25,9 @@ pub(super) struct HubProfile {
     protected_secret: Vec<u8>,
     #[serde(default)]
     share_usage: bool,
+    /// What was spent from balances. An earlier yes to usage was only about what is left.
+    #[serde(default)]
+    share_spend: bool,
     #[serde(default)]
     share_sessions: bool,
     /// Times, models, costs and parents. An earlier yes to sessions was only about tokens.
@@ -336,6 +339,7 @@ impl ProfileFile {
                 && hub.name.chars().count() <= 120
                 && !hub.protected_secret.is_empty()
                 && (!hub.share_usage || self.producer_id.is_some())
+                && (!hub.share_spend || hub.share_usage)
                 && (!hub.share_sessions || hub.share_usage)
                 && (!hub.share_details || hub.share_sessions)
                 && (!hub.share_projects || hub.share_sessions)
@@ -357,6 +361,12 @@ impl ProfileFile {
         {
             self.clean_titles(index, device, grant.owner);
         }
+    }
+
+    /// Ends everything beside the totals.
+    fn end_extras(&mut self, index: usize) {
+        self.end_sessions(index);
+        self.end(index, |hub| &mut hub.share_spend);
     }
 
     /// Ends the sharing of sessions with a Hub and what depends on it. The Hub has to give back
@@ -639,10 +649,34 @@ impl Profiles {
             let random = self.random();
             next.producer_id.get_or_insert(random);
         } else {
-            next.end_sessions(index);
+            next.end_extras(index);
         }
         self.install(next)?;
         let _ = remember(self.root(), &self.computer, self.random_id());
+        Ok(())
+    }
+
+    pub(super) fn shares_spend(&self, id: u64) -> bool {
+        self.hubs()
+            .iter()
+            .any(|profile| profile.id == id && profile.share_spend)
+    }
+
+    pub(super) fn share_spend(&mut self, id: u64, enabled: bool) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        let index = next.index(id)?;
+        let profile = &mut next.hubs[index];
+        if enabled && !profile.share_usage {
+            return Err("Turn on local usage sharing for this Hub first.");
+        }
+        if profile.share_spend != enabled {
+            if enabled {
+                profile.share_spend = true;
+            } else {
+                next.end(index, |hub| &mut hub.share_spend);
+            }
+            self.install(next)?;
+        }
         Ok(())
     }
 
@@ -979,6 +1013,7 @@ impl Profiles {
             address: address.into(),
             protected_secret: Vec::new(),
             share_usage: false,
+            share_spend: false,
             share_sessions: false,
             share_details: false,
             share_projects: false,
@@ -1000,6 +1035,7 @@ impl Profiles {
                 .ok_or("Enter the secret for this Hub address.")?;
             record.protected_secret.clone_from(&saved.protected_secret);
             record.share_usage = saved.share_usage;
+            record.share_spend = saved.share_spend;
             record.share_sessions = saved.share_sessions;
             record.share_details = saved.share_details;
             record.share_projects = saved.share_projects;
@@ -1011,7 +1047,7 @@ impl Profiles {
             record.protected_secret = dpapi::protect(secret.as_bytes(), Some(scope.as_bytes()))
                 .map_err(|_| SAVE_ERROR)?;
             if let Some(index) = previous {
-                next.end_sessions(index);
+                next.end_extras(index);
             }
             endpoint
         };
@@ -1066,7 +1102,7 @@ impl Profiles {
             .iter()
             .position(|hub| hub.id == id)
             .ok_or(FIND_ERROR)?;
-        next.end_sessions(index);
+        next.end_extras(index);
         next.hubs.remove(index);
         if next.selected == Some(id) {
             next.selected = next.hubs.first().map(|hub| hub.id);
@@ -1237,6 +1273,49 @@ mod tests {
             .save(Some(id), "Moved", SECOND, "fixture-second-secret")
             .unwrap();
         assert!(!profiles.shares_details(id));
+    }
+
+    #[test]
+    fn spend_has_a_choice_of_its_own_and_is_taken_back() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        let hub = profiles.save(None, "First", FIRST, "fixture-first-secret");
+        let id = hub.unwrap().0;
+        assert!(profiles.share_spend(id, true).is_err());
+        profiles.share_usage(id, true).unwrap();
+        // The file as the version before had it.
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&profiles.path).unwrap()).unwrap();
+        let hub = saved["hubs"][0].as_object_mut().unwrap();
+        assert_eq!(hub.remove("share_spend"), Some(false.into()));
+        fs::write(&profiles.path, saved.to_string()).unwrap();
+        let mut profiles = Profiles::open(&root.0);
+        assert!(profiles.usage_device(id).is_some() && !profiles.shares_spend(id));
+
+        type Choice = fn(&mut Profiles, u64) -> Result<(), &'static str>;
+        let ends: [Choice; 4] = [
+            |profiles, id| profiles.share_spend(id, false),
+            |profiles, id| profiles.share_usage(id, false),
+            |profiles, id| {
+                let moved = profiles.save(Some(id), "Moved", SECOND, "fixture-second-secret");
+                moved.map(|_| ())
+            },
+            |profiles, id| profiles.remove(id),
+        ];
+        for end in ends {
+            profiles.share_usage(id, true).unwrap();
+            profiles.share_spend(id, true).unwrap();
+            // Sessions are another choice, and a new name changes none.
+            profiles.share_sessions(id, true).unwrap();
+            profiles.share_sessions(id, false).unwrap();
+            profiles.abandon_names(false).unwrap();
+            assert!(Profiles::open(&root.0).shares_spend(id));
+            end(&mut profiles, id).unwrap();
+            let saved = Profiles::open(&root.0);
+            assert!(!saved.shares_spend(id));
+            assert_eq!(saved.name_jobs().count(), 1);
+            profiles.abandon_names(false).unwrap();
+        }
     }
 
     #[test]

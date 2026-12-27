@@ -235,6 +235,9 @@ fn choose<A: Ask>(
         &[Text::RoleAgent, Text::RoleHub, Text::RoleBoth],
         current.unwrap_or(0),
     )?];
+    if settings.role != Some(role) {
+        settings.limits_spend = false;
+    }
     settings.role = Some(role);
     if role.serves() {
         own_hub(questions, &mut settings, role, computer)?;
@@ -313,8 +316,13 @@ fn own_hub<A: Ask>(
     let private = role == Role::Both && !open;
     if let Some(secret) = own_secret(questions, settings.own_secret.is_some(), private)? {
         settings.own_secret = Some(Secret::new(&secret)?);
+        settings.limits_spend = false;
     }
-    settings.bind = SocketAddrV4::new(ip, port).to_string();
+    let bind = SocketAddrV4::new(ip, port);
+    if saved != Some(bind) {
+        settings.limits_spend = false;
+    }
+    settings.bind = bind.to_string();
     HubSettings::new(&settings.bind, "generated".to_owned())?;
     settings.session_titles = questions.yes(Text::ShareTitles, settings.session_titles)?;
     Ok(())
@@ -368,14 +376,19 @@ fn remote_hub<A: Ask>(
             address(saved).is_some_and(|saved| Some(saved) == address(&hub))
         };
         // Another Hub never gets the secret of this one.
-        let saved = settings.secret.as_ref().filter(|_| same(&settings.hub));
+        let same_hub = same(&settings.hub);
+        let saved = settings.secret.as_ref().filter(|_| same_hub);
         let local = Endpoint::address(&hub).is_ok_and(|url| {
             url.scheme() == "https" || matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
         });
         if !local {
             questions.say(Text::HttpWarning);
         }
-        settings.secret = match questions.secret(saved.is_some())? {
+        let entered = questions.secret(saved.is_some())?;
+        if !same_hub || entered.is_some() {
+            settings.limits_spend = false;
+        }
+        settings.secret = match entered {
             Some(secret) => Some(Secret::new(&secret)?),
             None => saved.cloned(),
         };
@@ -427,6 +440,8 @@ fn usage<A: Ask>(
         Some(found) => chosen_limits(questions, &settings.limits, found)?,
         None => String::new(),
     };
+    settings.limits_spend =
+        !settings.limits.is_empty() && questions.yes(Text::ShareSpend, settings.limits_spend)?;
     let scanner = if settings.scanner.as_os_str().is_empty() {
         &computer.scanner
     } else {
@@ -490,6 +505,9 @@ fn review(settings: &Settings, role: Role, language: Language) -> Vec<(&'static 
         add(Text::Tools, settings.clients.clone());
         if !settings.limits.is_empty() {
             add(Text::Limits, settings.limits.clone());
+        }
+        if settings.limits_spend {
+            add(Text::Spend, Text::SpendShared.of(language).to_owned());
         }
         add(Text::ScannerPath, settings.scanner.display().to_string());
         let interval = settings.interval.to_string();
@@ -657,6 +675,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_saved_spend_choice_stays_with_its_hub_credentials() {
+        let computer = Computer {
+            name: None,
+            scanner: "tokscale".into(),
+            limits: None,
+            address: None,
+            sent_elsewhere: &|_| false,
+            check: &|_, _| Ok(()),
+        };
+        for (address, secret, retained) in [
+            ("https://original.example/", "", true),
+            ("https://another.example", "generated-second", false),
+            ("https://original.example", "generated-second", false),
+        ] {
+            let mut settings = Settings {
+                role: Some(Role::Agent),
+                hub: "https://original.example".into(),
+                secret: Some(Secret::new("generated-first").unwrap()),
+                limits_spend: true,
+                ..Settings::default()
+            };
+            let mut script = Script {
+                answers: vec![address, secret],
+                shown: String::new(),
+            };
+            let mut questions = Questions {
+                ask: &mut script,
+                language: settings.shown_in(),
+            };
+            remote_hub(&mut questions, &mut settings, &computer).unwrap();
+            assert_eq!(settings.limits_spend, retained, "{address}");
+            assert!(script.answers.is_empty());
+        }
+    }
+
     #[cfg(desktop)]
     #[test]
     fn limits_are_read_only_after_a_yes() {
@@ -671,21 +725,27 @@ mod tests {
             let settings = Settings::open(root.path()).unwrap();
             let read = settings.collector(root.path()).unwrap().limits;
             assert_eq!(read.join(","), settings.limits);
-            (settings.limits, shown)
+            assert!(!settings.limits_spend || !settings.limits.is_empty());
+            (settings.limits, settings.limits_spend, shown)
         };
         let found = || Some(vec!["codex", "kiro"]);
-        let (limits, shown) = set_up(&[""], found());
+        let (limits, _, shown) = set_up(&[""], found());
         assert!(limits.is_empty() && !shown.contains("Limits to read"));
-        assert_eq!(set_up(&["y", ""], found()).0, "codex,kiro");
-        let (limits, shown) = set_up(&["", "codex,manus", " claude , kiro"], found());
-        assert_eq!(limits, "claude,kiro");
+        assert!(!shown.contains("spent from balances"));
+        assert_eq!(set_up(&["y", "", ""], found()).0, "codex,kiro");
+        let (limits, spend, shown) = set_up(&["", "codex,manus", " claude , kiro", ""], found());
+        assert!(limits == "claude,kiro" && !spend);
+        assert!(shown.contains("spent from balances") && !shown.contains("Spend "));
         assert!(shown.contains("Use only IDs from the list"), "{shown}");
         assert!(shown.contains("Limits            claude,kiro"), "{shown}");
         // What was chosen stays, and a no takes it back.
-        assert_eq!(set_up(&["", ""], found()).0, "claude,kiro");
+        let (limits, spend, shown) = set_up(&["", "", "y"], found());
+        assert!(limits == "claude,kiro" && spend);
+        assert!(shown.contains("Spend             shared"), "{shown}");
+        assert!(set_up(&["", "", ""], found()).1);
         assert_eq!(set_up(&["n"], found()).0, "");
         // Without the code for them there is no question, and nothing stays that can't be read.
-        set_up(&["y", ""], found());
+        set_up(&["y", "", "y"], found());
         assert_eq!(set_up(&[], None).0, "");
     }
 

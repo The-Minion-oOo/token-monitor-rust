@@ -155,11 +155,11 @@ pub(super) fn read(
         Some(windows) => Ok(Snapshot {
             checked: Utc::now(),
             windows: windows?,
-            quota_session: None,
             account: None,
             plan: None,
             credits: None,
             reset_credits: None,
+            reset_ends: Vec::new(),
         }),
     }
 }
@@ -177,7 +177,6 @@ fn status_line(home: &Path) -> Result<Snapshot, Error> {
     Ok(Snapshot {
         checked: saved.quota.checked,
         windows,
-        quota_session: None,
         account: saved
             .profile
             .as_deref()
@@ -185,6 +184,7 @@ fn status_line(home: &Path) -> Result<Snapshot, Error> {
         plan: None,
         credits: None,
         reset_credits: None,
+        reset_ends: Vec::new(),
     })
 }
 

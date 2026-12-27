@@ -1,4 +1,6 @@
-"""Replay Codex quota alerts through the Windows app and the stock Javis evaluator."""
+"""Replay the quota alerts of Codex through the Windows app and the stock Javis evaluator.
+
+The app shows no notification in a benchmark. It says how many it would have sent."""
 
 import argparse
 import json
@@ -56,17 +58,13 @@ def replay(exe, scanner, root, reference):
     workspace = 'fixture-quota-workspace'
     forbidden = (user, workspace, str(root))
 
-    def write(remaining, *, identified=True, expired=False, weekly_only=False, incomplete=False):
+    def write(remaining, *, expired=False, weekly_only=False):
         reset = int(time.time()) + (-2 if expired else 3600)
-        identity = {'account': None}
-        if identified:
-            identity = {'account': {'type': 'chatgpt'}, 'userId': user,
-                        'workspaceRouting': {'chatgptAccountId': workspace}}
+        identity = {'account': {'type': 'chatgpt'}, 'userId': user,
+                    'workspaceRouting': {'chatgptAccountId': workspace}}
         rate = {'usedPercent': 100 - remaining,
                 'windowDurationMins': 10080 if weekly_only else 300, 'resetsAt': reset}
         limits = {'rateLimits': {'primary': rate}}
-        if incomplete:
-            limits['rateLimits'] = {'primary': {**rate, 'usedPercent': 105}, 'secondary': rate}
         fixture.write_text(''.join(json.dumps({'id': number, 'result': result}) + '\n'
                                    for number, result in enumerate(({}, limits, identity, identity), 1)),
                            encoding='utf-8')
@@ -82,11 +80,14 @@ def replay(exe, scanner, root, reference):
         command('plugin-delivery-' + ('on' if setting else 'off'))
         observe(wait, settingsMounted=True, deliveryEnabled=setting)
 
-    def read(command, wait, remaining, accepted, *, visible=False, **options):
+    def refresh(command, remaining, **options):
         write(remaining, **options)
         command('codex-limits')
+
+    def read(command, wait, remaining, accepted, sent, **options):
+        refresh(command, remaining, **options)
         return observe(wait, settingsMounted=False, quotaAlerts={
-            'accepted': accepted, 'visible': visible,
+            'accepted': accepted, 'sent': sent,
         })
 
     with running(exe, None, env, root / 'alerts.log', scanner=scanner,
@@ -103,54 +104,58 @@ def replay(exe, scanner, root, reference):
         observe(wait, preferences={'lowQuota': True})
         command('plugin-recovery-on')
         observe(wait, preferences={'recovery': True})
-        read(command, wait, 9, 0)
+        read(command, wait, 9, 0, 0)
         assert not ledger.exists()
 
+        # Turning on delivery checks the reading already on screen. Replace the valid low
+        # reading with an expired one and wait for the rendered value before opting in.
+        refresh(command, 9, expired=True)
+        while '\u2014' not in wait(event='codexlimits', status='current')['rows']:
+            pass
         configure(command, wait, True)
-        for options in ({'identified': False}, {'expired': True}, {'weekly_only': True}):
-            result = read(command, wait, 9, 0, **options)
+        for options in ({'expired': True}, {'weekly_only': True}):
+            result = read(command, wait, 9, 0, 0, **options)
             assert result['quotaAlerts']['last'] is None and not ledger.exists()
 
         stock = reference_events(source, READINGS)
+        sent = 0
         for count, (remaining, events) in enumerate(zip(READINGS, stock, strict=True), 1):
-            result = read(command, wait, remaining, count, visible=bool(events))
+            sent += len(events)
+            result = read(command, wait, remaining, count, sent)
             if events:
                 assert result['quotaAlerts']['last'] == events[0]
-            if count == 1:
-                result = read(command, wait, 100, count, incomplete=True)
-                assert result['quotaAlerts']['last'] == 'low'
-        read(command, wait, 9, 6, visible=True)
+        read(command, wait, 9, 6, sent + 1)
 
     with running(exe, None, env, root / 'restart.log', scanner=scanner,
                  forbidden=forbidden) as (command, wait):
-        same_episode = read(command, wait, 9, 1)
+        same_episode = read(command, wait, 9, 1, 0)
         assert same_episode['quotaAlerts']['last'] is None
         original = settings_path.read_text(encoding='utf-8')
         replacement = settings_path.with_suffix('.new')
         replacement.write_text('{invalid', encoding='utf-8')
         replacement.replace(settings_path)
-        bad_settings = read(command, wait, 9, 1)
+        bad_settings = read(command, wait, 9, 1, 0)
         assert not bad_settings['installed'] and bad_settings['settingsError']
         replacement.write_text(original, encoding='utf-8')
         replacement.replace(settings_path)
-        recovered = read(command, wait, 9, 1)
-        assert recovered['installed'] and not recovered['settingsError']
+        refresh(command, 9)
+        observe(wait, installed=True, settingsError=False, quotaAlerts={'sent': 0, 'last': None})
         edited = json.loads(original)
-        edited.update(windowsQuotaDelivery=False, revision=edited['revision'] + 1)
+        edited.update(quotaNotifications=False, revision=edited['revision'] + 1)
         replacement.write_text(json.dumps(edited), encoding='utf-8')
         replacement.replace(settings_path)
-        opted_out = read(command, wait, 9, 1)
-        assert not opted_out['deliveryEnabled']
+        refresh(command, 9)
+        observe(wait, deliveryEnabled=False, quotaAlerts={'sent': 0})
         configure(command, wait, True)
-        read(command, wait, 9, 2, visible=True)
+        refresh(command, 9)
+        observe(wait, settingsMounted=False, quotaAlerts={'sent': 1, 'last': 'low'})
         command('plugins')
-        observe(wait, quotaAlerts={'visible': False})
         command('plugin-remove')
         observe(wait, installed=False, deliveryEnabled=False)
 
     settings = json.loads(settings_path.read_text(encoding='utf-8'))
     assert settings['preferences'] == {'lowQuota': True, 'threshold': 10, 'recovery': True}
-    assert not settings['windowsQuotaDelivery']
+    assert not settings['quotaNotifications']
     assert not (directory / 'quota-alerts.json').exists()
     return {'stock_events': [kind for events in stock for kind in events],
             'separate_opt_in': True, 'unverified_windows_ignored': True,

@@ -16,6 +16,12 @@ The figures above the services are the monthly spend, the amounts paid this year
 
 The usage at API prices follows the chosen range. For **TOTAL** it only appears when the first payment was this year, because earlier usage isn’t kept by service.
 
+## On the Limits page
+
+Point at the name of an account under **Limits** to see the record bound to it: the price, the next charge or the last day with the days left, how long you have had the plan, what it cost to date and your note. A plan and a top-up ledger of one account share the card. An account without a record has no card.
+
+Below that are the service’s usage this month at API prices and its multiple. Usage doesn’t say which account made it, so with several accounts these two lines are in the card of the service’s own name, beside what all of its records cost in a month.
+
 ## Adding and editing
 
 **Add subscription** opens a list of services in the Dashboard’s drawer. Select a record to see its plan, next charge and history there, and **Edit** to change it. A click outside the drawer closes it, except while a form is open. Leaving a form with changes asks **Discard changes?** first, and closing the Dashboard keeps the form for the next time. Choose **Custom** for anything else and give it a name and a color. Every record of a custom service shares its color.

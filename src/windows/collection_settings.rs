@@ -359,6 +359,11 @@ impl Settings {
         self.cursor.poll(on, &folder, credentials, Utc::now(), wake)
     }
 
+    /// Asks Cursor again at the next look, if that is turned on.
+    pub(super) fn refresh_cursor(&mut self) {
+        self.cursor.refresh();
+    }
+
     /// Ends a sync, for a closing app. Its temporary folder is gone when this returns.
     pub(super) fn stop_cursor_sync(&mut self) {
         self.cursor.stop();

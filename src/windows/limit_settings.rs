@@ -310,6 +310,23 @@ pub(super) fn mask_emails(label: &str) -> String {
     words.join(" ")
 }
 
+/// Whether an address in `name` looks like the one in another of `names` once it is masked.
+/// The own name is one of them.
+pub(super) fn look_alike<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> bool {
+    let masked = mask_emails(name).to_lowercase();
+    let mut alike = names.filter(|other| mask_emails(other).to_lowercase() == masked);
+    name.contains('@') && alike.nth(1).is_some()
+}
+
+/// Tells such an account from the others. It stays the same and says nothing about the account.
+pub(super) fn account_mark(number: u64) -> String {
+    // The profiles of Codex are counted. Any other number is long and random.
+    match number {
+        ..100 => format!("#{number}"),
+        _ => format!("#{:06x}", number >> 40),
+    }
+}
+
 fn mask_email(word: &str) -> Cow<'_, str> {
     let Some((local, domain)) = word.rsplit_once('@') else {
         return word.into();

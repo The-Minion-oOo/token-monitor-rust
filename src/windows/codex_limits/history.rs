@@ -1,9 +1,9 @@
 use super::rpc::Window;
 use crate::desktop_locale::Language;
 use crate::windows::limit_history::same_cycle;
-use crate::windows::limit_readings;
+use crate::windows::limit_readings::{self, Counter, Spend};
 use crate::windows::profile_json;
-use chrono::{DateTime, Local, TimeDelta, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -116,6 +116,48 @@ fn hash(secret: Option<&[u8]>, domain: &[u8], fields: &[&[u8]]) -> Option<String
 pub(in crate::windows) struct Sample {
     pub checked: DateTime<Utc>,
     pub(super) windows: Vec<Window>,
+    /// The balances that a provider gave without the spend of the days.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    amounts: Vec<Amount>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct Amount {
+    bucket: String,
+    amount: f64,
+    /// Everything spent since the first reading.
+    spent: f64,
+    since: DateTime<Utc>,
+}
+
+/// Fills in what an account spent today, in seven days, this month and since the first reading.
+/// What was used between two readings counts for the day of the second one.
+fn add_up(samples: &[Sample], bucket: &str, spend: &mut Spend, now: DateTime<Utc>) {
+    let day = |time: DateTime<Utc>| time.with_timezone(&Local).date_naive();
+    let amounts = samples.iter().filter(|sample| sample.checked <= now);
+    let amounts = amounts.filter_map(|sample| {
+        let amount = sample.amounts.iter().find(|own| own.bucket == bucket)?;
+        Some((day(sample.checked), amount))
+    });
+    let amounts: Vec<_> = amounts.collect();
+    let Some(((_, first), (_, last))) = amounts.first().zip(amounts.last()) else {
+        return;
+    };
+    let today = day(now);
+    let from = |start: NaiveDate| {
+        let before = amounts.iter().rev().find(|(day, _)| *day < start);
+        last.spent - before.map_or(first.spent, |(_, before)| before.spent)
+    };
+    spend.today.get_or_insert_with(|| from(today));
+    spend
+        .week
+        .get_or_insert_with(|| from(today - TimeDelta::days(6)));
+    spend
+        .month
+        .get_or_insert_with(|| from(today - TimeDelta::days(today.day0().into())));
+    if spend.total.is_none() {
+        (spend.total, spend.since) = (Some(last.spent), Some(last.since));
+    }
 }
 
 /// When each sample read this window, how much was used and when it resets.
@@ -196,6 +238,7 @@ fn thin(samples: &mut Vec<Sample>, clock: DateTime<Utc>, now: DateTime<Utc>) {
         let spare = kept.last().zip(rest.peek()).is_some_and(|(before, after)| {
             place(&sample) == place(after)
                 && (age(&sample) >= VISIBLE
+                    && (sample.amounts.is_empty() || day(&sample) == day(after))
                     || day(before) == day(after)
                         && joined(before, &sample)
                         && joined(&sample, after))
@@ -250,6 +293,7 @@ fn expire(accounts: &mut Accounts, now: DateTime<Utc>) -> (DateTime<Utc>, bool) 
         seen.push(Sample {
             checked: now,
             windows,
+            amounts: Vec::new(),
         });
         seen.drain(..seen.len().saturating_sub(MAX_SEEN));
     }
@@ -281,6 +325,7 @@ fn add(
     account: &str,
     checked: DateTime<Utc>,
     windows: &[Window],
+    counters: &[(String, Counter)],
     now: DateTime<Utc>,
 ) -> (bool, Vec<Sample>) {
     let (clock, mut changed) = expire(accounts, now);
@@ -291,13 +336,39 @@ fn add(
         .filter(|window| window.reset.is_none_or(|reset| reset > now))
         .cloned()
         .collect();
+    let amounts = counters.iter().map(|(bucket, counter)| {
+        let own = |sample: &'_ Sample| {
+            let own = sample.amounts.iter().find(|own| own.bucket == *bucket);
+            own.cloned()
+        };
+        let before = samples[..present].iter().rev().find_map(own);
+        let (amount, used) = match (*counter, &before) {
+            (Counter::Left(left), Some(before)) => (left, before.amount - left),
+            (Counter::Spent(spent), Some(before)) => (spent, spent - before.amount),
+            (Counter::Left(amount) | Counter::Spent(amount), None) => (amount, 0.0),
+        };
+        let (spent, since) = before.map_or((0.0, checked), |own| (own.spent, own.since));
+        Amount {
+            bucket: bucket.clone(),
+            amount,
+            // A top-up or a refund isn't spend.
+            spent: spent + used.max(0.0),
+            since,
+        }
+    });
+    let amounts: Vec<_> = amounts.collect();
     if super::fresh(checked, now, super::MAX_AGE)
-        && !windows.is_empty()
-        && samples[..present]
-            .last()
-            .is_none_or(|sample| sample.checked < checked && sample.windows != windows)
+        && !(windows.is_empty() && amounts.is_empty())
+        && samples[..present].last().is_none_or(|sample| {
+            sample.checked < checked && (&sample.windows, &sample.amounts) != (&windows, &amounts)
+        })
     {
-        samples.insert(present, Sample { checked, windows });
+        let sample = Sample {
+            checked,
+            windows,
+            amounts,
+        };
+        samples.insert(present, sample);
         thin(&mut samples, clock, now);
         changed = true;
     }
@@ -319,7 +390,7 @@ pub(super) fn record(
     now: DateTime<Utc>,
 ) -> io::Result<Vec<Sample>> {
     let mut accounts = read_accounts(path)?;
-    let (changed, visible) = add(&mut accounts, account, checked, windows, now);
+    let (changed, visible) = add(&mut accounts, account, checked, windows, &[], now);
     if changed {
         write(path, accounts)?;
     }
@@ -366,7 +437,11 @@ pub(in crate::windows) mod tests {
             used,
             reset,
         }];
-        Sample { checked, windows }
+        Sample {
+            checked,
+            windows,
+            amounts: Vec::new(),
+        }
     }
 
     #[test]
@@ -392,7 +467,7 @@ pub(in crate::windows) mod tests {
         let mut accounts = Accounts::new();
         for reading in &readings {
             let (checked, windows) = (reading.checked, &reading.windows);
-            assert!(add(&mut accounts, "one", checked, windows, checked).0);
+            assert!(add(&mut accounts, "one", checked, windows, &[], checked).0);
         }
         let samples = &accounts["one"];
         assert!(samples.len() < MAX_SAMPLES, "{}", samples.len());
@@ -417,6 +492,66 @@ pub(in crate::windows) mod tests {
     }
 
     #[test]
+    fn the_spend_of_the_days_is_what_a_balance_lost_without_its_top_ups() {
+        let noon = |day: i64| {
+            let start: NaiveDate = "2026-06-20".parse().unwrap();
+            let noon = (start + TimeDelta::days(day))
+                .and_hms_opt(12, 0, 0)
+                .unwrap();
+            noon.and_local_timezone(Local).unwrap().to_utc()
+        };
+        let left = [
+            (0, 20.0),
+            (10, 19.0),
+            (11, 16.0),
+            // A top-up.
+            (15, 25.0),
+            (16, 24.5),
+            (17, 24.5),
+        ];
+        for spends in [false, true] {
+            let mut accounts = Accounts::new();
+            let mut total = 0.0;
+            for (day, amount) in left {
+                let counter = if spends {
+                    // The same account of a provider that says what was spent.
+                    total += if day == 0 { 7.0 } else { 0.5 };
+                    Counter::Spent(total)
+                } else {
+                    Counter::Left(amount)
+                };
+                let counters = [("balance".to_owned(), counter)];
+                add(&mut accounts, "one", noon(day), &[], &counters, noon(day));
+            }
+            let samples = &accounts["one"];
+            // The last one brought nothing new.
+            assert_eq!(samples.len(), 5 + usize::from(spends));
+            let mut spend = Spend::default();
+            // Days begin on 20 June, so day 17 is 7 July.
+            add_up(samples, "balance", &mut spend, noon(17));
+            let expected = if spends {
+                [0.5, 2.0, 2.0, 2.5]
+            } else {
+                [0.0, 3.5, 3.5, 4.5]
+            };
+            let found = [spend.today, spend.week, spend.month, spend.total];
+            assert_eq!(found, expected.map(Some));
+            assert_eq!(spend.since, Some(noon(0)));
+            // What the provider says itself stays.
+            let mut known = Spend {
+                month: Some(9.0),
+                total: Some(12.0),
+                ..Spend::default()
+            };
+            add_up(samples, "balance", &mut known, noon(17));
+            assert_eq!(
+                (known.month, known.total, known.since),
+                (Some(9.0), Some(12.0), None)
+            );
+        }
+    }
+
+    #[test]
     fn a_clock_far_ahead_drops_nothing_until_a_day_later() {
         let now = Utc::now();
         let checked = |minutes| now - TimeDelta::minutes(minutes);
@@ -429,7 +564,7 @@ pub(in crate::windows) mod tests {
         let mut accounts = Accounts::from([("one".to_owned(), samples.clone())]);
         let mut read = |checked, used| {
             let windows = sample(checked, 300, used, None).windows;
-            add(&mut accounts, "one", checked, &windows, checked);
+            add(&mut accounts, "one", checked, &windows, &[], checked);
             accounts["one"].clone()
         };
         let years = now + TimeDelta::days(900);
@@ -497,7 +632,7 @@ pub(in crate::windows) mod tests {
         for minutes in 0..200 {
             let checked = years + TimeDelta::minutes(5 * minutes);
             let windows = sample(checked, 300, minutes as f64 / 10.0, None).windows;
-            assert!(add(&mut accounts, "one", checked, &windows, checked).0);
+            assert!(add(&mut accounts, "one", checked, &windows, &[], checked).0);
         }
         let samples = &accounts["one"];
         assert_eq!(samples[..MAX_SAMPLES], old);
@@ -514,7 +649,7 @@ pub(in crate::windows) mod tests {
             let checked = now + TimeDelta::seconds(index);
             let windows = sample(checked, 300, 5.0, None).windows;
             let key = format!("account-{index:02}");
-            assert!(add(&mut accounts, &key, checked, &windows, checked).0);
+            assert!(add(&mut accounts, &key, checked, &windows, &[], checked).0);
         }
         assert_eq!(accounts.len(), MAX_ACCOUNTS);
         assert!(!accounts.contains_key("account-00") && accounts.contains_key("account-01"));
@@ -560,6 +695,7 @@ pub(in crate::windows) mod tests {
             let expired = Sample {
                 checked: now - RETENTION - TimeDelta::days(1),
                 windows: sample(now, 99.0).windows,
+                amounts: Vec::new(),
             };
             let yesterday = sample(now - TimeDelta::days(1), 5.0);
             let full: BTreeMap<_, _> = (1..MAX_ACCOUNTS)

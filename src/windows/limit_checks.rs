@@ -29,6 +29,8 @@ const APART: Duration = Duration::from_secs(60);
 const MIN_AGE: Duration = Duration::from_secs(10 * 60);
 /// After this many failures in a row a check waits for the chosen interval too.
 const QUICK_RETRIES: u32 = 6;
+/// How often the file of a refused sign-in is looked at. Nothing is sent while it is the same.
+pub(super) const LOOK: Duration = Duration::from_secs(60);
 /// The most that is added to a wait the provider asked for.
 const JITTER: Duration = Duration::from_secs(5);
 
@@ -49,6 +51,17 @@ pub(super) struct Wanted {
     pub(super) tool: &'static str,
     pub(super) check: &'static str,
     pub(super) origin: Origin,
+}
+
+impl Wanted {
+    /// The saved account it reads.
+    fn slot(&self) -> Option<u64> {
+        match &self.origin {
+            Origin::Saved(record) => Some(record.id),
+            Origin::Codex(profile) => Some(profile.slot()),
+            Origin::Cli | Origin::SignIn => None,
+        }
+    }
 }
 
 /// Why a check has no reading.
@@ -102,7 +115,6 @@ enum Next {
         at: Instant,
         limited: bool,
     },
-    /// Signed out or rejected. Only a refresh checks again.
     Stopped,
 }
 
@@ -177,20 +189,20 @@ impl Timing {
         }
     }
 
-    /// When the next check is due. `None` waits for a refresh.
+    /// When the next check is due.
     pub(super) fn due(&self, settings: Saved, now: Instant) -> Option<Instant> {
-        match self.next {
-            Next::Now => Some(now),
+        Some(match self.next {
+            Next::Now => now,
             Next::Interval { started, reset } => {
                 let timed = started + self.interval(settings);
-                Some(reset.map_or(timed, |reset| timed.min(reset)))
+                reset.map_or(timed, |reset| timed.min(reset))
             }
             Next::Retry { started, at, .. } if self.failures > QUICK_RETRIES => {
-                Some(at.max(started + self.interval(settings)))
+                at.max(started + self.interval(settings))
             }
-            Next::Retry { at, .. } => Some(at),
-            Next::Stopped => None,
-        }
+            Next::Retry { at, .. } => at,
+            Next::Stopped => return None,
+        })
     }
 
     pub(super) fn interval(&self, settings: Saved) -> Duration {
@@ -220,9 +232,10 @@ struct Lane {
     status: Status,
     /// The last good reading. It stays through a failure that can pass.
     quota: Option<Quota>,
-    /// The sign-in the provider refused. It isn't sent again unless the user asks.
     refused: Option<[u8; 32]>,
     no_plan: bool,
+    /// Someone asked for it, and that check hasn't ended yet.
+    asked: bool,
     running: Option<Running>,
 }
 
@@ -300,11 +313,27 @@ impl Lanes {
     }
 
     fn refresh(&mut self, tool: Option<&str>) {
-        let idle = self.lanes.iter_mut().filter(|lane| lane.running.is_none());
-        for lane in idle.filter(|lane| tool.is_none_or(|tool| lane.check.tool == tool)) {
-            lane.timing.refresh();
-            lane.refused = None;
+        self.refresh_any(|check| tool.is_none_or(|tool| check.tool == tool));
+    }
+
+    fn refresh_any(&mut self, wanted: impl Fn(&Wanted) -> bool) {
+        for lane in self.lanes.iter_mut().filter(|lane| wanted(&lane.check)) {
+            lane.asked = lane.running.is_some() || !lane.timing.limited();
+            if lane.running.is_none() {
+                lane.timing.refresh();
+                lane.refused = None;
+            }
         }
+    }
+
+    /// The checks someone waits for.
+    fn asked(&self) -> Vec<(Provider, Option<u64>)> {
+        let estimates = self.estimates();
+        let asked = self.lanes.iter().filter(|lane| lane.wanted && lane.asked);
+        let asked = asked.filter(|lane| estimates || !lane.local());
+        asked
+            .filter_map(|lane| Some((Provider::find(lane.check.check)?, lane.check.slot())))
+            .collect()
     }
 
     /// Whether the messages on this computer stand in for OpenCode: while nothing else has a
@@ -367,6 +396,7 @@ impl Lanes {
         let Some(running) = lane.running.take() else {
             return;
         };
+        lane.asked = false;
         if running.cancelled.load(Ordering::Relaxed) {
             if let Err(failure) = result
                 && failure.status == Status::RateLimited
@@ -378,11 +408,7 @@ impl Lanes {
             self.drop_unwanted();
             return;
         }
-        let outcome = result.as_ref().map_err(|failure| match failure.status {
-            // The app that owns the sign-in can renew it, so its file is read again later.
-            Status::SignedOut if check.origin == Origin::SignIn => Status::NotSetUp.into(),
-            _ => *failure,
-        });
+        let outcome = result.as_ref().map_err(|failure| *failure);
         lane.timing.finished(outcome, running.started, now, random);
         match result {
             Ok(mut quota) => {
@@ -437,11 +463,7 @@ impl Lanes {
                     provider: Provider::find(lane.check.check)?,
                     status: lane.status,
                     quota: lane.quota.clone(),
-                    account: match &lane.check.origin {
-                        Origin::Saved(record) => Some(record.id),
-                        Origin::Codex(profile) => Some(profile.slot()),
-                        _ => None,
-                    },
+                    account: lane.check.slot(),
                     signed_in: default && lane.status == Status::Ready,
                 })
             })
@@ -467,6 +489,7 @@ impl Lane {
             quota: None,
             refused: None,
             no_plan: false,
+            asked: false,
             running: None,
         }
     }
@@ -495,10 +518,27 @@ impl Drop for Lanes {
     }
 }
 
+enum Again {
+    /// One tool or all of them.
+    Tool(Option<&'static str>),
+    Account(&'static str, Option<u64>),
+}
+
+/// What the thread that asks lets the others see.
+#[derive(Default, PartialEq)]
+struct Shown {
+    states: Vec<State>,
+    /// The last refresh whose checks have all ended.
+    ended: u64,
+    /// The last refresh the thread has begun.
+    begun: u64,
+    asked: Vec<(Provider, Option<u64>)>,
+}
+
 enum Message {
     Configure(Vec<Wanted>, Saved),
-    /// One tool or all of them, and which refresh this is.
-    Refresh(Option<&'static str>, u64),
+    /// What to check again, and which refresh this is.
+    Refresh(Again, u64),
     Done(Wanted, Box<Result<Quota, Failure>>),
     Stop,
 }
@@ -514,8 +554,7 @@ pub(super) struct Checks {
     messages: Option<Sender<Message>>,
     /// The last refresh that was asked for.
     asked: u64,
-    /// The states, and the last refresh whose checks have all ended.
-    states: Arc<Mutex<(Vec<State>, u64)>>,
+    shown: Arc<Mutex<Shown>>,
 }
 
 impl Checks {
@@ -529,7 +568,7 @@ impl Checks {
             configured: Default::default(),
             messages: None,
             asked: 0,
-            states: Arc::default(),
+            shown: Arc::default(),
         }
     }
 
@@ -546,15 +585,45 @@ impl Checks {
         self.send(Message::Configure(next.0, next.1));
     }
 
-    /// Checks one tool or all of them again now.
-    pub(super) fn refresh(&mut self, tool: Option<&'static str>) {
+    /// Checks one tool or all of them again now. Returns which refresh this is.
+    pub(super) fn refresh(&mut self, tool: Option<&'static str>) -> u64 {
+        self.again(Again::Tool(tool))
+    }
+
+    /// The same for one account.
+    #[cfg(any(windows, test))]
+    pub(super) fn refresh_account(&mut self, check: &'static str, slot: Option<u64>) -> u64 {
+        self.again(Again::Account(check, slot))
+    }
+
+    fn again(&mut self, again: Again) -> u64 {
         self.asked += 1;
         vault::ask_again();
-        self.send(Message::Refresh(tool, self.asked));
+        self.send(Message::Refresh(again, self.asked));
+        self.asked
+    }
+
+    /// Whether this account has a check of its own.
+    #[cfg(any(windows, test))]
+    pub(super) fn holds(&self, check: &str, slot: Option<u64>) -> bool {
+        let mut wanted = self.configured.0.iter();
+        wanted.any(|own| own.check == check && own.slot() == slot)
+    }
+
+    /// Whether a check of a refresh hasn't ended yet.
+    #[cfg(any(windows, test))]
+    pub(super) fn waits(&self, refresh: u64, own: impl Fn(Provider, Option<u64>) -> bool) -> bool {
+        let shown = self.shown.lock().expect("Limit checks");
+        let begun = shown.begun >= refresh || self.messages.is_none();
+        !begun
+            || shown
+                .asked
+                .iter()
+                .any(|&(provider, slot)| own(provider, slot))
     }
 
     pub(super) fn states(&self) -> Vec<State> {
-        self.states.lock().expect("Limit checks").0.clone()
+        self.shown.lock().expect("Limit checks").states.clone()
     }
 
     /// Whether the thread that asks hasn't taken the first checks yet.
@@ -564,9 +633,14 @@ impl Checks {
 
     /// Whether any tool could be read, once the checks of the last refresh have ended.
     pub(super) fn outcome(&self) -> Option<bool> {
-        let shown = self.states.lock().expect("Limit checks");
-        let ended = shown.1 == self.asked || self.messages.is_none();
-        ended.then(|| shown.0.iter().any(|state| state.status == Status::Ready))
+        let shown = self.shown.lock().expect("Limit checks");
+        let ended = shown.ended == self.asked || self.messages.is_none();
+        ended.then(|| {
+            shown
+                .states
+                .iter()
+                .any(|state| state.status == Status::Ready)
+        })
     }
 
     fn send(&self, message: Message) {
@@ -579,7 +653,7 @@ impl Checks {
         let (sender, messages) = mpsc::channel();
         let done = sender.clone();
         let (check, wake) = (Arc::clone(&self.check), Arc::clone(&self.wake));
-        let states = Arc::clone(&self.states);
+        let shown = Arc::clone(&self.shown);
         thread::Builder::new()
             .name("limit-checks".into())
             .spawn(move || {
@@ -595,10 +669,15 @@ impl Checks {
                             let _ = done.send(Message::Done(job.wanted, Box::new(result)));
                         });
                     }
-                    let mut shown = states.lock().expect("Limit checks");
+                    let mut shown = shown.lock().expect("Limit checks");
                     // What is due has started, so an idle queue has answered every refresh.
                     let idle = lanes.lanes.iter().all(|lane| lane.running.is_none());
-                    let current = (lanes.states(), if idle { asked } else { shown.1 });
+                    let current = Shown {
+                        states: lanes.states(),
+                        ended: if idle { asked } else { shown.ended },
+                        begun: asked,
+                        asked: lanes.asked(),
+                    };
                     if *shown != current {
                         *shown = current;
                         drop(shown);
@@ -615,8 +694,12 @@ impl Checks {
                         Ok(Message::Configure(wanted, settings)) => {
                             lanes.configure(&wanted, settings);
                         }
-                        Ok(Message::Refresh(tool, refresh)) => {
-                            lanes.refresh(tool);
+                        Ok(Message::Refresh(again, refresh)) => {
+                            match again {
+                                Again::Tool(tool) => lanes.refresh(tool),
+                                Again::Account(check, slot) => lanes
+                                    .refresh_any(|own| own.check == check && own.slot() == slot),
+                            }
                             asked = refresh;
                         }
                         Ok(Message::Done(check, result)) => {
@@ -734,9 +817,11 @@ pub(super) mod tests {
         assert_eq!(wait(&mut timing, Status::Unavailable, 1.0), Some(5.0));
 
         assert_eq!(wait(&mut timing, Status::NotSetUp, 1.0), Some(300.0));
-        assert_eq!(wait(&mut timing, Status::SignedOut, 1.0), None);
-        timing.refresh();
-        assert_eq!(timing.due(saved, now), Some(now));
+        for status in [Status::SignedOut, Status::Rejected] {
+            assert_eq!(wait(&mut timing, status, 1.0), None);
+            timing.refresh();
+            assert_eq!(timing.due(saved, now), Some(now));
+        }
         assert!((0.0..=1.0).contains(&random()));
     }
 
@@ -819,11 +904,14 @@ pub(super) mod tests {
                 (Some(second), Status::Ready)
             ]
         );
-        // The other account goes on without the refused one.
-        let later = now + seconds(86_400);
-        let due = lanes.start(later);
-        assert!(due.len() == 1 && due[0].wanted == both[1]);
-        lanes.finish(&both[1], read(), later, 0.5);
+        // The other account is still checked on schedule.
+        for minutes in [5, 10, 60] {
+            let later = now + seconds(minutes * 60);
+            let due = lanes.start(later);
+            assert!(due.len() == 1 && due[0].wanted == both[1]);
+            lanes.finish(&both[1], read(), later, 0.5);
+        }
+        let later = now + seconds(3600);
 
         // An updated credential starts over in the place of the old one.
         let id = credentials.save(Some(first), "deepseek", &key("fixture-c"));
@@ -883,7 +971,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_refused_sign_in_is_looked_at_again_but_remembered() {
+    fn a_refused_sign_in_waits_for_a_manual_refresh() {
         let sign_in = Wanted {
             origin: Origin::SignIn,
             ..cli("cline")
@@ -894,11 +982,9 @@ pub(super) mod tests {
         assert_eq!(lanes.start(now)[0].refused, None);
         lanes.finish(&sign_in, Err(Failure::refused([7; 32])), now, 0.5);
         assert_eq!(lanes.states()[0].status, Status::SignedOut);
-        // The app that owns it can renew it, so the next interval reads the file again.
-        assert!(lanes.start(now + seconds(299)).is_empty());
-        let later = now + seconds(300);
-        assert_eq!(lanes.start(later)[0].refused, Some([7; 32]));
-        lanes.finish(&sign_in, Err(Failure::refused([7; 32])), later, 0.5);
+        let later = now + seconds(3600);
+        assert!(lanes.start(later).is_empty());
+        assert_eq!(lanes.wake(later), None);
         lanes.refresh(None);
         assert_eq!(lanes.start(later)[0].refused, None);
     }
@@ -1014,8 +1100,8 @@ pub(super) mod tests {
             check(&mut lanes, Err(Status::SignedOut.into())),
             (Status::SignedOut, false)
         );
-        // Signed out, it waits for a refresh however long that takes.
-        assert!(lanes.start(now + seconds(86_400)).is_empty());
+        // Nothing is sent to a signed-out provider until the user asks.
+        assert!(lanes.start(now + seconds(3600)).is_empty());
         assert_eq!(lanes.wake(now), None);
         check(&mut lanes, Ok(reading(40.0)));
         assert_eq!(
@@ -1163,6 +1249,47 @@ pub(super) mod tests {
             }
             assert_eq!(checks.outcome(), Some(expected.contains(&true)));
         }
+    }
+
+    #[test]
+    fn one_account_is_checked_again_without_the_others() {
+        let now = Instant::now();
+        let root = tempfile::tempdir().unwrap();
+        let mut credentials = Credentials::open(root.path());
+        for key in ["fixture-a", "fixture-b"] {
+            let key = Credential::new(key.into(), String::new());
+            credentials.save(None, "deepseek", &key).unwrap();
+        }
+        let saved = credentials.accounts("deepseek").map(|record| Wanted {
+            origin: Origin::Saved(record.clone()),
+            ..cli("deepseek")
+        });
+        let [first, second] = &saved.collect::<Vec<_>>()[..] else {
+            panic!("two accounts");
+        };
+        let mut lanes = Lanes::default();
+        lanes.configure(&[first.clone(), second.clone()], Saved::default());
+        assert_eq!(lanes.start(now).len(), 2);
+        for check in [first, second] {
+            lanes.finish(check, Ok(reading(10.0)), now, 1.0);
+        }
+        let again = |lanes: &mut Lanes| lanes.refresh_any(|own| own.slot() == second.slot());
+        assert!(lanes.start(now).is_empty() && lanes.asked().is_empty());
+        again(&mut lanes);
+        assert_eq!(
+            lanes.asked(),
+            [(Provider::find("deepseek").unwrap(), second.slot())]
+        );
+        let jobs = lanes.start(now);
+        assert!(jobs.len() == 1 && jobs[0].wanted == *second);
+        // A second click waits for the check that runs.
+        again(&mut lanes);
+        assert_eq!(lanes.asked().len(), 1);
+        lanes.finish(second, Err(Status::RateLimited.into()), now, 1.0);
+        assert!(lanes.asked().is_empty());
+        // The provider asked for fewer requests, so nobody waits for one now.
+        again(&mut lanes);
+        assert!(lanes.asked().is_empty() && lanes.start(now).is_empty());
     }
 
     /// Waits until every check that was due has ended.

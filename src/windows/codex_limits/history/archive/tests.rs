@@ -1,9 +1,9 @@
 use super::*;
-use crate::windows::codex_limits::history::readings;
+use crate::windows::codex_limits::history::{Sample, readings};
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use crate::windows::limit_checks::Wanted;
 use crate::windows::limit_credentials::{Credentials, Record, tests::close};
-use crate::windows::limit_readings::{Account, Provider, Window};
+use crate::windows::limit_readings::{Account, Counter, Provider, Spend, Window};
 use crate::windows::tool_limits::Credential;
 use chrono::TimeDelta;
 use serde_json::Value;
@@ -58,6 +58,38 @@ fn keep(
     archive.keep(job, &mut quota);
     let used = readings(&quota.history, &quota.windows[0]);
     used.into_iter().map(|reading| reading.1).collect()
+}
+
+#[test]
+fn a_balance_keeps_what_was_spent_from_it() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = archive(root.path().join("history.json"));
+    let now = Utc::now();
+    let kept = |sign_in: Option<[u8; 32]>, ago, left: f64| {
+        let mut window = Window::named("Orchard team".into(), None, None, None, None);
+        window.spend = Some(Spend {
+            currency: "CNY".into(),
+            counter: Some(Counter::Left(left)),
+            ..Spend::default()
+        });
+        let job = job(Origin::SignIn);
+        let kimi = Provider::find("kimi").unwrap();
+        let checked = now - TimeDelta::seconds(ago);
+        let mut quota = Quota::read(kimi, checked, job.max_age, vec![window]);
+        quota.sign_in = sign_in;
+        archive.keep(&job, &mut quota);
+        quota.windows[0].spend.as_ref().unwrap().total
+    };
+    let first = Some([1; 32]);
+    assert_eq!(kept(first, 9, 5.0), Some(0.0));
+    assert_eq!(kept(first, 8, 3.5), Some(1.5));
+    assert_eq!(kept(first, 7, 13.5), Some(1.5));
+    // Another key is another account, and an unknown one has none.
+    assert_eq!(kept(Some([2; 32]), 6, 1.0), Some(0.0));
+    assert_eq!(kept(None, 5, 1.0), None);
+    assert_eq!(kept(first, 4, 13.0), Some(2.0));
+    let saved = fs::read_to_string(root.path().join("history.json")).unwrap();
+    assert!(!saved.contains("Orchard"));
 }
 
 #[test]
@@ -144,6 +176,7 @@ fn a_reading_is_saved_without_names_until_its_account_is_removed() {
     let sample = |hours| Sample {
         checked: now - TimeDelta::hours(hours),
         windows: Vec::new(),
+        amounts: Vec::new(),
     };
     file.accounts
         .insert(last.clone(), vec![sample(30), sample(1)]);

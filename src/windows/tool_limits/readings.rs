@@ -5,7 +5,9 @@ use serde_json::Value;
 use super::{Error, Source};
 use crate::windows::currency::written;
 use crate::windows::hub_receiver::AccountIdentity;
-use crate::windows::limit_readings::{Account, Credits, Kind, Provider, Quota, Window, lasting};
+use crate::windows::limit_readings::{
+    Account, Counter, Credits, ENDED, End, Kind, Provider, Quota, Spend, Window, lasting,
+};
 
 mod cloud;
 mod coding;
@@ -17,8 +19,24 @@ pub(super) enum Amount {
     Used(f64),
     Unlimited,
     NoKeyCap,
+    /// A plan that ran out, which has nothing left to count.
+    Ended,
     QuotaUnits(String),
-    Balance { currency: String, total: String },
+    Balance {
+        currency: String,
+        total: String,
+    },
+    /// Money that is already used.
+    Spent {
+        currency: String,
+        total: String,
+    },
+    /// A balance that is a known share of what there was.
+    Share {
+        used: f64,
+        currency: String,
+        total: String,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -26,20 +44,36 @@ pub(super) struct Reading {
     pub label: String,
     pub amount: Amount,
     pub resets_at: Option<DateTime<Utc>>,
+    pub end: End,
     pub minutes: Option<f64>,
     pub detail: Option<String>,
+    pub spend_detail: bool,
     pub credits: Option<Credits>,
+    pub spend: Option<Spend>,
     pub account: Option<AccountIdentity>,
 }
 
 impl Reading {
+    pub fn spending_detail(&mut self, detail: String) {
+        self.detail = Some(detail);
+        self.spend_detail = true;
+    }
+
     pub fn window(&self) -> Window {
         let (used, amount) = match &self.amount {
             Amount::Used(used) => (Some(*used), None),
             Amount::Unlimited => (None, Some("∞".into())),
             Amount::NoKeyCap => (None, None),
+            Amount::Ended => (None, Some(ENDED.into())),
             Amount::QuotaUnits(total) => (None, Some(total.clone())),
-            Amount::Balance { currency, total } => (None, Some(written(currency, total))),
+            Amount::Balance { currency, total } | Amount::Spent { currency, total } => {
+                (None, Some(written(currency, total)))
+            }
+            Amount::Share {
+                used,
+                currency,
+                total,
+            } => (Some(*used), Some(written(currency, total))),
         };
         let mut window = Window::named(
             self.label.clone(),
@@ -48,9 +82,17 @@ impl Reading {
             amount,
             self.resets_at,
         );
-        if let Amount::Balance { currency, total } = &self.amount {
+        if let Amount::Balance { currency, total }
+        | Amount::Spent { currency, total }
+        | Amount::Share {
+            currency, total, ..
+        } = &self.amount
+        {
             window.money = Some((currency.clone(), total.clone()));
+            window.spent = matches!(self.amount, Amount::Spent { .. });
         }
+        window.end = self.end;
+        window.spend_detail = self.spend_detail;
         window
     }
 }
@@ -86,6 +128,7 @@ impl Snapshot {
                 window.owner = owner;
                 window.detail.clone_from(&row.detail);
                 window.credits = row.credits;
+                window.spend.clone_from(&row.spend);
                 window
             })
             .collect();
@@ -188,6 +231,8 @@ pub(super) fn typesafe_report(report: &str, observed: DateTime<Utc>) -> Result<S
         balance: f64,
         spent: f64,
         currency: Option<String>,
+        #[serde(default)]
+        credits: Value,
     }
 
     if report.len() > super::MAX_KEY_LENGTH {
@@ -207,11 +252,15 @@ pub(super) fn typesafe_report(report: &str, observed: DateTime<Utc>) -> Result<S
     {
         return Err(Error::TypeSafeReport);
     }
+    // The first part of the credits that goes.
+    let credits = billing.credits.as_array().into_iter().flatten();
+    let left = credits.filter(|part| part["remaining"].as_f64().is_some_and(|left| left > 0.0));
+    let ends = left.filter_map(|part| part["expiresAt"].as_str()?.parse().ok());
+    let mut balance = usd("Credit balance", billing.balance);
+    balance.resets_at = ends.filter(|end| *end > observed).min();
+    balance.end = End::Expiry;
     Ok(Snapshot {
-        rows: vec![
-            usd("Credit balance", billing.balance),
-            usd("Reported spend", billing.spent),
-        ],
+        rows: vec![balance, spent("Reported spend", billing.spent)],
         observed,
         spending_enabled: None,
         plan: None,
@@ -275,9 +324,12 @@ pub(super) fn meter(
         label: label.into(),
         amount,
         resets_at,
+        end: End::Reset,
         minutes: None,
         detail: None,
+        spend_detail: false,
         credits: None,
+        spend: None,
         account: None,
     }
 }
@@ -297,7 +349,7 @@ pub(super) fn shown(amount: f64) -> f64 {
     (amount * 100.0).round() / 100.0 + 0.0
 }
 
-pub(super) fn money(dollars: f64) -> String {
+pub(in crate::windows) fn money(dollars: f64) -> String {
     let shown = format!("{dollars:.8}");
     if !shown.contains(|digit| matches!(digit, '1'..='9')) {
         return "0.00".into();
@@ -313,6 +365,11 @@ pub(super) fn money(dollars: f64) -> String {
 
 pub(super) fn usd(label: &'static str, dollars: f64) -> Reading {
     balance(label, "USD", dollars)
+}
+
+pub(super) fn spent(label: &'static str, dollars: f64) -> Reading {
+    let (currency, total) = ("USD".into(), money(dollars));
+    meter(label, Amount::Spent { currency, total }, None)
 }
 
 pub(super) fn balance(label: &str, currency: &str, total: f64) -> Reading {
@@ -443,8 +500,34 @@ fn deepseek(body: &Value) -> Result<Vec<Reading>, Error> {
     }
     balances
         .iter()
-        .map(|row| balance_row("Available balance", &row["currency"], &row["total_balance"]))
+        .map(|row| {
+            let total = &row["total_balance"];
+            let mut balance = balance_row("Available balance", &row["currency"], total)?;
+            // A gift can run out without being used.
+            balance.spend = number(&row["topped_up_balance"]).map(|paid| Spend {
+                currency: row["currency"].as_str().unwrap_or_default().into(),
+                counter: Some(Counter::Left(paid)),
+                ..Spend::default()
+            });
+            Ok(balance)
+        })
         .collect()
+}
+
+/// The money beside a GLM plan, and everything spent from it.
+pub(super) fn cash(body: &Value, currency: &str) -> Option<Reading> {
+    let data = &body["data"];
+    let mut row = balance(
+        "Balance",
+        currency,
+        number(&data["availableBalance"])?.max(0.0),
+    );
+    row.spend = number(&data["totalSpendAmount"]).map(|spent| Spend {
+        currency: currency.into(),
+        counter: Some(Counter::Spent(spent)),
+        ..Spend::default()
+    });
+    Some(row)
 }
 
 fn balance_row(label: &str, currency: &Value, total: &Value) -> Result<Reading, Error> {

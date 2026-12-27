@@ -5,6 +5,7 @@ use super::super::{
 };
 use super::readings::{Amount, Reading};
 use super::*;
+use crate::windows::limit_readings::End;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Instant;
@@ -47,18 +48,26 @@ fn typesafe_import_preserves_console_amounts_without_a_quota_or_reset() {
             .zip([("Credit balance", balance), ("Reported spend", spent)])
         {
             assert_eq!(row.label, label);
-            assert_eq!(
-                row.amount,
-                Amount::Balance {
-                    currency: "USD".into(),
-                    total: total.into()
-                }
-            );
+            let (currency, total) = ("USD".into(), total.into());
+            let amount = match label {
+                "Reported spend" => Amount::Spent { currency, total },
+                _ => Amount::Balance { currency, total },
+            };
+            assert_eq!(row.amount, amount);
             assert_eq!(row.resets_at, None);
             assert_eq!(row.minutes, None);
         }
         assert_eq!(result.spending_enabled, None);
     }
+    // The console also says when parts of the credits go. The first one that is left counts.
+    let report = r#"{"billing":{"balance":4,"spent":1,"credits":[
+        {"remaining":3,"expiresAt":"2027-03-01T00:00:00Z"},
+        {"remaining":1,"expiresAt":"2027-02-01T00:00:00Z"},
+        {"remaining":0,"expiresAt":"2027-01-10T00:00:00Z"},
+        {"remaining":5,"expiresAt":"2026-12-01T00:00:00Z"}, 7]}}"#;
+    let row = &readings::typesafe_report(report, observed).unwrap().rows[0];
+    let ends = Some("2027-02-01T00:00:00Z".parse().unwrap());
+    assert_eq!((row.resets_at, row.window().end), (ends, End::Expiry));
 }
 
 #[test]
@@ -364,10 +373,11 @@ fn a_console_sign_in_names_its_organization_to_opencode() {
         };
         let cancel = AtomicBool::new(false);
         let named = [("x-opencode-org-id", organization)];
+        let mut credential = Credential::new("fixture".into(), String::new());
+        credential.team = team;
         check_api_with(
             Source::OpenCode,
-            "fixture",
-            &team,
+            &credential,
             &cancel,
             |host, _, headers| {
                 assert_eq!(host, "opencode.ai");
@@ -387,8 +397,7 @@ fn factory_labels_require_a_verified_profile_and_survive_key_rotation() {
         let mut routes = Vec::new();
         let result = check_api_with(
             Source::Factory,
-            key,
-            &Team::default(),
+            &Credential::new(key.into(), String::new()),
             &AtomicBool::new(false),
             |host, route, headers| {
                 assert_eq!(host, "api.factory.ai");
@@ -708,17 +717,20 @@ fn an_amount_of_nothing_has_no_sign() {
 #[test]
 fn only_a_signed_in_cli_is_checked_without_a_credential() {
     let check = |id| {
-        check_in_background(&Job {
-            wanted: Wanted {
-                tool: id,
-                check: id,
-                origin: Origin::Cli,
+        check_in_background(
+            &Job {
+                wanted: Wanted {
+                    tool: id,
+                    check: id,
+                    origin: Origin::Cli,
+                },
+                max_age: TimeDelta::minutes(10),
+                // A cancelled check starts nothing.
+                cancelled: Arc::new(AtomicBool::new(true)),
+                refused: None,
             },
-            max_age: TimeDelta::minutes(10),
-            // A cancelled check starts nothing.
-            cancelled: Arc::new(AtomicBool::new(true)),
-            refused: None,
-        })
+            &Renewals::new(std::path::Path::new("generated")),
+        )
         .map_err(|failure| failure.status)
     };
     for id in ["deepseek", "copilot", "kiro", "zed", "newapi-key", "codex"] {
@@ -759,12 +771,15 @@ fn a_saved_credential_is_opened_for_its_check_and_a_refused_one_says_so() {
             check: "deepseek",
             origin: Origin::Saved(record.clone()),
         };
-        check_in_background(&Job {
-            wanted,
-            max_age: TimeDelta::minutes(10),
-            cancelled: Arc::new(AtomicBool::new(true)),
-            refused: None,
-        })
+        check_in_background(
+            &Job {
+                wanted,
+                max_age: TimeDelta::minutes(10),
+                cancelled: Arc::new(AtomicBool::new(true)),
+                refused: None,
+            },
+            &Renewals::new(std::path::Path::new("generated")),
+        )
         .map_err(|failure| failure.status)
     };
     // It opens and then stops, because the check is already cancelled.
@@ -864,8 +879,7 @@ fn minimax_regions_and_balances_stay_apart() {
         let answer = |result: Result<Value, http::Error>| {
             check_api_with(
                 source,
-                "fixture-key",
-                &Team::default(),
+                &Credential::new("fixture-key".into(), String::new()),
                 &AtomicBool::new(false),
                 |sent, route, headers| {
                     assert_eq!((sent, route), (host, "/account/query_balance"));
@@ -991,8 +1005,7 @@ fn a_saved_key_follows_the_servers_answers() {
             let get = http::Method::Get;
             http::request("127.0.0.1", port, "/plain", get, headers, 4096)
         };
-        let team = Team::default();
-        let read = check_api_with(Source::DeepSeek, &key.key, &team, &job.cancelled, send);
+        let read = check_api_with(Source::DeepSeek, &key, &job.cancelled, send);
         let read = read.map_err(|error| saved_failure(Source::DeepSeek, error))?;
         Ok(read.quota("deepseek", job.max_age))
     };

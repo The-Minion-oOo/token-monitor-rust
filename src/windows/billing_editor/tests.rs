@@ -327,8 +327,7 @@ fn an_account_holds_one_record_of_each_kind() {
             account_key: key.into(),
             ..Binding::default()
         },
-        shown: None,
-        own: String::new(),
+        ..Account::default()
     };
     let mut held = shared("a", "codex", json!([period("per_1", "2026-01-01", 2000)]));
     held["bindingMode"] = json!("account");
@@ -348,6 +347,18 @@ fn an_account_holds_one_record_of_each_kind() {
     editor.record.kind = Kind::TopUp;
     editor.entry.paid = "5".into();
     assert!(build(&mut editor, &records, &accounts).is_ok());
+    // An account with nothing but money is topped up, until the kind is chosen by hand.
+    let topped_up = Account {
+        only_money: true,
+        ..account("three")
+    };
+    let mut editor = Editor::add(Record::default(), day(TODAY));
+    assert_eq!(editor.kind_for(&topped_up), Kind::TopUp);
+    editor.record.kind = Kind::TopUp;
+    assert_eq!(editor.kind_for(&accounts[0]), Kind::Subscription);
+    editor.kind = None;
+    assert_eq!(editor.kind_for(&accounts[0]), Kind::TopUp);
+    assert_eq!(edit(&records[0]).kind_for(&topped_up), Kind::Subscription);
     // The record itself does not stand in its own way.
     assert!(build(&mut edit(&records[0]), &records, &accounts).is_ok());
 }

@@ -1,4 +1,11 @@
 use super::*;
+use crate::windows::limit_readings::Counter;
+
+fn credential_for(key: &str, team: &Team) -> Credential {
+    let mut credential = Credential::new(key.into(), String::new());
+    credential.team = team.clone();
+    credential
+}
 
 fn mimo_fixtures() -> Value {
     serde_json::from_str(include_str!("../../../benchmarks/mimo_quota_fixtures.json")).unwrap()
@@ -28,8 +35,7 @@ fn mimo_scopes_each_key_type_to_its_documented_host() {
         let auth = format!("Bearer {key}");
         let snapshot = check_api_with(
             source,
-            key,
-            &Team::default(),
+            &Credential::new(key.into(), String::new()),
             &AtomicBool::new(false),
             |actual_host, actual_route, headers| {
                 assert_eq!((actual_host, actual_route), (host, route));
@@ -70,8 +76,7 @@ fn mimo_scopes_each_key_type_to_its_documented_host() {
         assert_eq!(
             check_api_with(
                 source,
-                other_key,
-                &Team::default(),
+                &Credential::new(other_key.into(), String::new()),
                 &AtomicBool::new(false),
                 |_, _, _| panic!("must not forward the other key type")
             ),
@@ -114,8 +119,7 @@ fn mimo_credits_preserve_overage_and_validate_totals() {
 fn clinepass_reads_one_scoped_plan_request_in_window_order() {
     let snapshot = check_api_with(
         Source::Cline,
-        "fixture-clinepass",
-        &Team::default(),
+        &Credential::new("fixture-clinepass".into(), String::new()),
         &AtomicBool::new(false),
         |host, route, headers| {
             assert_eq!(
@@ -180,8 +184,7 @@ fn clinepass_handles_missing_quota_and_invalid_values() {
     ] {
         let result = check_api_with(
             Source::Cline,
-            "fixture-clinepass",
-            &Team::default(),
+            &Credential::new("fixture-clinepass".into(), String::new()),
             &AtomicBool::new(false),
             |_, _, _| Err(http::Error::Status(status)),
         );
@@ -383,6 +386,53 @@ fn kimi_legacy_label_does_not_replace_a_distinct_window() {
 }
 
 #[test]
+fn a_glm_key_has_a_balance_with_or_without_a_plan() {
+    let plan = &fixture()["glm_global"];
+    let cash = json!({"data": {"availableBalance": "7.5", "totalSpendAmount": 2.5}});
+    let check = |source, quota: &Value, cash: Option<&Value>, enabled| {
+        let mut credential = Credential::new("fixture-key".into(), String::new());
+        credential.extra_requests = enabled;
+        let mut asked = 0;
+        let result = check_api_with(
+            source,
+            &credential,
+            &AtomicBool::new(false),
+            |_, route, _| {
+                asked += 1;
+                let answer = if route.contains("/monitor/") {
+                    Some(quota)
+                } else {
+                    cash
+                };
+                let answer = answer.ok_or(http::Error::Status(500))?;
+                Ok(serde_json::to_vec(answer).unwrap())
+            },
+        );
+        (result, asked)
+    };
+    let balance = |snapshot: &Snapshot| {
+        let row = snapshot.rows.last().unwrap();
+        let counter = row.spend.as_ref().and_then(|spend| spend.counter);
+        (row.window().amount, counter)
+    };
+    let spent = Some(Counter::Spent(2.5));
+    let with_plan = check(Source::ZaiGlobal, plan, Some(&cash), true).0.unwrap();
+    let (only_plan, asked) = check(Source::ZaiGlobal, plan, Some(&cash), false);
+    assert_eq!(asked, 1);
+    assert_eq!(with_plan.rows.len(), only_plan.unwrap().rows.len() + 1);
+    assert_eq!(balance(&with_plan), (Some("$7.50".into()), spent));
+    let none = json!({"code": 500, "success": false});
+    let without = check(Source::ZaiChina, &none, Some(&cash), true).0.unwrap();
+    assert_eq!(
+        (without.rows.len(), balance(&without)),
+        (1, (Some("¥7.50".into()), spent))
+    );
+    assert!(check(Source::ZaiChina, &none, None, true).0.is_err());
+    let (refused, asked) = check(Source::ZaiChina, &json!({"code": 401}), Some(&cash), true);
+    assert_eq!((refused.err(), asked), (Some(Error::Unauthorized), 1));
+}
+
+#[test]
 fn glm_team_uses_one_explicit_organization_and_project() {
     let fixture = fixture();
     let cancel = AtomicBool::new(false);
@@ -392,8 +442,7 @@ fn glm_team_uses_one_explicit_organization_and_project() {
     };
     let actual = check_api_with(
         Source::ZaiTeam,
-        "fixture-team",
-        &team,
+        &credential_for("fixture-team", &team),
         &cancel,
         |host, route, headers| {
             assert_eq!(host, "open.bigmodel.cn");
@@ -424,8 +473,7 @@ fn glm_team_uses_one_explicit_organization_and_project() {
     let payload = serde_json::to_vec(&fixture["glm_team"]).unwrap();
     let rotated = check_api_with(
         Source::ZaiTeam,
-        "rotated-fixture-key",
-        &team,
+        &credential_for("rotated-fixture-key", &team),
         &cancel,
         |_, _, _| Ok(payload.clone()),
     )
@@ -443,8 +491,7 @@ fn glm_team_uses_one_explicit_organization_and_project() {
     ] {
         let scoped = check_api_with(
             Source::ZaiTeam,
-            "fixture-team",
-            &changed,
+            &credential_for("fixture-team", &changed),
             &cancel,
             |_, _, _| Ok(payload.clone()),
         )
@@ -461,8 +508,7 @@ fn glm_team_uses_one_explicit_organization_and_project() {
     assert!(matches!(
         check_api_with(
             Source::ZaiTeam,
-            "fixture-team",
-            &team,
+            &credential_for("fixture-team", &team),
             &cancel,
             |_, _, _| { Ok(serde_json::to_vec(&denied).unwrap()) }
         ),
@@ -471,8 +517,7 @@ fn glm_team_uses_one_explicit_organization_and_project() {
     assert!(
         check_api_with(
             Source::ZaiTeam,
-            "fixture-team",
-            &team,
+            &credential_for("fixture-team", &team),
             &cancel,
             |_, _, _| {
                 cancel.store(true, Ordering::Relaxed);
@@ -485,8 +530,7 @@ fn glm_team_uses_one_explicit_organization_and_project() {
     assert!(matches!(
         check_api_with(
             Source::ZaiTeam,
-            "fixture-team",
-            &Team::default(),
+            &Credential::new("fixture-team".into(), String::new()),
             &cancel,
             |_, _, _| { panic!("Incomplete team selection must not make a request") }
         ),

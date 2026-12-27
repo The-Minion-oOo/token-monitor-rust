@@ -3,15 +3,16 @@
 
 use super::currency;
 use super::hub_receiver::{AccountIdentity, AccountProvider};
+use super::limit_providers::OPENAI;
 use super::limit_readings::{
-    Account, Credits, Kind, Origin, Provider, Quota, State, Status, Window,
+    Account, Credits, ENDED, End, Kind, Origin, Provider, Quota, Spend, State, Status, Window,
 };
 use super::tool_limits::OPENCODE_LOCAL;
 use crate::hub::limits::{SharedLimits, instant};
 use crate::hub::shared_settings::has_address;
 #[cfg(windows)]
 use crate::hub::{Hub, LOCAL_DEVICE_ID};
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
@@ -36,6 +37,8 @@ pub(super) struct Shared {
     /// When a change was last reported.
     told: Option<Instant>,
     hosted: Feed,
+    /// Whether the Hub of this app got what was spent.
+    hosted_spend: bool,
     connected: Feed,
 }
 
@@ -76,19 +79,39 @@ impl Shared {
     }
 
     /// The limits for an upload. A computer that read none yet doesn't say that it has none.
-    pub(super) fn upload(&self) -> Option<Value> {
+    /// What was spent goes along only with `spend`, which is a choice of its own for each Hub.
+    pub(super) fn upload(&self, spend: bool) -> Option<Value> {
         self.own.as_ref()?;
         let mut limits = self.written.clone();
+        let rows = limits["providers"].as_array_mut().into_iter().flatten();
+        for row in rows.filter_map(Value::as_object_mut) {
+            if !spend {
+                row.shift_remove("balance");
+            }
+            if let Some(windows) = row.get_mut("windows").and_then(Value::as_array_mut) {
+                if !spend {
+                    windows.retain(|window| window["metric"] != "spend");
+                }
+                for window in windows.iter_mut().filter_map(Value::as_object_mut) {
+                    if let Some(detail) = window.shift_remove("spendDetail")
+                        && spend
+                    {
+                        window.insert("detail".into(), detail);
+                    }
+                }
+            }
+        }
         limits["updatedAt"] = stamp(Utc::now()).into();
         Some(limits)
     }
 
     /// Gives them to the Hub of this app when they changed or it needs them again.
     #[cfg(windows)]
-    pub(super) fn host(&self, hub: Option<&mut Hub>, changed: bool) {
+    pub(super) fn host(&mut self, hub: Option<&mut Hub>, changed: bool, spend: bool) {
+        let changed = std::mem::replace(&mut self.hosted_spend, spend) != spend || changed;
         let due = |hub: &Hub| hub.limits_at.is_none_or(|at| at.elapsed() >= AGAIN);
         if let Some(hub) = hub.filter(|hub| changed || due(hub))
-            && let Some(limits) = self.upload()
+            && let Some(limits) = self.upload(spend)
         {
             hub.share_limits(limits);
             hub.limits_at = Some(Instant::now());
@@ -110,6 +133,19 @@ impl Shared {
         self.connected.follow(connected, &[computer]);
         let others = self.hosted.rows.iter().chain(&self.connected.rows);
         combine(states, others, Utc::now())
+    }
+
+    /// The other computers with readings of a provider.
+    #[cfg(windows)]
+    pub(super) fn devices(&self, id: &str) -> Vec<&str> {
+        let others = self.hosted.rows.iter().chain(&self.connected.rows);
+        let own = others.filter(|state| state.provider.entry().id == id);
+        let accounts = own.filter_map(|state| state.quota.as_ref()?.accounts.first());
+        let names = accounts.filter_map(|account| account.origin.as_ref()?.device.as_deref());
+        names
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
 }
 
@@ -140,6 +176,9 @@ fn write(states: &[State], computer: &str, interval: Duration) -> Value {
     let mut several = Vec::new();
     for own in states.chunk_by(|a, b| a.provider.entry().id == b.provider.entry().id) {
         let id = own[0].provider.entry().id;
+        if id == OPENAI {
+            continue;
+        }
         let first = rows.len();
         for state in own {
             let quotas: Vec<_> = state.quota.iter().flat_map(Quota::by_account).collect();
@@ -204,7 +243,10 @@ fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
     let plan = account.and_then(|account| account.plan.as_deref());
     let mut windows: Vec<_> = quota
         .iter()
-        .flat_map(|quota| quota.windows.iter().map(write_window))
+        .flat_map(|quota| &quota.windows)
+        // That a plan ran out stays on this computer.
+        .filter(|window| window.amount.as_deref() != Some(ENDED))
+        .map(write_window)
         .collect();
     if let Some(credits) = account.and_then(|account| account.credits.as_deref()) {
         let mut window = json!({
@@ -225,6 +267,23 @@ fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
     if let Some(quota) = quota {
         row["updatedAt"] = stamp(quota.checked).into();
     }
+    let mut spent = quota.iter().flat_map(|quota| &quota.windows);
+    if let Some((own, spend)) = spent.find_map(|own| Some((own, own.spend.as_ref()?))) {
+        let total = own.money.as_ref().map(|(_, total)| total.parse::<f64>());
+        let month = Local::now().format("%Y-%m").to_string();
+        let since = spend.since.map(|since| since.with_timezone(&Local));
+        row["balance"] = json!({
+            "amount": total.and_then(Result::ok),
+            "currency": spend.currency.to_uppercase(),
+            "todaySpend": spend.today,
+            "weekSpend": spend.week,
+            "monthSpend": spend.month,
+            "allTimeSpend": spend.total,
+            "trackingSince": spend.since.map(stamp),
+            "monthSinceTracking": since.is_some_and(|own| own.format("%Y-%m").to_string() == month),
+        });
+    }
+    // When they expire stays on this computer.
     if let Some(resets) = account.and_then(|account| account.reset_credits) {
         row["resetCredits"] = json!({"availableCount": resets});
     }
@@ -270,12 +329,20 @@ fn write_window(window: &Window) -> Value {
     }
     if let Some(reset) = window.reset {
         row["resetsAt"] = stamp(reset).into();
+        if window.end != End::Reset {
+            row["boundaryKind"] = window.end.name().into();
+        }
     }
     if let Some(length) = window.length {
         row["windowMinutes"] = json!(length.num_seconds() as f64 / 60.0);
     }
     if let Some(detail) = &window.detail {
-        row["detail"] = plain(detail, 96).into();
+        let key = if window.spend_detail {
+            "spendDetail"
+        } else {
+            "detail"
+        };
+        row[key] = plain(detail, 96).into();
     }
     if window.extra {
         row["additional"] = true.into();
@@ -287,9 +354,14 @@ fn write_window(window: &Window) -> Value {
         row["limit"] = json!(credits.limit);
         row["remaining"] = json!(credits.left);
     } else if let Some((currency, total)) = &window.money {
-        row["metric"] = "credits".into();
         row["currency"] = currency.to_uppercase().into();
-        amount(&mut row, total);
+        if window.spent {
+            row["metric"] = "spend".into();
+            row["used"] = json!(total.parse::<f64>().ok());
+        } else {
+            row["metric"] = "credits".into();
+            amount(&mut row, total);
+        }
     } else if let Some(text) = &window.amount {
         amount(&mut row, text);
     }
@@ -336,6 +408,7 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
             .map(Into::into),
         credits: None,
         reset_credits: row["resetCredits"]["availableCount"].as_u64(),
+        reset_ends: reset_ends(&row["resetCredits"]),
         origin: None,
     };
     let mut windows = Vec::new();
@@ -344,8 +417,23 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
             let left = remaining(window);
             account.credits = left.map(|left| left.replace("Credits ", ""));
         } else {
-            windows.extend(read_window(provider, window));
+            let mut read = read_window(provider, window);
+            if let Some(read) = &mut read
+                && !read.spent
+                && window["metric"] == "credits"
+                && window["currency"] == row["balance"]["currency"]
+            {
+                read.spend = read_spend(&row["balance"]);
+            }
+            windows.extend(read);
         }
+    }
+    if row["balance"]["planStatus"] == "expired" {
+        let ended = Some(ENDED.into());
+        windows.insert(
+            0,
+            Window::named("Token Plan".into(), None, None, ended, None),
+        );
     }
     if windows.is_empty() && account.credits.is_none() {
         return None;
@@ -387,6 +475,19 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
     })
 }
 
+fn read_spend(balance: &Value) -> Option<Spend> {
+    let amount = |key: &str| balance[key].as_f64();
+    Some(Spend {
+        currency: balance["currency"].as_str()?.into(),
+        counter: None,
+        today: amount("todaySpend"),
+        week: amount("weekSpend"),
+        month: amount("monthSpend"),
+        total: amount("allTimeSpend"),
+        since: instant(&balance["trackingSince"]),
+    })
+}
+
 fn money(window: &Value, amount: f64) -> String {
     let currency = window["currency"].as_str().unwrap_or_default();
     match currency::price_digits(currency) {
@@ -402,6 +503,16 @@ fn remaining(window: &Value) -> Option<String> {
         Some(amount) => Some(money(window, amount)),
         None => (window["detail"] == "Unlimited").then(|| "∞".into()),
     }
+}
+
+/// When saved resets expire, as `hub::limits` writes them. Some tell only the first one.
+pub(super) fn reset_ends(resets: &Value) -> Vec<DateTime<Utc>> {
+    let ends = resets["expirations"].as_array().into_iter().flatten();
+    let ends: Vec<_> = ends.filter_map(instant).collect();
+    if ends.is_empty() {
+        return instant(&resets["nextExpiresAt"]).into_iter().collect();
+    }
+    ends
 }
 
 fn read_window(provider: Provider, window: &Value) -> Option<Window> {
@@ -437,7 +548,21 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
             _ => "Monthly",
         };
         let left = remaining(window);
-        let amount = if window["metric"] == "spend" {
+        let legacy_spend = window["metric"] == "credits"
+            && matches!(
+                (provider.entry().id, label),
+                (
+                    "openrouter",
+                    "Key spend today"
+                        | "Key spend this week"
+                        | "Key spend this month"
+                        | "Key spend all time"
+                ) | ("cursor", "Team pool" | "On-demand spend")
+                    | ("ollama", "Monthly credits used")
+                    | ("typesafe", "Reported spend")
+            );
+        let spends = window["metric"] == "spend" || legacy_spend;
+        let amount = if spends {
             spend.clone().or(left)
         } else {
             left.or_else(|| spend.clone())
@@ -447,11 +572,24 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
             return None;
         }
         let balance = amount.is_some();
+        let remaining = window["remaining"].as_f64();
+        let number = if spends {
+            spent.or(remaining)
+        } else {
+            remaining
+        };
+        let currency = window["currency"].as_str();
+        let currency = currency.filter(|code| balance && currency::price_digits(code).is_some());
         let mut read = Window::named(label.into(), length, used, amount, reset);
         read.kind = if balance { Kind::Other } else { kind };
+        read.money = currency
+            .zip(number)
+            .map(|(currency, number)| (currency.to_owned(), number.to_string()));
+        read.spent = spends && balance;
         read
     };
     read.extra |= extra;
+    read.end = End::from_name(window["boundaryKind"].as_str());
     let whole = (window["currency"] == "CREDITS" && used.is_some()).then_some([
         spent,
         limit,
@@ -615,7 +753,9 @@ mod tests {
 
     /// What another computer gets from a Hub that has these.
     fn received(states: &[State], stale: bool) -> Vec<State> {
-        let mut rows = write(states, "laptop", MAX_AGE.to_std().unwrap())["providers"].clone();
+        let mut shared = Shared::default();
+        shared.update(states, "laptop", MAX_AGE.to_std().unwrap());
+        let mut rows = shared.upload(true).unwrap()["providers"].take();
         for row in rows.as_array_mut().unwrap() {
             row["sourceDeviceId"] = "laptop".into();
             row["stale"] = stale.into();
@@ -633,12 +773,136 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_ends_says_so_on_another_computer() {
+        let reset = Some(Utc::now() + TimeDelta::days(3));
+        let window = |end| {
+            let mut window = Window::timed(300, 10.0, reset);
+            window.end = end;
+            window
+        };
+        for (end, name) in [
+            (End::Reset, None),
+            (End::Expiry, Some("expiry")),
+            (End::Mixed, Some("mixed")),
+        ] {
+            let row = write_window(&window(end));
+            // A plain reset goes as before.
+            assert_eq!(row["boundaryKind"].as_str(), name);
+            let states = [state("kiro", Status::Ready, vec![window(end)], 0)];
+            let read = received(&states, false);
+            assert_eq!(read[0].quota.as_ref().unwrap().windows[0].end, end);
+        }
+        // Another version can add a kind.
+        assert_eq!(End::from_name(Some("later")), End::Reset);
+    }
+
+    #[test]
+    fn money_already_spent_is_no_balance_on_another_computer() {
+        let money = |label: &str, spent| {
+            let amount = Some("$3.50".into());
+            let mut window = Window::named(label.into(), None, None, amount, None);
+            window.money = Some(("USD".into(), "3.5".into()));
+            window.spent = spent;
+            window
+        };
+        let windows = vec![money("Key spend today", true), money("Credits", false)];
+        let own = [state("openrouter", Status::Ready, windows, 1)];
+        let mut shared = Shared::default();
+        shared.update(&own, "laptop", MAX_AGE.to_std().unwrap());
+        let offered = shared.upload(true).unwrap();
+        let private = shared.upload(false).unwrap();
+        let private_windows = private["providers"][0]["windows"].as_array().unwrap();
+        assert_eq!(private_windows.len(), 1);
+        assert_eq!(private_windows[0]["metric"], "credits");
+        assert_eq!(private_windows[0]["remaining"], 3.5);
+        let sent = &offered["providers"][0]["windows"];
+        assert_eq!(
+            (&sent[0]["metric"], &sent[0]["used"]),
+            (&json!("spend"), &json!(3.5))
+        );
+        assert!(sent[0]["remaining"].is_null());
+        assert_eq!(
+            (&sent[1]["metric"], &sent[1]["remaining"]),
+            (&json!("credits"), &json!(3.5))
+        );
+        let there = received(&own, false);
+        let windows = &there[0].quota.as_ref().unwrap().windows;
+        let kept: Vec<_> = windows
+            .iter()
+            .map(|own| (own.amount.clone(), own.spent))
+            .collect();
+        assert_eq!(
+            kept,
+            [(Some("$3.50".into()), true), (Some("$3.50".into()), false)]
+        );
+        assert!(windows.iter().all(|own| own.money.is_some()));
+    }
+
+    #[test]
+    fn older_hub_spend_rows_remain_distinct_from_credits() {
+        for (id, label, spends) in [
+            ("openrouter", "Key spend today", true),
+            ("openrouter", "Key spend this week", true),
+            ("openrouter", "Key spend this month", true),
+            ("openrouter", "Key spend all time", true),
+            ("cursor", "Team pool", true),
+            ("cursor", "On-demand spend", true),
+            ("ollama", "Monthly credits used", true),
+            ("typesafe", "Reported spend", true),
+            ("openrouter", "Reported spend", false),
+            ("typesafe", "Credit balance", false),
+        ] {
+            let row = json!({
+                "kind": "billing",
+                "metric": "credits",
+                "label": label,
+                "currency": "USD",
+                "remaining": 3.5,
+            });
+            let read = read_window(provider(id), &row).unwrap();
+            assert_eq!(read.spent, spends, "{id} {label}");
+            assert_eq!(read.amount.as_deref(), Some("$3.50"));
+            assert_eq!(read.money, Some(("USD".into(), "3.5".into())));
+        }
+    }
+
+    #[test]
+    fn a_plan_that_ran_out_is_read_from_a_hub_and_not_sent() {
+        let ended = Some(ENDED.into());
+        let ended = Window::named("Token Plan".into(), None, None, ended, None);
+        let daily = Window::timed(1440, 10.0, None);
+        let own = state("mimo", Status::Ready, vec![ended, daily], 1);
+        let mut rows = write(&[own], "laptop", MAX_AGE.to_std().unwrap())["providers"].clone();
+        assert_eq!(rows[0]["windows"].as_array().unwrap().len(), 1);
+        // The desktop app sends it in the balance.
+        rows[0]["balance"] = json!({"planStatus": "expired"});
+        let states = read(
+            &SharedLimits::read(&json!({"providers": rows}), &json!([])),
+            &[PC],
+        );
+        let windows = &states[0].quota.as_ref().unwrap().windows;
+        assert_eq!(
+            (windows.len(), &windows[0].amount),
+            (2, &Some(ENDED.to_owned()))
+        );
+    }
+
+    #[test]
     fn a_reading_looks_the_same_on_another_computer() {
         let reset = instant(&"2026-12-24T15:00:00.000Z".into());
         let mut balance = Window::named("Balance".into(), None, None, Some("¥12.50".into()), None);
         balance.money = Some(("CNY".into(), "12.50".into()));
+        balance.spend = Some(Spend {
+            currency: "CNY".into(),
+            today: Some(0.25),
+            total: Some(4.0),
+            since: reset,
+            ..Spend::default()
+        });
         let mut spend = Window::named("On-demand".into(), None, Some(25.0), None, reset);
         spend.detail = Some("$5.00 used of $20.00".into());
+        spend.spend_detail = true;
+        balance.detail = Some("Available until renewal".into());
         let mut codex = state(
             "codex",
             Status::Ready,
@@ -652,14 +916,34 @@ mod tests {
             plan: Some("Pro 200".into()),
             credits: Some("12.5".into()),
             reset_credits: Some(2),
+            reset_ends: vec![Utc::now() + TimeDelta::days(3)],
             ..Default::default()
         }];
         let own = [
             codex,
             state("cursor", Status::Ready, vec![spend, balance], 1),
         ];
+        let mut shared = Shared::default();
+        shared.update(&own, "laptop", Duration::from_secs(300));
+        let balances = |spend| {
+            let rows = shared.upload(spend).unwrap()["providers"].take();
+            let sent = |row: &Value| row.get("balance").is_some();
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| sent(row))
+                .count()
+        };
+        assert_eq!([balances(false), balances(true)], [0, 1]);
+        let windows = |spend| shared.upload(spend).unwrap()["providers"][1]["windows"].take();
+        assert!(windows(false)[0].get("detail").is_none());
+        assert_eq!(windows(false)[1]["detail"], "Available until renewal");
+        assert_eq!(windows(true)[0]["detail"], "$5.00 used of $20.00");
+        assert!(windows(true)[0].get("spendDetail").is_none());
         let rows = received(&own, false);
         assert_eq!(rows.len(), 2);
+        let spent = |state: &State| state.quota.as_ref().unwrap().windows[1].spend.clone();
+        assert_eq!((spent(&rows[0]), spent(&rows[1])), (None, spent(&own[1])));
         for (own, row) in own.iter().zip(&rows) {
             let [own, row] = [own, row].map(|state| state.quota.as_ref().unwrap());
             assert_eq!(own.checked, row.checked);
@@ -682,6 +966,7 @@ mod tests {
         assert_eq!(account.plan.as_deref(), Some("Pro 200"));
         assert_eq!(account.credits.as_deref(), Some("12.5"));
         assert_eq!(account.reset_credits, Some(2));
+        assert!(account.reset_ends.is_empty());
         let origin = account.origin.as_ref().unwrap();
         assert_eq!(origin.device.as_deref(), Some("Laptop"));
         assert_eq!(origin.source, Some("RPC"));

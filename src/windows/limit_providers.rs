@@ -4,7 +4,7 @@
 use super::codex_limits::Limits;
 use super::limit_checks::{Checks, Origin, Wanted};
 use super::limit_credentials::{Credentials, Record};
-use super::limit_readings::State;
+use super::limit_readings::{State, Status};
 use super::limit_settings;
 #[cfg(windows)]
 use super::limits_view::{Account, list::Change};
@@ -12,13 +12,18 @@ use super::profile_json::{self, Stored};
 use super::tool_limits;
 use crate::desktop_locale::Language;
 use crate::usage::{Config, Tool};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
 const FILE_LIMIT: u64 = 8 * 1024;
 pub(super) const CLAUDE: &str = "claude";
 pub(super) const CODEX: &str = "codex";
+/// The credits that the plugin OpenAI API Credits adds. As in the desktop app, they stay on this
+/// computer and have no history.
+pub(super) const OPENAI: &str = "openai";
 const CREDITS: &str = "Credits";
 const RESETS: &str = "Resets";
 
@@ -55,7 +60,7 @@ const fn cli(id: &'static str, label: &'static str, adapters: &'static [&'static
     }
 }
 
-pub(super) const CATALOG: [Entry; 37] = [
+pub(super) const CATALOG: [Entry; 38] = [
     entry(CLAUDE, "Claude", &[]),
     entry(CODEX, "Codex", &[]),
     entry(
@@ -140,6 +145,10 @@ pub(super) const CATALOG: [Entry; 37] = [
         "Third-party APIs",
         &["newapi-account", "newapi-key", "sub2api", "custom-balance"],
     ),
+    Entry {
+        color: CODEX,
+        ..entry(OPENAI, "OpenAI", &["openai-credits"])
+    },
 ];
 
 /// The checks that use the sign-in of a tool which an older profile could only turn on for a
@@ -198,6 +207,8 @@ struct Saved {
     paused: Vec<u64>,
     /// The accounts of this computer the user placed. The others follow.
     account_order: Vec<u64>,
+    /// A saved key of OpenCode and a console session that the user said are the same account.
+    joined: Vec<[u64; 2]>,
 }
 
 /// Which list an order belongs to.
@@ -241,6 +252,21 @@ fn load(path: &Path) -> io::Result<Saved> {
 
 pub(super) struct Providers {
     saved: Stored<Saved>,
+    /// Whether the plugin with the OpenAI credits runs, and then whether it only shows the balance.
+    credits: Option<bool>,
+    /// The hidden usage items that were reported the last time.
+    left_out: BTreeSet<String>,
+    /// How the console sessions are that show as part of another account.
+    joined: Vec<(u64, Status)>,
+}
+
+/// A usage item of a provider in its settings.
+#[cfg(windows)]
+pub(super) struct Item {
+    pub(super) name: String,
+    pub(super) shown: bool,
+    /// Whether the provider reports it now. A hidden one is listed without that too.
+    pub(super) reported: bool,
 }
 
 impl Providers {
@@ -282,7 +308,39 @@ impl Providers {
         if saved.message.is_some() {
             saved.value = older;
         }
-        Self { saved }
+        Self {
+            saved,
+            credits: None,
+            left_out: BTreeSet::new(),
+            joined: Vec::new(),
+        }
+    }
+
+    /// Returns whether this changed anything.
+    #[cfg(any(windows, test))]
+    pub(super) fn set_credits(&mut self, credits: Option<bool>) -> bool {
+        std::mem::replace(&mut self.credits, credits) != credits
+    }
+
+    /// Deletes the session for the OpenAI credits and turns them off.
+    #[cfg(any(windows, test))]
+    pub(super) fn forget_openai(
+        &mut self,
+        credentials: &mut Credentials,
+    ) -> Result<(), &'static str> {
+        let entry = find(OPENAI).expect("a known tool");
+        let saved: Vec<_> = accounts(entry, credentials).map(|own| own.id).collect();
+        saved
+            .into_iter()
+            .try_for_each(|id| credentials.remove(id))?;
+        let mut next = self.saved.value.clone();
+        next.enabled.retain(|enabled| enabled != OPENAI);
+        self.change(next)
+    }
+
+    /// Whether a tool can be turned on. A plugin has to add the OpenAI credits first.
+    pub(super) fn offers(&self, id: &str) -> bool {
+        id != OPENAI || self.credits.is_some()
     }
 
     /// Starts a new profile with the tools found on this computer, or Codex without any.
@@ -301,7 +359,7 @@ impl Providers {
     }
 
     pub(super) fn enabled(&self, id: &str) -> bool {
-        self.saved.value.enabled.iter().any(|enabled| enabled == id)
+        self.offers(id) && self.saved.value.enabled.iter().any(|enabled| enabled == id)
     }
 
     /// The enabled tools in the order of the Limits page.
@@ -346,53 +404,188 @@ impl Providers {
         })
     }
 
+    /// Makes one account of each pair the user joined.
+    pub(super) fn join(&mut self, states: &mut Vec<State>, now: DateTime<Utc>) {
+        self.joined.clear();
+        for &[key, session] in &self.saved.value.joined {
+            if key == session {
+                continue;
+            }
+            let place = |slot, adapter| {
+                states
+                    .iter()
+                    .position(|own| own.account == Some(slot) && own.provider.id() == adapter)
+            };
+            let (Some(key), Some(session)) =
+                (place(key, "opencode"), place(session, "opencode-console"))
+            else {
+                continue;
+            };
+            let key = key - usize::from(session < key);
+            let session = states.remove(session);
+            self.joined
+                .extend(session.account.map(|slot| (slot, session.status)));
+            states[key].join(session, now);
+        }
+    }
+
+    /// The status of a console session that shows as part of another account.
+    #[cfg(windows)]
+    pub(super) fn joined_status(&self, slot: u64) -> Option<Status> {
+        let mut joined = self.joined.iter();
+        joined.find(|own| own.0 == slot).map(|own| own.1)
+    }
+
+    /// The other half of a joined account.
+    pub(super) fn joined_with(&self, slot: u64) -> Option<u64> {
+        let pair = self
+            .saved
+            .value
+            .joined
+            .iter()
+            .find(|own| own.contains(&slot));
+        pair?.iter().copied().find(|own| *own != slot)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn prune_joins(&mut self, credentials: &Credentials) -> Result<(), &'static str> {
+        if self.saved.value.joined.is_empty() || credentials.ids().is_none() {
+            return Ok(());
+        }
+        let has = |check, slot| credentials.accounts(check).any(|record| record.id == slot);
+        let mut seen = BTreeSet::new();
+        let mut next = self.saved.value.clone();
+        next.joined.retain(|&[key, session]| {
+            if key == session
+                || !has("opencode", key)
+                || !has(tool_limits::OPENCODE_CONSOLE, session)
+                || seen.contains(&key)
+                || seen.contains(&session)
+            {
+                return false;
+            }
+            seen.extend([key, session]);
+            true
+        });
+        // Even if the settings file can't be written, a missing credential can't block a join.
+        let valid = next.joined.clone();
+        let saved = self.change(next);
+        self.saved.value.joined = valid;
+        saved
+    }
+
+    #[cfg(windows)]
+    pub(super) fn joined_console(&self, key: u64) -> Option<u64> {
+        self.saved
+            .value
+            .joined
+            .iter()
+            .find_map(|&[own, session]| (own == key && session != key).then_some(session))
+    }
+
+    /// Joins two saved accounts, or separates them again.
+    #[cfg(any(windows, test))]
+    pub(super) fn set_joined(
+        &mut self,
+        key: u64,
+        session: u64,
+        on: bool,
+    ) -> Result<(), &'static str> {
+        if on && key == session {
+            return Err("Choose two different accounts.");
+        }
+        let mut next = self.saved.value.clone();
+        next.joined
+            .retain(|own| !own.contains(&key) && !own.contains(&session));
+        if on {
+            next.joined.push([key, session]);
+        }
+        self.change(next)
+    }
+
     /// Leaves out the usage items that were unchecked.
-    pub(super) fn trim(&self, state: &mut State) {
+    pub(super) fn trim(&mut self, states: &mut [State]) {
+        let mut left_out = BTreeSet::new();
+        for state in states {
+            self.trim_one(state, &mut left_out);
+        }
+        self.left_out = left_out;
+    }
+
+    fn trim_one(&self, state: &mut State, left_out: &mut BTreeSet<String>) {
         let id = state.provider.entry().id;
         let Some(quota) = &mut state.quota else {
             return;
         };
+        if id == OPENAI && self.credits == Some(true) {
+            for window in &mut quota.windows {
+                window.used = None;
+            }
+        }
+        let mut hides = |item: &str| {
+            let hidden = self.hides(id, item);
+            if hidden {
+                left_out.insert(format!("{id}/{item}"));
+            }
+            hidden
+        };
         quota
             .windows
-            .retain(|window| !self.hides(id, &window.title(Language::English, false)));
+            .retain(|window| !hides(&window.title(Language::English, false)));
         for account in &mut quota.accounts {
-            if self.hides(id, CREDITS) {
+            if account.credits.is_some() && hides(CREDITS) {
                 account.credits = None;
             }
-            if self.hides(id, RESETS) {
+            if account.reset_credits.is_some() && hides(RESETS) {
                 account.reset_credits = None;
             }
         }
     }
 
+    /// The usage items of a provider that is read now, and the ones that were hidden.
     #[cfg(windows)]
-    /// The usage items of a provider that is read now, and whether each one is shown.
-    pub(super) fn items(&self, id: &str, accounts: &[Account]) -> Vec<(String, bool)> {
-        let mut items: Vec<(String, bool)> = Vec::new();
-        let mut add = |item: String, shown| {
-            if items.iter().all(|(known, _)| *known != item) {
-                items.push((item, shown));
+    pub(super) fn items(&self, id: &str, accounts: &[Account]) -> Vec<Item> {
+        let mut items: Vec<Item> = Vec::new();
+        let mut add = |name: String, shown, reported| {
+            if items.iter().all(|known| known.name != name) {
+                items.push(Item {
+                    name,
+                    shown,
+                    reported,
+                });
             }
         };
         let own = accounts.iter().filter(|own| own.provider.entry().id == id);
         for account in own {
             for window in account.quota.iter().flat_map(|quota| &quota.windows) {
-                add(window.title(Language::English, false), true);
+                add(window.title(Language::English, false), true, true);
             }
             let details = account.details();
             if details.is_some_and(|account| account.credits.is_some()) {
-                add(CREDITS.into(), true);
+                add(CREDITS.into(), true, true);
             }
             if details.is_some_and(|account| account.reset_credits.is_some()) {
-                add(RESETS.into(), true);
+                add(RESETS.into(), true, true);
             }
         }
         let hidden = self.saved.value.hidden_items.iter();
-        let hidden = hidden.filter_map(|hidden| hidden.split_once('/'));
-        for (_, item) in hidden.filter(|(own, _)| *own == id) {
-            add(item.into(), false);
+        for name in hidden {
+            if let Some((own, item)) = name.split_once('/')
+                && own == id
+            {
+                add(item.into(), false, self.left_out.contains(name));
+            }
         }
         items
+    }
+
+    /// Shows every usage item of a provider again.
+    #[cfg(windows)]
+    pub(super) fn show_items(&mut self, id: &str) -> Result<(), &'static str> {
+        let mut next = self.saved.value.clone();
+        let own = |name: &String| name.split_once('/').is_some_and(|(own, _)| own == id);
+        next.hidden_items.retain(|name| !own(name));
+        self.change(next)
     }
 
     pub(super) fn show_item(
@@ -674,10 +867,78 @@ pub(super) fn found(config: &Config) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows::limit_readings::{Provider, Quota, Status, Window};
+    use crate::windows::tool_limits::Credential;
+    use chrono::{TimeDelta, Utc};
 
     fn limits(codex: bool, claude: bool) -> limit_settings::Saved {
         let saved = serde_json::json!({"codex": codex, "claude": claude});
         serde_json::from_value(saved).unwrap()
+    }
+
+    #[test]
+    fn saved_joins_cannot_pair_the_same_slot_or_a_different_provider() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("limit-providers.json"),
+            r#"{"enabled":["opencode","openai"],"joined":[[1,1],[1,2],[3,1]]}"#,
+        )
+        .unwrap();
+        let mut providers = Providers::open(root.path(), limits(false, false), None);
+        let state = |adapter, slot| State {
+            provider: Provider::find(adapter).unwrap(),
+            status: Status::Ready,
+            quota: None,
+            account: Some(slot),
+            signed_in: true,
+        };
+        let mut states = vec![
+            state("opencode", 1),
+            state("openai-credits", 2),
+            state("opencode-console", 3),
+        ];
+        providers.join(&mut states, Utc::now());
+        assert_eq!(states.len(), 3);
+        assert!(providers.joined.is_empty());
+        assert!(providers.set_joined(1, 1, true).is_err());
+    }
+
+    #[test]
+    fn removing_either_half_of_a_join_frees_the_other_on_reopening() {
+        let root = tempfile::tempdir().unwrap();
+        let mut credentials = Credentials::open(root.path());
+        let mut save = |check, key: &str| {
+            let credential = if check == tool_limits::OPENCODE_CONSOLE {
+                format!("__Host-console_session={key}")
+            } else {
+                key.into()
+            };
+            credentials
+                .save(
+                    None,
+                    check,
+                    &tool_limits::Credential::new(credential, String::new()),
+                )
+                .unwrap()
+        };
+        let key1 = save("opencode", "fixture-key-one");
+        let key2 = save("opencode", "fixture-key-two");
+        let console1 = save(tool_limits::OPENCODE_CONSOLE, "fixture-console-one");
+        let console2 = save(tool_limits::OPENCODE_CONSOLE, "fixture-console-two");
+        let open = || Providers::open(root.path(), limits(false, false), None);
+        let mut providers = open();
+        providers.set_joined(key1, console1, true).unwrap();
+        providers.set_joined(key2, console2, true).unwrap();
+        credentials.remove(console1).unwrap();
+        credentials.remove(key2).unwrap();
+        let mut providers = open();
+        providers.prune_joins(&credentials).unwrap();
+        assert_eq!(
+            (providers.joined_with(key1), providers.joined_with(console2)),
+            (None, None)
+        );
+        providers.set_joined(key1, console2, true).unwrap();
+        assert_eq!(open().joined_with(key1), Some(console2));
     }
 
     /// The enabled checks as `check` for a CLI, `check?` for a sign-in on this computer
@@ -736,6 +997,47 @@ mod tests {
     }
 
     #[test]
+    fn openai_needs_its_plugin_and_can_show_the_balance_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut credentials = Credentials::open(folder.path());
+        let session = Credential::new("sess-fixture".into(), "org-fixture".into());
+        credentials.save(None, "openai-credits", &session).unwrap();
+        let mut providers = Providers::open(folder.path(), Default::default(), None);
+        assert!(!providers.offers(OPENAI) && providers.offers("zai"));
+        assert!(providers.set_credits(Some(false)) && !providers.set_credits(Some(false)));
+        providers.set_enabled(OPENAI, true).unwrap();
+        assert_eq!(providers.background(&credentials).len(), 1);
+
+        let mut window = Window::named("API credits".into(), None, Some(60.0), None, None);
+        window.amount = Some("$8.00".into());
+        let provider = Provider::find("openai-credits").unwrap();
+        let quota = Quota::read(provider, Utc::now(), TimeDelta::minutes(5), vec![window]);
+        let mut state = State {
+            provider,
+            status: Status::Ready,
+            quota: Some(quota),
+            account: None,
+            signed_in: false,
+        };
+        let value = |state: &State| {
+            state.quota.as_ref().unwrap().windows[0].value(Language::English, false)
+        };
+        providers.trim(std::slice::from_mut(&mut state));
+        assert_eq!(value(&state), "40%");
+        providers.set_credits(Some(true));
+        providers.trim(std::slice::from_mut(&mut state));
+        assert_eq!(value(&state), "$8.00");
+
+        // Nothing is asked without the plugin, also when the tool is still turned on.
+        providers.set_credits(None);
+        assert!(!providers.enabled(OPENAI) && providers.background(&credentials).is_empty());
+        providers.forget_openai(&mut credentials).unwrap();
+        assert_eq!(credentials.accounts("openai-credits").count(), 0);
+        providers.set_credits(Some(false));
+        assert!(!providers.enabled(OPENAI));
+    }
+
+    #[test]
     fn the_catalogue_keeps_the_desktop_order_and_covers_every_check() {
         let ids: Vec<_> = CATALOG.iter().map(|entry| entry.id).collect();
         assert_eq!(
@@ -743,7 +1045,7 @@ mod tests {
             "claude codex opencode hermes cursor antigravity cline factory kimi grok copilot zed \
              commandcode mimo muse zai zaiteam kiro workbuddy qoder deepseek devin minimax \
              mistral gemini typesafe openrouter volcengine ollama trae alibaba stepfun notion manus \
-             hark opendesign thirdparty"
+             hark opendesign thirdparty openai"
         );
         let labels: Vec<_> = ["claude", "zai", "factory", "minimax"]
             .into_iter()

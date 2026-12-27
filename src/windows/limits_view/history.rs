@@ -7,7 +7,7 @@ use crate::desktop_locale::{fill, language, phrase};
 use crate::desktop_look::rows::segment_button;
 use crate::desktop_look::{Look, bold_font};
 use crate::windows::limit_history::{Chart, DAYS};
-use crate::windows::limit_readings::Window;
+use crate::windows::limit_readings::{End, Window};
 use crate::windows::limit_settings;
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Shape, Stroke, Ui};
@@ -165,7 +165,12 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
     rule(ui);
     ui.add_space(8.0);
     if let Some(reset) = reset {
-        muted(ui, &fill(ui, "Resets {time}", &[("time", &moment(reset))]));
+        let ends = match window.end {
+            End::Reset => "Resets {time}",
+            End::Expiry => "Expires {time}",
+            End::Mixed => "Changes {time}",
+        };
+        muted(ui, &fill(ui, ends, &[("time", &moment(reset))]));
     }
     if let Some(amount) = skipped {
         let text = "Not allocated to time buckets: {amount}";

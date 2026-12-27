@@ -1,4 +1,5 @@
-use super::super::{limit_settings::account_label, profile_json};
+use super::super::limit_settings::{self, account_label};
+use super::super::profile_json;
 use super::history::Account;
 use crate::desktop_locale::{fill, language, phrase};
 use crate::desktop_look::rows;
@@ -7,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf, Prefix};
 
 const MAX_PROFILES: usize = 16;
+const UNREADABLE: &str =
+    "The saved Codex profiles need to be readable before changes can be saved.";
+pub(super) const TAKEN: &str = "The name or folder already belongs to a Codex profile.";
 const PROFILE_LIMIT: u64 = 128 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -16,16 +20,8 @@ pub(in crate::windows) enum Choice {
     Saved(usize),
 }
 
-impl Choice {
-    /// Stands for the account in the lists, where a saved credential has its random id. The
-    /// profiles keep their places, because one can only be added.
-    fn slot(self) -> u64 {
-        match self {
-            Self::Default => 1,
-            Self::Saved(index) => index as u64 + 2,
-        }
-    }
-}
+/// Stands for the default profile in the lists, where a saved credential has its random id.
+const DEFAULT_SLOT: u64 = 1;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(in crate::windows) struct Profile {
@@ -36,34 +32,46 @@ pub(in crate::windows) struct Profile {
     /// Read it beside the active profile. One from an earlier version waits for its switch.
     #[serde(default)]
     beside: bool,
+    /// Like [`DEFAULT_SLOT`]. A file without it is from before one could be removed, when the
+    /// place said it.
+    #[serde(default)]
+    slot: u64,
+    #[serde(default)]
+    app_managed: bool,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Saved {
+pub(super) struct Saved {
     profiles: Vec<Profile>,
     active: Choice,
     default_binding: Option<String>,
     default_beside: bool,
+    /// The highest slot so far, so the one of a removed profile isn't given to another.
+    last_slot: u64,
 }
 
 /// A profile that is read while another one is active.
 #[derive(Clone, PartialEq)]
 pub(in crate::windows) struct Beside {
-    choice: Choice,
+    slot: u64,
     pub(super) home: PathBuf,
 }
 
 pub(super) struct Profiles {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     default_home: PathBuf,
-    saved: Saved,
+    pub(super) saved: Saved,
     readable: bool,
     pub intent: Option<Choice>,
     pub preview: Option<(Choice, Account)>,
     pub message: Option<&'static str>,
     draft_label: String,
     draft_path: String,
+    #[cfg(windows)]
+    pub(super) logins: super::login::Logins,
+    #[cfg(windows)]
+    pub(super) removals: super::removal::Removals,
 }
 
 pub(super) enum Action {
@@ -78,14 +86,35 @@ pub(in crate::windows) enum BenchmarkCommand {
     Cancel,
 }
 
+impl Profile {
+    pub(super) fn new(label: String, home: PathBuf) -> Self {
+        Self {
+            label,
+            home,
+            binding: None,
+            beside: true,
+            slot: 0,
+            app_managed: false,
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn managed(label: String, home: PathBuf) -> Self {
+        Self {
+            app_managed: true,
+            ..Self::new(label, home)
+        }
+    }
+}
+
 impl Beside {
     pub(in crate::windows) fn slot(&self) -> u64 {
-        self.choice.slot()
+        self.slot
     }
 
     /// The profile Codex itself uses.
     pub(in crate::windows) fn is_default(&self) -> bool {
-        self.choice == Choice::Default
+        self.slot == DEFAULT_SLOT
     }
 }
 
@@ -95,7 +124,7 @@ impl Profiles {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Saved::default()),
             result => result,
         };
-        let saved = read.and_then(|saved| {
+        let saved = read.and_then(|mut saved| {
             if saved.profiles.len() > MAX_PROFILES
                 || !valid_binding(saved.default_binding.as_deref())
                 || saved.profiles.iter().any(|profile| {
@@ -108,10 +137,16 @@ impl Profiles {
             {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
+            for (place, profile) in (DEFAULT_SLOT + 1..).zip(&mut saved.profiles) {
+                if profile.slot <= DEFAULT_SLOT {
+                    profile.slot = place;
+                }
+                saved.last_slot = saved.last_slot.max(profile.slot);
+            }
             Ok(saved)
         });
         let readable = saved.is_ok();
-        Self {
+        let profiles = Self {
             path,
             default_home,
             saved: saved.unwrap_or_default(),
@@ -121,7 +156,19 @@ impl Profiles {
             message: (!readable).then_some("Could not read the saved Codex profiles."),
             draft_label: String::new(),
             draft_path: String::new(),
-        }
+            #[cfg(windows)]
+            logins: Default::default(),
+            #[cfg(windows)]
+            removals: Default::default(),
+        };
+        #[cfg(windows)]
+        profiles.clean_up_logins();
+        profiles
+    }
+
+    #[cfg(windows)]
+    pub(super) fn count(&self) -> usize {
+        self.saved.profiles.len() + 1
     }
 
     pub fn active(&self) -> Choice {
@@ -141,6 +188,15 @@ impl Profiles {
                 .get(index)
                 .map(|profile| profile.home.as_path()),
         }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn managed_home(&self, choice: Choice) -> Option<&Path> {
+        let Choice::Saved(index) = choice else {
+            return None;
+        };
+        let profile = self.saved.profiles.get(index)?;
+        profile.app_managed.then_some(profile.home.as_path())
     }
 
     pub fn binding(&self) -> Option<&str> {
@@ -167,22 +223,30 @@ impl Profiles {
             .filter(|&choice| choice != self.active() && self.is_beside(choice))
             .filter_map(|choice| {
                 let home = self.home(choice)?.to_owned();
-                Some(Beside { choice, home })
+                let slot = self.slot(choice);
+                Some(Beside { slot, home })
             })
             .collect()
     }
 
+    fn slot(&self, choice: Choice) -> u64 {
+        match choice {
+            Choice::Default => DEFAULT_SLOT,
+            Choice::Saved(index) => self.saved.profiles[index].slot,
+        }
+    }
+
     pub fn active_slot(&self) -> u64 {
-        self.active().slot()
+        self.slot(self.active())
     }
 
     /// The name the user gave the profile of a slot.
     pub fn name(&self, slot: u64) -> Option<&str> {
-        let saved = |choice: &Choice| choice.slot() == slot && *choice != Choice::Default;
+        let saved = |choice: &Choice| self.slot(*choice) == slot && *choice != Choice::Default;
         self.choices().find(saved).map(|choice| self.label(choice))
     }
 
-    fn set_beside(&mut self, choice: Choice, on: bool) -> Result<(), &'static str> {
+    pub(super) fn set_beside(&mut self, choice: Choice, on: bool) -> Result<(), &'static str> {
         let mut candidate = self.saved.clone();
         candidate.set_beside(choice, on);
         self.save(candidate)
@@ -196,12 +260,20 @@ impl Profiles {
     }
 
     /// The label as the page shows it. A saved name stays as it was typed.
-    fn shown(&self, ui: &Ui, choice: Choice) -> String {
+    pub(super) fn shown(&self, ui: &Ui, choice: Choice) -> String {
         let label = match choice {
             Choice::Default => phrase(ui, self.label(choice)),
             Choice::Saved(_) => self.label(choice),
         };
-        account_label(ui.ctx(), label).into_owned()
+        let shown = account_label(ui.ctx(), label);
+        let names = self.choices().map(|choice| self.label(choice));
+        if limit_settings::masks_emails(ui.ctx()) && limit_settings::look_alike(label, names) {
+            return format!(
+                "{shown} · {}",
+                limit_settings::account_mark(self.slot(choice))
+            );
+        }
+        shown.into_owned()
     }
 
     pub fn select(&mut self, choice: Choice) {
@@ -219,9 +291,7 @@ impl Profiles {
 
     fn save(&mut self, candidate: Saved) -> Result<(), &'static str> {
         if !self.readable {
-            return Err(
-                "The saved Codex profiles need to be readable before changes can be saved.",
-            );
+            return Err(UNREADABLE);
         }
         profile_json::write(&self.path, &candidate)
             .map_err(|_| "Could not save the Codex profiles.")?;
@@ -229,36 +299,63 @@ impl Profiles {
         Ok(())
     }
 
-    pub fn add(&mut self, profile: Profile) -> Result<(), &'static str> {
-        let label = profile.label.trim();
+    /// Whether one more profile can have this name.
+    pub(super) fn check(&self, label: &str) -> Result<(), &'static str> {
+        if !self.readable {
+            return Err(UNREADABLE);
+        }
         if !valid_label(label) {
             return Err("Use a profile name from 1 to 64 characters.");
         }
-        if !profile.home.is_absolute() {
-            return Err("Use a full folder path.");
+        let mut names = self.choices().map(|choice| self.label(choice));
+        if names.any(|name| name.eq_ignore_ascii_case(label)) {
+            return Err(TAKEN);
         }
-        let home = local_home(&profile.home)?;
-        if self
-            .saved
-            .profiles
-            .iter()
-            .any(|other| same_home(&other.home, &home) || other.label.eq_ignore_ascii_case(label))
-            || local_home(&self.default_home).is_ok_and(|default| same_home(&default, &home))
-            || self.label(Choice::Default).eq_ignore_ascii_case(label)
-        {
-            return Err("The name or folder already belongs to a Codex profile.");
-        }
-        let mut candidate = self.saved.clone();
-        if candidate.profiles.len() >= MAX_PROFILES {
+        if self.saved.profiles.len() >= MAX_PROFILES {
             return Err("You can save up to 16 extra Codex profiles.");
         }
-        candidate.profiles.push(Profile {
-            label: label.into(),
-            home,
-            binding: None,
-            beside: true,
-        });
+        Ok(())
+    }
+
+    pub fn add(&mut self, profile: Profile) -> Result<(), &'static str> {
+        self.check(profile.label.trim())?;
+        let mut candidate = self.saved.clone();
+        candidate.add(profile, &self.default_home)?;
         self.save(candidate)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn save_login(
+        &self,
+    ) -> impl FnOnce(Profile) -> Result<Saved, &'static str> + Send + 'static {
+        let path = self.path.clone();
+        let default_home = self.default_home.clone();
+        let mut candidate = self.saved.clone();
+        move |profile| {
+            candidate.add(profile, &default_home)?;
+            profile_json::write(&path, &candidate)
+                .map_err(|_| "Could not save the Codex profiles.")?;
+            Ok(candidate)
+        }
+    }
+
+    /// Takes a profile that isn't the active one out of the list.
+    #[cfg(windows)]
+    pub(super) fn forget(&mut self, choice: Choice) -> Result<(), &'static str> {
+        let Choice::Saved(index) = choice else {
+            return Ok(());
+        };
+        let mut candidate = self.saved.clone();
+        candidate.profiles.remove(index);
+        if let Choice::Saved(active) = &mut candidate.active
+            && *active > index
+        {
+            *active -= 1;
+        }
+        self.save(candidate)?;
+        // They name a profile by its place.
+        self.cancel();
+        Ok(())
     }
 
     pub fn activate(&mut self, choice: Choice, account: &Account) -> Result<(), &'static str> {
@@ -285,11 +382,17 @@ impl Profiles {
     pub fn ui(&mut self, ui: &mut Ui, pending: bool, reading: bool) -> Option<Action> {
         let mut action = None;
         let active = self.shown(ui, self.active());
+        #[cfg(windows)]
+        let pending = pending || self.removing();
+        #[cfg(windows)]
+        let can_edit = !pending && !self.signing_in();
+        #[cfg(not(windows))]
+        let can_edit = !pending;
         let title = fill(ui, "Codex accounts · {active}", &[("active", &active)]);
         egui::CollapsingHeader::new(title)
             .id_salt("codex-accounts")
             .show(ui, |ui| {
-                ui.add_enabled_ui(!pending, |ui| {
+                ui.add_enabled_ui(can_edit, |ui| {
                     let mut selected = None;
                     egui::ComboBox::from_label(phrase(ui, "Limits profile"))
                         .selected_text(active)
@@ -362,7 +465,13 @@ impl Profiles {
                         if rows::switch_row(ui, &label, &mut on) {
                             self.message = self.set_beside(choice, on).err();
                         }
+                        #[cfg(windows)]
+                        self.removal_ui(ui, choice);
                     }
+                });
+                #[cfg(windows)]
+                ui.add_enabled_ui(!pending, |ui| self.login_ui(ui));
+                ui.add_enabled_ui(can_edit, |ui| {
                     ui.collapsing(phrase(ui, "Add an existing Codex profile"), |ui| {
                         let label = ui.label(phrase(ui, "Profile name"));
                         ui.add(egui::TextEdit::singleline(&mut self.draft_label).char_limit(64))
@@ -371,12 +480,8 @@ impl Profiles {
                         ui.add(egui::TextEdit::singleline(&mut self.draft_path).char_limit(4096))
                             .labelled_by(label.id);
                         if ui.button(phrase(ui, "Save profile")).clicked() {
-                            let profile = Profile {
-                                label: self.draft_label.clone(),
-                                home: self.draft_path.trim().into(),
-                                binding: None,
-                                beside: true,
-                            };
+                            let home = self.draft_path.trim().into();
+                            let profile = Profile::new(self.draft_label.clone(), home);
                             self.message = match self.add(profile) {
                                 Ok(()) => {
                                     self.draft_label.clear();
@@ -388,8 +493,14 @@ impl Profiles {
                         }
                     });
                 });
-                if pending {
+                #[cfg(windows)]
+                let checking = pending && !self.removing();
+                #[cfg(not(windows))]
+                let checking = pending;
+                if checking {
                     ui.label(phrase(ui, "Checking the selected Codex profile…"));
+                } else if pending {
+                    ui.label(phrase(ui, "Removing the Codex account…"));
                 }
                 if let Some(message) = self.message {
                     ui.small(phrase(ui, message));
@@ -400,6 +511,31 @@ impl Profiles {
 }
 
 impl Saved {
+    fn add(&mut self, profile: Profile, default_home: &Path) -> Result<(), &'static str> {
+        if !profile.home.is_absolute() {
+            return Err("Use a full folder path.");
+        }
+        let home = local_home(&profile.home)?;
+        if self
+            .profiles
+            .iter()
+            .any(|other| same_home(&other.home, &home))
+            || local_home(default_home).is_ok_and(|default| same_home(&default, &home))
+        {
+            return Err(TAKEN);
+        }
+        self.last_slot = self
+            .last_slot
+            .max(DEFAULT_SLOT)
+            .checked_add(1)
+            .ok_or("You can save up to 16 extra Codex profiles.")?;
+        self.profiles.push(Profile {
+            slot: self.last_slot,
+            app_managed: profile.app_managed,
+            ..Profile::new(profile.label.trim().into(), home)
+        });
+        Ok(())
+    }
     fn set_beside(&mut self, choice: Choice, on: bool) {
         match choice {
             Choice::Default => self.default_beside = on,
@@ -516,6 +652,8 @@ mod tests {
             home: root.path().into(),
             binding: None,
             beside: false,
+            slot: 2,
+            app_managed: false,
         });
         profiles.saved.active = Choice::Saved(0);
         frame(Some("Codex accounts · f***t@example.com"), |ui| {
@@ -523,6 +661,15 @@ mod tests {
             profiles.ui(ui, false, false);
         });
         frame(Some("Codex accounts · first.last@example.com"), |ui| {
+            profiles.ui(ui, false, false);
+        });
+        // Another address that looks the same behind the mask.
+        profiles.saved.profiles.push(Profile {
+            slot: 3,
+            ..Profile::new("fast@example.com".into(), root.path().into())
+        });
+        frame(Some("Codex accounts · f***t@example.com · #2"), |ui| {
+            mask(ui.ctx());
             profiles.ui(ui, false, false);
         });
     }

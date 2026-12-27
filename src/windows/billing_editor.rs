@@ -450,6 +450,9 @@ pub(super) struct Editor {
     icon: Option<service_icon::Reading>,
     /// Why the chosen file is no icon.
     icon_refused: Option<&'static str>,
+    /// The kind it began with, until one is chosen here. An account with nothing but money
+    /// makes it a ledger.
+    kind: Option<Kind>,
     pub armed: Armed<String>,
     /// The draft before anything was typed.
     start: Draft,
@@ -467,6 +470,7 @@ impl Editor {
         Self {
             step: if picked { Step::Picker } else { Step::Form },
             picked,
+            kind: picked.then_some(record.kind),
             ..Self::with(record, vec![plan], None, today)
         }
     }
@@ -502,6 +506,7 @@ impl Editor {
             picked: false,
             search: String::new(),
             choosing_account: false,
+            kind: None,
             armed: Armed(None),
             opened: Step::Form,
         }
@@ -843,10 +848,7 @@ impl Editor {
         let language = desktop_locale::language(ui);
         let today = data.key.today;
         let record = self.saved.clone()?;
-        let on = |day: NaiveDate| {
-            let left = cards::days_text(language, (day - today).num_days());
-            format!("{} · {left}", language.named_date(day, today))
-        };
+        let on = |day| cards::dated(language, day, today);
         if record.kind == Kind::TopUp {
             let count = record.payments().len();
             let entries = language.fill("{count} entries", &[("count", &count)]);
@@ -1084,7 +1086,9 @@ impl Editor {
             });
         }
         if self.saved.is_none() {
-            kinds(ui, &mut self.record.kind);
+            if kinds(ui, &mut self.record.kind) {
+                self.kind = None;
+            }
             ui.add_space(9.0);
         }
         let outcome = rows::sheet(ui, |ui| self.account(ui, data));
@@ -1099,6 +1103,13 @@ impl Editor {
             field(ui, "Note", &mut self.record.note, hint);
         });
         outcome
+    }
+
+    fn kind_for(&self, account: &Account) -> Kind {
+        match self.kind {
+            Some(_) if account.only_money => Kind::TopUp,
+            first => first.unwrap_or(self.record.kind),
+        }
     }
 
     /// The account the record is bound to, or a name typed for it.
@@ -1132,7 +1143,8 @@ impl Editor {
             if self.choosing_account {
                 let id = self.saved.as_ref().map(|record| record.id.as_str());
                 for choice in mine {
-                    let holder = taken(data, &choices, choice, self.record.kind, id);
+                    let kind = self.kind_for(choice);
+                    let holder = taken(data, &choices, choice, kind, id);
                     let selected = held.as_ref() == Some(choice);
                     let mut name = masked(ui, choice);
                     if let Some(holder) = holder {
@@ -1149,6 +1161,7 @@ impl Editor {
                             continue;
                         }
                         if !selected {
+                            self.record.kind = kind;
                             self.record.binding = choice.binding.clone();
                             self.record.binding_mode = Some(BindingMode::Account);
                         }
@@ -1592,8 +1605,8 @@ fn link(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
     .inner
 }
 
-/// The two kinds of record as halves of one strip.
-fn kinds(ui: &mut Ui, kind: &mut Kind) {
+/// The two kinds of record as halves of one strip. Returns whether one was chosen.
+fn kinds(ui: &mut Ui, kind: &mut Kind) -> bool {
     let (_, strip) = ui.allocate_space(vec2(ui.available_width(), 31.0));
     rows::segment_strip(ui, strip);
     let inside = egui::UiBuilder::new().max_rect(strip.shrink(3.0));
@@ -1601,6 +1614,7 @@ fn kinds(ui: &mut Ui, kind: &mut Kind) {
     let mut ui = ui.new_child(inside.layout(layout));
     ui.spacing_mut().item_spacing.x = 2.0;
     let half = (strip.width() - 8.0) / 2.0;
+    let mut chosen = false;
     for (value, name) in [
         (Kind::Subscription, "Subscription"),
         (Kind::TopUp, "Top-ups"),
@@ -1608,8 +1622,10 @@ fn kinds(ui: &mut Ui, kind: &mut Kind) {
         let name = phrase(&ui, name);
         if rows::segment_button(&mut ui, 11.0, name, *kind == value, half).clicked() {
             *kind = value;
+            chosen = true;
         }
     }
+    chosen
 }
 
 /// The plan a record is on, or was last on.
@@ -1688,13 +1704,13 @@ fn rail(ui: &Ui, left: f32, top: f32, bottom: f32) {
     ui.painter().vline(left + 4.0, top..=bottom, line);
 }
 
-fn plan_price(language: Language, terms: &Terms) -> String {
+pub(super) fn plan_price(language: Language, terms: &Terms) -> String {
     let price = currency::spoken_price(language, &terms.currency, terms.amount_minor);
     format!("{price} / {}", cards::cadence(language, terms))
 }
 
 /// Every payment so far, exact in the record's currency when it only ever used one.
-fn paid_to_date(ui: &Ui, record: &Record, data: Data<'_>) -> String {
+pub(super) fn paid_to_date(ui: &Ui, record: &Record, data: Data<'_>) -> String {
     let language = desktop_locale::language(ui);
     let records = std::slice::from_ref(record);
     let today = data.key.today;

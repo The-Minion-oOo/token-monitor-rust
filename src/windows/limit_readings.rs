@@ -4,7 +4,9 @@
 #[cfg(windows)]
 use super::appearance::Palette;
 use super::codex_limits::history::Sample;
+use super::currency::written;
 use super::hub_receiver::AccountIdentity;
+use super::tool_limits::money;
 use super::{limit_providers, limit_settings, tool_limits};
 use crate::desktop_locale::{Language, language};
 use crate::desktop_look::rows::{choices, menu};
@@ -82,6 +84,10 @@ impl Provider {
     /// The tracked tool behind the provider.
     pub(super) fn tool(self) -> Option<Tool> {
         let vendor = self.vendor();
+        // The API credits have the color of Codex, which doesn't use them.
+        if self.entry().id == limit_providers::OPENAI {
+            return None;
+        }
         Tool::ALL.into_iter().find(|tool| tool.id() == vendor)
     }
 }
@@ -199,6 +205,35 @@ pub(super) struct State {
     pub(super) signed_in: bool,
 }
 
+impl State {
+    /// Takes over what another way to read the same account adds: its balance, or all of it
+    /// while this one has no current reading.
+    pub(super) fn join(&mut self, other: Self, now: DateTime<Utc>) {
+        let current = |state: &Self| state.quota.as_ref()?.current(now);
+        let Some(mut added) = current(&other) else {
+            return;
+        };
+        if current(self).is_some() {
+            added.windows.retain(|window| window.money.is_some());
+            if let Some(own) = &mut self.quota {
+                own.windows.append(&mut added.windows);
+            }
+            return;
+        }
+        added.provider = self.provider;
+        // It stays the same account for a Hub.
+        let own = self.quota.take().map(|own| own.accounts);
+        if let Some(own) = own.filter(|own| !own.is_empty()) {
+            added.accounts = own;
+        }
+        self.status = other.status;
+        self.quota = Some(added);
+    }
+}
+
+/// What a plan that ran out shows in place of an amount.
+pub(super) const ENDED: &str = "Expired";
+
 /// One account behind a reading. The key identifies it on the paired Hub, so it
 /// stays out of logs and reports.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -208,6 +243,8 @@ pub(super) struct Account {
     /// A prepaid balance, or `∞`.
     pub(super) credits: Option<String>,
     pub(super) reset_credits: Option<u64>,
+    /// When the saved resets expire, the first one first.
+    pub(super) reset_ends: Vec<DateTime<Utc>>,
     /// Only for a reading of another computer.
     pub(super) origin: Option<Origin>,
 }
@@ -231,12 +268,60 @@ pub(super) struct Credits {
     pub(super) left: f64,
 }
 
+/// What was spent from a balance.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Spend {
+    pub(super) currency: String,
+    /// What the spend of the days is worked out from when the provider doesn't give it.
+    pub(super) counter: Option<Counter>,
+    pub(super) today: Option<f64>,
+    /// The last seven days with today.
+    pub(super) week: Option<f64>,
+    pub(super) month: Option<f64>,
+    pub(super) total: Option<f64>,
+    /// When the app began to add up the total. `None` if the provider gives it.
+    pub(super) since: Option<DateTime<Utc>>,
+}
+
+/// An amount that moves with each use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Counter {
+    /// It gets smaller, and a top-up makes it larger.
+    Left(f64),
+    /// It gets larger.
+    Spent(f64),
+}
+
+impl Spend {
+    /// Its parts in the words of the details beside a reading.
+    pub(super) fn text(&self) -> Option<String> {
+        let since = self.since.map(|since| since.with_timezone(&Local));
+        let total = since.map_or("in total".into(), |since| {
+            format!("since {}", since.format("%Y-%m-%d"))
+        });
+        let parts = [
+            (self.today, "today"),
+            (self.week, "in 7 days"),
+            (self.month, "this month"),
+            (self.total, &total),
+        ];
+        let parts = parts.into_iter().filter_map(|(amount, period)| {
+            let amount = written(&self.currency, &money(amount?));
+            Some(format!("{amount} spent {period}"))
+        });
+        let parts: Vec<_> = parts.collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Window {
     /// Its account's place in `Quota::accounts`.
     pub(super) owner: usize,
     /// What the provider adds, such as `$5.00 used of $20.00`.
     pub(super) detail: Option<String>,
+    /// The detail gives an exact amount spent or enough amounts to calculate it.
+    pub(super) spend_detail: bool,
     pub(super) label: String,
     /// The length of a Codex or Claude window. Zero for the other providers.
     pub(super) minutes: u32,
@@ -251,10 +336,45 @@ pub(super) struct Window {
     pub(super) used: Option<f64>,
     /// A balance or another reading without a percentage.
     pub(super) amount: Option<String>,
-    /// The currency and the number of a balance.
+    /// The currency and the number of a balance, or of what was `spent`.
     pub(super) money: Option<(String, String)>,
+    pub(super) spent: bool,
+    pub(super) spend: Option<Spend>,
     pub(super) credits: Option<Credits>,
     pub(super) reset: Option<DateTime<Utc>>,
+    pub(super) end: End,
+}
+
+/// What happens at the `reset` of a window.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum End {
+    /// It fills up again.
+    #[default]
+    Reset,
+    /// What is left goes.
+    Expiry,
+    /// Some of it fills up and some goes.
+    Mixed,
+}
+
+impl End {
+    /// The names a Hub uses.
+    const NAMES: [(Self, &str); 3] = [
+        (Self::Reset, "reset"),
+        (Self::Expiry, "expiry"),
+        (Self::Mixed, "mixed"),
+    ];
+
+    pub(super) fn name(self) -> &'static str {
+        Self::NAMES[self as usize].1
+    }
+
+    /// An unknown name counts as a reset.
+    pub(super) fn from_name(name: Option<&str>) -> Self {
+        let mut names = Self::NAMES.into_iter();
+        let named = names.find(|(_, own)| Some(*own) == name);
+        named.map_or(Self::Reset, |(end, _)| end)
+    }
 }
 
 /// A Codex plan in the words of the desktop app. Codex names its three Pro tiers by price.
@@ -326,8 +446,12 @@ impl Window {
             used: Some(used.clamp(0.0, 100.0)),
             amount: None,
             money: None,
+            spent: false,
+            spend_detail: false,
             credits: None,
+            spend: None,
             reset: reset.filter(plausible),
+            end: End::Reset,
         }
     }
 
@@ -369,8 +493,12 @@ impl Window {
             used: used.map(|used| used.clamp(0.0, 100.0)),
             amount,
             money: None,
+            spent: false,
+            spend_detail: false,
             credits: None,
+            spend: None,
             reset: reset.filter(plausible),
+            end: End::Reset,
         }
     }
 
@@ -416,7 +544,7 @@ impl Window {
     pub(super) fn value(&self, language: Language, show_used: bool) -> String {
         match (self.used, &self.amount) {
             (Some(used), _) => format!("{:.0}%", limit_settings::shown(used, show_used).0),
-            (None, Some(amount)) => language.refill(&["Credits {amount}"], amount),
+            (None, Some(amount)) => language.refill(&["Credits {amount}", ENDED], amount),
             (None, None) => "--".into(),
         }
     }
@@ -441,7 +569,12 @@ impl Window {
                 time = format!("{day}, {time}");
             }
             row.push_str(" · ");
-            row.push_str(&language.fill("resets {time}", &[("time", &time)]));
+            let ends = match self.end {
+                End::Reset => "resets {time}",
+                End::Expiry => "expires {time}",
+                End::Mixed => "changes {time}",
+            };
+            row.push_str(&language.fill(ends, &[("time", &time)]));
         }
         row
     }
@@ -461,6 +594,8 @@ pub(super) struct Quota {
     pub(super) until: DateTime<Utc>,
     /// It is the last one of another computer and too old, but there is no newer one.
     pub(super) stale: bool,
+    /// The fingerprint of a sign-in on this computer whose spend is added up.
+    pub(super) sign_in: Option<[u8; 32]>,
     /// Earlier readings of the same account, the newest first.
     pub(super) history: Arc<[Sample]>,
     /// Tells the account from the others of the tool on the surfaces outside the window.
@@ -473,6 +608,8 @@ pub(super) struct Owner {
     /// The same after a restart. It says nothing about the account itself.
     pub(super) id: u64,
     pub(super) name: Option<String>,
+    /// What tells its name from a similar one while addresses are masked.
+    pub(super) mark: Option<String>,
     /// The tool is signed in to another account now.
     pub(super) away: bool,
 }
@@ -540,7 +677,13 @@ impl Owner {
     /// `index` is its place among the accounts of the tool.
     pub(super) fn label(&self, language: Language, index: usize, mask: bool) -> String {
         match &self.name {
-            Some(name) if mask => limit_settings::mask_emails(name),
+            Some(name) if mask => {
+                let name = limit_settings::mask_emails(name);
+                match &self.mark {
+                    Some(mark) => format!("{name} · {mark}"),
+                    None => name,
+                }
+            }
             Some(name) => name.clone(),
             None => language.fill("Account {number}", &[("number", &(index + 1))]),
         }
@@ -575,6 +718,7 @@ impl Quota {
             expires,
             until: expires,
             stale: false,
+            sign_in: None,
             history: Arc::default(),
             owner: Owner::default(),
         }
@@ -1169,6 +1313,12 @@ pub(super) mod tests {
         assert_eq!(credits.value(Language::English, true), "Credits 12");
         assert_eq!(credits.value(Language::Spanish, true), "Créditos 12");
         assert_eq!(balance.row(Language::English, false), "Balance $12.50");
+        let mut bonus = Window::timed(300, 36.0, Some(Utc::now() + TimeDelta::days(3)));
+        for (end, word) in [(End::Expiry, "expires"), (End::Mixed, "changes")] {
+            bonus.end = end;
+            let row = bonus.row(Language::English, false);
+            assert!(row.starts_with(&format!("5h 64% left · {word} ")), "{row}");
+        }
         assert_eq!(balance.left(), None);
         for id in ["codex", "claude", "deepseek"] {
             let saved = serde_json::to_string(&Provider::find(id).unwrap()).unwrap();

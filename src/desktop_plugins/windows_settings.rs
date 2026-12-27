@@ -3,6 +3,7 @@
 use super::model_intelligence::ADDRESS;
 use super::{PageAction, Plugin, Plugins, Preferences};
 use crate::desktop_locale::{Language, fill, phrase};
+use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::rows::{self, Side, card, note, rule, switch_row};
 use crate::desktop_look::{Look, icons, paint};
 use crate::plugin_package::Report;
@@ -30,12 +31,16 @@ const QUESTION: &str = "What may Model Intelligence do?";
 const USAGE: &str = "Use my totals by model";
 const PAGES: usize = 2;
 const AUTOMATION: usize = 4;
+const LIMITS: usize = 5;
+/// The two ways to show the balance of OpenAI API Credits.
+const CREDITS: [&str; 2] = ["Progress bar and balance", "Balance only"];
 
 impl Plugin {
     fn name(self) -> &'static str {
         match self {
             Self::ModelIntelligence => "Model Intelligence",
             Self::QuotaAlerts => "Quota alerts",
+            Self::OpenAiCredits => "OpenAI API Credits",
         }
     }
 
@@ -46,6 +51,9 @@ impl Plugin {
             }
             Self::QuotaAlerts => {
                 "Desktop alerts when session quota runs low, recovers or becomes full."
+            }
+            Self::OpenAiCredits => {
+                "Shows what is left of your OpenAI API credits, with a session that you paste."
             }
         }
     }
@@ -58,6 +66,8 @@ impl Plugin {
             Self::ModelIntelligence => (PAGES, rgb(115, 86, 135)),
             Self::QuotaAlerts if dark => (AUTOMATION, rgb(139, 202, 185)),
             Self::QuotaAlerts => (AUTOMATION, rgb(34, 107, 92)),
+            Self::OpenAiCredits if dark => (LIMITS, rgb(143, 184, 222)),
+            Self::OpenAiCredits => (LIMITS, rgb(47, 98, 143)),
         }
     }
 }
@@ -452,6 +462,7 @@ impl Plugins {
         card(ui, "Plugin settings", |ui| match plugin {
             Plugin::ModelIntelligence => self.models_ui(ui),
             Plugin::QuotaAlerts => self.preferences_ui(ui),
+            Plugin::OpenAiCredits => self.credits_ui(ui),
         });
         self.uninstall_ui(ui, plugin);
         if back {
@@ -499,11 +510,22 @@ impl Plugins {
         if changed {
             self.change_preferences(|preferences| *preferences = next);
         }
-        let mut deliver = self.saved.windows_quota_delivery;
-        if switch_row(ui, "Show alerts in Codex Limits", &mut deliver) {
-            self.set_delivery(deliver);
+        let mut page = self.saved.windows_quota_delivery;
+        let mut deliver = self.saved.quota_notifications;
+        let moved = switch_row(ui, "Show alerts in Codex Limits", &mut page);
+        if switch_row(ui, "Show alerts as Windows notifications", &mut deliver) || moved {
+            self.set_delivery(page, deliver);
         }
-        if deliver && self.running(Plugin::QuotaAlerts) {
+        note(
+            ui,
+            "Follows the session window of every account in AI Tool Limits while the app runs, also in the background. Each window sends an alert once.",
+        );
+        if !self.notifies {
+            note(
+                ui,
+                "Notifications need the tray icon. Turn it on under System Tray.",
+            );
+        } else if deliver && self.running(Plugin::QuotaAlerts) {
             note(
                 ui,
                 if next.low_quota || next.recovery {
@@ -513,6 +535,10 @@ impl Plugins {
                 },
             );
         }
+        let test = Button::new(phrase(ui, "Send test notification"));
+        if ui.add_enabled(self.notifies, test).clicked() {
+            self.test = true;
+        }
         let defaults = Preferences::default();
         let button = Button::new(phrase(ui, "Use defaults"));
         if ui
@@ -521,6 +547,31 @@ impl Plugins {
         {
             self.change_preferences(|preferences| *preferences = defaults);
         }
+    }
+
+    fn credits_ui(&mut self, ui: &mut Ui) {
+        let mut only = self.saved.credits_as_balance;
+        rows::row(ui, "Balance display", None, 190.0, |ui, title| {
+            let shown = phrase(ui, CREDITS[usize::from(only)]);
+            let menu = rows::combo("Balance display", shown).width(ui.available_width());
+            let menu = menu.show_ui(ui, |ui| {
+                for (value, name) in [false, true].into_iter().zip(CREDITS) {
+                    ui.selectable_value(&mut only, value, phrase(ui, name));
+                }
+            });
+            menu.response.labelled_by(title);
+        });
+        if only != self.saved.credits_as_balance {
+            self.edit(|saved| saved.credits_as_balance = only);
+        }
+        note(
+            ui,
+            "The bar counts the credits you can use now. The balance stands alone when OpenAI doesn't say how much there was.",
+        );
+        note(
+            ui,
+            "Turn on OpenAI under AI Tool Limits and save your session there. Nothing is asked before that. The balance stays on this computer.",
+        );
     }
 
     fn models_ui(&mut self, ui: &mut Ui) {
@@ -709,6 +760,11 @@ fn named(ui: &Ui, text: &str, plugin: Plugin) -> String {
 fn paint_icon(ui: &Ui, plate: Rect, plugin: Plugin) {
     let painter = ui.painter();
     painter.rect_filled(plate, 8, Look::of(ui).overlay(0.06));
+    if plugin == Plugin::OpenAiCredits {
+        let color = Look::of(ui).text;
+        marks::paint(ui, Mark::Provider("openai"), plate.center(), 22.0, color);
+        return;
+    }
     let art = Rect::from_center_size(plate.center(), vec2(26.0, 26.0));
     let unit = art.width() / 64.0;
     let at = |x: f32, y: f32| art.min + vec2(x, y) * unit;
@@ -747,7 +803,7 @@ mod tests {
     use crate::desktop_look::rows::drawn;
     use crate::desktop_plugins::model_intelligence::{Reading, tests::wait_for};
     use crate::desktop_plugins::{Checked, DashboardPage, load};
-    use crate::plugin_package::{MODEL_INTELLIGENCE, QUOTA_ALERTS};
+    use crate::plugin_package::{MODEL_INTELLIGENCE, OPENAI_CREDITS, QUOTA_ALERTS};
     use eframe::egui::Context;
     use std::path::Path;
 
@@ -881,11 +937,11 @@ mod tests {
             "version": 1, "revision": 4,
             "quotaAlerts": {"digest": QUOTA_ALERTS[0].digest, "placement": "settings", "enabled": true},
             "preferences": {"lowQuota": true, "threshold": 22, "recovery": false},
-            "windowsQuotaDelivery": true, "pluginsEnabled": true,
+            "quotaNotifications": true, "pluginsEnabled": true,
         });
         std::fs::write(profile.path().join("plugins.json"), saved.to_string()).unwrap();
         let mut plugins = Plugins::open(profile.path(), false);
-        assert!(plugins.running(Plugin::QuotaAlerts) && plugins.saved.windows_quota_delivery);
+        assert!(plugins.running(Plugin::QuotaAlerts) && plugins.saved.quota_notifications);
         let draw = |plugins: &mut Plugins| {
             drawn(|ui| {
                 plugins.windows_settings(ui);
@@ -908,7 +964,7 @@ mod tests {
         assert!(labels["Update"] && !labels.contains_key("Install only"));
         plugins.update();
         let mut plugins = Plugins::open(profile.path(), false);
-        assert!(plugins.running(Plugin::QuotaAlerts) && plugins.saved.windows_quota_delivery);
+        assert!(plugins.running(Plugin::QuotaAlerts) && plugins.saved.quota_notifications);
         assert_eq!(plugins.saved.preferences.threshold, 22);
         assert!(draw(&mut plugins).contains_key("v0.1.1"));
         // The older package doesn't replace the newer one.
@@ -925,7 +981,7 @@ mod tests {
             "quotaAlerts": {"digest": newer, "placement": "settings", "enabled": true},
             "modelIntelligence": {"digest": MODEL_INTELLIGENCE[0].digest, "placement": "dashboardPage", "enabled": true},
             "preferences": {"lowQuota": true, "threshold": 22, "recovery": false},
-            "windowsQuotaDelivery": true, "pluginsEnabled": true,
+            "quotaNotifications": true, "pluginsEnabled": true,
         });
         std::fs::write(&file, saved.to_string()).unwrap();
         let mut plugins = Plugins::open(profile.path(), false);
@@ -946,7 +1002,7 @@ mod tests {
         let alerts = saved.quota_alerts.unwrap();
         assert!(alerts.enabled && alerts.digest == newer);
         assert_eq!(saved.preferences.threshold, 22);
-        assert!(saved.windows_quota_delivery);
+        assert!(saved.quota_notifications);
 
         // The package that this version has takes its place.
         plugins.preview = Some(package("quota-alerts", QUOTA_ALERTS[1].digest));
@@ -1109,10 +1165,9 @@ mod tests {
             "Notch",
             "Dashboard card",
             "Dashboard page",
-            "Codex session quota is low · {left}% left",
-            "Codex session quota recovered · {left}% left",
-            "Codex session quota is full",
-            "Dismiss",
+            "{provider}: quota low",
+            "{provider}: quota recovered",
+            "{provider}: quota full",
         ];
         for word in words {
             assert_ne!(Language::Korean.phrase(word), word);
@@ -1318,13 +1373,42 @@ mod tests {
     }
 
     #[test]
+    fn openai_credits_only_come_with_their_plugin_and_go_with_it() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut plugins = Plugins::open(profile.path(), false);
+        assert_eq!(plugins.credits(), None);
+        plugins.preview = Some(package("openai-api-credit", OPENAI_CREDITS[1].digest));
+        plugins.add(false);
+        assert_eq!(plugins.credits(), None);
+        plugins.enable(Plugin::OpenAiCredits, true);
+        assert_eq!(plugins.credits(), Some(false));
+        plugins.edit(|saved| saved.credits_as_balance = true);
+        let mut plugins = Plugins::open(profile.path(), false);
+        assert_eq!(plugins.credits(), Some(true));
+        plugins.view.detail = Some(Plugin::OpenAiCredits);
+        let labels = drawn(|ui| {
+            plugins.windows_settings(ui);
+        });
+        assert!(labels.contains_key("Balance only") && !labels.contains_key("Low-quota alerts"));
+
+        plugins.uninstall(Plugin::OpenAiCredits, true);
+        assert!(plugins.credits().is_none() && !plugins.take_forgotten_session());
+        plugins.preview = Some(package("openai-api-credit", OPENAI_CREDITS[1].digest));
+        plugins.add(true);
+        assert_eq!(plugins.credits(), Some(true));
+        plugins.uninstall(Plugin::OpenAiCredits, false);
+        assert!(plugins.take_forgotten_session() && !plugins.take_forgotten_session());
+        assert!(!plugins.saved.credits_as_balance);
+    }
+
+    #[test]
     fn a_package_that_cannot_be_installed_says_why() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = Plugins::open(profile.path(), false);
         for (id, reason) in [
             (
                 "openai-api-credit",
-                "OpenAI API Credits isn't supported yet and can't be installed.",
+                "This version of the plugin isn't supported yet.",
             ),
             (
                 "model-intelligence",

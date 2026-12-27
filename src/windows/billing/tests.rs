@@ -868,7 +868,7 @@ fn entries_dated_ahead_count_in_their_month() {
         14.0
     );
     assert_eq!(list[0].monthly_usd(today, rates_now), 14.0);
-    let reading = ledger.balance(today, rates(root.path())).unwrap();
+    let reading = ledger.balance(today, rates(root.path()), None).unwrap();
     assert_eq!((reading.balance, reading.day), (300, day("2026-02-05")));
     // What another version wrote beside a balance stays.
     let saved = serde_json::to_value(&ledger).unwrap();

@@ -570,6 +570,7 @@ fn a_typed_account_name_never_reaches_the_hub() {
         },
         shown: Some(name.into()),
         own: own.into(),
+        ..Account::default()
     };
     let accounts = vec![account("sha256:a", "sk-typed"), account("sha256:b", "Home")];
     let names = |list: &[Value]| -> Vec<_> {

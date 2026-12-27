@@ -106,7 +106,7 @@ impl Fixture {
     /// Lets the time pass, also for the clock that can't be set.
     fn later(&mut self, time: TimeDelta) {
         self.now += time;
-        self.sync.started = None;
+        self.sync.started.clear();
     }
 
     fn started(&self) -> usize {
@@ -205,7 +205,7 @@ fn a_sync_has_a_home_of_its_own_and_leaves_only_the_usage() {
 
     // The next sync goes on from the usage there is.
     test.answers(Some(&usage("user_a", 2)), COMPLETE, 0);
-    test.later(hour());
+    test.later(TimeDelta::hours(1));
     test.run();
     let before = fs::read(test.path("before.json")).unwrap();
     let before: Value = serde_json::from_slice(&before).unwrap();
@@ -330,7 +330,7 @@ fn at_most_one_sync_an_hour_and_longer_pauses_after_failures() {
     assert_eq!(test.started(), 7);
     test.answers(Some(&usage("user_a", 2)), COMPLETE, 0);
     test.run();
-    test.sync.started = None;
+    test.sync.started.clear();
     assert_eq!(test.poll(true), Some(HOUR));
 }
 
@@ -407,11 +407,42 @@ fn an_ended_sync_leaves_no_home_and_counts_as_no_failure() {
             .filter(|name| name.starts_with(HOME));
         assert_eq!(homes.count(), 0, "{end}");
         assert!(test.outcomes().is_empty(), "{end}");
-        // It still was the sync of this hour.
-        let wait = test.poll(true);
-        assert!(!test.sync.running(), "{end}");
-        assert_eq!(wait.is_some(), end != "signed out", "{end}");
+        // The next one doesn't wait for it.
+        assert_eq!(test.poll(true), None, "{end}");
+        assert_eq!(test.sync.running(), end != "signed out", "{end}");
     }
+}
+
+#[test]
+fn a_refresh_and_a_new_sign_in_do_not_wait() {
+    let mut test = Fixture::new(&["user_a%3A%3Afixture"]);
+    test.answers(None, "", 1);
+    test.run();
+    assert!(test.poll(true).is_some());
+    test.answers(Some(&usage("user_a", 1)), COMPLETE, 0);
+    // Without the switch a refresh asks nothing, also not later.
+    test.sync.refresh();
+    assert_eq!(test.poll(false), None);
+    assert!(test.poll(true).is_some() && test.started() == 1);
+    test.sync.refresh();
+    test.run();
+    assert_eq!(test.outcomes(), [(Outcome::Complete, 0)]);
+    assert!(test.poll(true).is_some() && test.started() == 2);
+
+    // A second account is asked for at once, and the first one keeps its hour.
+    let second = sign_in("user_b%3A%3Afixture");
+    test.credentials.save(None, "cursor", &second).unwrap();
+    test.answers(Some(&usage("user_b", 1)), COMPLETE, 0);
+    test.run();
+    let sent = fs::read_to_string(test.path("sign-in.json")).unwrap();
+    assert!(test.started() == 3 && sent.contains("user_b") && !sent.contains("user_a"));
+
+    // Signing one out keeps the usage and the hour of the other.
+    let first = test.credentials.accounts("cursor").next().unwrap().id;
+    test.credentials.remove(first).unwrap();
+    assert!(test.poll(true).is_some() && test.started() == 3);
+    assert!(test.kept("user_a").is_some() && test.kept("user_b").is_some());
+    assert_eq!(test.outcomes(), [(Outcome::Complete, 0)]);
 }
 
 #[test]
