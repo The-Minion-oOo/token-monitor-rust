@@ -112,6 +112,7 @@ const LATEST: usize = 3;
 
 /// A scan with everything that a dashboard shows.
 pub(super) struct Overview {
+    pub(super) partial: bool,
     pub(super) reports: [ModelReport; 3],
     pub(super) graph: Option<Graph>,
     pub(super) sessions: Option<[Vec<SessionUse>; 3]>,
@@ -286,26 +287,30 @@ impl<'a> Scanner<'a> {
 
     /// Reads the usage of Today, This Month and All Time, and whether prices were available.
     pub(crate) async fn reports(&self) -> io::Result<([ModelReport; 3], bool)> {
-        let (reports, graph) = self.usage().await?;
-        Ok((reports, graph.is_some()))
+        let (reports, graph, partial) = self.usage().await?;
+        Ok((
+            reports,
+            !partial && graph.is_some_and(|graph| !graph.partial()),
+        ))
     }
 
     /// The usage with its days, and the latest sessions if someone wants to see them.
     pub(super) async fn overview(&self, sessions: bool) -> io::Result<Overview> {
-        let (reports, graph) = self.usage().await?;
+        let (reports, graph, partial) = self.usage().await?;
         let sessions = if sessions {
             self.sessions().await
         } else {
             None
         };
         Ok(Overview {
+            partial,
             reports,
             graph,
             sessions,
         })
     }
 
-    async fn usage(&self) -> io::Result<([ModelReport; 3], Option<Graph>)> {
+    async fn usage(&self) -> io::Result<([ModelReport; 3], Option<Graph>, bool)> {
         let day = Local::now().date_naive();
         let first = first_of_month(day);
         let zone = local_zone().unwrap_or_else(|| "UTC".to_owned());
@@ -320,6 +325,9 @@ impl<'a> Scanner<'a> {
                 "Tokscale returned incomplete usage ranges.",
             ));
         }
+        let partial = windows
+            .values()
+            .any(|report| !report.entries.left_out().is_empty());
         let graph = self.read_graph(&zone).await;
         let dates = graph.iter().flat_map(|graph| &graph.contributions);
         let mut report_for = |key, range: Option<std::ops::RangeInclusive<_>>| {
@@ -355,7 +363,7 @@ impl<'a> Scanner<'a> {
             report_for("month", Some(first..=day))?,
             report_for("allTime", None)?,
         ];
-        Ok((reports, graph))
+        Ok((reports, graph, partial))
     }
 
     fn windows(&self, zone: &str, day: NaiveDate, group_by: &str) -> Command {
@@ -669,6 +677,7 @@ mod tests {
             assert_eq!(scanner.newly_left_out(), told);
         }
         assert_eq!(scanner.left_out().as_deref(), Some("Tokscale"));
+        assert!(scanner.overview(false).await.unwrap().partial);
         answers(&["codex"], None, 0);
         assert_eq!(read().await, Some((1, Some(1))));
         assert_eq!(scanner.left_out(), None);

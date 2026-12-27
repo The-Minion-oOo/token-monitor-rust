@@ -1099,7 +1099,7 @@ systemFreeMemoryMb: 16000.0
             "streamState: connected",
             "deviceCount: 2",
             "lastFailureCode: other",
-            "  - client: goose",
+            "  - client: qwen",
             "- collector-failed detail=other",
         ] {
             assert!(

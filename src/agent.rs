@@ -782,11 +782,17 @@ impl Sender {
             if let Some(tools) = scanner.newly_left_out() {
                 report.note(Note::LeftOut(&tools))?;
             }
+            if overview.partial && self.endpoint.is_some() {
+                report.scanned(overview, started.elapsed());
+                return Err(io::Error::other(
+                    "Tokscale returned incomplete usage. The Hub kept its last totals.",
+                ));
+            }
             // A Mac takes seconds to say this, while the Hub and the dashboard go on here.
             let _ = tokio::task::spawn_blocking(crate::device_kind::host).await;
             let mut body = scanner.update(
                 &overview.reports,
-                overview.graph.as_ref(),
+                overview.graph.as_ref().filter(|_| !overview.partial),
                 &self.device,
                 name,
                 *interval,

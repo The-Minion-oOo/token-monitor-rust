@@ -265,16 +265,38 @@ impl SessionTime {
 
 struct TodayScan {
     snapshot: Snapshot,
+    partial: bool,
     models: Option<Box<ModelReport>>,
     counters: ModelCounters,
 }
 
+impl TodayScan {
+    fn save(
+        &self,
+        config: &Config,
+        store: &mut Store,
+        scanner_key: Option<&str>,
+    ) -> (Option<DailyTotal>, bool) {
+        if self.partial {
+            return (None, false);
+        }
+        claim_sessions(config, store);
+        let archived = store.record(&self.snapshot).ok();
+        let cached = !config.preserve_deleted
+            || scanner_key.is_some_and(|key| store.save_today(&self.snapshot, key).is_ok());
+        let failed = archived.is_none() || !cached;
+        (archived, failed)
+    }
+}
+
 fn read_today(report: Report, day: NaiveDate, live_rate: bool) -> Result<TodayScan, &'static str> {
+    let partial = report.partial();
     let models = live_totals::live_models(&report, day).map(Box::new);
     let mut counters = ModelCounters::new();
     let snapshot = read_usage(report, day, None, live_rate.then_some(&mut counters))?;
     Ok(TodayScan {
         snapshot,
+        partial,
         models,
         counters,
     })
@@ -2392,6 +2414,7 @@ pub enum Update {
     Cached(Snapshot),
     Data {
         snapshot: Snapshot,
+        partial: bool,
         /// The last [`Collector::refresh`] asked for before the scan started.
         refresh: u64,
         /// Today by model with the scanner's unverified costs, and the price
@@ -2824,28 +2847,27 @@ impl Collector {
                             continue;
                         }
                         match update {
-                            Ok(TodayScan {
-                                snapshot,
-                                models,
-                                counters,
-                            }) => {
+                            Ok(today) => {
+                                let (archived, save_failed) =
+                                    today.save(&config, store, key.as_deref());
+                                let TodayScan {
+                                    snapshot,
+                                    partial,
+                                    models,
+                                    counters,
+                                } = today;
                                 today_failures = 0;
                                 models_current = ModelWatch::Off as u8;
-                                let rate = enabled.then_some(RateReport {
+                                let rate = (enabled && !partial).then_some(RateReport {
                                     counters,
                                     observed_at: Instant::now(),
                                     revision,
                                 });
-                                claim_sessions(&config, store);
-                                let archived = store.record(&snapshot).ok();
-                                let cached = !config.preserve_deleted
-                                    || key.is_some_and(|key| {
-                                        store.save_today(&snapshot, &key).is_ok()
-                                    });
                                 home.today(&snapshot);
                                 next_home = Some(Instant::now());
                                 send(Update::Data {
                                     snapshot,
+                                    partial,
                                     refresh,
                                     models: models.map(|models| (prices, models)),
                                     archived: archived.map(Box::new),
@@ -2859,14 +2881,14 @@ impl Collector {
                                     });
                                     first_today = false;
                                 }
-                                if archived.is_none() || !cached {
+                                if save_failed {
                                     send(Update::HistoryError(
                                         "Could not save usage to the local history.",
                                     ));
                                 }
                                 let finished = Instant::now();
                                 next_today = finished + interval;
-                                if archived.is_none() || !cached {
+                                if save_failed {
                                     let retry = finished + HISTORY_RETRY;
                                     next_history =
                                         Some(next_history.map_or(retry, |due| due.min(retry)));
@@ -4230,6 +4252,35 @@ mod tests {
         let total = index.period(SessionRange::AllDates, day).total.tokens;
         assert_eq!(total, 40);
         assert_eq!(config.left_out.tools(), [Some(Tool::Codex)].into());
+    }
+
+    #[test]
+    fn a_partial_today_charges_no_changes_to_the_saved_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let day = Local::now().date_naive();
+        let state = config.state_root();
+        let key = "generated";
+        let mut archive = Store::new(&state, key, "UTC");
+        let scan = |rows| {
+            let report =
+                serde_json::from_value(json!({"groupBy": SESSION_GROUP, "entries": rows})).unwrap();
+            read_today(report, day, false).unwrap()
+        };
+        let row = |input| {
+            json!({"client":"codex", "sessionId":"one", "model":"gpt-test",
+            "input":input, "output":0, "cacheRead":0, "cacheWrite":0})
+        };
+        let complete = scan(vec![row(100)]);
+        assert!(!complete.save(&config, &mut archive, Some(key)).1);
+
+        let incomplete = scan(vec![row(40), row(-10)]);
+        assert!(incomplete.partial);
+        assert_eq!(incomplete.snapshot.total, 40);
+        let (archived, failed) = incomplete.save(&config, &mut archive, Some(key));
+        assert!(archived.is_none() && !failed);
+        let reopened = Store::new(&state, key, "UTC");
+        assert_eq!(reopened.load_today(day, key).unwrap().total, 100);
     }
 
     #[test]

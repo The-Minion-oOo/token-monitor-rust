@@ -12,12 +12,15 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub(crate) const PER_TOOL: usize = 16;
 pub(crate) const TOTAL: usize = 64;
 const SETTINGS_BYTES: u64 = 1024 * 1024;
 const PRICE_BYTES: u64 = 16 * 1024 * 1024;
 const SETTINGS: &str = "settings.json";
+const LAST_FOLDERS: &str = "external-folders.json";
+const MISSING_GRACE: Duration = Duration::from_secs(2);
 const PRICES: &str = "custom-pricing.json";
 const LOCAL_PRICES: &str = "custom-pricing.local.json";
 
@@ -25,6 +28,7 @@ const LOCAL_PRICES: &str = "custom-pricing.local.json";
 pub(crate) struct Inputs {
     source: Option<PathBuf>,
     prepare: Mutex<()>,
+    settings_missing_since: Mutex<Option<Instant>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -114,15 +118,9 @@ impl Inputs {
     }
 
     fn external(&self, cache: &Path, running: &RunningDistributions) -> Option<&Path> {
-        self.source.as_deref().filter(|source| {
-            running.reaches(source)
-                && *source != cache
-                && !source
-                    .canonicalize()
-                    .ok()
-                    .zip(cache.canonicalize().ok())
-                    .is_some_and(|(a, b)| a == b)
-        })
+        self.source
+            .as_deref()
+            .filter(|source| running.reaches(source) && !same_folder(source, cache))
     }
 
     pub(super) fn folders(
@@ -149,18 +147,74 @@ impl Inputs {
             #[serde(default)]
             scanner: ScannerSettings,
         }
-        let mut roots = BTreeMap::<_, Vec<_>>::new();
-        if let Some(source) = self.external(cache, running)
-            && let Ok(Some(found)) = read::<Settings>(&source.join(SETTINGS), SETTINGS_BYTES)
-        {
-            for (name, paths) in found.scanner.extra_scan_paths {
-                let id = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&name);
-                if let Ok(client) = ScannerClient::deserialize(id) {
-                    roots.entry(client.tool).or_default().extend(paths);
+        let Some(source) = &self.source else {
+            return BTreeMap::new();
+        };
+        if same_folder(source, cache) {
+            return BTreeMap::new();
+        }
+        #[derive(Deserialize, Serialize)]
+        struct LastFolders {
+            source: PathBuf,
+            paths: BTreeMap<Tool, Vec<PathBuf>>,
+        }
+        let path = cache.join(LAST_FOLDERS);
+        let known = || {
+            read::<LastFolders>(&path, SETTINGS_BYTES)
+                .ok()
+                .flatten()
+                .filter(|saved| saved.source == *source)
+                .map_or_else(BTreeMap::new, |saved| saved.paths)
+        };
+        let mut missing = self
+            .settings_missing_since
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let readout = self
+            .external(cache, running)
+            .map(|source| read::<Settings>(&source.join(SETTINGS), SETTINGS_BYTES));
+        let settings = match readout {
+            Some(Ok(Some(settings))) => {
+                *missing = None;
+                settings
+            }
+            Some(Ok(None)) if source.is_dir() => {
+                let first = missing.get_or_insert_with(Instant::now);
+                if first.elapsed() < MISSING_GRACE {
+                    return known();
                 }
+                Settings::default()
+            }
+            _ => {
+                *missing = None;
+                return known();
+            }
+        };
+        let mut roots = BTreeMap::<_, Vec<_>>::new();
+        for (name, paths) in settings.scanner.extra_scan_paths {
+            let id = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&name);
+            if let Ok(client) = ScannerClient::deserialize(id)
+                && supports_folders(client.tool)
+            {
+                roots.entry(client.tool).or_default().extend(
+                    paths.into_iter().take(TOTAL * 2).filter(|path| {
+                        path.is_absolute()
+                            && path.to_str().is_some_and(|text| {
+                                text.len() <= 4096 && !text.contains(['\0', '\r', '\n'])
+                            })
+                    }),
+                );
             }
         }
-
+        roots.retain(|_, paths| !paths.is_empty());
+        if (!roots.is_empty() || path.is_file())
+            && let Ok(bytes) = serde_json::to_vec(&LastFolders {
+                source: source.clone(),
+                paths: roots.clone(),
+            })
+        {
+            let _ = write_changed(&path, bytes, SETTINGS_BYTES);
+        }
         roots
     }
 
@@ -170,6 +224,13 @@ impl Inputs {
         extras: &BTreeMap<Tool, Vec<PathBuf>>,
         running: &RunningDistributions,
     ) -> io::Result<()> {
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|source| same_folder(source, cache))
+        {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
         let _guard = self
             .prepare
             .lock()
@@ -254,26 +315,57 @@ fn path_key(path: &Path, running: &RunningDistributions) -> Option<(PathBuf, Pat
         return None;
     }
     let path = std::path::absolute(path).ok()?;
-    // Network paths may be offline, including WSL. Never open them to resolve a link.
-    let path = if path.to_str()?.starts_with(r"\\") {
-        path
+    // Keep the declared path stable when its drive is away. Resolve links only for deduplication.
+    let resolved = if path.to_str()?.starts_with(r"\\") {
+        path.clone()
     } else {
-        path.canonicalize().unwrap_or(path)
+        path.canonicalize().unwrap_or_else(|_| path.clone())
     };
-    if cfg!(windows) {
-        let text = path.to_str()?;
-        let native = if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-            PathBuf::from(format!(r"\\{unc}"))
+    let key = if cfg!(windows) {
+        let text = resolved.to_str()?;
+        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{}", unc.to_lowercase()))
         } else {
-            let text = text
-                .strip_prefix(r"\\?\")
-                .filter(|text| Path::new(text).is_absolute())
-                .unwrap_or(text);
-            PathBuf::from(text)
-        };
-        return Some((PathBuf::from(native.to_str()?.to_lowercase()), native));
+            PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text).to_lowercase())
+        }
+    } else {
+        resolved
+    };
+    Some((key, path))
+}
+
+fn same_folder(first: &Path, second: &Path) -> bool {
+    if first == second
+        || cfg!(windows)
+            && first
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&second.to_string_lossy())
+    {
+        return true;
     }
-    Some((path.clone(), path))
+    // Do not resolve a link using a network path. An exact UNC spelling above needs no access.
+    let local = |path: &Path| !cfg!(windows) || !path.to_string_lossy().starts_with(r"\\");
+    local(first)
+        && local(second)
+        && first
+            .canonicalize()
+            .ok()
+            .zip(second.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b)
+}
+
+pub(crate) fn isolated_cache(cache: PathBuf, source: &Path) -> io::Result<PathBuf> {
+    if !same_folder(&cache, source) {
+        return Ok(cache);
+    }
+    let separate = cache.with_file_name("tokscale-managed");
+    if same_folder(&separate, source) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The app’s scanner cache and your Tokscale config name the same folder.",
+        ));
+    }
+    Ok(separate)
 }
 
 /// Move no data. The original app cache is a compatibility input on first use.
@@ -436,5 +528,59 @@ mod tests {
         let bounded = bounded(candidates, &[], &running);
         assert_eq!(bounded.values().map(Vec::len).sum::<usize>(), TOTAL);
         assert!(bounded.values().all(|paths| paths.len() <= PER_TOOL));
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[test]
+    fn corrupted_external_settings_keep_the_last_folders_even_after_reopening() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("user-tokscale");
+        let cache = root.path().join("app-tokscale");
+        let logs = root.path().join("logs");
+        fs::create_dir_all(&source).unwrap();
+        let settings = source.join(SETTINGS);
+        fs::write(
+            &settings,
+            json!({"scanner":{"extraScanPaths":{"codex":[&logs]}}}).to_string(),
+        )
+        .unwrap();
+        let running = RunningDistributions::default();
+        let inputs = Inputs::new(source.clone());
+        assert_eq!(
+            inputs.user_folders(&cache, &running)[&Tool::Codex],
+            [logs.clone()]
+        );
+
+        fs::write(&settings, b"{").unwrap();
+        let reopened = Inputs::new(source);
+        assert_eq!(
+            reopened.user_folders(&cache, &running)[&Tool::Codex],
+            [logs]
+        );
+        fs::write(settings, b"{}").unwrap();
+        assert!(reopened.user_folders(&cache, &running).is_empty());
+    }
+
+    #[test]
+    fn a_user_config_at_the_app_cache_is_never_written_through() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("tokscale");
+        fs::create_dir_all(&source).unwrap();
+        let settings = source.join(SETTINGS);
+        let before = br#"{"scanner":{"extraScanPaths":{"codex":["D:/my-generated-logs"]}}}"#;
+        fs::write(&settings, before).unwrap();
+
+        let inputs = Inputs::new(source.clone());
+        let result = inputs.prepare(&source, &BTreeMap::new(), &RunningDistributions::default());
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(settings).unwrap(), before);
+        assert_eq!(
+            isolated_cache(source.clone(), &source).unwrap(),
+            root.path().join("tokscale-managed")
+        );
     }
 }

@@ -203,7 +203,10 @@ fn config(scanner: PathBuf, profile: &Path) -> io::Result<Config> {
     let exports = tokscale.unwrap_or_else(|| Config::default_tokscale_config(&home));
     Ok(Config {
         scanner: program(scanner),
-        cache: crate::platform::absolute(profile)?.join("tokscale"),
+        cache: crate::usage::tokscale_inputs::isolated_cache(
+            crate::platform::absolute(profile)?.join("tokscale"),
+            &exports,
+        )?,
         codex_home: folder("CODEX_HOME", ".codex")?,
         claude_home: folder("CLAUDE_CONFIG_DIR", ".claude")?,
         scanner_home: home.clone(),
