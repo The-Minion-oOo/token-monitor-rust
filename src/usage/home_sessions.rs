@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -98,19 +99,46 @@ pub(crate) struct HomeSession {
     pub key: Key,
     pub tokens: u128,
     pub last_active_ms: Option<i64>,
-    pub model: Option<String>,
-    pub model_count: usize,
+    models: Models,
     pub title: Option<String>,
     /// The name of its project, read for a session without a title.
     pub project: Option<String>,
-    /// The session that started it as a subagent.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// The session of the same tool that started this one.
     pub(crate) parent: Option<String>,
     pub(crate) setup: Setup,
     live: Live,
     lease: Option<claude_activity::Lease>,
     /// Only its last use says whether it runs.
     by_use: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Models {
+    #[default]
+    None,
+    One(String),
+    Many(Arc<[String]>),
+}
+
+impl Models {
+    fn collect<'a>(mut names: impl Iterator<Item = &'a String>) -> Self {
+        match (names.next(), names.next()) {
+            (Some(first), Some(second)) => {
+                let names = [first, second].into_iter().chain(names).cloned();
+                Self::Many(names.collect())
+            }
+            (Some(name), None) => Self::One(name.clone()),
+            _ => Self::None,
+        }
+    }
+
+    fn names(&self) -> &[String] {
+        match self {
+            Self::None => &[],
+            Self::One(name) => std::slice::from_ref(name),
+            Self::Many(names) => names,
+        }
+    }
 }
 
 impl SessionPreviews {
@@ -131,16 +159,15 @@ fn cloud(session: &Session) -> bool {
 
 impl HomeSession {
     pub(crate) fn new(session: &Session) -> Self {
-        let mut models = session.models.iter().filter(|(_, value)| value.total() > 0);
-        let first = models.next().map(|(model, _)| model);
-        let model_count = models.count() + usize::from(first.is_some());
-        let model = first.filter(|_| model_count == 1).cloned();
+        let models = session
+            .models
+            .iter()
+            .filter_map(|(name, row)| (row.total() > 0).then_some(name));
         Self {
             key: (session.tool, session.id.clone()),
             tokens: session.total().into(),
             last_active_ms: session.last_active_ms,
-            model,
-            model_count,
+            models: Models::collect(models),
             title: session.metadata.title.clone(),
             project: None,
             parent: session.metadata.parent.clone(),
@@ -151,12 +178,32 @@ impl HomeSession {
         }
     }
 
+    pub(crate) fn models(&self) -> &[String] {
+        self.models.names()
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn set_test_model(&mut self, name: &str) {
+        self.models = Models::One(name.into());
+    }
+
     /// A session from its usage alone, without what its log says.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn from_usage(session: &Session) -> Self {
         Self {
             by_use: !cloud(session),
             ..Self::new(session)
+        }
+    }
+
+    /// Takes in the usage and the activity of a session it started.
+    fn take_in(&mut self, child: &Self, now: DateTime<Utc>) {
+        self.tokens += child.tokens;
+        self.last_active_ms = self.last_active_ms.max(child.last_active_ms);
+        match child.state(now) {
+            State::Running => self.live.subagent = true,
+            State::Waiting if self.live.state == State::Idle => self.live.state = State::Waiting,
+            _ => {}
         }
     }
 
@@ -277,6 +324,148 @@ impl HomeSession {
     }
 }
 
+type Link<'a> = (Tool, &'a str, Option<&'a str>);
+
+fn home_link(row: &HomeSession) -> Link<'_> {
+    (row.key.0, &row.key.1, row.parent.as_deref())
+}
+
+fn session_link(session: &Session) -> Link<'_> {
+    (
+        session.tool,
+        &session.id,
+        session.metadata.parent.as_deref(),
+    )
+}
+
+/// Follow each parent chain once. Missing parents end a group, while cycles leave each row alone.
+fn group_roots<'a>(links: impl Iterator<Item = Link<'a>> + Clone) -> Option<Vec<usize>> {
+    if links.clone().all(|(_, _, parent)| parent.is_none()) {
+        return None;
+    }
+    let places: BTreeMap<_, _> = links
+        .clone()
+        .enumerate()
+        .map(|(index, (tool, id, _))| ((tool, id), index))
+        .collect();
+    let parents: Vec<_> = links
+        .map(|(tool, _, parent)| places.get(&(tool, parent?)).copied())
+        .collect();
+    #[derive(Clone, Copy)]
+    enum Visit {
+        New,
+        Following,
+        Finished(Option<usize>),
+    }
+    let mut visits = vec![Visit::New; parents.len()];
+    let mut trail = Vec::new();
+    for (start, _) in parents.iter().enumerate() {
+        if !matches!(visits[start], Visit::New) {
+            continue;
+        }
+        let mut index = start;
+        let root = loop {
+            match visits[index] {
+                Visit::Finished(root) => break root,
+                Visit::Following => break None,
+                Visit::New => {
+                    visits[index] = Visit::Following;
+                    trail.push(index);
+                    let Some(parent) = parents[index] else {
+                        break Some(index);
+                    };
+                    index = parent;
+                }
+            }
+        };
+        for index in trail.drain(..) {
+            visits[index] = Visit::Finished(root);
+        }
+    }
+    Some(
+        visits
+            .into_iter()
+            .enumerate()
+            .map(|(index, visit)| match visit {
+                Visit::Finished(Some(root)) => root,
+                _ => index,
+            })
+            .collect(),
+    )
+}
+
+/// Choose complete groups by most recent activity and keep groups with extra live rows too.
+fn group_members(
+    roots: &[usize],
+    mut limit: usize,
+    mut extra: impl FnMut(usize) -> bool,
+) -> Vec<bool> {
+    let mut visible = vec![false; roots.len()];
+    for (index, &root) in roots.iter().enumerate() {
+        if !visible[root] && (limit > 0 || extra(index)) {
+            visible[root] = true;
+            limit = limit.saturating_sub(1);
+        }
+    }
+    roots.iter().map(|&root| visible[root]).collect()
+}
+
+/// The rows with the subagents under the session that started them, the newest first.
+pub(crate) fn with_subagents(rows: &[HomeSession], now: DateTime<Utc>) -> Cow<'_, [HomeSession]> {
+    let Some(roots) = group_roots(rows.iter().map(home_link)) else {
+        return Cow::Borrowed(rows);
+    };
+    if roots.iter().enumerate().all(|(at, &root)| at == root) {
+        return Cow::Borrowed(rows);
+    }
+    let mut grouped = BTreeMap::<_, (_, BTreeSet<_>)>::new();
+    for (index, &root) in roots.iter().enumerate() {
+        let row = &rows[index];
+        let (group, models) = grouped
+            .entry(root)
+            .or_insert_with(|| (rows[root].clone(), BTreeSet::new()));
+        models.extend(row.models());
+        if root != index {
+            group.take_in(row, now);
+        }
+    }
+    let mut grouped: Vec<_> = grouped
+        .into_values()
+        .map(|(mut row, models)| {
+            row.models = Models::collect(models.into_iter());
+            row
+        })
+        .collect();
+    grouped.sort_by(|a, b| a.order().cmp(&b.order()));
+    Cow::Owned(grouped)
+}
+
+/// Take the same groups from restored usage before live session metadata is ready.
+#[cfg(windows)]
+pub(crate) fn saved_home_sessions(
+    snapshot: &Snapshot,
+    limit: usize,
+    titles: bool,
+) -> Vec<HomeSession> {
+    let roots = group_roots(snapshot.sessions.iter().map(session_link));
+    let selected = roots.map(|roots| group_members(&roots, limit, |_| false));
+    snapshot
+        .sessions
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            selected
+                .as_ref()
+                .map_or(*index < limit, |rows| rows[*index])
+        })
+        .map(|(_, session)| {
+            let mut row = HomeSession::new(session);
+            row.title = row.title.filter(|_| titles);
+            row
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(super) struct HomeSessions {
     day: Option<NaiveDate>,
@@ -320,12 +509,20 @@ impl HomeSessions {
             .collect();
         self.new_usage = true;
         let now_ms = Utc::now().timestamp_millis();
+        let parents: BTreeSet<_> = snapshot
+            .sessions
+            .iter()
+            .map(session_link)
+            .filter_map(|(tool, _, parent)| parent.map(|parent| (tool, parent)))
+            .collect();
         self.extra_live_today = snapshot
             .sessions
             .iter()
             .skip(usize::from(HOME_MAX_ROWS))
             .filter(|session| {
                 matches!(session.tool, Tool::Claude | Tool::Codex | Tool::Antigravity)
+                    || session.metadata.parent.is_some()
+                    || parents.contains(&(session.tool, session.id.as_str()))
                     || active_within(READING_MS, session.last_active_ms, now_ms)
             })
             .map(HomeSession::new)
@@ -335,17 +532,37 @@ impl HomeSessions {
     pub(super) fn history(&mut self, days: &[Snapshot], today: NaiveDate) {
         self.previous_tokens.clear();
         let mut recent = BTreeMap::<Key, HomeSession>::new();
-        for day in days
+        let month = days
             .iter()
-            .filter(|day| (month_start(today)..today).contains(&day.day))
-        {
-            for session in &day.sessions {
+            .filter(|day| (month_start(today)..today).contains(&day.day));
+        let parents: BTreeSet<_> = month
+            .clone()
+            .flat_map(|day| &day.sessions)
+            .map(session_link)
+            .chain(
+                self.today
+                    .iter()
+                    .chain(&self.extra_live_today)
+                    .map(home_link),
+            )
+            .filter_map(|(tool, _, parent)| parent.map(|parent| (tool, parent)))
+            .collect();
+        let limit = usize::from(HOME_MAX_ROWS);
+        for day in month {
+            let selected = group_roots(day.sessions.iter().map(session_link))
+                .map(|roots| group_members(&roots, limit, |_| false));
+            for (index, session) in day.sessions.iter().enumerate() {
                 *self
                     .previous_tokens
                     .entry((session.tool, session.id.clone()))
                     .or_default() += u128::from(session.total());
-            }
-            for session in day.sessions.iter().take(usize::from(HOME_MAX_ROWS)) {
+                let visible = selected.as_ref().map_or(index < limit, |rows| rows[index]);
+                if !visible
+                    && session.metadata.parent.is_none()
+                    && !parents.contains(&(session.tool, session.id.as_str()))
+                {
+                    continue;
+                }
                 let row = HomeSession::new(session);
                 let key = row.key.clone();
                 if recent
@@ -359,7 +576,29 @@ impl HomeSessions {
         self.previous_recent = recent.into_values().collect();
         self.previous_recent
             .sort_unstable_by(|a, b| a.order().cmp(&b.order()));
-        self.previous_recent.truncate(usize::from(HOME_MAX_ROWS));
+        let linked_from_today: BTreeSet<_> = self
+            .today
+            .iter()
+            .chain(&self.extra_live_today)
+            .map(home_link)
+            .filter_map(|(tool, _, parent)| parent.map(|parent| (tool, parent)))
+            .collect();
+        let selected = group_roots(self.previous_recent.iter().map(home_link)).map(|roots| {
+            group_members(&roots, limit, |index| {
+                let (tool, id, _) = home_link(&self.previous_recent[index]);
+                linked_from_today.contains(&(tool, id))
+            })
+        });
+        let mut index = 0;
+        self.previous_recent.retain(|row| {
+            let (tool, id, _) = home_link(row);
+            let keep = selected.as_ref().map_or_else(
+                || index < limit || linked_from_today.contains(&(tool, id)),
+                |rows| rows[index],
+            );
+            index += 1;
+            keep
+        });
     }
 
     pub(super) fn update(
@@ -381,11 +620,16 @@ impl HomeSessions {
             self.lease_poll_at
                 .get_or_insert_with(|| Instant::now() + claude_activity::POLL_INTERVAL);
         }
+        let readable = |row: &HomeSession| today_keys.contains(&row.key) && row.readable(now);
+        let selected = group_roots(rows.iter().map(home_link))
+            .map(|roots| group_members(&roots, limit, |index| readable(&rows[index])));
         let keys: BTreeSet<_> = rows
             .iter()
             .enumerate()
             .filter(|(index, row)| {
-                *index < limit || (today_keys.contains(&row.key) && row.readable(now))
+                selected
+                    .as_ref()
+                    .map_or_else(|| *index < limit || readable(row), |rows| rows[*index])
             })
             .map(|(_, row)| row.key.clone())
             .chain(started.iter().cloned())
@@ -581,15 +825,22 @@ impl HomeSessions {
         if cancelled() {
             return None;
         }
-        let mut index = 0;
-        rows.retain(|row| {
-            index += 1;
-            index <= limit
-                || row.state(now) != State::Idle
+        let active = |row: &HomeSession| {
+            row.state(now) != State::Idle
                 || row.finished(now)
                 || row.cache_minutes(now).is_some()
                 // The Sessions list takes the model and effort that were just read.
                 || self.readings.contains_key(&row.key)
+        };
+        let selected = group_roots(rows.iter().map(home_link))
+            .map(|roots| group_members(&roots, limit, |index| active(&rows[index])));
+        let mut index = 0;
+        rows.retain(|row| {
+            let keep = selected
+                .as_ref()
+                .map_or_else(|| index < limit || active(row), |rows| rows[index]);
+            index += 1;
+            keep
         });
         let mut preview = SessionPreviews {
             recorded: rows,
@@ -649,34 +900,75 @@ impl HomeSessions {
         now_ms: i64,
         limit: usize,
     ) -> (Vec<HomeSession>, BTreeSet<Key>) {
-        let extra = self
-            .today
-            .iter()
-            .skip(limit)
-            .chain(&self.extra_live_today)
-            .filter(|row| {
-                let process = claude.get(&row.key.1).filter(|_| row.key.0 == Tool::Claude);
-                active_within(READING_MS, row.last_active_ms, now_ms)
-                    || process.is_some_and(|process| process.active(now_ms))
-                    || t3
-                        .get(&t3::native(&row.key))
-                        .is_some_and(|seen| seen.state != State::Idle)
-            });
-        let mut rows: Vec<_> = self
-            .today
-            .iter()
-            .take(limit)
-            .chain(extra)
-            .cloned()
+        let measured = self.today.iter().chain(&self.extra_live_today);
+        let known_parent = |key: &Key| {
+            self.sources
+                .get(key)
+                .and_then(|source| source.parent.as_deref())
+        };
+        let active = |row: &HomeSession| {
+            let process = claude.get(&row.key.1).filter(|_| row.key.0 == Tool::Claude);
+            active_within(READING_MS, row.last_active_ms, now_ms)
+                || process.is_some_and(|process| process.active(now_ms))
+                || t3
+                    .get(&t3::native(&row.key))
+                    .is_some_and(|seen| seen.state != State::Idle)
+        };
+        let roots = group_roots(measured.clone().map(|row| {
+            let (tool, id, parent) = home_link(row);
+            (tool, id, parent.or_else(|| known_parent(&row.key)))
+        }));
+        let selected = roots.map(|roots| {
+            let by_index: Vec<_> = measured.clone().collect();
+            group_members(&roots, limit, |index| active(by_index[index]))
+        });
+        let mut rows: Vec<_> = measured
+            .enumerate()
+            .filter(|(index, row)| {
+                selected
+                    .as_ref()
+                    .map_or_else(|| *index < limit || active(row), |rows| rows[*index])
+            })
+            .map(|(_, row)| {
+                let mut row = row.clone();
+                if row.parent.is_none() {
+                    row.parent = known_parent(&row.key).map(str::to_owned);
+                }
+                row
+            })
             .collect();
         let today_keys: BTreeSet<_> = rows.iter().map(|row| row.key.clone()).collect();
-        rows.extend(
-            self.previous_recent
-                .iter()
-                .filter(|row| !today_keys.contains(&row.key))
-                .take(limit)
-                .cloned(),
-        );
+        let previous = self
+            .previous_recent
+            .iter()
+            .filter(|row| !today_keys.contains(&row.key));
+        let selected =
+            group_roots(rows.iter().chain(previous.clone()).map(home_link)).map(|roots| {
+                let (today, previous) = roots.split_at(rows.len());
+                let recent: BTreeSet<_> = today.iter().copied().collect();
+                let mut older = BTreeSet::new();
+                for &root in previous.iter().filter(|&&root| !recent.contains(&root)) {
+                    if older.len() == limit {
+                        break;
+                    }
+                    older.insert(root);
+                }
+                previous
+                    .iter()
+                    .map(|root| recent.contains(root) || older.contains(root))
+                    .collect::<Vec<_>>()
+            });
+        let older: Vec<_> = previous
+            .enumerate()
+            .filter(|(index, _)| {
+                selected
+                    .as_ref()
+                    .map_or(*index < limit, |rows| rows[*index])
+            })
+            .map(|(_, row)| row)
+            .cloned()
+            .collect();
+        rows.extend(older);
         rows.sort_unstable_by(|a, b| a.order().cmp(&b.order()));
         for row in &mut rows {
             let previous = self.previous_tokens.get(&row.key).copied().unwrap_or(0);
@@ -820,8 +1112,7 @@ mod tests {
             key: (Tool::Codex, "generated".into()),
             tokens: 140,
             last_active_ms: Some(now.timestamp_millis() - ACTIVITY_MS),
-            model: None,
-            model_count: 0,
+            models: Models::None,
             title: None,
             project: None,
             parent: None,
@@ -842,6 +1133,143 @@ mod tests {
         row.last_active_ms = Some(now.timestamp_millis() + 1);
         assert_eq!(row.state(now), State::Idle);
         assert_eq!(row.expires_after(now), None);
+    }
+
+    #[test]
+    fn subagents_count_with_the_session_that_started_them() {
+        let now = Utc::now();
+        let row = |id: &str, parent: Option<&str>, minutes: i64, state| HomeSession {
+            key: (Tool::Codex, id.into()),
+            tokens: 100,
+            last_active_ms: Some(now.timestamp_millis() - minutes * MINUTE_MS),
+            models: Models::One(id.into()),
+            title: Some(id.into()),
+            project: None,
+            parent: parent.map(str::to_owned),
+            setup: Setup::default(),
+            live: Live {
+                state,
+                ..Live::default()
+            },
+            lease: None,
+            by_use: false,
+        };
+        let rows = [
+            row("grandchild", Some("child"), 1, State::Running),
+            row("other", None, 2, State::Idle),
+            row("child", Some("main"), 3, State::Idle),
+            // Its parent isn't in the list.
+            row("lost", Some("gone"), 4, State::Idle),
+            row("main", None, 5, State::Idle),
+        ];
+        let shown = with_subagents(&rows, now);
+        let ids: Vec<_> = shown.iter().map(|row| row.key.1.as_str()).collect();
+        assert_eq!(ids, ["main", "other", "lost"]);
+        assert_eq!(shown[0].tokens, 300);
+        assert_eq!(shown[0].models(), ["child", "grandchild", "main"]);
+        assert_eq!(shown[0].state(now), State::Running);
+        let sessions = HomeSessions {
+            today: rows.to_vec(),
+            ..HomeSessions::default()
+        };
+        let (visible, _) = sessions.measured_candidates(
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            now.timestamp_millis(),
+            1,
+        );
+        let grouped = with_subagents(&visible, now);
+        assert_eq!(
+            (grouped[0].key.1.as_str(), grouped[0].tokens),
+            ("main", 300)
+        );
+
+        let sessions = HomeSessions {
+            today: vec![
+                row("main", None, 0, State::Idle),
+                row("other", None, 75, State::Idle),
+            ],
+            extra_live_today: vec![row("child", Some("main"), 90, State::Idle)],
+            ..HomeSessions::default()
+        };
+        let (visible, _) = sessions.measured_candidates(
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            now.timestamp_millis(),
+            1,
+        );
+        let grouped = with_subagents(&visible, now);
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(
+            (grouped[0].key.1.as_str(), grouped[0].tokens),
+            ("main", 200)
+        );
+
+        let around = [
+            row("a", Some("b"), 1, State::Idle),
+            row("b", Some("a"), 2, State::Idle),
+        ];
+        assert!(matches!(with_subagents(&around, now), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_group_stays_complete_across_midnight_and_the_history_caps() {
+        let now = DateTime::parse_from_rfc3339("2026-12-14T01:00:00Z")
+            .unwrap()
+            .to_utc();
+        let yesterday = now.date_naive().pred_opt().unwrap();
+        let session = |id: String, minutes: i64, parent: Option<&str>| Session {
+            id,
+            tool: Tool::Codex,
+            last_active_ms: Some(now.timestamp_millis() - minutes * MINUTE_MS),
+            tokens: super::super::Tokens {
+                input: 100,
+                ..Default::default()
+            },
+            metadata: super::super::SessionMetadata {
+                parent: parent.map(str::to_owned),
+                ..Default::default()
+            },
+            models: BTreeMap::new(),
+            projects: Default::default(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+        };
+        let mut sessions = vec![session("child".into(), 75, Some("parent"))];
+        for index in 0..HOME_MAX_ROWS {
+            sessions.push(session(
+                format!("other-{index}"),
+                76 + i64::from(index),
+                None,
+            ));
+        }
+        sessions.push(session("parent".into(), 150, None));
+        let mut home = HomeSessions::default();
+        home.history(
+            &[Snapshot {
+                day: yesterday,
+                total: 0,
+                tools: BTreeMap::new(),
+                sessions,
+            }],
+            now.date_naive(),
+        );
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let previews = home
+            .update(
+                &config,
+                now,
+                1,
+                &Default::default(),
+                |_, _| BTreeMap::new(),
+                || false,
+            )
+            .unwrap();
+        let shown = with_subagents(&previews.recorded, now);
+        assert_eq!(shown.len(), 1);
+        assert_eq!((shown[0].key.1.as_str(), shown[0].tokens), ("parent", 200));
     }
 
     #[test]
@@ -891,8 +1319,7 @@ mod tests {
             key,
             tokens: 1,
             last_active_ms: Some(now_ms),
-            model: None,
-            model_count: 0,
+            models: Models::None,
             title: None,
             project: None,
             parent: None,
@@ -923,8 +1350,7 @@ mod tests {
             key: (Tool::Claude, "generated".into()),
             tokens: 260,
             last_active_ms: Some(now.timestamp_millis() - 1_000),
-            model: None,
-            model_count: 0,
+            models: Models::None,
             title: None,
             project: None,
             parent: None,
@@ -963,8 +1389,7 @@ mod tests {
             key: (Tool::Claude, "generated".into()),
             last_active_ms: Some(now_ms - ACTIVITY_MS + 90_000),
             tokens: 10,
-            model: None,
-            model_count: 0,
+            models: Models::None,
             title: None,
             project: None,
             parent: None,

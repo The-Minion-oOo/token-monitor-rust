@@ -729,6 +729,11 @@ impl Quota {
         if self.checked > now || now >= self.expires {
             return None;
         }
+        self.kept(now)
+    }
+
+    /// The same without the windows that have reset, however old the reading is.
+    pub(super) fn kept(&self, now: DateTime<Utc>) -> Option<Self> {
         let mut quota = self.clone();
         let running = |window: &Window| window.reset.is_none_or(|reset| reset > now);
         quota.windows.retain(running);
@@ -891,6 +896,16 @@ impl Quota {
         let spent = account.find(|window| window.left() == Some(0.0));
         spent.or_else(|| self.window(choice))
     }
+
+    /// The window for an item the user put together. The second one is the next of any kind.
+    fn chosen(&self, choice: Choice) -> Option<&Window> {
+        if choice != Choice::Secondary {
+            return self.window(choice);
+        }
+        let first = self.window(Choice::Primary)?;
+        let mut metered = self.windows.iter().filter(|window| !window.extra);
+        metered.find(|window| window.used.is_some() && !std::ptr::eq(*window, first))
+    }
 }
 
 fn lowest<'a>(windows: impl Iterator<Item = &'a Window>) -> Option<&'a Window> {
@@ -969,11 +984,30 @@ pub(super) fn lowest_account<'a>(
     provider: Option<Provider>,
     choice: Choice,
 ) -> Option<(&'a Quota, &'a Window)> {
+    lowest_of(quotas, provider, |quota| quota.headline(choice))
+}
+
+/// The same for an item the user put together. It shows the chosen window even while another
+/// one is empty, and no old reading.
+pub(super) fn lowest_chosen<'a>(
+    quotas: impl IntoIterator<Item = &'a Quota>,
+    provider: Option<Provider>,
+    choice: Choice,
+) -> Option<(&'a Quota, &'a Window)> {
+    let quotas = quotas.into_iter().filter(|quota| !quota.stale);
+    lowest_of(quotas, provider, |quota| quota.chosen(choice))
+}
+
+fn lowest_of<'a>(
+    quotas: impl IntoIterator<Item = &'a Quota>,
+    provider: Option<Provider>,
+    window: impl Fn(&'a Quota) -> Option<&'a Window>,
+) -> Option<(&'a Quota, &'a Window)> {
     let left = |window: &Window| window.left().unwrap_or(f64::INFINITY);
     quotas
         .into_iter()
         .filter(|quota| provider.is_none_or(|provider| quota.provider == provider))
-        .filter_map(|quota| Some((quota, quota.headline(choice)?)))
+        .filter_map(|quota| Some((quota, window(quota)?)))
         .min_by(|a, b| (a.0.stale.cmp(&b.0.stale)).then(left(a.1).total_cmp(&left(b.1))))
 }
 

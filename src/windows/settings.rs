@@ -56,7 +56,7 @@ impl Section {
 impl WindowSection {
     /// Each tab with its accessible name and the short name it shows.
     const TABS: [(Self, Text, Text); 4] = [
-        (Self::Main, Text::MainWindow, Text::MainWindow),
+        (Self::Main, Text::MainWindow, Text::MainWindowShort),
         (Self::EdgeDock, Text::EdgeDock, Text::EdgeShort),
         (Self::Bubble, Text::FloatingBubble, Text::BubbleShort),
         (Self::Tray, Text::Tray, Text::TrayShort),
@@ -365,7 +365,8 @@ impl TrayApp {
                 if titles_changed {
                     self.session_titles_changed();
                 }
-                card(ui, "Stats & currency", |ui| {
+                rows::frame(ui, |ui| {
+                    rows::note(ui, "Stats & currency");
                     self.home_settings.date_tab_settings(ui, &mut self.period);
                     if !self.display.reopen_ui(ui)
                         && let Some(range) = self.home_settings.start_range_ui(ui)
@@ -421,6 +422,7 @@ impl TrayApp {
             }
             Section::Appearance => {
                 let owner = super::frame_window(frame).unwrap_or_default();
+                self.appearance.accent_missing = self.chrome.accent_missing();
                 self.appearance.ui(ui, owner, &mut self.display, |ui| {
                     self.home_settings.live_rate_setting(ui);
                 });
@@ -631,17 +633,12 @@ fn star_button(ui: &mut Ui) -> egui::Response {
         1.0
     };
     let tint = |strength: f32| look.accent.gamma_multiply(strength * lit);
-    // The fill gets weaker toward the bottom, one line at a time inside the round corners.
     const RADIUS: f32 = 9.0;
-    let lines = rect.height().round().max(1.0);
-    for line in 0..lines as usize {
-        let y = line as f32 + 0.5;
-        let corner = (RADIUS - y.min(lines - y)).max(0.0);
-        let inset = RADIUS - (RADIUS * RADIUS - corner * corner).max(0.0).sqrt();
-        let color = tint(egui::lerp(0.14..=0.04, y / lines));
-        let across = rect.x_range().shrink(inset);
-        ui.painter().hline(across, rect.top() + y, (1.0, color));
-    }
+    let middle = egui::vec2(0.5, 0.5);
+    // The fill gets weaker toward the bottom.
+    super::setup::fill(ui.painter(), rect, [RADIUS; 2], middle, |at| {
+        tint(egui::lerp(0.14..=0.04, at.y))
+    });
     let inside = egui::StrokeKind::Inside;
     ui.painter()
         .rect_stroke(rect, RADIUS, (1.0, tint(0.5)), inside);

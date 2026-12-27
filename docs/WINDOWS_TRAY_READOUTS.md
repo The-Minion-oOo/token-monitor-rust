@@ -1,10 +1,10 @@
 # Windows tray readouts
 
-From the tray menu, choose **Tray Display** to show Today, This Month, or Total tokens, estimated cost, or both. Choose **App Icon Only** to hide the readouts. **Custom** opens **Settings → Window → Tray** for [my own icon](#custom-icon), per-tool rows, and Codex quota. Costs use the currency selected in Settings. Each change is saved right away and reopens with the app. A new installation starts with only the app icon, as Javis v0.112.0 does. An installation from an earlier version keeps today's tokens and cost, or what you chose.
+From the tray menu, choose **Tray Display** to show Today, This Month, or Total tokens, estimated cost, or both. Choose **App Icon Only** to hide the readouts. **Custom** opens **Settings → Window → Tray** for [my own icon](#custom-icon), per-tool rows, and Codex quota. There I can also put a small Σ in the corner of the provider logos. Costs use the currency selected in Settings. Each change is saved right away and reopens with the app. A new installation starts with only the app icon, as Javis v0.112.0 does. An installation from an earlier version keeps today's tokens and cost, or what you chose.
 
 In **Settings → Window → Tray**, **System Tray** shows or hides the icon and **Tray text** offers the same choices as the menu. With the icon off, the taskbar icon always shows and closing the main window quits the app, even with the Edge Dock on. An open Dashboard keeps it running until that closes too. [Tray-only mode](#window-presentation)
 
-Hover over the tray icon for a quick view. Right-click for the readouts, **Refresh Now**, and **Open View**. A failed collection shows usage as unavailable until it recovers. Partly priced usage identifies the cost as a subtotal.
+Click the icon to bring the main window to the front with the page it last showed. In tray-only mode a second click hides it again. Hover over the tray icon for a quick view. Right-click for the readouts, **Refresh Now**, and **Open View**. A failed collection shows usage as unavailable until it recovers. Partly priced usage identifies the cost as a subtotal.
 
 ![Current tray controls under Settings Window.](assets/windows-settings-tray.jpg)
 

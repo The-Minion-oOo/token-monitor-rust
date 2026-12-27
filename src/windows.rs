@@ -65,6 +65,7 @@ mod limit_providers;
 mod limit_readings;
 mod limit_settings;
 mod limits_view;
+mod main_placement;
 mod model_chart;
 mod model_intelligence;
 mod model_settings;
@@ -493,7 +494,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
         benchmark,
         claude_statusline,
         claude_history_profile,
-        tray_start: (!benchmark && profile.is_none()) || start_in_tray,
+        tray_start: start_in_tray,
         hub,
         isolated_profile: profile.is_some(),
         new_profile: false,
@@ -529,7 +530,9 @@ pub fn run() -> eframe::Result {
     match instance.try_lock() {
         Ok(()) => (),
         Err(std::fs::TryLockError::WouldBlock) => {
-            if let Some(running) = launches {
+            if !options.tray_start
+                && let Some(running) = launches
+            {
                 running.notify();
             }
             return Ok(());
@@ -538,12 +541,13 @@ pub fn run() -> eframe::Result {
     }
     options.config.antigravity_cache_ready =
         collection_settings::configure_antigravity(&options.config).is_ok();
+    let mut placement = main_placement::Placement::open(&options.config.state_root());
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(TITLE)
         .with_decorations(false)
         .with_transparent(true)
-        .with_inner_size([430.0, 580.0])
-        .with_min_inner_size([340.0, 390.0])
+        .with_inner_size(placement.size(options.new_profile && !options.benchmark))
+        .with_min_inner_size(main_placement::SMALLEST)
         .with_visible(!options.tray_start)
         .with_active(!options.tray_start)
         // Otherwise eframe sets its own. `chrome::set_icon` gives each window the real one.
@@ -551,12 +555,14 @@ pub fn run() -> eframe::Result {
     if options.benchmark
         && let Ok(bounds) = env::var("TOKEN_MONITOR_BENCHMARK_VIEWPORT")
         && let Ok([x, y, width, height]) = serde_json::from_str::<[u16; 4]>(&bounds)
-        && width >= 340
-        && height >= 390
+        && f32::from(width) >= main_placement::SMALLEST[0]
+        && f32::from(height) >= main_placement::SMALLEST[1]
     {
         viewport = viewport
             .with_position([f32::from(x), f32::from(y)])
             .with_inner_size([f32::from(width), f32::from(height)]);
+        // A comparison decides where the window is.
+        placement.leave();
     }
     let native = eframe::NativeOptions {
         viewport,
@@ -566,11 +572,9 @@ pub fn run() -> eframe::Result {
         TITLE,
         native,
         Box::new(move |cc| {
-            Ok(Box::new(TrayApp::new(
-                cc.egui_ctx.clone(),
-                options,
-                launches,
-            )?))
+            let mut app = TrayApp::new(cc.egui_ctx.clone(), options, launches)?;
+            app.placement = placement;
+            Ok(Box::new(app))
         }),
     )
 }
@@ -2360,6 +2364,7 @@ struct TrayApp {
     edge_dock: edge_dock::Dock,
     bubble: bubble::Bubble,
     popover: popover::Popover,
+    placement: main_placement::Placement,
     /// The main window closed without a tray icon while the Dashboard was open.
     quit_after_dashboard: bool,
     shortcuts: shortcuts::Settings,
@@ -2528,14 +2533,13 @@ impl TrayApp {
         let chrome = chrome::Chrome::open(&state_root, &ctx);
         let tray = tray::Surface::new(&ctx, &sender, &state_root, options.new_profile)?;
         tray.sync_window_mode(chrome.window_mode());
-        // Without a tray icon the window has to open, or nothing could.
         let presence = tray.presence();
         // A folder from the command line belongs to a test or a comparison.
         let first = options.new_profile && !options.benchmark && !options.isolated_profile;
         let setup = setup::Setup::open(&state_root, sender.clone(), first);
-        // The main window waits until the setup is done.
-        let waits = setup.is_due() || options.tray_start || presence.tray_only;
-        let tray_start = presence.show_icon && waits;
+        // Sign-in starts quietly even with no icon. A normal relaunch can reveal this instance.
+        let tray_start =
+            options.tray_start || (presence.show_icon && (setup.is_due() || presence.tray_only));
         let edge_dock = edge_dock::Dock::open(&state_root, sender.clone(), options.benchmark);
         tray.sync_dock(&edge_dock);
         let bubble = bubble::Bubble::open(&state_root, sender.clone(), options.benchmark);
@@ -2655,6 +2659,7 @@ impl TrayApp {
             edge_dock,
             bubble,
             popover: popover::Popover::default(),
+            placement: main_placement::Placement::open(&state_root),
             quit_after_dashboard: false,
             shortcuts,
             startup,
@@ -3159,6 +3164,23 @@ impl TrayApp {
         ctx.request_repaint();
     }
 
+    fn follow_placement(&mut self, ctx: &Context, window: HWND) {
+        self.placement.restore(window);
+        let at_tray = self.tray.presence().tray_only;
+        if self.visible
+            && !self.hide_after_frame
+            && !at_tray
+            && self.chrome.window_mode().can_maximize()
+            && self.placement.take_maximized(window)
+        {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        }
+        // Beside the bubble the window isn't where it belongs.
+        if self.visible && !self.popover.is_preview() {
+            self.placement.follow(ctx, window, at_tray);
+        }
+    }
+
     fn preview_from_bubble(&mut self, ctx: &Context, bubble: surface::Rect) {
         let floating = self.chrome.window_mode() == chrome::WindowMode::Floating;
         if let Some(window) = self.chrome.window()
@@ -3241,6 +3263,7 @@ impl TrayApp {
         self.limit_reports.close();
         self.bubble.flush();
         self.tray.flush();
+        self.placement.flush();
         if self.export.in_progress() {
             self.message = Some("Finishing the export before quitting.");
         }
@@ -4213,21 +4236,10 @@ impl TrayApp {
         let snapshot = data.snapshot;
         let session_limit = usize::from(self.home_settings.session_row_count());
         let titles = !self.session_settings.titles_hidden();
-        let saved_sessions: Vec<_> = snapshot
+        let saved_sessions = snapshot
             .filter(|_| self.snapshot_saved && self.home_sessions.is_empty())
-            .into_iter()
-            .flat_map(|snapshot| {
-                snapshot
-                    .sessions
-                    .iter()
-                    .take(session_limit)
-                    .map(HomeSession::new)
-                    .map(|mut session| {
-                        session.title = session.title.filter(|_| titles);
-                        session
-                    })
-            })
-            .collect();
+            .map(|snapshot| crate::usage::saved_home_sessions(snapshot, session_limit, titles))
+            .unwrap_or_default();
         let home_sessions: &[HomeSession] = if saved_sessions.is_empty() {
             &self.home_sessions
         } else {
@@ -4358,7 +4370,12 @@ impl TrayApp {
                         }
                         home::Section::Trends => {
                             if let Some(activity) = &activity
-                                && activity.trend(ui, self.home_settings.show_exact_trend_tokens())
+                                && activity.trend(
+                                    ui,
+                                    self.home_settings.show_exact_trend_tokens(),
+                                    lifetime.map(|report| &report.activity_prices),
+                                    self.currency.display(),
+                                )
                             {
                                 destination = Some(Page::Trends);
                             }
@@ -4670,6 +4687,9 @@ impl eframe::App for TrayApp {
             self.last_view.follow(ctx, self.page, self.period);
         }
         self.follow_week_start(ctx);
+        if let Some(window) = frame_window(frame) {
+            self.follow_placement(ctx, window);
+        }
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
         self.chrome.connected = self.snapshot.is_some()
@@ -4713,7 +4733,7 @@ impl eframe::App for TrayApp {
             ctx.request_repaint_after(wait);
         }
         self.retry_session_settings(ctx);
-        self.release_check.poll();
+        self.release_check.poll(ctx);
         if let Some(result) = self.export.poll()
             && self.benchmark
         {
@@ -4804,6 +4824,8 @@ impl eframe::App for TrayApp {
                     self.message = None;
                     self.refresh_button.at = Some(Local::now());
                     self.refresh_button.scanned(refresh, true);
+                    self.dashboard_window
+                        .refreshing(ctx, |button| button.scanned(refresh, true));
                     self.tray
                         .scanned(desktop_locale::language_of(ctx), refresh, None);
                 }
@@ -5011,6 +5033,8 @@ impl eframe::App for TrayApp {
                 }
                 Update::Error(message, refresh) => {
                     self.refresh_button.scanned(refresh, false);
+                    self.dashboard_window
+                        .refreshing(ctx, |button| button.scanned(refresh, false));
                     self.tray
                         .scanned(desktop_locale::language_of(ctx), refresh, Some(message));
                     self.message = Some(message);
@@ -5051,15 +5075,10 @@ impl eframe::App for TrayApp {
                         continue;
                     }
                     let minimized = ctx.input(|input| input.viewport().minimized == Some(true));
-                    if self.visible && !minimized {
-                        self.set_visible(ctx, false);
-                    } else if self.settings.keeps_subscription_form(self.page, self.page)
-                        && self.billing.lock().expect("Billing").plan_form_open()
-                    {
-                        self.set_visible(ctx, true);
-                    } else {
-                        self.open_home(ctx);
-                    }
+                    let open = self.visible && !minimized;
+                    // The window above the tray icon opens and closes with it. Any other one
+                    // comes to the front with the page it shows.
+                    self.set_visible(ctx, !(open && self.tray.presence().tray_only));
                 }
                 Action::Show => self.open_home(ctx),
                 Action::MoveBubble(position) => self.bubble.move_to(position),
@@ -5463,7 +5482,12 @@ impl eframe::App for TrayApp {
                     ),
                     ctx,
                 ),
-                Action::Refresh => self.refresh(),
+                Action::Refresh => {
+                    self.refresh();
+                    let usage = self.refresh_button.usage;
+                    let wait = |button: &mut footer::Refresh| button.wait_for(usage);
+                    self.dashboard_window.refreshing(ctx, wait);
+                }
                 Action::RefreshTray => {
                     self.refresh();
                     self.tray.refreshing = Some(self.refresh_button.usage);

@@ -3,7 +3,7 @@ use crate::desktop_locale::{Language, Text, fill, language, phrase, text};
 use crate::desktop_look::icons;
 use crate::session_activity::State;
 use crate::transcripts::{is_conversation_uuid, process_tool, transcript_id};
-use crate::usage::{ClaudeProcessSession, HomeSession, Tool};
+use crate::usage::{ClaudeProcessSession, HomeSession, Tool, with_subagents};
 use crate::windows::{
     appearance::Palette,
     detail_tokens,
@@ -70,22 +70,24 @@ impl PreviewRow<'_> {
 
 pub(in crate::windows) fn preview_rows<'a>(
     rows: &'a [HomeSession],
+    measured: &[HomeSession],
     processes: &'a BTreeMap<String, ClaudeProcessSession>,
     now: DateTime<Utc>,
     limit: usize,
 ) -> impl Iterator<Item = (PreviewRow<'a>, State)> {
-    let measured: BTreeSet<_> = rows
+    let measured: BTreeSet<_> = measured
         .iter()
-        .map(|row| (row.key.0, row.key.1.as_str()))
+        .map(|row| (row.key.0, transcript_id(row.key.0, &row.key.1)))
         .collect();
     let mut entries: Vec<_> = rows
         .iter()
         .map(PreviewRow::Recorded)
         .chain(processes.iter().filter_map(|(id, process)| {
+            let tool = process_tool(id);
             (matches!(
                 process.state(now.timestamp_millis()),
                 Some(State::Running | State::Waiting)
-            ) && !measured.contains(&(process_tool(id), id.as_str())))
+            ) && !measured.contains(&(tool, transcript_id(tool, id))))
             .then_some(PreviewRow::BeforeUsage(id, process))
         }))
         .collect();
@@ -111,7 +113,8 @@ pub(in crate::windows) fn show(
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
     let palette = Palette::workspace(ui);
-    let (active, recent): (Vec<_>, Vec<_>) = preview_rows(rows, processes, now, limit)
+    let grouped = with_subagents(rows, now);
+    let (active, recent): (Vec<_>, Vec<_>) = preview_rows(&grouped, rows, processes, now, limit)
         .partition(|(_, state)| detailed || *state != State::Idle);
     let running = active
         .iter()
@@ -133,7 +136,10 @@ pub(in crate::windows) fn show(
     }
     let processes = processes.values();
     let expiries = processes.filter_map(|process| process.expires_after(now_ms));
-    let changes = rows.iter().filter_map(|row| next_change(row, now));
+    let changes = rows
+        .iter()
+        .chain(grouped.iter())
+        .filter_map(|row| next_change(row, now));
     if let Some(wait) = changes.chain(expiries).min() {
         ui.ctx().request_repaint_after(wait);
     }
@@ -266,16 +272,16 @@ pub(in crate::windows) fn model_line(
     row: &HomeSession,
     aliases: &Aliases,
 ) -> String {
-    let model = match (&row.model, &row.setup.model) {
-        (Some(only), _) => model_label(aliases, only).to_owned(),
-        (None, Some(latest)) if row.model_count > 1 => {
+    let model = match (row.models(), &row.setup.model) {
+        ([only], _) => model_label(aliases, only).to_owned(),
+        (models, Some(latest)) if models.len() > 1 => {
             let latest = model_label(aliases, latest);
-            format!("{latest} +{}", row.model_count - 1)
+            format!("{latest} +{}", models.len() - 1)
         }
-        (None, _) if row.model_count > 1 => {
-            language.fill("{count} models", &[("count", &row.model_count)])
+        (models, _) if models.len() > 1 => {
+            language.fill("{count} models", &[("count", &models.len())])
         }
-        (None, _) => String::new(),
+        _ => String::new(),
     };
     [Some(model), row.setup.effort.clone()]
         .into_iter()
@@ -702,7 +708,7 @@ mod tests {
             "older".into(),
             ClaudeProcessSession::fixture(State::Waiting, now_ms - 2_000),
         )]);
-        let selected: Vec<_> = preview_rows(&rows, &processes, now, 1).collect();
+        let selected: Vec<_> = preview_rows(&rows, &rows, &processes, now, 1).collect();
         assert!(matches!(
             selected.as_slice(),
             [
@@ -714,7 +720,7 @@ mod tests {
             "newer".into(),
             ClaudeProcessSession::fixture(State::Running, now_ms),
         );
-        let selected: Vec<_> = preview_rows(&rows, &processes, now, 1).collect();
+        let selected: Vec<_> = preview_rows(&rows, &rows, &processes, now, 1).collect();
         assert!(matches!(
             selected.as_slice(),
             [
@@ -723,10 +729,42 @@ mod tests {
             ]
         ));
         let later = now + chrono::TimeDelta::seconds(31);
-        let selected: Vec<_> = preview_rows(&rows, &processes, later, 1).collect();
+        let selected: Vec<_> = preview_rows(&rows, &rows, &processes, later, 1).collect();
         assert!(matches!(
             selected.as_slice(),
             [(PreviewRow::Recorded(_), State::Idle)]
         ));
+    }
+
+    #[test]
+    fn a_restored_group_keeps_its_parent_and_only_one_row_for_its_measured_child() {
+        let now = Utc::now();
+        let stamp = now.timestamp_millis();
+        let mut child = codex("child", stamp);
+        child.tool = Tool::Claude;
+        child.metadata.parent = Some("parent".into());
+        let mut parent = codex("parent", stamp - 1000);
+        parent.tool = Tool::Claude;
+        let total = child.total() + parent.total();
+        let snapshot = crate::usage::Snapshot {
+            day: now.date_naive(),
+            total,
+            tools: BTreeMap::new(),
+            sessions: vec![child, parent],
+        };
+        let rows = crate::usage::saved_home_sessions(&snapshot, 1, false);
+        let grouped = with_subagents(&rows, now);
+        let processes = BTreeMap::from([(
+            "child".into(),
+            ClaudeProcessSession::fixture(State::Running, stamp),
+        )]);
+        let shown: Vec<_> = preview_rows(&grouped, &rows, &processes, now, 1).collect();
+        let [(PreviewRow::Recorded(row), _)] = shown.as_slice() else {
+            panic!("expected only the parent")
+        };
+        assert_eq!(
+            (row.key.1.as_str(), row.tokens),
+            ("parent", u128::from(total))
+        );
     }
 }

@@ -3,7 +3,7 @@ use super::display_options::Options;
 use super::usage_rows::{self, Row, Value};
 use super::{
     BenchmarkEvent, Period, RangeUsage, TrayApp, UsageView, currency, emit_benchmark,
-    model_settings,
+    model_settings, motion,
 };
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::marks::Mark;
@@ -192,7 +192,7 @@ impl View {
         egui::ScrollArea::vertical()
             .id_salt("tools-usage")
             .show(ui, |ui| {
-                for &tool in tools {
+                for (place, &tool) in tools.iter().enumerate() {
                     let tokens = totals[tool.index()];
                     let price = report.and_then(|report| report.tools.get(&tool));
                     let row = Row {
@@ -211,7 +211,9 @@ impl View {
                             None => usage_rows::categories(ui, tokens, price.tokens),
                         }
                     });
-                    usage_rows::show(ui, &row, currency, &mut self.open, detail);
+                    motion::reorder(ui, row.key, place, |ui| {
+                        usage_rows::show(ui, &row, currency, &mut self.open, detail);
+                    });
                 }
             });
     }

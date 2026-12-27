@@ -117,6 +117,11 @@ impl Popover {
         }
     }
 
+    /// Whether the window shows beside the bubble.
+    pub(super) fn is_preview(&self) -> bool {
+        self.peek.is_some()
+    }
+
     /// Remembers a focus loss that a press on the tray icon caused.
     pub(super) fn focus_lost(&mut self, icon: Option<Rect>, pointer: Option<POINT>) {
         self.hidden = icon
@@ -224,7 +229,7 @@ fn placement(window: HWND) -> Option<WINDOWPLACEMENT> {
 }
 
 /// Whether the window is maximized or returns to that when it is restored.
-fn is_maximized(window: HWND) -> bool {
+pub(super) fn is_maximized(window: HWND) -> bool {
     unsafe {
         IsZoomed(window) != 0
             || (IsIconic(window) != 0
@@ -296,7 +301,7 @@ fn place(window: HWND, after: HWND, x: i32, y: i32, flags: u32) -> bool {
     unsafe { SetWindowPos(window, after, x, y, 0, 0, flags) != 0 }
 }
 
-fn window_rect(window: HWND) -> Option<Rect> {
+pub(super) fn window_rect(window: HWND) -> Option<Rect> {
     let mut bounds = RECT::default();
     (unsafe { GetWindowRect(window, &mut bounds) } != 0).then(|| Rect::from_native(bounds))
 }
@@ -315,7 +320,7 @@ fn work_area(anchor: Rect) -> Option<Rect> {
         .map(|display| display.work)
 }
 
-fn clamp(bounds: Rect, work: Rect, margin: i32) -> (i32, i32) {
+pub(super) fn clamp(bounds: Rect, work: Rect, margin: i32) -> (i32, i32) {
     let inside = |value: i32, start: i32, span: i32, size: i32| {
         value.min(start + span - size - margin).max(start + margin)
     };
@@ -347,7 +352,7 @@ fn beside_bubble(bubble: Rect, work: Rect, window: Rect) -> (i32, i32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const WORK: Rect = Rect {
@@ -402,12 +407,12 @@ mod tests {
     }
 
     /// A real window that stays fully transparent and never takes the focus.
-    struct Fixture(HWND);
+    pub(in crate::windows) struct Fixture(pub(in crate::windows) HWND);
 
     impl Fixture {
         const HOME: (i32, i32) = (140, 120);
 
-        fn open(state: u32) -> Self {
+        pub(in crate::windows) fn open(state: u32) -> Self {
             use windows_sys::Win32::UI::WindowsAndMessaging::*;
             use windows_sys::w;
             let window = unsafe {

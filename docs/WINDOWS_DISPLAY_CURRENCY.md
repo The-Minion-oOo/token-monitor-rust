@@ -1,6 +1,6 @@
 # Display currency on Windows
 
-Open **Settings → Main**, scroll to **Display currency**, choose a currency, and click **Save currency**. Enter a manual rate in units of that currency per US dollar. Clear the field and save to go back to automatic rates. Home uses that currency for estimated costs and model costs wherever estimates are available. Saved usage and the Android Hub still use USD.
+Open **Settings → Main → Stats & currency** and choose a currency. It’s saved right away. **Auto** uses the downloaded rate. **Manual** starts with the rate in use and takes one of my own, in units of that currency per US dollar. Home uses that currency for estimated costs and model costs wherever estimates are available. Saved usage and the Android Hub still use USD.
 
 ![Display currency in Main with a manual EUR rate.](assets/windows-matched/main-currency-rust.jpg)
 
@@ -8,11 +8,11 @@ Open **Settings → Main**, scroll to **Display currency**, choose a currency, a
 
 [Original test capture](assets/windows-display-currency.jpg)
 
-Automatic rates refresh daily and can also be refreshed from Settings. Windows keeps the last downloaded rate for offline use. If the first download fails, Settings labels the built-in rate so it’s clear where the estimate came from. [Exchange rate feed](https://github.com/fawazahmed0/exchange-api)
+Automatic rates refresh daily and can also be refreshed from Settings. While everything is in US dollars, the app downloads no rates. Windows keeps the last downloaded rate for offline use. If the first download fails, Settings labels the built-in rate so it’s clear where the estimate came from. [Exchange rate feed](https://github.com/fawazahmed0/exchange-api)
 
 Every amount has the decimals of its currency, two or none for yen and won, with grouped thousands as in Javis v0.113.0. A very small estimate rounds to `$0.00` or `JP¥0`, the same as no cost. Under the totals, and on Models and Tools, hover over it to see the amount. Screen readers get it too.
 
-If the saved currency file can’t be read, rate refreshes leave it alone. **Save currency** tries the file again first. If it opens, Settings loads your saved rates to check before you save. If its contents are damaged, the app keeps it beside the new file as `display-currency.unreadable-1.json`.
+If the saved currency file can’t be read, rate refreshes leave it alone. The next change tries the file again first. If it opens, Settings loads your saved rates to check before you save. If its contents are damaged, the app keeps it beside the new file as `display-currency.unreadable-1.json`.
 
 ## Compare with Javis
 

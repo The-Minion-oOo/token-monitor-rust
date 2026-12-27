@@ -160,6 +160,10 @@ impl Presentation {
     pub(super) fn alpha(self) -> u8 {
         self.tint_alpha
     }
+
+    pub(super) fn accent_missing(self) -> bool {
+        (self.requested, self.effective) == (Background::Accent, Surface::Acrylic)
+    }
 }
 
 const POLICY_CHECK: Duration = Duration::from_secs(30);

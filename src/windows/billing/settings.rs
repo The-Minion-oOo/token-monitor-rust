@@ -1,5 +1,5 @@
 //! The Subscriptions section in Settings: one card with a heading for each service and its plans
-//! under it. A click on a plan opens its form there.
+//! under it. A click on a plan opens its form in a sheet over the page.
 
 use super::cards::RowText;
 use super::summary::{Group, Member};
@@ -21,7 +21,6 @@ const CORNER: u8 = 10;
 /// What a click in the list asks for.
 enum Ask {
     Open(usize),
-    Close,
     Add(Box<Record>),
 }
 
@@ -39,28 +38,14 @@ impl Billing {
             year: None,
         };
         let held = self.overview(&ctx, frame);
-        let shown: Option<Option<String>> =
-            self.editor
-                .as_ref()
-                .filter(|_| self.edits(&ctx))
-                .map(|editor| {
-                    let saved = editor.saved.as_ref();
-                    saved.map(|record| record.id.clone())
-                });
         let mut ask = None;
-        let adding = shown == Some(None);
-        let bar = ui.horizontal(|ui| {
-            let asks = self.asks(shown.is_some(), ADD);
-            let text = if asks { DISCARD } else { "Add subscription" };
+        ui.horizontal(|ui| {
             let can_add = free && self.problem.is_none();
             let label = bold_font(ui, 11.0);
-            let button = |ui: &mut Ui| rows::outlined_button(ui, icons::PLUS, text, label, None);
+            let add = "Add subscription";
+            let button = |ui: &mut Ui| rows::outlined_button(ui, icons::PLUS, add, label, None);
             if ui.add_enabled_ui(can_add, button).inner.clicked() {
-                ask = Some(if adding {
-                    Ask::Close
-                } else {
-                    Ask::Add(Box::default())
-                });
+                ask = Some(Ask::Add(Box::default()));
             }
             let statuses = self.records().iter().map(|record| record.status(today));
             let ended = statuses.filter(|status| *status == Status::Ended).count();
@@ -77,23 +62,13 @@ impl Billing {
                 });
             }
         });
-        let mut outcome = None;
-        // A new record has no row yet, and one deleted elsewhere has none any more.
-        let apart = shown.as_ref().is_some_and(|shown| {
-            let mut records = self.records().iter();
-            !records.any(|record| Some(&record.id) == shown.as_ref())
-        });
-        if apart {
-            outcome = rows::frame(ui, |ui| self.contents(ui, &held));
-        }
         if self.records().is_empty() {
             if self.problem.is_none() {
                 note(ui, "No subscriptions yet");
             }
         } else {
             ui.add_space(6.0);
-            let (asked, pressed) = self.settings_list(ui, &held, shown.flatten(), free);
-            (ask, outcome) = (ask.or(asked), outcome.or(pressed));
+            ask = ask.or(self.settings_list(ui, &held, free));
             let total = self.monthly(rates, desktop_locale::language(ui)).1;
             let total = fill(ui, "Total {total} / month", &[("total", &total)]);
             let total = RichText::new(total).font(font(ui, 11.0));
@@ -105,7 +80,6 @@ impl Billing {
                 }
             });
         }
-        self.overview = Some(held);
         match ask {
             Some(Ask::Open(index)) => {
                 let editor = Editor::edit(&self.records()[index], Step::Form, today);
@@ -113,30 +87,16 @@ impl Billing {
             }
             Some(Ask::Add(record)) => {
                 self.start(&ctx, Editor::add(*record, today));
-                // The form of a new record opens above the list.
-                ui.scroll_to_rect(bar.response.rect, None);
             }
-            Some(Ask::Close) if self.may_leave(&ctx, CLOSE) => outcome = Some(Outcome::Close),
-            _ => (),
+            None => (),
         }
-        self.finish(&ctx, outcome);
+        self.sheet(ui, &held);
+        self.overview = Some(held);
     }
 
-    /// Whether leaving the open form this way waits for a second click.
-    fn asks(&self, open: bool, way: &str) -> bool {
-        let editor = self.editor.as_ref().filter(|_| open);
-        editor.is_some_and(|editor| editor.asks(way))
-    }
-
-    fn settings_list(
-        &mut self,
-        ui: &mut Ui,
-        held: &(Key, Overview),
-        shown: Option<String>,
-        free: bool,
-    ) -> (Option<Ask>, Option<Outcome>) {
+    fn settings_list(&mut self, ui: &mut Ui, held: &(Key, Overview), free: bool) -> Option<Ask> {
         let look = Look::of(ui);
-        let (mut ask, mut outcome) = (None, None);
+        let mut ask = None;
         let card = egui::Frame::new()
             .fill(look.sunken.gamma_multiply(0.3))
             .stroke(Stroke::new(1.0, look.line(0.138)))
@@ -146,12 +106,7 @@ impl Billing {
             if !free {
                 ui.disable();
             }
-            let id = |member: &Member| self.records()[member.record].id.clone();
-            let listed = |member: &&Member| {
-                member.status != Status::Ended
-                    || self.settings_ended
-                    || shown.as_ref() == Some(&id(member))
-            };
+            let listed = |member: &&Member| member.status != Status::Ended || self.settings_ended;
             let groups: Vec<_> = held
                 .1
                 .groups
@@ -169,28 +124,14 @@ impl Billing {
                     ask = Some(Ask::Add(self.sibling(group)));
                 }
                 for (line, member) in members.iter().enumerate() {
-                    let id = self.records()[member.record].id.clone();
-                    let editing = shown.as_ref() == Some(&id);
-                    let way = if editing { CLOSE } else { &id };
-                    let asks = self.asks(self.edits(ui.ctx()), way);
-                    let last = place + 1 == groups.len() && line + 1 == members.len() && !editing;
-                    let state = [line > 0, editing, asks, last];
-                    if row(ui, self.data(held), group, member, state) {
-                        ask = Some(if editing {
-                            Ask::Close
-                        } else {
-                            Ask::Open(member.record)
-                        });
-                    }
-                    if editing {
-                        let inside = egui::Frame::new().inner_margin(EDGE);
-                        let pressed = inside.show(ui, |ui| self.contents(ui, held)).inner;
-                        outcome = outcome.take().or(pressed);
+                    let last = place + 1 == groups.len() && line + 1 == members.len();
+                    if row(ui, self.data(held), group, member, [line > 0, last]) {
+                        ask = Some(Ask::Open(member.record));
                     }
                 }
             }
         });
-        (ask, outcome)
+        ask
     }
 
     /// Another record for the service of a group. One of your own services keeps its look.
@@ -272,14 +213,14 @@ fn heading(ui: &mut Ui, data: Data<'_>, group: &Group, count: usize, first: bool
     add.on_hover_text(label).clicked()
 }
 
-/// One plan or top-up record. `state` says whether a line parts it from the row above, whether its
-/// form is open, whether leaving that takes a second click, and whether it ends the card.
+/// One plan or top-up record. `line` says whether a line parts it from the row above, and `last`
+/// whether it ends the card.
 fn row(
     ui: &mut Ui,
     data: Data<'_>,
     group: &Group,
     member: &Member,
-    [line, editing, asks, last]: [bool; 4],
+    [line, last]: [bool; 2],
 ) -> bool {
     let look = Look::of(ui);
     let record = &data.records[member.record];
@@ -305,13 +246,8 @@ fn row(
     let mut parts = vec![label.as_str()];
     parts.extend(text.tags.iter().map(String::as_str));
     parts.extend([&*text.detail, &text.price, &text.unit]);
-    let label = match asks {
-        true => phrase(ui, DISCARD).to_owned(),
-        false => parts.join(" "),
-    };
+    let label = parts.join(" ");
     row.widget_info(|| WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.trim_end()));
-    ui.ctx()
-        .accesskit_node_builder(id, |node| node.set_expanded(editing));
     let corner = if last { CORNER } else { 0 };
     let corners = CornerRadius {
         sw: corner,
@@ -319,9 +255,8 @@ fn row(
         ..CornerRadius::ZERO
     };
     let painter = ui.painter();
-    if editing || row.hovered() {
-        let shade = look.overlay(if editing { 0.05 } else { 0.03 });
-        painter.rect_filled(rect, corners, shade);
+    if row.hovered() {
+        painter.rect_filled(rect, corners, look.overlay(0.03));
     }
     let inside = rect.shrink2(vec2(EDGE, 0.0));
     if line {
@@ -336,14 +271,9 @@ fn row(
     let mut area = inside;
     area.set_height(scaled(ui, ROW));
     let mut right = area.right_center();
-    if asks {
-        let error = Palette::workspace(ui).error;
-        right.x = cards::ending(ui, right, phrase(ui, DISCARD), bold_font(ui, 11.0), error);
-    } else {
-        right.x = cards::ending(ui, right, &text.unit, font(ui, 9.0), look.muted);
-        right.x -= if text.unit.is_empty() { 0.0 } else { 3.0 };
-        right.x = cards::ending(ui, right, &text.price, bold_font(ui, 11.0), look.text);
-    }
+    right.x = cards::ending(ui, right, &text.unit, font(ui, 9.0), look.muted);
+    right.x -= if text.unit.is_empty() { 0.0 } else { 3.0 };
+    right.x = cards::ending(ui, right, &text.price, bold_font(ui, 11.0), look.text);
     area.max.x = (right.x - 8.0).max(area.left());
     ui.scope(|ui| {
         if matches!(member.status, Status::Ended | Status::Scheduled) {
@@ -365,8 +295,13 @@ fn row(
             );
         }
     });
-    row.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+    let clicked = row.clicked();
+    if clicked {
+        // The sheet covers the lower part of the page.
+        row.scroll_to_me(Some(egui::Align::TOP));
+    }
+    row.on_hover_cursor(egui::CursorIcon::PointingHand);
+    clicked
 }
 
 /// A row in Settings, as in "Personal" over "Plus · renews Mar 31" beside "$20 / mo". The heading

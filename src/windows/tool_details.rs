@@ -33,6 +33,8 @@ pub(super) struct Details<'a> {
     /// Whether some of its records could not be read.
     pub(super) unread: bool,
     pub(super) collection: &'static str,
+    /// How the last fetch went, for a tool whose usage the app fetches.
+    pub(super) synced: Vec<String>,
     pub(super) usage: Usage,
     pub(super) today: NaiveDate,
     pub(super) scanning: bool,
@@ -76,6 +78,9 @@ impl Details<'_> {
                     desktop_locale::language(ui).text(Text::Collection),
                     |ui| {
                         text(ui, phrase(ui, self.collection), look.text, 10.0);
+                        for line in &self.synced {
+                            text(ui, line, look.muted, 9.0);
+                        }
                     },
                 );
                 line(ui, look);
@@ -301,6 +306,7 @@ mod tests {
                     tracked,
                     unread: false,
                     collection: "Read directly from local data",
+                    synced: Vec::new(),
                     usage: Usage::default(),
                     today: NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(),
                     scanning: false,

@@ -271,11 +271,7 @@ pub(super) fn draw(
     }
     let mut actions = scope(ui, "actions", bounds.actions);
     actions.spacing_mut().item_spacing.x = ACTION_GAP;
-    let refresh = icon(
-        &mut actions,
-        Icon::Refresh,
-        language.text(Text::RefreshUsage),
-    );
+    let refresh = content.refresh.header(&mut actions, BUTTON_SIZE);
     let settings = content.draw_settings(&mut actions, send, benchmark);
     if icon(
         &mut actions,
@@ -369,13 +365,12 @@ fn more_tabs(ui: &mut Ui, pane: &mut Pane, hidden: &[Tab<'_>]) {
 }
 
 enum Icon {
-    Refresh,
     Minimize,
     Close,
 }
 
 /// Draws the square of a button in the header and returns the color of its icon.
-pub(super) fn action_background(ui: &Ui, button: &egui::Response) -> egui::Color32 {
+pub(in crate::windows) fn action_background(ui: &Ui, button: &egui::Response) -> egui::Color32 {
     let look = Look::of(ui);
     let (shade, line) = if button.hovered() || button.has_focus() {
         (0.12, look.line(0.14))
@@ -405,10 +400,6 @@ fn icon(ui: &mut Ui, icon: Icon, title: &str) -> bool {
     let center = rect.center();
     let stroke = egui::Stroke::new(1.2, color);
     match icon {
-        Icon::Refresh => {
-            let place = Rect::from_center_size(center, vec2(8.3, 8.3));
-            paint(painter, icons::REFRESH, place, color);
-        }
         Icon::Minimize => {
             painter.line_segment([center - vec2(3.5, 0.0), center + vec2(3.5, 0.0)], stroke);
         }

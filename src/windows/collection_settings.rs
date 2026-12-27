@@ -494,10 +494,12 @@ impl Settings {
             let mut sources = sources.get(&tool).into_iter().flatten();
             sources.any(|source| source.exists) || self.wsl.tools().any(|inside| inside == tool)
         });
+        let syncs = tool == Tool::Cursor && self.saved.value.cursor_source == CursorSource::Sync;
         Found {
             used,
             source,
             unread: self.base.left_out.has(Some(tool)),
+            failing: syncs && self.cursor.needs_attention(),
         }
     }
 
@@ -542,6 +544,14 @@ impl Settings {
                     CursorSource::Sync.label()
                 } else {
                     "Read directly from local data"
+                },
+                synced: if tracked
+                    && tool == Tool::Cursor
+                    && shown.cursor_source == CursorSource::Sync
+                {
+                    self.cursor.report(desktop_locale::language(ui))
+                } else {
+                    Vec::new()
                 },
                 usage: usage(tool),
                 today: Local::now().date_naive(),
@@ -1004,7 +1014,7 @@ pub(super) mod tests {
         let root = settings.base.state_root();
         let mut tools = tool_list::Settings::open(&root);
         frame(click, |ui| {
-            settings.ui(ui, &mut tools, |_| false, |_| Usage::default())
+            settings.ui(ui, &mut tools, |_| true, |_| Usage::default())
         })
     }
 

@@ -4,6 +4,8 @@
 mod scenes;
 mod view;
 
+pub(super) use scenes::fill;
+
 use super::appearance::Restyle;
 use super::collection_settings::Change;
 use super::dashboard_backdrop::{self, Background};
@@ -114,6 +116,8 @@ struct Choices {
     cadence: Cadence,
     /// `None` where this copy can't be registered with Windows.
     login: Option<bool>,
+    /// Whether the app asks GitHub for new releases.
+    updates: bool,
 }
 
 impl Choices {
@@ -471,6 +475,7 @@ impl TrayApp {
             accent: ACCENTS.iter().position(|(_, pair)| pair.contains(&accent)),
             cadence: self.collection_settings.config().cadence,
             login,
+            updates: self.release_check.automatic(),
         }
     }
 
@@ -510,6 +515,9 @@ impl TrayApp {
             if change != Change::None {
                 self.change_collection(change, ctx);
             }
+        }
+        if now.updates != start.updates {
+            saved &= self.release_check.set_automatic(now.updates);
         }
         if let Some(login) = now.login.filter(|_| now.login != start.login) {
             saved &= self.startup.set(login);

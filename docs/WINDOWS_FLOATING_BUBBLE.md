@@ -1,6 +1,6 @@
 # Windows floating bubble
 
-Open **Settings → Window → Floating bubble** and turn it on. Each change is saved right away. Click the bubble to open Home or drag it where you want it. **Bubble display** chooses the icon, tokens, cost, or both for Today, This Month, or Total. It also offers limits, the live rate, and [a custom layout](#drawn-displays). The bubble and Edge Dock can run together.
+Open **Settings → Window → Bubble** and turn it on. Each change is saved right away. Click the bubble to open Home or drag it where you want it. **Bubble display** chooses the icon, tokens, cost, or both for Today, This Month, or Total. It also offers limits, the live rate, and [a custom layout](#drawn-displays). The bubble and Edge Dock can run together.
 
 **Open on** is **Click** by default. **Hover (preview)** also opens the window beside the bubble after 250 ms without taking focus. The preview closes when the pointer leaves both, and clicking inside keeps it open. A minimized window goes back to the taskbar afterwards, and a maximized one previews at its normal size. The bubble stays hidden in tray-only mode and while the window is Desktop Pinned, as in Javis.
 
@@ -24,11 +24,11 @@ The other choices replace the text with a small drawing, 24 DIPs high. The bubbl
 
 **Custom…** offers the app or tool icon, one or two bars, percentages, reset times, tokens, cost, the live rate, my own text, spacers, and a dot. **Live preview** shows the items as the bubble draws them. Click **+** to add one, drag it or press the left and right arrow keys to move it, and click it to pick the tool, quota window, range, format, or font. The options open below the preview, where Javis uses a popover. The percentages follow Used or Remaining in AI Tool Limits unless an item picks its own. Text without a reading shows as faint dashes. The tray icon uses [the same editor](WINDOWS_TRAY_READOUTS.md#custom-icon) with its own items.
 
-Limits come from readings the app already has, so choosing one never starts a provider request. The bubble shows **Σ** until there is a reading. A countdown updates when its minute or hour changes.
+Limits come from readings the app already has, so choosing one never starts a provider request. The bubble shows the app icon until there is a reading. A countdown updates when its minute or hour changes.
 
-Text I type shows up right away and is saved when I pause or leave the page. A cost with unpriced usage shows as dashes because there is no room to mark it as partial. If the settings come from a newer version with items this one doesn't know, the first save, including a drag, copies the original file to `floating-bubble.newer-1.json` in the same folder.
+Text I type shows up right away and is saved when I pause or leave the page. A cost with unpriced usage starts with **≥**. If the settings come from a newer version with items this one doesn't know, the first save, including a drag, copies the original file to `floating-bubble.newer-1.json` in the same folder.
 
-Tools show their logo in its own colours, or their first letter if they have none. Javis also draws a glow around the logos, can follow the most recent tool, and also offers plugin items, accounts, and a rate for this device only. I left those out. Tests draw every display off screen from 100% to 300% scaling. I haven't compared these displays with Javis on a real desktop yet.
+Tools show their logo in its own colors with a soft edge behind it, or their first letter if they have none. Javis can also follow the most recent tool, and offers plugin items, accounts, and a rate for this device only. I left those out. Tests draw every display off screen from 100% to 300% scaling. I haven't compared these displays with Javis on a real desktop yet.
 
 ## Compare with Javis
 

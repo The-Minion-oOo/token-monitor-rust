@@ -3,7 +3,7 @@
 use super::appearance::Palette;
 use super::billing_calendar::Calendar;
 use super::billing_cards::{self as cards, Press};
-use super::billing_editor::{CLOSE, DISCARD, Editor, Outcome, Step};
+use super::billing_editor::{CLOSE, Editor, Outcome, Step};
 use super::billing_services::Account;
 use super::billing_summary::{self as summary, Data, Filter, Key, Overview, Worth};
 use super::billing_upcoming as upcoming;
@@ -15,8 +15,8 @@ use super::{
     data_card, emit_benchmark, limit_settings,
 };
 use crate::desktop_locale::{self, Language, fill, phrase};
-use crate::desktop_look::icons;
 use crate::desktop_look::rows::{self, note};
+use crate::desktop_look::{Look, icons};
 use crate::hub::subscriptions::stamp;
 use crate::profile_json;
 use crate::usage::{ModelReport, YearUsage};
@@ -56,10 +56,16 @@ pub(super) struct DashboardView {
     list: cards::View,
     pub(super) calendar: Calendar,
     pub(super) history: billing_history::View,
-    drawer: Drawer,
-    /// What the drawer shows: the step of the editor and the record it is about.
-    drawn: Option<(Step, Option<String>)>,
+    panel: Panel,
     reported: Option<Report>,
+}
+
+/// The drawer with the editor in it.
+#[derive(Default)]
+struct Panel {
+    drawer: Drawer,
+    /// What it shows: the step of the editor and the record it is about.
+    drawn: Option<(Step, Option<String>)>,
 }
 
 /// What a replay checks.
@@ -120,6 +126,8 @@ pub(super) struct Billing {
     owner: Option<ViewportId>,
     /// Settings lists the plans that ended too.
     settings_ended: bool,
+    /// The editor of the main window, over the page that opened it.
+    sheet: Panel,
     /// The Subscriptions page and the Top-ups page of the main window.
     widget: widget::View,
     top_ups: cards::View,
@@ -188,6 +196,7 @@ impl Billing {
             editor: None,
             owner: None,
             settings_ended: false,
+            sheet: Panel::default(),
             widget: widget::View::default(),
             top_ups: cards::View::filtered(Filter::TopUps),
             replay_day: None,
@@ -345,6 +354,7 @@ impl Billing {
             match known {
                 Some(known) => {
                     known.shown = known.shown.take().or(account.shown.clone());
+                    known.plan.clone_from(&account.plan);
                     known.own.clone_from(&account.own);
                     known.balance.clone_from(&account.balance);
                     known.only_money = account.only_money;
@@ -481,7 +491,7 @@ impl Billing {
             }
         }
         self.press(ui.ctx(), press, Kind::Subscription);
-        let outcome = self.drawer(ui, &held, view);
+        let outcome = self.drawer(ui, &held, &mut view.panel, false);
         self.finish(ui.ctx(), outcome);
         self.overview = Some(held);
     }
@@ -538,27 +548,23 @@ impl Billing {
             .show(ui, |ui| {
                 self.banner(ui);
                 let held = self.overview(ui.ctx(), frame);
-                if self.edits(ui.ctx()) {
-                    let outcome = self.contents(ui, &held);
-                    self.finish(ui.ctx(), outcome);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let press = if kind == Kind::Subscription {
+                    let mut view = std::mem::take(&mut self.widget);
+                    let press = widget::page(ui, self.data(&held), &mut view);
+                    self.widget = view;
+                    press
                 } else {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let press = if kind == Kind::Subscription {
-                        let mut view = std::mem::take(&mut self.widget);
-                        let press = widget::page(ui, self.data(&held), &mut view);
-                        self.widget = view;
-                        press
-                    } else {
-                        let mut view = std::mem::take(&mut self.top_ups);
-                        let data = self.data(&held);
-                        let press = cards::kpis(ui, data);
-                        ui.add_space(cards::GAP);
-                        let press = cards::list(ui, data, &mut view).or(press);
-                        self.top_ups = view;
-                        press
-                    };
-                    self.press(ui.ctx(), press, kind);
-                }
+                    let mut view = std::mem::take(&mut self.top_ups);
+                    let data = self.data(&held);
+                    let press = cards::kpis(ui, data);
+                    ui.add_space(cards::GAP);
+                    let press = cards::list(ui, data, &mut view).or(press);
+                    self.top_ups = view;
+                    press
+                };
+                self.press(ui.ctx(), press, kind);
+                self.sheet(ui, &held);
                 if std::mem::take(&mut self.replay_pending) {
                     let report = self.report(self.data(&held));
                     emit_benchmark(BenchmarkEvent::Billing { report });
@@ -626,23 +632,21 @@ impl Billing {
         self.start(ctx, editor);
     }
 
-    /// Draws the editor's contents wherever this window holds them.
-    fn contents(&mut self, ui: &mut Ui, held: &(Key, Overview)) -> Option<Outcome> {
-        let mut editor = self.editor.take()?;
-        let data = self.data(held);
-        let outcome = editor.ui(ui, data);
-        ui.add_space(6.0);
-        let outcome = editor.footer(ui, data).or(outcome);
-        self.editor = Some(editor);
-        outcome
+    /// The editor in the main window, over the page that is drawn behind it.
+    fn sheet(&mut self, ui: &Ui, held: &(Key, Overview)) {
+        let mut sheet = std::mem::take(&mut self.sheet);
+        let outcome = self.drawer(ui, held, &mut sheet, true);
+        self.sheet = sheet;
+        self.finish(ui.ctx(), outcome);
     }
 
-    /// The Dashboard's drawer with the editor in it.
+    /// The editor in the drawer of the Dashboard, or in one from `below`.
     fn drawer(
         &mut self,
         ui: &Ui,
         held: &(Key, Overview),
-        view: &mut DashboardView,
+        view: &mut Panel,
+        below: bool,
     ) -> Option<Outcome> {
         if !self.edits(ui.ctx()) {
             view.drawn = None;
@@ -667,10 +671,13 @@ impl Billing {
             mark: None,
             title: &title,
             subtitle: &subtitle,
-            tall: true,
-            form: step == Step::Form,
+            tall: !below,
+            // The sheet asks before it throws something away.
+            form: step == Step::Form && !below,
             sheet: true,
+            below,
         };
+        editor.beside = if below { drawer::BESIDE } else { 0.0 };
         // Holding Escape asks and doesn't answer.
         let held_down = ui.input(|input| {
             input.events.iter().any(|event| {
@@ -690,10 +697,24 @@ impl Billing {
                 return drawer.body(ui, height, |ui| editor.ui(ui, data));
             }
             let mut foot = ui.available_rect_before_wrap();
-            foot.min.y += height - FOOTER;
-            foot.set_height(FOOTER);
             let outcome = drawer.body(ui, height - FOOTER, |ui| editor.ui(ui, data));
+            foot.min.y = if below {
+                ui.cursor().top()
+            } else {
+                foot.top() + height - FOOTER
+            };
+            foot.set_height(FOOTER);
+            ui.expand_to_include_rect(foot);
             let line = egui::Stroke::new(1.0, drawer::line(ui));
+            if below {
+                let tint = Look::of(ui).surface(0.55);
+                let corners = egui::CornerRadius {
+                    sw: 12,
+                    se: 12,
+                    ..Default::default()
+                };
+                ui.painter().rect_filled(foot, corners, tint);
+            }
             ui.painter().hline(foot.x_range(), foot.top(), line);
             let inside = foot.shrink2(egui::vec2(18.0, 12.0));
             let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(inside));
@@ -846,6 +867,7 @@ impl Billing {
     }
 
     /// Whether the main window has a form open.
+    #[cfg(test)]
     pub(super) fn plan_form_open(&self) -> bool {
         self.owner == Some(ViewportId::ROOT) && self.editor.is_some()
     }

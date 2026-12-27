@@ -44,9 +44,11 @@ use crate::transcripts::{self, TitleCache, Transcript, Turns};
 use crate::tray_quota::{self, Observation};
 use chrono::{Datelike, Local, NaiveDate, Utc};
 use home_sessions::HomeSessions;
+#[cfg(windows)]
+pub(crate) use home_sessions::saved_home_sessions;
 pub(crate) use home_sessions::{
     ClaudeProcessSession, HOME_DEFAULT_ROWS, HOME_MAX_ROWS, HomeSession, SessionPreviews,
-    minutes_left,
+    minutes_left, with_subagents,
 };
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecursiveMode, Watcher};

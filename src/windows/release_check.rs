@@ -1,21 +1,27 @@
 use crate::desktop_locale::{Language, fill, language, phrase};
-use crate::desktop_look::bold;
-use crate::desktop_look::rows::{card_with, fold_row, menu_with, note, row_end, text_width};
+use crate::desktop_look::rows::{
+    card_with, fold_row, menu_with, note, pill, row_end, rule, switch_row, text_width,
+};
+use crate::desktop_look::{Look, bold, bordered, icons, outlined};
 use crate::outbound::Policy;
 use crate::profile_json;
-use eframe::egui::{Context, Ui, ViewportId};
+use chrono::{DateTime, Utc};
+use eframe::egui::{
+    self, Context, Rect, Response, Role, Sense, Stroke, Ui, Vec2, ViewportId, WidgetInfo, pos2,
+};
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, LINK, RETRY_AFTER};
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::{env, thread, time::Duration};
+use std::time::{Duration, Instant};
+use std::{env, thread};
 
 mod notes;
 
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 const FEED: &str = "https://api.github.com/repos/The-Minion-oOo/token-monitor-rust/releases";
 const RELEASES: &str = "https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag";
 const PAGE_SIZE: u8 = 30;
@@ -25,6 +31,10 @@ const PAGE_LIMIT: usize = 4 * 1024 * 1024;
 const PREVIEW_CHARS: usize = 1_200;
 const BODY_CHARS: usize = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
+/// How many of the skipped releases show their notes.
+const SHOWN: usize = 20;
+const FIRST_CHECK: Duration = Duration::from_secs(15);
+const NEXT_CHECK: Duration = Duration::from_secs(2 * 60 * 60);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,34 +85,37 @@ impl Release {
     }
 }
 
-fn prefer(latest: &mut Option<Release>, releases: Vec<Entry>, channel: Channel) {
-    for entry in releases {
+/// Adds the releases of a page that belong to the channel.
+fn collect(found: &mut Vec<Release>, page: Vec<Entry>, channel: Channel) {
+    for entry in page {
         let tag = entry.tag_name;
         let Ok(version) = Version::parse(tag.strip_prefix('v').unwrap_or(&tag)) else {
             continue;
         };
-        if entry.draft
-            || (channel == Channel::Stable && (entry.prerelease || !version.pre.is_empty()))
-            || latest
-                .as_ref()
-                .is_some_and(|latest| version.cmp_precedence(&latest.version) != Ordering::Greater)
-        {
+        let preview = entry.prerelease || !version.pre.is_empty();
+        if entry.draft || (channel == Channel::Stable && preview) {
             continue;
         }
-        let notes = entry
-            .body
-            .unwrap_or_default()
-            .trim()
-            .chars()
-            .take(BODY_CHARS)
-            .collect();
-        *latest = Some(Release {
+        let notes = entry.body.unwrap_or_default();
+        let notes = notes.trim().chars().take(BODY_CHARS).collect();
+        found.push(Release {
             version,
             tag,
             notes,
             read: None,
         });
     }
+}
+
+/// The newest release, and before it every other one that is newer than `installed`.
+fn since(mut found: Vec<Release>, installed: &Version) -> Vec<Release> {
+    found.sort_by(|a, b| b.version.cmp_precedence(&a.version));
+    found.dedup_by(|a, b| a.version == b.version);
+    let newer = |release: &&Release| release.version.cmp_precedence(installed).is_gt();
+    let newer = found.iter().take_while(newer).count();
+    // One more than are shown, to know whether there are others.
+    found.truncate(newer.clamp(1, SHOWN + 1));
+    found
 }
 
 #[derive(Clone)]
@@ -133,7 +146,7 @@ impl Feed {
         }
     }
 
-    fn check(&self, channel: Channel) -> Result<Option<Release>, CheckError> {
+    fn check(&self, channel: Channel) -> Report {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -154,12 +167,8 @@ impl Feed {
         })
     }
 
-    async fn lookup(
-        &self,
-        client: &reqwest::Client,
-        channel: Channel,
-    ) -> Result<Option<Release>, CheckError> {
-        let mut latest = None;
+    async fn lookup(&self, client: &reqwest::Client, channel: Channel) -> Report {
+        let mut found = Vec::new();
         for page in 1..=PAGES {
             let mut response = client
                 .get(format!("{}?per_page={PAGE_SIZE}&page={page}", self.url))
@@ -201,9 +210,9 @@ impl Feed {
                 body.extend_from_slice(&chunk);
             }
             let releases = serde_json::from_slice(&body).map_err(|_| CheckError::Response)?;
-            prefer(&mut latest, releases, channel);
+            collect(&mut found, releases, channel);
             if !next {
-                return Ok(latest);
+                return Ok(since(found, &installed()));
             }
         }
         Err(CheckError::Response)
@@ -229,29 +238,58 @@ impl CheckError {
     }
 }
 
-type Report = Result<Option<Release>, CheckError>;
+/// The releases to show, the newest first.
+type Report = Result<Vec<Release>, CheckError>;
+
+fn installed() -> Version {
+    Version::parse(INSTALLED).expect("Cargo version")
+}
+
+/// The choices about looking for releases. Nothing asks GitHub until they allow it.
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Choices {
+    automatic: bool,
+    /// The release whose notice was closed.
+    dismissed: Option<String>,
+}
 
 pub(super) struct Settings {
     path: PathBuf,
     channel: Channel,
     feed: Feed,
     pending: Option<Receiver<Report>>,
-    report: Option<Report>,
+    /// What the last check that worked found, and when.
+    found: Option<(Vec<Release>, DateTime<Utc>)>,
+    failed: Option<CheckError>,
     save_failed: bool,
+    choices_path: PathBuf,
+    choices: Choices,
+    next: Option<Instant>,
+    /// The newest release whose notes were opened for the reader once.
+    presented: Option<Version>,
 }
 
 impl Settings {
     pub(super) fn open(root: &Path, benchmark: bool) -> Self {
         let path = root.join("release-channel.json");
+        let choices_path = root.join("update-checks.json");
         let channel = profile_json::read_limited(&path, 128)
             .unwrap_or_else(|_| Channel::for_version(INSTALLED));
+        let choices: Choices = profile_json::read_limited(&choices_path, 1024).unwrap_or_default();
+        let next = choices.automatic.then(|| Instant::now() + FIRST_CHECK);
         Self {
             path,
             channel,
             feed: Feed::open(benchmark),
             pending: None,
-            report: None,
+            found: None,
+            failed: None,
             save_failed: false,
+            choices,
+            choices_path,
+            next,
+            presented: None,
         }
     }
 
@@ -262,8 +300,35 @@ impl Settings {
         self.save_failed = profile_json::write(&self.path, &channel).is_err();
         if !self.save_failed {
             self.channel = channel;
-            self.report = None;
+            self.found = None;
+            self.failed = None;
+            self.next = self.next.map(|_| Instant::now());
         }
+    }
+
+    fn keep(&mut self, choices: Choices) -> bool {
+        self.save_failed = profile_json::write(&self.choices_path, &choices).is_err();
+        if !self.save_failed {
+            self.choices = choices;
+        }
+        !self.save_failed
+    }
+
+    pub(super) fn automatic(&self) -> bool {
+        self.choices.automatic
+    }
+
+    /// Returns whether the choice is saved. Turning it on checks right away.
+    pub(super) fn set_automatic(&mut self, automatic: bool) -> bool {
+        let saved = self.keep(Choices {
+            automatic,
+            ..self.choices.clone()
+        });
+        // Suspend the timer even if a busy or unwritable profile could not save an opt-out.
+        if saved || !automatic {
+            self.next = (saved && automatic).then(Instant::now);
+        }
+        saved
     }
 
     fn check(&mut self, ctx: &Context) {
@@ -271,7 +336,7 @@ impl Settings {
         let channel = self.channel;
         let feed = self.feed.clone();
         let wake = ctx.clone();
-        self.report = None;
+        self.next = self.next.map(|_| Instant::now() + NEXT_CHECK);
         match thread::Builder::new()
             .name("release-check".into())
             .spawn(move || {
@@ -279,18 +344,118 @@ impl Settings {
                 wake.request_repaint_of(ViewportId::ROOT);
             }) {
             Ok(_) => self.pending = Some(receive),
-            Err(_) => self.report = Some(Err(CheckError::Service)),
+            Err(_) => self.failed = Some(CheckError::Service),
         }
     }
 
-    pub(super) fn poll(&mut self) {
+    /// Takes the answer of a check, and starts the next one when it is time for it.
+    pub(super) fn poll(&mut self, ctx: &Context) {
         if let Some(response) = &self.pending {
-            self.report = Some(match response.try_recv() {
+            let report = match response.try_recv() {
                 Ok(report) => report,
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => Err(CheckError::Service),
-            });
+            };
             self.pending = None;
+            self.failed = None;
+            match report {
+                Ok(found) => self.found = Some((found, Utc::now())),
+                Err(error) => self.failed = Some(error),
+            }
+        }
+        if let Some(next) = self.next {
+            match next.checked_duration_since(Instant::now()) {
+                Some(wait) if !wait.is_zero() => {
+                    ctx.request_repaint_after_for(wait, ViewportId::ROOT);
+                }
+                _ => self.check(ctx),
+            }
+        }
+    }
+
+    /// The releases that are newer than this one.
+    fn newer(&self) -> &[Release] {
+        let found = self.found.as_ref().map_or(&[][..], |(found, _)| found);
+        let newer = |release: &Release| release.version.cmp_precedence(&installed()).is_gt();
+        match found.first() {
+            Some(newest) if newer(newest) => found,
+            _ => &[],
+        }
+    }
+
+    /// The button in the footer for a newer release, until its notice is closed.
+    pub(super) fn notice(&mut self, ui: &mut Ui) {
+        let Some(tag) = self.newer().first().map(|newest| newest.tag.clone()) else {
+            return;
+        };
+        if self.choices.dismissed.as_ref() == Some(&tag) {
+            return;
+        }
+        let label = fill(ui, "{tag} is available", &[("tag", &tag)]);
+        let button = notice_button(ui, &label);
+        let mut dismissed = false;
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&button));
+        if !open {
+            button
+                .clone()
+                .on_hover_ui(|ui| dismissed |= self.card(ui, &label));
+        }
+        egui::Popup::menu(&button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| dismissed |= self.card(ui, &label));
+        if dismissed {
+            egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&button));
+            self.keep(Choices {
+                dismissed: Some(tag),
+                ..self.choices.clone()
+            });
+        }
+    }
+
+    /// The notes of the releases since this one. Returns whether the notice was closed.
+    fn card(&mut self, ui: &mut Ui, title: &str) -> bool {
+        let width = (ui.ctx().content_rect().width() - 24.0).min(320.0) - 24.0;
+        ui.set_width(width.max(160.0));
+        let mut dismissed = false;
+        ui.horizontal(|ui| {
+            ui.label(bold(ui, title));
+            let text = phrase(ui, "Dismiss this version");
+            row_end(ui, text_width(ui, text), |ui| {
+                let text = egui::RichText::new(text).small();
+                dismissed = ui.add(egui::Button::new(text).frame(false)).clicked();
+            });
+        });
+        note(ui, fill(ui, "You have {tag}", &[("tag", &VERSION)]));
+        let height = (ui.ctx().content_rect().height() - 140.0).clamp(60.0, 380.0);
+        let area = egui::ScrollArea::vertical().max_height(height);
+        area.show(ui, |ui| self.notes(ui));
+        dismissed
+    }
+
+    fn notes(&mut self, ui: &mut Ui) {
+        let language = language(ui);
+        let Some((found, _)) = &mut self.found else {
+            return;
+        };
+        let several = found.len() > 1;
+        for (index, release) in found.iter_mut().take(SHOWN).enumerate() {
+            if index > 0 {
+                rule(ui);
+            }
+            let page = format!("{RELEASES}/{}", release.tag);
+            if several {
+                ui.hyperlink_to(bold(ui, release.tag.as_str()), &page);
+            }
+            release.read_notes(language);
+            notes_ui(ui, release);
+            if !several {
+                ui.hyperlink_to(phrase(ui, "View full release"), page);
+            }
+        }
+        if found.len() > SHOWN {
+            rule(ui);
+            let older = phrase(ui, "Older releases on GitHub");
+            ui.hyperlink_to(older, RELEASES.trim_end_matches("/tag"));
         }
     }
 
@@ -300,60 +465,96 @@ impl Settings {
 
     fn card_ui(&mut self, ui: &mut Ui) {
         let pending = self.pending.is_some();
-        ui.add_enabled_ui(!pending, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(bold(ui, concat!("v", env!("CARGO_PKG_VERSION"))));
-                let check = phrase(ui, "Check for updates");
-                row_end(ui, text_width(ui, check) + 20.0, |ui| {
-                    if ui.button(check).clicked() {
-                        self.check(ui.ctx());
-                    }
-                });
+        let newest = self.newer().first();
+        let newest = newest.map(|release| (release.version.clone(), release.tag.clone()));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(bold(ui, VERSION));
+            let look = Look::of(ui);
+            let (text, color) = match (&newest, &self.found) {
+                (Some((_, tag)), _) => {
+                    (fill(ui, "{tag} is available", &[("tag", tag)]), look.accent)
+                }
+                (None, Some((found, _))) if !found.is_empty() => {
+                    (phrase(ui, "Up to date").to_owned(), look.muted)
+                }
+                (None, Some(_)) => (String::new(), look.muted),
+                (None, None) => (phrase(ui, "Not checked").to_owned(), look.muted),
+            };
+            if !text.is_empty() {
+                pill(ui, &text, color, color);
+            }
+            let check = phrase(
+                ui,
+                if pending {
+                    "Checking for updates…"
+                } else {
+                    "Check for updates"
+                },
+            );
+            row_end(ui, text_width(ui, check) + 20.0, |ui| {
+                if ui.add_enabled(!pending, egui::Button::new(check)).clicked() {
+                    self.check(ui.ctx());
+                }
             });
-            let mut channel = self.channel;
+        });
+        if let Some((found, at)) = &self.found {
+            if found.is_empty() {
+                note(ui, "No published releases in this channel.");
+            }
+            let age = language(ui).age(*at, Utc::now());
+            note(ui, fill(ui, "Last checked {age}", &[("age", &age)]));
+        }
+        if let Some(error) = self.failed {
+            note(ui, error.label());
+        }
+        let mut automatic = self.choices.automatic;
+        if switch_row(ui, "Check for updates automatically", &mut automatic) {
+            self.set_automatic(automatic);
+        }
+        note(
+            ui,
+            "Asks GitHub for new releases every two hours. Nothing is downloaded.",
+        );
+        let mut channel = self.channel;
+        ui.add_enabled_ui(!pending, |ui| {
             menu_with(ui, "Release channel", channel.label(), |ui| {
                 for option in [Channel::Stable, Channel::Preview] {
                     ui.selectable_value(&mut channel, option, phrase(ui, option.label()));
                 }
             });
-            self.select(channel);
         });
+        self.select(channel);
         if self.save_failed {
-            note(
-                ui,
-                "Could not save the release channel. Choose it again to retry.",
-            );
+            note(ui, "Could not save the update settings. Try again.");
         }
-        if pending {
-            note(ui, "Checking for updates…");
-            return;
-        }
-        match &mut self.report {
-            None => {}
-            Some(Err(error)) => note(ui, error.label()),
-            Some(Ok(None)) => note(ui, "No published releases in this channel."),
-            Some(Ok(Some(latest))) => {
-                let newer = Version::parse(INSTALLED)
-                    .is_ok_and(|installed| latest.version.cmp_precedence(&installed).is_gt());
-                let message = if newer {
-                    "Update available · {tag}"
-                } else {
-                    "Up to date · Latest {tag}"
-                };
-                note(ui, fill(ui, message, &[("tag", &latest.tag)]));
-                if !latest.notes.is_empty() {
-                    fold_row(ui, "Release notes preview", "", None, |ui| {
-                        latest.read_notes(language(ui));
-                        notes_ui(ui, latest);
-                    });
-                }
-                ui.hyperlink_to(
-                    phrase(ui, "View release notes"),
-                    format!("{RELEASES}/{}", latest.tag),
-                );
-            }
+        if let Some((version, tag)) = newest {
+            // The notes of a release that was just found open once by themselves.
+            let present = self.presented.as_ref() != Some(&version);
+            let title = if self.newer().len() > 1 {
+                fill(ui, "Changes since {tag}", &[("tag", &VERSION)])
+            } else {
+                fill(ui, "What’s new in {tag}", &[("tag", &tag)])
+            };
+            fold_row(ui, &title, "", present.then_some(true), |ui| self.notes(ui));
+            self.presented = Some(version);
         }
     }
+}
+
+/// The footer button: a download arrow with a dot, as in the desktop app.
+fn notice_button(ui: &mut Ui, label: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(super::chrome::FOOTER_CONTROL, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let look = Look::of(ui);
+    let lit = response.hovered() || outlined(&response);
+    let (fill, line) = if lit { (0.17, 0.52) } else { (0.1, 0.34) };
+    let line = Stroke::new(1.0, look.tint(look.accent, line));
+    bordered(ui.painter(), rect, 7, look.tint(look.accent, fill), line);
+    let icon = Rect::from_center_size(rect.center(), Vec2::splat(14.0));
+    icons::paint(ui.painter(), icons::IMPORT, icon, look.accent);
+    let dot = pos2(rect.right() - 10.5, rect.top() + 8.5);
+    ui.painter().circle_filled(dot, 2.5, look.accent);
+    response
 }
 
 fn notes_ui(ui: &mut Ui, release: &Release) {
@@ -473,7 +674,8 @@ mod tests {
                 ),
                 ("200 OK", "", second.to_string()),
             ]);
-            let release = feed.check(channel).unwrap().unwrap();
+            let found = feed.check(channel).unwrap();
+            let release = &found[0];
             let expected = if channel == Channel::Stable {
                 "v0.2.1"
             } else {
@@ -512,8 +714,103 @@ mod tests {
             requests.join().unwrap();
         }
         let (feed, requests) = serve(vec![("200 OK", "", "[]".into())]);
-        assert!(feed.check(Channel::Stable).unwrap().is_none());
+        assert!(feed.check(Channel::Stable).unwrap().is_empty());
         requests.join().unwrap();
+    }
+
+    fn release(tag: &str) -> Release {
+        Release {
+            version: Version::parse(&tag[1..]).unwrap(),
+            tag: tag.into(),
+            notes: "Generated release notes".into(),
+            read: None,
+        }
+    }
+
+    #[test]
+    fn every_skipped_release_is_kept_and_otherwise_only_the_newest() {
+        let found = || ["v0.2.0", "v0.4.0", "v0.3.0", "v0.1.0"].map(release).into();
+        let tags = |installed: &str| -> Vec<String> {
+            let installed = Version::parse(installed).unwrap();
+            let shown = since(found(), &installed).into_iter();
+            shown.map(|release| release.tag).collect()
+        };
+        assert_eq!(tags("0.1.5"), ["v0.4.0", "v0.3.0", "v0.2.0"]);
+        assert_eq!(tags("0.4.0"), ["v0.4.0"]);
+        assert_eq!(tags("0.5.0"), ["v0.4.0"]);
+        assert!(since(Vec::new(), &Version::new(1, 0, 0)).is_empty());
+    }
+
+    #[test]
+    fn nothing_is_asked_until_automatic_checks_are_on_and_a_notice_stays_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let open = || Settings::open(root.path(), false);
+        let mut settings = open();
+        settings.poll(&ctx);
+        assert!(!settings.automatic() && settings.next.is_none() && settings.pending.is_none());
+
+        let (feed, requests) = serve(vec![(
+            "200 OK",
+            "",
+            serde_json::json!([entry("v999.0.0", true, false)]).to_string(),
+        )]);
+        settings.feed = feed;
+        settings.channel = Channel::Preview;
+        assert!(settings.set_automatic(true) && open().automatic());
+        settings.poll(&ctx);
+        requests.join().unwrap();
+        while settings.found.is_none() {
+            assert_eq!(settings.failed, None);
+            settings.poll(&ctx);
+        }
+        assert_eq!(settings.newer().len(), 1);
+        assert!(settings.pending.is_none());
+        let shown = |settings: &mut Settings, click: &[&str]| {
+            crate::desktop_look::rows::clicked_all(click, |ui| {
+                let before = ui.cursor();
+                settings.notice(ui);
+                ui.cursor() != before
+            })
+        };
+        assert!(shown(&mut settings, &[]));
+        shown(
+            &mut settings,
+            &["v999.0.0 is available", "Dismiss this version"],
+        );
+        assert!(!shown(&mut settings, &[]));
+        assert_eq!(open().choices.dismissed.as_deref(), Some("v999.0.0"));
+        settings.found.as_mut().unwrap().0[0] = release("v999.1.0");
+        assert!(shown(&mut settings, &[]));
+    }
+
+    #[test]
+    fn older_profiles_and_failed_opt_outs_leave_the_timer_suspended() {
+        let root = tempfile::tempdir().unwrap();
+        profile_json::write(&root.path().join("release-channel.json"), &Channel::Preview).unwrap();
+        let open = || Settings::open(root.path(), true);
+        let ctx = Context::default();
+        for mut settings in [open(), {
+            std::fs::write(root.path().join("update-checks.json"), "{").unwrap();
+            open()
+        }] {
+            assert_eq!(settings.channel, Channel::Preview);
+            settings.poll(&ctx);
+            assert!(!settings.automatic() && settings.next.is_none() && settings.pending.is_none());
+        }
+
+        let mut settings = open();
+        assert!(settings.set_automatic(true) && open().automatic());
+        let saved_path = settings.choices_path.clone();
+        settings.choices_path = root.path().join("blocked");
+        std::fs::create_dir(&settings.choices_path).unwrap();
+        assert!(!settings.set_automatic(false));
+        settings.poll(&ctx);
+        assert!(settings.save_failed && settings.next.is_none() && settings.pending.is_none());
+
+        settings.choices_path = saved_path;
+        assert!(settings.set_automatic(false));
+        assert!(!open().automatic());
     }
 
     #[test]

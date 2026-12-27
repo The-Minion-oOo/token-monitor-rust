@@ -107,8 +107,8 @@ impl Plugins {
         let count = self.list().count();
         let on = self.list().filter(|plugin| self.running(*plugin)).count();
         match (count, self.saved.plugins_enabled) {
-            (0, _) => String::new(),
             (_, false) => language.phrase("Off").into(),
+            (0, _) => String::new(),
             _ => language.fill("{on} of {count} on", &[("on", &on), ("count", &count)]),
         }
     }
@@ -818,6 +818,9 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = Plugins::open(profile.path(), false);
         assert_eq!(plugins.summary(Language::English), "");
+        plugins.enable_all(false);
+        assert_eq!(plugins.summary(Language::English), "Off");
+        plugins.enable_all(true);
         let labels = drawn(|ui| {
             plugins.windows_settings(ui);
         });

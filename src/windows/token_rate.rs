@@ -430,7 +430,7 @@ fn history_chart(ui: &mut Ui, area: Rect, readings: &[(Instant, f64)], unit: Rat
 
 impl TrayApp {
     /// The average rate of the range on screen, for the title.
-    pub(super) fn average_rate(&self, ui: &Ui) -> Option<String> {
+    pub(super) fn average_rate(&self) -> Option<(f64, RateUnit)> {
         let view = self.shown_view();
         let usage = self.usage_for_headline(view).detail_for_period(
             self.view_period(view),
@@ -438,7 +438,7 @@ impl TrayApp {
             &self.retained_history_days,
         );
         let unit = self.home_settings.rate_unit();
-        title_text(ui, usage.pricing?.timing?, unit)
+        title_rate(usage.pricing?.timing?, unit)
     }
 
     /// The live rate in the footer. `hidden` makes room for something else there.
@@ -461,15 +461,69 @@ impl TrayApp {
 }
 
 /// Nothing below one, which would read as a pace of zero.
-fn title_text(ui: &Ui, usage: Counters, unit: RateUnit) -> Option<String> {
-    let rate = unit.of(usage).round();
+fn title_rate(usage: Counters, unit: RateUnit) -> Option<(f64, RateUnit)> {
+    let rate = unit.of(usage);
+    (rate.round() > 0.0).then_some((rate, unit))
+}
+
+pub(super) fn title_text(ui: &Ui, (rate, unit): (f64, RateUnit)) -> String {
     let unit = match unit {
         RateUnit::TokensPerSecond => "tok/s",
         RateUnit::TokensPerMinute => "tok/min",
     };
     let language = desktop_locale::language(ui);
-    let value = detail_tokens::Mode::read(ui).compact_count(rate as u128, language);
-    (rate > 0.0).then(|| format!("≈ {value} {unit}"))
+    let value = detail_tokens::Mode::read(ui).compact_count(rate.round() as u128, language);
+    format!("≈ {value} {unit}")
+}
+
+/// The rate beside the title mark races up while the mark is held, and comes back after it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Boost {
+    #[default]
+    Rest,
+    /// Since when, and the rate it started from.
+    Held(f64, f64),
+    /// Since when, and the rate it had reached.
+    Settling(f64, f64),
+}
+
+impl Boost {
+    const DOUBLES: f64 = 0.52;
+    /// Anything shorter is a click.
+    const HOLD: f64 = 0.18;
+    const SETTLES: f64 = 0.72;
+    const MOST: f64 = 1e12;
+
+    fn reached(since: f64, base: f64, now: f64) -> f64 {
+        (base * ((now - since) / Self::DOUBLES).exp2()).min(Self::MOST)
+    }
+
+    /// The rate to show for `rate`, and whether this press was too long for a click.
+    pub(super) fn step(&mut self, held: bool, rate: f64, now: f64) -> (f64, bool) {
+        let mut long = false;
+        match *self {
+            Self::Held(..) if held => {}
+            Self::Held(since, base) => {
+                long = now - since >= Self::HOLD;
+                *self = match long {
+                    true => Self::Settling(now, Self::reached(since, base, now)),
+                    false => Self::Rest,
+                };
+            }
+            _ if held => *self = Self::Held(now, rate),
+            Self::Settling(since, _) if now - since >= Self::SETTLES => *self = Self::Rest,
+            _ => {}
+        }
+        let shown = match *self {
+            Self::Rest => rate,
+            Self::Held(since, base) => Self::reached(since, base, now),
+            Self::Settling(since, from) => {
+                let left = 1.0 - ((now - since) / Self::SETTLES).min(1.0);
+                rate + (from - rate) * left.powi(3)
+            }
+        };
+        (shown, long)
+    }
 }
 
 #[cfg(test)]
@@ -763,10 +817,32 @@ mod tests {
     }
 
     #[test]
+    fn holding_the_title_mark_races_the_rate_and_a_click_does_not() {
+        let mut boost = Boost::default();
+        assert_eq!(boost.step(false, 40.0, 0.0), (40.0, false));
+        assert_eq!(boost.step(true, 40.0, 1.0), (40.0, false));
+        // Let go after a tenth of a second, it was a click.
+        assert_eq!(boost.step(false, 40.0, 1.1), (40.0, false));
+        assert_eq!(boost, Boost::Rest);
+
+        boost.step(true, 40.0, 2.0);
+        assert_eq!(boost.step(true, 40.0, 2.0 + 2.0 * Boost::DOUBLES).0, 160.0);
+        let end = 2.0 + 2.0 * Boost::DOUBLES;
+        assert_eq!(boost.step(false, 40.0, end), (160.0, true));
+        let half = boost.step(false, 40.0, end + Boost::SETTLES / 2.0);
+        assert!((half.0 - 55.0).abs() < 0.001 && !half.1, "{half:?}");
+        assert_eq!(boost.step(false, 40.0, end + 1.0), (40.0, false));
+        assert_eq!(boost, Boost::Rest);
+
+        boost.step(true, 40.0, 5.0);
+        assert_eq!(boost.step(true, 40.0, 500.0).0, Boost::MOST);
+    }
+
+    #[test]
     fn the_title_leaves_out_a_rate_that_rounds_to_zero() {
         let ctx = Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let text = |usage, unit| title_text(ui, usage, unit);
+            let text = |usage, unit| title_rate(usage, unit).map(|rate| title_text(ui, rate));
             let (speed, burn) = (RateUnit::TokensPerSecond, RateUnit::TokensPerMinute);
             let usage = counters(350_000, 300, 7_000);
             assert_eq!(text(usage, speed).unwrap(), "≈ 43 tok/s");

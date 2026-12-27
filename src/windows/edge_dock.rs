@@ -40,6 +40,12 @@ struct Layout {
     /// How far down the single dock sits.
     #[serde(deserialize_with = "places::read_offset")]
     offset: u16,
+    /// How far across the screen the single dock floats.
+    #[serde(
+        deserialize_with = "places::read_across",
+        skip_serializing_if = "Option::is_none"
+    )]
+    across: Option<u16>,
     /// A dock on every display instead of the chosen one.
     all_displays: bool,
     /// `None` follows `edge`, which stays with the single dock.
@@ -195,6 +201,7 @@ impl Default for Layout {
             edge: Edge::Right,
             display: None,
             offset: OFFSET,
+            across: None,
             all_displays: false,
             all_displays_edge: None,
             places: BTreeMap::new(),
@@ -442,7 +449,7 @@ impl Dock {
         match shortcut {
             Shortcut::Toggle => self.saved.enabled,
             Shortcut::Mode(mode) => self.saved.visibility() == mode,
-            Shortcut::Side(edge) => self.saved.edge() == edge,
+            Shortcut::Side(edge) => !self.saved.floats() && self.saved.edge() == edge,
         }
     }
 
@@ -536,9 +543,13 @@ impl Dock {
             ui,
             title,
             "A slim rail at the screen edge for limits and usage. Push the pointer to the edge to reveal it. Drag to move or switch sides.",
-            &[mode.label(), next.edge().label()]
-                .map(|text| phrase(ui, text))
-                .join(" · "),
+            &if next.floats() {
+                [Visibility::Always.label(), "Floating"]
+            } else {
+                [mode.label(), next.edge().label()]
+            }
+            .map(|text| phrase(ui, text))
+            .join(" · "),
             &mut next.enabled,
         );
         let first = Layout::default();
@@ -547,7 +558,7 @@ impl Dock {
                 let modes = Visibility::ALL.map(|mode| (mode, mode.label()));
                 chosen |= undo_choices(ui, "Visibility", &mut mode, &modes, first.visibility());
                 next.set_visibility(mode);
-                if mode != Visibility::Always {
+                if mode != Visibility::Always && !next.floats() {
                     let ranges = [
                         (TriggerRange::Rail, "Dock span"),
                         (TriggerRange::Handle, "Near the handle only"),
@@ -563,10 +574,16 @@ impl Dock {
                         "Each display remembers where you drag its Dock. Screen edge sets the default.",
                     );
                 }
-                let edges = [Edge::Left, Edge::Right].map(|edge| (edge, edge.label()));
-                let mut edge = next.edge();
-                chosen |= undo_choices(ui, "Screen edge", &mut edge, &edges, first.edge());
-                next.set_edge(edge);
+                let edges = [Edge::Left, Edge::Right].map(|edge| (Some(edge), edge.label()));
+                let before = (!next.floats()).then(|| next.edge());
+                let mut edge = before;
+                let right = Some(first.edge());
+                chosen |= undo_choices(ui, "Screen edge", &mut edge, &edges, right);
+                if edge != before
+                    && let Some(edge) = edge
+                {
+                    next.set_edge(edge);
+                }
                 if !next.all_displays {
                     chosen |= self.display_menu(ui, &mut next.display);
                 }

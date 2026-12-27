@@ -2,7 +2,7 @@ use super::activity_stage::Metric;
 use super::appearance::Palette;
 use super::dashboard_details::Item;
 use super::dashboard_drawer::{self as drawer, BarRow, Mark, OVERVIEW_COLUMNS};
-use super::{currency, detail_tokens, model_settings};
+use super::{currency, detail_tokens, model_settings, motion};
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{bold, capitals, heavy_font, rows as controls, scaled};
 use crate::scanner_report::ModelUsage;
@@ -319,8 +319,11 @@ impl View {
                 drawer::ghost_rows(ui, if both { 3 } else { 5 }, 26.0, drawer::ghost_bar_row);
             }
             let limit = if both { 6 } else { usize::MAX };
-            for row in ranked(rows, self.metric).into_iter().take(limit) {
-                let click = self.row(ui, frame, row, conversations, display);
+            let rows = ranked(rows, self.metric).into_iter().take(limit);
+            for (place, row) in rows.enumerate() {
+                let click = motion::reorder(ui, row.key.id(), place, |ui| {
+                    self.row(ui, frame, row, conversations, display)
+                });
                 if click.clicked() {
                     open = Some((row.key.item(), click.id));
                 }

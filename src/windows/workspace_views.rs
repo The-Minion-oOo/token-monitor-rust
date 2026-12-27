@@ -303,7 +303,7 @@ impl Settings {
                 };
                 let moved = ui.vertical(list).inner;
                 let inspector =
-                    |ui: &mut Ui| rows::frame(ui, |ui| self.inspector(ui, &shown, models, extra));
+                    |ui: &mut Ui| rows::panel(ui, |ui| self.inspector(ui, &shown, models, extra));
                 let control = ui.vertical(inspector).inner;
                 moved.or(control)
             })
@@ -344,7 +344,14 @@ impl Settings {
         }
         if !self.saved.hidden.is_empty() {
             ui.add_space(4.0);
-            rows::note(ui, "Not shown");
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(2.0);
+                rows::note(ui, "Not shown");
+                let (_, rest) = ui.allocate_space(egui::vec2(ui.available_width(), 1.0));
+                let line = egui::Stroke::new(1.0, Look::of(ui).line(0.14));
+                ui.painter().hline(rest.x_range(), rest.center().y, line);
+            });
             for view in self.saved.hidden.clone() {
                 ui.push_id(view, |ui| {
                     let row = self.view_button(ui, view).rect;
@@ -366,7 +373,8 @@ impl Settings {
         }
         ui.horizontal(|ui| {
             let width = ui.available_width() - 26.0;
-            ui.scope(|ui| {
+            // A long text takes a second line, so that the list keeps its width.
+            ui.vertical(|ui| {
                 ui.set_max_width(width);
                 rows::note(ui, "Drag to reorder");
             });
@@ -393,7 +401,7 @@ impl Settings {
         let look = Look::of(ui);
         let painter = ui.painter();
         if selected || response.hovered() || response.has_focus() {
-            let strength = if selected { 0.14 } else { 0.06 };
+            let strength = if selected { 0.12 } else { 0.06 };
             painter.rect_filled(rect, 7, look.overlay(strength));
         }
         if response.has_focus() {
@@ -402,7 +410,7 @@ impl Settings {
         }
         let color = if selected { look.text } else { look.muted };
         let center = rect.left_center() + egui::vec2(13.0, 0.0);
-        let icon_rect = egui::Rect::from_center_size(center, egui::vec2(14.0, 14.0));
+        let icon_rect = egui::Rect::from_center_size(center, egui::vec2(13.0, 13.0));
         paint(painter, icon(view), icon_rect, color);
         let text = egui::WidgetText::from(name).into_galley(
             ui,
@@ -428,10 +436,11 @@ impl Settings {
         let title = desktop_locale::text(ui, label(view));
         let changed = ui
             .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 9.0;
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
                 let look = Look::of(ui);
-                ui.painter().rect_filled(rect, 7, look.overlay(0.09));
+                ui.painter().rect_filled(rect, 8, look.overlay(0.12));
                 paint(ui.painter(), icon(view), rect.shrink(6.0), look.text);
                 ui.label(bold(ui, title).size(scaled(ui, 12.5)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

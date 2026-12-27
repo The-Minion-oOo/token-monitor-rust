@@ -1,6 +1,7 @@
 use super::{
     ChartDay,
     appearance::Palette,
+    currency,
     detail_tokens::compact,
     home::{ActiveDaysRange, jump_mark, usage_lines::heading_line},
 };
@@ -10,7 +11,7 @@ use crate::desktop_look::{self, Look, bold, icons, scaled};
 use crate::desktop_ui::Compact;
 use crate::usage::ActivityDayPrice;
 use chrono::{Datelike, NaiveDate};
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Ui};
+use eframe::egui::{self, Color32, Pos2, Rect, Response, RichText, Ui};
 use std::collections::BTreeMap;
 
 pub(super) const TILE: f32 = 9.0;
@@ -142,7 +143,13 @@ impl HomeActivity {
         })
     }
 
-    pub(super) fn trend(&self, ui: &mut Ui, exact: bool) -> bool {
+    pub(super) fn trend(
+        &self,
+        ui: &mut Ui,
+        exact: bool,
+        prices: Option<&BTreeMap<NaiveDate, ActivityDayPrice>>,
+        display: currency::Display,
+    ) -> bool {
         let palette = Palette::workspace(ui);
         heading_line(ui, |ui| {
             section_label(ui, "Trend", palette.text);
@@ -164,7 +171,13 @@ impl HomeActivity {
             ui.small(RichText::new(phrase(ui, status)).color(palette.secondary));
             return false;
         }
-        draw_trend(ui, &points, palette, exact)
+        let language = desktop_locale::language(ui);
+        let cost = |date| {
+            let day = self.days.iter().rev().find(|day| day.date == date)?;
+            let usd = CalendarMetric::Cost(prices).cost(day);
+            (usd > 0.0).then(|| display.whole_cost(language, usd))
+        };
+        draw_trend(ui, &points, &cost, palette, exact)
     }
 }
 
@@ -354,7 +367,7 @@ fn draw_grid(
                 {
                     ui.interact(cell, ui.scope_id().with(day.date), egui::Sense::hover())
                         .on_hover_ui_at_pointer(|ui| {
-                            ui.label(tooltip(day.date, total, compact(ui.ctx()), false));
+                            day_tooltip(ui, day.date, total, None, false);
                         });
                     paint.rect_stroke(
                         cell,
@@ -425,6 +438,71 @@ fn tooltip(date: NaiveDate, total: u128, compact: Compact, exact: bool) -> Strin
     format!("{date} · {tokens} {}", language.text(Text::Tokens))
 }
 
+/// A day under the pointer: its tokens, what they cost and the date, one below the other.
+fn day_tooltip(ui: &mut Ui, date: NaiveDate, total: u128, cost: Option<String>, exact: bool) {
+    let language = desktop_locale::language(ui);
+    let look = Look::of(ui);
+    let tokens = match exact {
+        true => language.count(total),
+        false => compact(ui.ctx()).count(total),
+    };
+    let [large, small] = [11.0, 9.0].map(|size| scaled(ui, size));
+    let tokens = bold(ui, tokens).size(large).color(look.text);
+    let unit = format!(" {}", language.text(Text::Tokens));
+    let unit = RichText::new(unit).size(large).color(look.muted);
+    let mut line = egui::text::LayoutJob::default();
+    for part in [tokens, unit] {
+        part.append_to(
+            &mut line,
+            ui.style(),
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+    }
+    let below = cost.into_iter().chain([date.to_string()]);
+    let below = below.map(|text| RichText::new(text).size(small).color(look.muted).into());
+    centered(ui, std::iter::once(line.into()).chain(below));
+}
+
+/// Short lines in the middle of a tooltip, which is as wide as the longest one.
+pub(super) fn centered(ui: &mut Ui, lines: impl Iterator<Item = egui::WidgetText>) {
+    let lines: Vec<_> = lines
+        .map(|line| {
+            line.into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            )
+        })
+        .collect();
+    let width = lines.iter().map(|line| line.size().x).fold(54.0, f32::max);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for line in lines {
+        let size = egui::vec2(width, line.size().y);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let text = line.text().to_owned();
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+        let left = rect.center().x - line.size().x / 2.0;
+        ui.painter()
+            .galley(egui::pos2(left, rect.top()), line, Color32::PLACEHOLDER);
+    }
+}
+
+/// Shows `tooltip` under the pointer, or above `point` when the keyboard chose it.
+pub(super) fn chart_tooltip(response: &Response, point: Pos2, tooltip: impl FnOnce(&mut Ui)) {
+    if response.hovered() {
+        response.clone().on_hover_ui_at_pointer(tooltip);
+        return;
+    }
+    let mut place = egui::Tooltip::for_widget(response);
+    place.popup = place
+        .popup
+        .anchor(Rect::from_center_size(point, egui::vec2(1.0, 1.0)));
+    place.popup = place.popup.align(egui::RectAlign::TOP);
+    place.show(tooltip);
+}
+
 fn trend_points(days: &[ChartDay]) -> Vec<(NaiveDate, u128)> {
     let Some(today) = days.last() else {
         return Vec::new();
@@ -447,7 +525,13 @@ fn trend_points(days: &[ChartDay]) -> Vec<(NaiveDate, u128)> {
     points
 }
 
-fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: bool) -> bool {
+fn draw_trend(
+    ui: &mut Ui,
+    days: &[(NaiveDate, u128)],
+    cost: &dyn Fn(NaiveDate) -> Option<String>,
+    palette: Palette,
+    exact: bool,
+) -> bool {
     let language = desktop_locale::language(ui);
     let (outer, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 70.0), egui::Sense::click());
@@ -477,15 +561,12 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
     let compact = compact(ui.ctx());
     response.widget_info(|| {
         let (day, total) = days[active.unwrap_or(last)];
-        egui::WidgetInfo::labeled(
-            egui::Role::Button,
-            true,
-            format!(
-                "{} · {}",
-                language.text(Text::Trends),
-                tooltip(day, total, compact, true)
-            ),
-        )
+        let name = language.text(Text::Trends);
+        let mut text = format!("{name} · {}", tooltip(day, total, compact, true));
+        if let Some(cost) = cost(day) {
+            text = format!("{text} · {cost}");
+        }
+        egui::WidgetInfo::labeled(egui::Role::Button, true, text)
     });
     ui.add_space(-1.0);
     let small = desktop_look::font(ui, 9.0);
@@ -527,19 +608,9 @@ fn draw_trend(ui: &mut Ui, days: &[(NaiveDate, u128)], palette: Palette, exact: 
         );
         paint.circle(marker, 3.5, palette.chart, (1.0, palette.panel));
         let (date, total) = days[index];
-        if focused {
-            paint.text(
-                outer.left_bottom(),
-                egui::Align2::LEFT_BOTTOM,
-                tooltip(date, total, compact, exact),
-                desktop_look::font(ui, 10.0),
-                palette.text,
-            );
-        } else {
-            response.on_hover_ui_at_pointer(|ui| {
-                ui.label(tooltip(date, total, compact, exact));
-            });
-        }
+        chart_tooltip(&response, marker, |ui| {
+            day_tooltip(ui, date, total, cost(date), exact);
+        });
     }
     // One or two days have no day in the middle, and one day has no ends.
     let places = [
@@ -723,7 +794,7 @@ mod tests {
                                         activity.grid(ui, today, &mut None, range, tokens);
                                     });
                                 }
-                                activity.trend(ui, false);
+                                activity.trend(ui, false, None, currency::Display::usd());
                             },
                         );
                     }
@@ -826,6 +897,7 @@ mod tests {
                 let opened = draw_trend(
                     ui,
                     &[(first, 140), (today, 350)],
+                    &|_| None,
                     Palette::workspace(ui),
                     true,
                 );
@@ -855,7 +927,7 @@ mod tests {
         ] {
             let days: Vec<_> = first.iter_days().take(count).map(|day| (day, 5)).collect();
             let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
-                draw_trend(ui, &days, Palette::workspace(ui), true);
+                draw_trend(ui, &days, &|_| None, Palette::workspace(ui), true);
             });
             output.textures_delta.clear();
             let dates: Vec<_> = output

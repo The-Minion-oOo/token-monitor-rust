@@ -462,6 +462,8 @@ pub(super) struct Settings {
     code: ThemeCode,
     /// Opens both color groups for a capture. True also scrolls to Vendor Colors.
     show_colors: Option<bool>,
+    /// Whether Windows shows Acrylic where Accent Blur was chosen.
+    pub(super) accent_missing: bool,
 }
 
 /// The theme code field, which shows the current palette until it is edited.
@@ -488,6 +490,7 @@ impl Settings {
             path,
             fonts: super::font_settings::Settings::open(root, ctx),
             background_image: BackgroundImage::new(root),
+            accent_missing: false,
             saved,
             draft: saved,
             tried: None,
@@ -895,6 +898,11 @@ impl Settings {
                 &mut draft.glass_style,
                 Background::MAIN_STYLES.map(|style| (style, language.text(style.label()))),
             );
+            if draft.glass_style == Background::Accent && self.accent_missing {
+                let missing =
+                    "Accent Blur is unavailable on this system, so Acrylic is being used.";
+                ui.small(RichText::new(language.phrase(missing)).color(ui.visuals().warn_fg_color));
+            }
         }
         slider(
             ui,

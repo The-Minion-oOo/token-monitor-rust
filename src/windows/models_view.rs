@@ -5,6 +5,7 @@ use super::{
     currency,
     home::model_rows::{ModelTotals, combine_models, model_mark},
     model_settings::{self, label as model_label},
+    motion,
     search_field::SearchField,
     usage_rows::{self, Row},
 };
@@ -69,7 +70,7 @@ impl View {
         egui::ScrollArea::vertical()
             .id_salt("model-usage")
             .show(ui, |ui| {
-                for (id, name, value, row) in &rows {
+                for (place, (id, name, value, row)) in rows.iter().enumerate() {
                     let style = || {
                         let codex_only = row.codex_only();
                         let color = match *id {
@@ -89,7 +90,9 @@ impl View {
                         length: usage_rows::length(*value, peak),
                     };
                     let detail = |ui: &mut Ui| usage_rows::categories(ui, row.tokens, row.parts);
-                    usage_rows::show(ui, &line, currency, open, Some(detail));
+                    motion::reorder(ui, id, place, |ui| {
+                        usage_rows::show(ui, &line, currency, open, Some(detail));
+                    });
                 }
             });
     }

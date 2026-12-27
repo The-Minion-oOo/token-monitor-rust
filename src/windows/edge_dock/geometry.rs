@@ -33,6 +33,17 @@ fn margin(work: Rect, dpi: u32, rail: i32) -> i32 {
     px(8, dpi).min((work.height - rail) / 2)
 }
 
+/// Where a floating rail can start, and how far it can go from there.
+fn across_travel(work: Rect, dpi: u32, rail: i32) -> (i32, i64) {
+    let margin = px(8, dpi).min((work.width - rail) / 2);
+    (margin, i64::from(work.width - rail - 2 * margin))
+}
+
+/// So many ten-thousandths of a length.
+fn part(length: i64, of: u16) -> i32 {
+    ((length * i64::from(of) + 5_000) / 10_000) as i32
+}
+
 fn cell_height(ring: bool, compact: bool) -> i32 {
     HEIGHTS[usize::from(compact)][usize::from(!ring)]
 }
@@ -52,6 +63,9 @@ impl Card {
 /// How far down the screen a dock starts, in ten-thousandths of the way it can go.
 pub(super) const OFFSET: u16 = 3_000;
 
+/// A dropped rail sticks to an edge that is no further away than this.
+const SNAP: i32 = 24;
+
 /// The edge a dock hangs on, and how far down.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -60,6 +74,13 @@ pub(super) struct Place {
     pub edge: Edge,
     #[serde(deserialize_with = "super::places::read_offset")]
     pub offset: u16,
+    /// How far across the screen a floating dock is, in ten-thousandths of the way it can go.
+    /// Without it the dock hangs on its edge.
+    #[serde(
+        deserialize_with = "super::places::read_across",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub across: Option<u16>,
 }
 
 impl Default for Place {
@@ -73,6 +94,7 @@ impl From<Edge> for Place {
         Self {
             edge,
             offset: OFFSET,
+            across: None,
         }
     }
 }
@@ -98,7 +120,9 @@ impl From<u32> for Scales {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Geometry {
+    /// The side of the screen that the card points away from.
     pub edge: Edge,
+    pub floating: bool,
     pub window: Rect,
     pub rail: Rect,
     pub card: Option<Rect>,
@@ -132,7 +156,14 @@ impl Geometry {
         rings: &[bool],
         card_rows: Option<usize>,
     ) -> Self {
-        let Place { edge, offset } = place.into();
+        let Place {
+            mut edge,
+            offset,
+            across,
+        } = place.into();
+        let floating = across.is_some();
+        // Without an edge there is no handle to open it with.
+        let collapsed = collapsed && !floating;
         let scales = scales.into();
         let Scales { dpi, rail, card } = scales;
         let fits = |points| px(points, rail) <= work.height;
@@ -171,21 +202,43 @@ impl Geometry {
             px(64, rail)
         }
         .min(work.width);
+        let across = across.map(|across| {
+            let (first, travel) = across_travel(work, dpi, rail_width);
+            work.x + first + part(travel, across)
+        });
+        if let Some(x) = across {
+            edge = if x + rail_width / 2 < work.x + work.width / 2 {
+                Edge::Left
+            } else {
+                Edge::Right
+            };
+        }
+        // Between the rail and the far side of the screen.
+        let free = match (across, edge) {
+            (Some(x), Edge::Left) => work.x + work.width - x - rail_width,
+            (Some(x), Edge::Right) => x - work.x,
+            (None, _) => work.width - rail_width,
+        };
         let [tail, space] = [CARD_TAIL, CARD_TAIL + CARD_GAP].map(|points| px(points, card));
         let card_width = if card_rows.is_some() {
-            px(280, card).min(work.width - rail_width - space).max(0)
+            px(280, card).min(free - space).max(0)
         } else {
             0
         };
         let space = if card_width > 0 { space } else { 0 };
         let width = rail_width + space + card_width;
-        let (x, rail_x, card_x) = match edge {
-            Edge::Left => (work.x, 0, rail_width + space),
-            Edge::Right => (work.x + work.width - width, card_width + space, 0),
+        let (rail_x, card_x) = match edge {
+            Edge::Left => (0, rail_width + space),
+            Edge::Right => (card_width + space, 0),
+        };
+        let x = match (across, edge) {
+            (Some(x), _) => x - rail_x,
+            (None, Edge::Left) => work.x,
+            (None, Edge::Right) => work.x + work.width - width,
         };
         let margin = margin(work, dpi, rail_height);
         let travel = i64::from(work.height - rail_height - 2 * margin);
-        let top = work.y + margin + ((travel * i64::from(offset) + 5_000) / 10_000) as i32;
+        let top = work.y + margin + part(travel, offset);
         // A tall card extends the window. The rail keeps its place on the screen.
         let lines = card_rows.unwrap_or(0) as i32 + 1;
         let padding = px(CARD_TOP, card) + px(CARD_HINT, card);
@@ -213,6 +266,7 @@ impl Geometry {
         };
         Self {
             edge,
+            floating,
             window: Rect {
                 x,
                 y: window_top,
@@ -246,13 +300,22 @@ impl Geometry {
         }
     }
 
-    /// The place of this open rail after a drop. `grab` is how far below its top the pointer
-    /// holds it.
-    pub fn dropped(self, work: Rect, (x, y): (i32, i32), grab: i32) -> Place {
+    /// The place of this open rail after a drop. `grab` is how far from its corner the pointer
+    /// holds it. Close to an edge it hangs on that, and anywhere else it floats.
+    pub fn dropped(self, work: Rect, (x, y): (i32, i32), grab: (i32, i32)) -> Place {
         let margin = margin(work, self.scales.dpi, self.rail.height);
         let travel = i64::from(work.height - self.rail.height - 2 * margin);
-        let down = i64::from(y - grab - work.y - margin).clamp(0, travel.max(0));
+        let down = i64::from(y - grab.1 - work.y - margin).clamp(0, travel.max(0));
+        let left = x - grab.0 - work.x;
+        let right = work.width - self.rail.width - left;
+        let snap = px(SNAP, self.scales.dpi);
+        let (first, across) = across_travel(work, self.scales.dpi, self.rail.width);
+        let floats = left > snap && right > snap && across > 0;
         Place {
+            across: floats.then(|| {
+                let at = i64::from(left - first).clamp(0, across);
+                ((at * 10_000 + across / 2) / across) as u16
+            }),
             edge: if x < work.x + work.width / 2 {
                 Edge::Left
             } else {
@@ -377,6 +440,38 @@ mod tests {
                 let tall = Geometry::new(work, edge, dpi, false, &[true; 24], None);
                 assert!(tall.compact && tall.rows < 24, "{edge:?} {dpi}");
                 assert!(tall.rail.height + px(74, dpi) > work.height);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rail_dropped_away_from_the_edges_floats_with_its_card_inside() {
+        let work = Rect {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        for dpi in [96, 144] {
+            let rail = |place: Place, rows| Geometry::new(work, place, dpi, true, &THREE, rows);
+            let open = Geometry::new(work, Edge::Left, dpi, false, &THREE, None);
+            let drop = |left: i32| open.dropped(work, (work.x + left + 10, 200), (10, 40));
+            let snap = px(24, dpi);
+            let far = work.width - open.rail.width;
+            assert_eq!([drop(snap).across, drop(far - snap).across], [None; 2]);
+            for left in [snap + 1, 400, 1_200, far - snap - 1] {
+                let place = drop(left);
+                assert!(place.across.is_some());
+                let shut = rail(place, None);
+                assert!(shut.floating && !shut.collapsed);
+                assert!((shut.window.x - work.x - left).abs() <= 1, "{left}");
+                let dock = rail(place, Some(4));
+                let card = dock.card.unwrap();
+                assert_eq!(card.width, px(280, dpi));
+                assert_eq!(dock.window.x + dock.rail.x, shut.window.x);
+                assert!(dock.window.x >= work.x);
+                assert!(dock.window.x + dock.window.width <= work.x + work.width);
+                assert_eq!(dock.edge == Edge::Left, left < work.width / 2);
             }
         }
     }

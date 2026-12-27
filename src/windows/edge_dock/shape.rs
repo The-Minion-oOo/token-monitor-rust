@@ -53,6 +53,17 @@ fn rail([width, height]: [f32; 2], shoulder: f32, radius: f32, y: f32) -> [f32; 
     [start, width]
 }
 
+/// A rail that hangs on no edge, with the cells where they are in one that does.
+fn capsule([width, height]: [f32; 2], shoulder: f32, y: f32) -> [f32; 2] {
+    let y = y.min(height - y) - shoulder;
+    if y < 0.0 {
+        return [0.0; 2];
+    }
+    let radius = (width / 2.0).min(height / 2.0 - shoulder);
+    let inset = corner(radius, y);
+    [inset, width - inset]
+}
+
 /// A card with round corners and a tail to the rail on its right, whose tip is at `tip`.
 fn card([width, height]: [f32; 2], radius: f32, tail: [f32; 2], tip: f32, y: f32) -> [f32; 2] {
     let [length, neck] = tail;
@@ -117,7 +128,10 @@ pub(super) fn cut(
     let size = |area: Rect| [area.width as f32, area.height as f32];
     let scaled = |points, dpi| px(points, dpi) as f32;
     let (full, dpi) = (size(geometry.rail), geometry.scales.rail);
-    if geometry.collapsed {
+    if geometry.floating {
+        let shoulder = geometry.shoulder as f32;
+        fill(geometry.rail, &|y| capsule(full, shoulder, y));
+    } else if geometry.collapsed {
         let radius = scaled(5, dpi).min(full[0]);
         fill(geometry.rail, &|y| rail(full, 0.0, radius, y));
     } else {
@@ -163,7 +177,7 @@ pub(super) fn cut(
         }
         let near = |x: i32, y: i32| {
             // Nothing outlines the side at the screen edge.
-            if x == [-1, width][usize::from(edge == Edge::Right)] {
+            if !geometry.floating && x == [-1, width][usize::from(edge == Edge::Right)] {
                 alpha
             } else if (0..width).contains(&x) && (0..height).contains(&y) {
                 cover[(y * width + x) as usize].min(1.0)
@@ -198,6 +212,9 @@ mod tests {
         assert!(span(27.9)[0] < 40.0);
         assert!((span(28.0)[0] - 20.0).abs() < 0.5);
         assert_eq!(span(150.0), [0.0, 64.0]);
+        let span = |y| capsule([64.0, 300.0], 28.0, y);
+        assert_eq!([span(10.0), span(150.0)], [[0.0; 2], [0.0, 64.0]]);
+        assert!(span(28.5)[0] > 25.0 && span(271.5)[1] < 39.0);
         let span = |y| card([292.0, 200.0], 18.0, [12.0, 18.0], 60.0, y);
         assert!(span(60.0)[1] > 290.0);
         assert_eq!(span(100.0), [0.0, 280.0]);

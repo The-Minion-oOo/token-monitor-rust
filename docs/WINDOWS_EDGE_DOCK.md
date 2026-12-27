@@ -24,11 +24,11 @@ The dock uses the same usage and pricing reports as Home. Limits items show read
 
 I compared against Javis v0.108.0 on the same Windows desktop and synthetic logs. Both rails showed 400 Today tokens. The Javis rail showed `$0.00` at its usual precision. The Rust card showed the full small estimate of `$0.003 USD`, with 140 Codex tokens and 260 Claude Code tokens. I checked Javis's left and right rails and used its hover and hide timings as the reference for Rust. [Javis Edge Dock settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis placement and timing](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/edgeDock/geometry.js)
 
-A drag keeps the rail on the nearer side. In Javis it can also float away from the edges.
+Drag the rail to the left or right edge and it docks there. Dropped farther inside, it floats where I left it, with round corners on both sides, and stays on that spot after a restart. A floating rail is always shown. Javis moves between the two shapes with a short animation and Rust changes them at once.
 
 The placement tests cover a display that goes and comes back, a changed main display, mixed scaling and mirrored displays without a second monitor. Dragging with a pointer on real displays still needs a check.
 
-Javis also offers a configurable rail, floating placement, and a glass style. The Rust dock covers the configurable rail, left and right docking, the three visibility modes, and sizes. It doesn't offer plugin items, a specific account for other providers than Codex, floating placement, or the glass style.
+The Rust dock covers the configurable rail, left, right and floating placement, the three visibility modes, and sizes. It doesn't offer plugin items or the glass style of Javis's dock.
 
 A card shows up to 18 lines, and the mouse wheel scrolls to the others, as in Javis. A click on a session with subagents opens the list of them below it. The circle of a waiting session pulses in the same rhythm, and **Updated** counts the minutes. An open card writes its minutes again every 30 seconds. A closed one has no timer.
 

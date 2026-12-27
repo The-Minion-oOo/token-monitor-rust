@@ -196,6 +196,7 @@ impl View {
             tall: false,
             form: false,
             sheet: false,
+            below: false,
         };
         let back = self
             .back
@@ -217,7 +218,7 @@ impl View {
                 session(ui, data, rows, report, position);
                 next
             }
-            Page::Group(report, entry) => group(ui, data, report, entry),
+            Page::Group(report, entry) => group(ui, data, rows, report, entry),
             Page::Workspace(report, project) => {
                 workspace(ui, data, report, project, by_model);
                 None
@@ -301,10 +302,14 @@ fn partly_priced(cost: &SessionCost) -> bool {
     cost.unpriced > 0 && cost.usd != 0.0
 }
 
-fn session(ui: &mut Ui, data: &Data<'_>, rows: &Rows, report: &WorkReport, position: usize) {
+/// How full the context of a running session is, and how long its prompt cache lasts.
+fn live_facts(
+    ui: &Ui,
+    data: &Data<'_>,
+    rows: &Rows,
+    position: usize,
+) -> [(Text, Option<String>); 2] {
     let language = desktop_locale::language(ui);
-    let units = detail_tokens::Mode::read(ui);
-    let session = &report.sessions[position].session;
     let item = rows.live(data, position);
     let live = item.map(|item| RowLive::of(item, data.now));
     let context = live.and_then(|live| live.context);
@@ -315,35 +320,50 @@ fn session(ui: &mut Ui, data: &Data<'_>, rows: &Rows, report: &WorkReport, posit
     if let Some(wait) = item.and_then(|item| item.changes_after(data.now)) {
         ui.ctx().request_repaint_after(wait);
     }
+    let context =
+        context.map(|context| format!("{}%", session_settings::context_percent(ui, context)));
+    [
+        (Text::DashboardContext, context),
+        (Text::DashboardPromptCache, cache),
+    ]
+}
+
+fn session(ui: &mut Ui, data: &Data<'_>, rows: &Rows, report: &WorkReport, position: usize) {
+    let language = desktop_locale::language(ui);
+    let units = detail_tokens::Mode::read(ui);
+    let session = &report.sessions[position].session;
+    let facts = live_facts(ui, data, rows, position);
     drawer::summary(
         ui,
         &units.compact_count(session.total().into(), language),
         &cost_text(language, data.display, &session.local_cost),
         partly_priced(&session.local_cost),
-        &[
-            (
-                Text::DashboardContext,
-                context
-                    .map(|context| format!("{}%", session_settings::context_percent(ui, context))),
-            ),
-            (Text::DashboardPromptCache, cache),
-        ],
+        &facts,
     );
     anatomy(ui, &session.tokens, session.total().into());
 }
 
-fn group(ui: &mut Ui, data: &Data<'_>, report: &WorkReport, entry: &WorkEntry) -> Option<Next> {
+fn group(
+    ui: &mut Ui,
+    data: &Data<'_>,
+    rows: &Rows,
+    report: &WorkReport,
+    entry: &WorkEntry,
+) -> Option<Next> {
     let language = desktop_locale::language(ui);
     let units = detail_tokens::Mode::read(ui);
     let palette = Palette::workspace(ui);
     let usage = report.usage(entry);
     let total = report.tokens(entry);
+    // The first session of the group started the others.
+    let main = (entry.kind == Some(GroupKind::Subagents)).then_some(entry.members[0]);
+    let facts = main.map(|main| live_facts(ui, data, rows, main));
     drawer::summary(
         ui,
         &units.compact_count(total.into(), language),
         &cost_text(language, data.display, &usage.local_cost),
         partly_priced(&usage.local_cost),
-        &[],
+        facts.as_ref().map_or(&[], |facts| facts),
     );
     anatomy(ui, &usage.tokens, total.into());
 
@@ -587,6 +607,17 @@ fn workspace(
     };
     rows.retain(|(tokens, ..)| *tokens > 0);
     rows.sort_by_key(|&(tokens, ..)| Reverse(tokens));
+    // What the logs didn't name comes last.
+    let known = rows.iter().map(|(tokens, ..)| tokens).sum();
+    let rest = total.saturating_sub(known);
+    if rest > 0 {
+        let name = if *by_model {
+            "Unknown model"
+        } else {
+            "Unknown tool"
+        };
+        rows.push((rest, language.phrase(name), palette.secondary));
+    }
     let row = |ui: &mut Ui, tokens: u64, mark, label, color| {
         let share = tokens as f64 / total as f64;
         BarRow {
@@ -1132,6 +1163,47 @@ mod tests {
         for text in ["42 tok/s", "Windows", "$1.28 + ?"] {
             assert!(page.shows(text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_workspace_lists_what_its_logs_did_not_name() {
+        let mut report = Arc::into_inner(report()).unwrap();
+        let projects = Arc::get_mut(&mut report.projects).unwrap();
+        for project in &mut projects.rows {
+            project.models.clear();
+            project.tools.remove(&Tool::Claude);
+        }
+        let mut page = Page::new(Arc::new(report));
+        page.click("Workspaces");
+        page.click("shop · ");
+        assert!(page.shows("Unknown tool"), "{:?}", page.painted);
+        page.click("By model");
+        assert!(page.shows("Unknown model"), "{:?}", page.painted);
+        assert!(!page.shows("Unknown tool"));
+    }
+
+    #[test]
+    fn a_group_shows_the_context_of_the_session_that_started_it() {
+        let report = report();
+        let mut page = Page::new(report.clone());
+        let group = report.entries.iter();
+        let mut group = group.filter(|entry| entry.kind == Some(GroupKind::Subagents));
+        let main = &report.sessions[group.next().unwrap().members[0]].session;
+        let context = Some(Context {
+            tokens: 74,
+            window: 200,
+        });
+        let state = Live {
+            state: State::Waiting,
+            context,
+            ..Default::default()
+        };
+        let mut live = HomeSession::fixture(main, Default::default(), state);
+        live.last_active_ms = Some(NOW_MS - 60_000);
+        page.live = Arc::new([live]);
+        page.click("Ship the basket page");
+        let context = page.painted.iter().position(|text| text == "Context");
+        assert_eq!(page.painted[context.unwrap() + 1], "37%");
     }
 
     #[test]

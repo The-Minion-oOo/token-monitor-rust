@@ -101,6 +101,8 @@ pub(super) const DISPLAY_LABELS: [&str; DISPLAY_PRESETS.len() + 1] = [
     "Custom…",
 ];
 
+const BADGE: &str = "Show Token Monitor badge on provider icons";
+
 /// How the app uses the tray. Tray-only mode needs the icon.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -142,6 +144,9 @@ pub(super) struct Layout {
         skip_serializing_if = "Option::is_none"
     )]
     drawn: Option<Drawn>,
+    /// Whether the provider logos carry the mark of the app.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    badge: bool,
 }
 
 /// What a profile without a saved layout has. Earlier versions started with it, so it stays.
@@ -163,6 +168,7 @@ impl Layout {
             by_tool: false,
             quota: false,
             drawn: None,
+            badge: false,
         }
     }
 
@@ -186,7 +192,11 @@ impl Layout {
         }
         DISPLAY_PRESETS
             .iter()
-            .position(|(_, preset)| *preset == self)
+            .position(|(_, preset)| preset.with_badge(self.badge) == self)
+    }
+
+    fn with_badge(self, badge: bool) -> Self {
+        Self { badge, ..self }
     }
 
     pub(super) fn shows_usage(self) -> bool {
@@ -411,24 +421,24 @@ impl Settings {
                     drawn: Some(Drawn::Custom),
                     ..next
                 },
-                |(_, layout)| *layout,
+                |(_, layout)| layout.with_badge(next.badge),
             );
         }
+        let look = match next.badge {
+            true => Look::badged_card,
+            false => Look::on_card,
+        };
         if next.display_preset().is_none() {
-            if let Some(edited) = composition::editor(
-                ui,
-                "tray-items",
-                &self.items(),
-                parts,
-                quotas,
-                Look::on_card,
-            ) {
+            if let Some(edited) =
+                composition::editor(ui, "tray-items", &self.items(), parts, quotas, look)
+            {
                 items = Some(edited);
             }
             note(
                 ui,
                 "The tray icon is small, so one to three items work best.",
             );
+            switch_row(ui, BADGE, &mut next.badge);
             rows::rule(ui);
             note(ui, "Tooltip and menu");
             let periods = PERIODS.map(|period| (period, period_name(period)));
@@ -446,7 +456,7 @@ impl Settings {
                     "Shows the newest reading from Codex Limits or from local sessions. Values expire after a few minutes or when the limit window resets.",
                 );
             }
-            if (next, &items) != (previous.0, &previous.1) {
+            if (next.with_badge(previous.0.badge), &items) != (previous.0, &previous.1) {
                 // An edited layout stays custom when its rows match a preset.
                 next.drawn = Some(Drawn::Custom);
             }
@@ -463,7 +473,7 @@ impl Settings {
         }
         match self.saved.drawn {
             Some(Drawn::Custom) => (),
-            Some(_) => composition::preview(ui, "tray", parts, composition::fit, Look::on_card),
+            Some(_) => composition::preview(ui, "tray", parts, composition::fit, look),
             None => {
                 ui.label(phrase(ui, "Live preview"));
             }
@@ -510,7 +520,7 @@ impl Settings {
         let previous = self.saved;
         let current = previous.display_preset() == layout.display_preset();
         if self.unreadable || !current {
-            self.save(layout);
+            self.save(layout.with_badge(previous.badge));
         }
         self.saved != previous
     }
@@ -1142,14 +1152,16 @@ impl Surface {
     /// The frames of an animation use the last colours.
     fn drawing(&mut self, ctx: &Context, due: bool) -> (Look, i32) {
         let palette = Palette::active(ctx);
-        match self.drawing {
+        let (look, size) = match self.drawing {
             Some((last, drawing)) if last == palette && !due => drawing,
             _ => {
                 let drawing = taskbar(palette);
                 self.drawing = Some((palette, drawing));
                 drawing
             }
-        }
+        };
+        let badge = self.settings.saved.badge;
+        (Look { badge, ..look }, size)
     }
 
     fn set_readouts(&mut self, rows: Vec<String>) -> bool {
@@ -1719,6 +1731,23 @@ mod tests {
         let month = Layout::combined(Period::Month, false, true);
         assert!(Settings::open(root.path(), false).save(month));
         assert_eq!(Settings::open(root.path(), true).saved, month);
+    }
+
+    #[test]
+    fn the_badge_stays_with_every_display_and_is_no_change_to_one() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path(), false);
+        let first = settings.saved.display_preset();
+        assert!(settings.save(settings.saved.with_badge(true)));
+        assert_eq!(settings.saved.display_preset(), first);
+        assert!(settings.apply_display(Layout::drawing(Drawn::Limits)));
+        let reopened = Settings::open(root.path(), false).saved;
+        assert_eq!(reopened, Layout::drawing(Drawn::Limits).with_badge(true));
+        let file = std::fs::read_to_string(root.path().join("tray-layout.json")).unwrap();
+        assert!(file.contains("badge"));
+        assert!(settings.save(reopened.with_badge(false)));
+        let file = std::fs::read_to_string(root.path().join("tray-layout.json")).unwrap();
+        assert!(!file.contains("badge"));
     }
 
     #[test]

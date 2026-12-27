@@ -2,10 +2,10 @@
 
 use super::appearance::Palette;
 use super::display_options::Options;
-use super::service_icon;
 use super::subscriptions::{Binding, Record};
 use super::theme;
 use super::top_ups::Live;
+use super::{limit_settings, service_icon};
 use crate::desktop_locale::{self, Language};
 use crate::desktop_look::{Look, bold_font, marks};
 use crate::usage::{ByTool, Tool};
@@ -192,8 +192,7 @@ pub(super) fn paint_tile(ui: &Ui, rect: egui::Rect, id: &str, name: &str, color:
     let (logo, glyph) = (marks::Mark::Provider(of), rect.height() * 0.56);
     let icons = Options::of(ui.ctx()).tool_icons;
     if icons && index(id).is_some() && logo.logo().is_ok() {
-        let ink = look.text.gamma_multiply(0.78);
-        marks::paint(ui, logo, rect.center(), glyph, ink);
+        marks::paint(ui, logo, rect.center(), glyph, look.text);
     } else {
         paint_letter(ui, rect, name);
     }
@@ -207,6 +206,8 @@ pub(super) struct Account {
     /// Its name on this computer. A record keeps only the key, because a name can be an address
     /// and other devices can read the list.
     pub shown: Option<String>,
+    /// The plan of its last reading.
+    pub plan: Option<String>,
     /// A key that this computer made for it. Records have it when the provider gave none.
     pub own: String,
     /// What is left there now, when the provider says it.
@@ -224,6 +225,30 @@ impl Account {
         Some(label(language, &self.binding))
             .filter(|label| !label.is_empty())
             .unwrap_or_else(|| language.fill("Account {number}", &[("number", &1)]))
+    }
+
+    /// What tells it from the other accounts in `all`: its own name or the service, and what is
+    /// known beside that. The start of its key is only there when nothing else tells two apart.
+    pub(super) fn named(&self, ui: &Ui, all: &[Self]) -> [String; 2] {
+        let named = !self.binding.profile_name.is_empty() || !self.binding.account_email.is_empty();
+        let name = if self.shown.is_some() || named {
+            limit_settings::account_label(ui.ctx(), &self.label(ui)).into_owned()
+        } else {
+            index(&self.service)
+                .map_or(self.service.as_str(), |index| SERVICES[index].1)
+                .into()
+        };
+        let same = |other: &&Self| {
+            other.service == self.service
+                && (&other.shown, &other.plan) == (&self.shown, &self.plan)
+        };
+        let twin = !named && all.iter().filter(same).nth(1).is_some();
+        let language = desktop_locale::language(ui);
+        let key = twin.then(|| label(language, &self.binding));
+        let plan = self.plan.as_deref();
+        let plan = plan.map(|plan| language.fill("{plan} detected", &[("plan", &plan)]));
+        let facts = plan.into_iter().chain(key.filter(|key| !key.is_empty()));
+        [name, facts.collect::<Vec<_>>().join(" · ")]
     }
 }
 

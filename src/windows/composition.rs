@@ -1000,7 +1000,7 @@ impl Reader<'_> {
         let reading = |row: &Row| {
             let quotas = self.facts.quotas.iter();
             let quotas = quotas.filter(|quota| row.account.picks(quota));
-            let lowest = || limit_readings::lowest_account(quotas, row.provider, row.window);
+            let lowest = || limit_readings::lowest_chosen(quotas, row.provider, row.window);
             row.metric.is_limit().then(lowest)?
         };
         let rows = item.shown_rows();
@@ -1095,7 +1095,6 @@ impl Reader<'_> {
                     }
                     .map(|total| compact.tray_count(total))
                 } else {
-                    // There is no room to mark a partial cost.
                     let price = usage.pricing.map(|report| match only {
                         Some(tool) => report.tools.get(&tool).map_or((0.0, 0), |row| {
                             (row.cost_usd, u128::from(row.unpriced_tokens))
@@ -1103,17 +1102,24 @@ impl Reader<'_> {
                         None => report.pricing_totals(),
                     });
                     price
-                        .filter(|(_, unpriced)| *unpriced == 0)
-                        .map(|(usd, _)| {
+                        .filter(|(usd, unpriced)| *unpriced == 0 || *usd > 0.0)
+                        .map(|(usd, unpriced)| {
                             let digits = row.decimals;
-                            self.currency
-                                .layout_cost(usd, row.full_cost, digits, compact)
+                            let cost =
+                                self.currency
+                                    .layout_cost(usd, row.full_cost, digits, compact);
+                            // A part without a price makes it a lower bound.
+                            if unpriced > 0 {
+                                format!("≥{cost}")
+                            } else {
+                                cost
+                            }
                         })
                 };
                 text.map_or_else(Text::missing, Text::known)
             }
             Metric::Percent | Metric::PercentReset | Metric::Reset => {
-                let Some((quota, window)) = reading else {
+                let Some((_, window)) = reading else {
                     return Text::missing();
                 };
                 let reset = window.reset.filter(|_| row.metric != Metric::Percent);
@@ -1123,13 +1129,11 @@ impl Reader<'_> {
                     text
                 });
                 let value = window.value(self.facts.compact.language, self.used(row.value));
-                let mut text = match (row.metric, reset) {
+                match (row.metric, reset) {
                     (Metric::Reset, reset) => reset.map_or_else(Text::missing, Text::known),
                     (_, Some(reset)) => Text::known(format!("{value} · {reset}")),
                     (_, None) => Text::known(value),
-                };
-                text.known &= !quota.stale;
-                text
+                }
             }
         }
     }

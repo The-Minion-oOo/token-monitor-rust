@@ -5,7 +5,7 @@ use super::dashboard_drawer::{self as drawer, Mark};
 use super::home::session_rows::{state_mark, state_name};
 use super::model_settings::Aliases;
 use super::sessions::{RowLive, model_text, paint_status};
-use super::{currency, detail_tokens, device_work, session_settings, token_rate};
+use super::{currency, detail_tokens, device_work, motion, session_settings, token_rate};
 use crate::desktop_locale::{self, Language, Text, phrase};
 use crate::desktop_look::{self, Look, bold, bold_font, rows as controls, scaled};
 use crate::projects::Project;
@@ -435,7 +435,11 @@ impl View {
             if index > 0 {
                 divider(ui);
             }
-            open = self.session_row(ui, data, report, row).or(open);
+            let entry = &report.entries[row.entry];
+            let key = &report.sessions[entry.members[0]].session.id;
+            let click =
+                motion::reorder(ui, key, index, |ui| self.session_row(ui, data, report, row));
+            open = click.or(open);
         }
         open
     }
@@ -564,7 +568,9 @@ impl View {
                 divider(ui);
             }
             let active = self.rows.active_in.get(&index).copied().unwrap_or(0);
-            let click = workspace_row(ui, data, project, active, largest);
+            let click = motion::reorder(ui, &project.key, index, |ui| {
+                workspace_row(ui, data, project, active, largest)
+            });
             if click.clicked() {
                 open = Some((Item::Workspace(project.key.clone()), click.id));
             }

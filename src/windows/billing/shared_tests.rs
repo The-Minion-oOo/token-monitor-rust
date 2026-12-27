@@ -569,6 +569,7 @@ fn a_typed_account_name_never_reaches_the_hub() {
             ..Binding::default()
         },
         shown: Some(name.into()),
+        plan: None,
         own: own.into(),
         ..Account::default()
     };

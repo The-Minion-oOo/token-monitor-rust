@@ -209,7 +209,13 @@ fn caption(ui: &Ui, title: &str, color: Color32) -> RichText {
 
 /// The rounded frame of a card without a title.
 pub(crate) fn frame<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    frame_with(ui, [10, 8, 12], LINE, add).inner
+    frame_with(ui, [10, 8, 12], LINE, None, add).inner
+}
+
+/// The tinted panel beside a list, with the options of what is chosen there.
+pub(crate) fn panel<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let fill = Look::of(ui).overlay(0.035);
+    frame_with(ui, [10, 10, 6], 0.13, Some(fill), add).inner
 }
 
 /// An outline around the [`row`]s of a form.
@@ -224,7 +230,7 @@ pub(crate) fn sheet_with<R>(
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     ui.data_mut(|data| data.insert_temp(sheet_id(), true));
-    let result = frame_with(ui, [10, 3, 4], line, |ui| {
+    let result = frame_with(ui, [10, 3, 4], line, None, |ui| {
         // The text of a panel is a little larger than in a card.
         let body = TextStyle::Body.resolve(ui.style()).size;
         for style in [TextStyle::Body, TextStyle::Button] {
@@ -240,7 +246,7 @@ pub(crate) fn sheet_with<R>(
 
 /// A card with more room around it.
 pub(crate) fn wide_frame<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    frame_with(ui, [12, 10, 14], LINE, add).inner
+    frame_with(ui, [12, 10, 14], LINE, None, add).inner
 }
 
 /// The outline of a card.
@@ -251,6 +257,7 @@ fn frame_with<R>(
     ui: &mut Ui,
     margins: [i8; 3],
     line: f32,
+    fill: Option<Color32>,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     let look = Look::of(ui);
@@ -263,7 +270,9 @@ fn frame_with<R>(
     };
     let outer = ui.data(|data| data.get_temp::<bool>(divider_id()));
     ui.data_mut(|data| data.insert_temp(divider_id(), false));
-    let (fill, radius) = if in_sheet(ui) {
+    let (fill, radius) = if let Some(fill) = fill {
+        (fill, 10)
+    } else if in_sheet(ui) {
         (look.overlay(0.02), 10)
     } else {
         (look.surface(0.22), 12)
@@ -287,20 +296,28 @@ fn frame_with<R>(
 pub(crate) fn hero(ui: &mut Ui, title: &str, intro: &str, summary: &str, enabled: &mut bool) {
     let [title, intro] = [title, intro].map(|text| phrase(ui, text));
     frame(ui, |ui| {
-        ui.horizontal(|ui| {
-            let size = TextStyle::Body.resolve(ui.style()).size * 1.14;
-            ui.label(bold(ui, title).size(size));
-            if *enabled {
-                let (rect, response) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                paint(ui.painter(), icons::INFO, rect, Look::of(ui).muted);
-                response.widget_info(|| WidgetInfo::labeled(Role::Label, true, intro));
-                response.on_hover_text(intro);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                switch(ui, title, enabled);
+        let right = ui.max_rect().right();
+        let text = ui.vertical(|ui| {
+            ui.set_max_width(ui.available_width() - 46.0);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.horizontal(|ui| {
+                let size = TextStyle::Body.resolve(ui.style()).size * 1.14;
+                ui.label(bold(ui, title).size(size));
+                if *enabled {
+                    let (rect, response) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                    paint(ui.painter(), icons::INFO, rect, Look::of(ui).muted);
+                    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, intro));
+                    response.on_hover_text(intro);
+                }
             });
+            note(ui, if *enabled { summary } else { intro });
         });
-        note(ui, if *enabled { summary } else { intro });
+        let middle = text.response.rect.center().y;
+        let place = Rect::from_center_size(egui::pos2(right - 20.0, middle), vec2(40.0, 24.0));
+        let end = Layout::right_to_left(Align::Center);
+        let mut end = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(end));
+        switch(&mut end, title, enabled);
     });
 }
 
@@ -904,10 +921,10 @@ pub(crate) fn segments_row<T: Copy + PartialEq>(
         .iter()
         .map(|(value, name)| (*value, phrase(ui, name)))
         .collect();
-    let width = segments_width(ui, 11.0, options.iter().map(|(_, name)| *name));
+    let width = segments_width(ui, 10.0, options.iter().map(|(_, name)| *name));
     let mut chosen = false;
     row(ui, label, None, width, |ui, _| {
-        chosen = segments(ui, 11.0, value, &options);
+        chosen = segments(ui, 10.0, value, &options);
     });
     chosen
 }
@@ -1355,7 +1372,7 @@ pub(crate) fn fold_card(
     open: Option<bool>,
     add: impl FnOnce(&mut Ui),
 ) -> Fold {
-    frame_with(ui, [10, 3, 3], LINE, |ui| {
+    frame_with(ui, [10, 3, 3], LINE, None, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let text = caption(ui, title, Look::of(ui).muted);
         fold(ui, title, text, detail, open, 24.0, |ui| {

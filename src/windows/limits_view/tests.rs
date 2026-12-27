@@ -595,6 +595,20 @@ fn a_failure_keeps_the_last_reading_and_a_passed_reset_shows_no_percentage() {
     });
     assert!(screen.text.contains("Stale · 2h ago"), "{}", screen.text);
     assert!(!screen.text.contains('%'));
+
+    // Home and the Dashboard keep the windows that still run, and say how old they are.
+    let quota = accounts[0].quota.as_mut().unwrap();
+    let reset = Some(Utc::now() + TimeDelta::days(3));
+    quota.windows.push(Window::timed(10_080, 40.0, reset));
+    screen.frame(Vec::new(), |ui| {
+        compact::dashboard(ui, &accounts, compact::Options::DASHBOARD, 0.0);
+    });
+    let lines: Vec<_> = screen.text.lines().collect();
+    assert!(
+        lines.contains(&"Stale · 2h ago") && lines.contains(&"60%"),
+        "{lines:?}"
+    );
+    assert_eq!(lines.iter().filter(|line| line.contains('%')).count(), 1);
 }
 
 #[test]
