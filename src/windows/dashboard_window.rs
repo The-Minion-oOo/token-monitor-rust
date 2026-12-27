@@ -12,7 +12,7 @@ use super::dashboard_backdrop::{self, Background};
 use super::dashboard_limits::{Provider, claude_source};
 use super::limit_providers::{Entry, Place, Providers};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
-use super::{billing_calendar, billing_history, footer, model_intelligence, recap};
+use super::{billing_calendar, billing_history, footer, model_intelligence, model_settings, recap};
 use super::{
     dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
 };
@@ -367,6 +367,7 @@ struct TrendCache {
     today: chrono::NaiveDate,
     local_partial: bool,
     report: Option<RetainedTrends>,
+    activity: Option<(model_settings::Aliases, Arc<activity_stage::Frame>)>,
 }
 
 impl Window {
@@ -743,6 +744,10 @@ impl Window {
 
     pub(super) fn shows_activity(&self) -> bool {
         self.local_overview_period().is_some() && self.preferences.activity_stage.is_activity()
+    }
+
+    pub(super) fn overview_activity_selected(&self) -> bool {
+        self.overview_period().is_some() && self.preferences.activity_stage.is_activity()
     }
 
     pub(super) fn needs_flow_rate(&self) -> bool {
@@ -1481,11 +1486,29 @@ impl Window {
                 today,
                 local_partial,
                 report,
+                activity: None,
             });
         }
         self.scoped_trends
             .as_ref()
             .and_then(|cache| cache.report.clone())
+    }
+
+    pub(super) fn prepare_device_activity(
+        &mut self,
+        scope: &DeviceState,
+        source: Option<Arc<DeviceHistories>>,
+        today: chrono::NaiveDate,
+        aliases: &model_settings::Aliases,
+    ) -> Option<Arc<activity_stage::Frame>> {
+        let report = self.prepare_scoped_trends(scope, source, today)?;
+        let cache = self.scoped_trends.as_mut()?;
+        if let Some((_, frame)) = cache.activity.as_ref().filter(|(old, _)| old == aliases) {
+            return Some(Arc::clone(frame));
+        }
+        let frame = Arc::new(activity_stage::Frame::from_devices(today, &report, aliases));
+        cache.activity = Some((aliases.clone(), Arc::clone(&frame)));
+        Some(frame)
     }
 
     pub(super) fn publish_scoped_trends(
@@ -1818,8 +1841,13 @@ impl Window {
                 Some(DeviceMode::Peer) => None,
                 _ => query.detail(true),
             }
-        } else if self.device_scope().is_some() {
-            None
+        } else if let Some(scope) = self.device_scope() {
+            (scope.local_usage() && self.overview_activity_selected()).then_some(
+                DetailView::ModelTrends {
+                    pricing: true,
+                    extended: true,
+                },
+            )
         } else if self.shows_activity() {
             Some(DetailView::ModelTrends {
                 pricing: true,

@@ -3636,14 +3636,27 @@ impl TrayApp {
         if let Some(period) = self.dashboard_window.overview_period() {
             if let Some(scope) = self.dashboard_window.device_scope() {
                 let derived = period.derived();
-                let histories = self.device_histories(&scope, derived.is_some(), ctx);
+                let wants_activity = self.dashboard_window.overview_activity_selected();
+                let histories =
+                    self.device_histories(&scope, derived.is_some() || wants_activity, ctx);
                 let now = Utc::now();
+                let today = now.with_timezone(&Local).date_naive();
                 let peer_models = self.dashboard_window.scoped_peer_report(
                     &scope,
                     period,
                     histories.as_ref(),
                     now,
                 );
+                let activity = if wants_activity {
+                    self.dashboard_window.prepare_device_activity(
+                        &scope,
+                        histories.clone(),
+                        today,
+                        &self.model_settings.aliases,
+                    )
+                } else {
+                    None
+                };
                 let (local, local_models) = if scope.local_usage() {
                     self.dashboard_device_accounting(period, derived)
                 } else {
@@ -3670,7 +3683,7 @@ impl TrayApp {
                         if let Some(local) = local_models {
                             report.add_own(local);
                         }
-                        report.into_model_report(now.with_timezone(&Local).date_naive())
+                        report.into_model_report(today)
                     })
                 } else {
                     None
@@ -3699,6 +3712,7 @@ impl TrayApp {
                     models.as_ref(),
                 );
                 frame.limits = self.scoped_dashboard_limits(&scope);
+                frame.activity = activity;
                 self.dashboard_window.publish_device_usage(
                     ctx,
                     &scope,

@@ -1,6 +1,7 @@
 use super::activity_home::{TILE, cost_tile_level, tile_level};
 use super::appearance::Palette;
 use super::dashboard_drawer::{Drawer, Head};
+use super::dashboard_window::RetainedTrends;
 use super::{
     BenchmarkEvent, ChartDay, currency, dashboard_day, detail_tokens, emit_benchmark, history_date,
     model_settings, surface,
@@ -8,8 +9,8 @@ use super::{
 use crate::calendar::{home_activity_month, home_activity_start};
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{self, bold, scaled};
-use crate::hub::history::dashboard::trends::TrendAmount;
-use crate::usage::{ByTool, ModelTrends};
+use crate::hub::history::dashboard::trends::{TrendAmount, TrendDay, TrendDays};
+use crate::usage::{ByTool, ModelTrends, Tool};
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Ui};
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,26 @@ impl Cell {
             by_tool: day.tokens,
             total,
             price,
+        }
+    }
+
+    fn from_device_day(day: NaiveDate, usage: Option<&TrendDay>) -> Self {
+        let by_tool = usage.filter(|usage| !usage.tools.is_empty()).map(|usage| {
+            Tool::ALL.map(|tool| {
+                usage
+                    .tools
+                    .get(tool.id())
+                    .map_or(0, |amount| u64::try_from(amount.tokens).unwrap_or_default())
+            })
+        });
+        Self {
+            day,
+            by_tool,
+            total: usage.map(|usage| usage.total.tokens),
+            price: usage.map(|usage| Price {
+                usd: usage.total.usd,
+                unpriced: usage.total.unpriced,
+            }),
         }
     }
 
@@ -201,6 +222,8 @@ pub(super) struct Frame {
     cost: f64,
     status: Option<&'static str>,
     trends: Option<Arc<ModelTrends>>,
+    device_days: Option<Arc<TrendDays>>,
+    partial: bool,
     aliases: model_settings::Aliases,
 }
 
@@ -218,20 +241,60 @@ impl Frame {
         status: Option<&'static str>,
     ) -> Self {
         let report = report.filter(|report| report.through == today);
+        let data_start = crate::calendar::activity_start(today);
+        let cells = days.into_iter().map(|mut day| {
+            if day.date < data_start {
+                day.tokens = None;
+            }
+            Cell::new(day, report.map(Arc::as_ref))
+        });
+        let mut frame = Self::from_cells(today, cells, aliases, lifetime_peak);
+        frame.status = status;
+        frame.trends = report.cloned();
+        frame
+    }
+
+    pub(super) fn from_devices(
+        today: NaiveDate,
+        history: &RetainedTrends,
+        aliases: &model_settings::Aliases,
+    ) -> Self {
+        let through = history
+            .days
+            .last_key_value()
+            .map_or(today, |(day, _)| today.max(*day));
+        let data_start = crate::calendar::activity_start(through);
+        let first = data_start.min(home_activity_start(through));
+        let cells = first
+            .iter_days()
+            .take_while(|day| *day <= through)
+            .map(|day| {
+                let usage = (day >= data_start)
+                    .then(|| history.days.get(&day))
+                    .flatten();
+                Cell::from_device_day(day, usage)
+            });
+        let mut frame = Self::from_cells(through, cells, aliases, None);
+        frame.device_days = Some(Arc::clone(&history.days));
+        frame.partial = history.partial;
+        frame
+    }
+
+    fn from_cells(
+        today: NaiveDate,
+        days: impl Iterator<Item = Cell>,
+        aliases: &model_settings::Aliases,
+        lifetime_peak: Option<u128>,
+    ) -> Self {
         let first = home_activity_start(today);
         let nominal = home_activity_month(today);
-        let data_start = crate::calendar::activity_start(today);
         let mut cells = Vec::new();
         let mut peak_tokens = 0;
         let mut peak_cost = 0.0_f64;
         let mut active = 0;
         let mut total = 0;
         let mut cost = 0.0;
-        for mut day in days {
-            if day.date < data_start {
-                day.tokens = None;
-            }
-            let cell = Cell::new(day, report.map(Arc::as_ref));
+        for cell in days {
             let tokens = cell.total.unwrap_or(0);
             let usd = cell.known_cost().unwrap_or(0.0);
             peak_tokens = peak_tokens.max(tokens);
@@ -254,10 +317,21 @@ impl Frame {
             active,
             total,
             cost,
-            status,
-            trends: report.cloned(),
+            status: None,
+            trends: None,
+            device_days: None,
+            partial: false,
             aliases: aliases.clone(),
         }
+    }
+
+    fn day_details(&self, cell: &Cell, palette: Palette) -> Vec<dashboard_day::DayDetail> {
+        if let Some(days) = &self.device_days {
+            return days.get(&cell.day).map_or_else(Vec::new, |report| {
+                day::scoped_details(cell.day, report, &self.aliases, palette)
+            });
+        }
+        day::details(cell, self.trends.as_deref(), &self.aliases, palette)
     }
 
     pub(super) fn peak_label(&self, ui: &Ui) -> Option<String> {
@@ -362,6 +436,9 @@ impl View {
         let language = desktop_locale::language(ui);
         if let Some(status) = frame.status {
             ui.small(status);
+        }
+        if frame.partial {
+            ui.small(language.text(Text::DashboardPartialDevices));
         }
         if stage == Stage::Activity3d {
             if let Some((day, canvas)) = self
@@ -657,7 +734,7 @@ impl View {
             below: false,
         };
         let shown = self.drawer.show(ui, head, |ui| {
-            let days = day::details(day, frame.trends.as_deref(), &frame.aliases, palette);
+            let days = frame.day_details(day, palette);
             dashboard_day::contents(ui, &days, display);
         });
         if shown.closed {
@@ -742,6 +819,48 @@ mod tests {
             date,
             tokens: Some(Tool::ALL.map(|tool| if tool == Tool::Codex { count } else { 0 })),
         }
+    }
+
+    #[test]
+    fn scoped_activity_preserves_known_days_and_unpriced_usage() {
+        let today: NaiveDate = "2026-12-15".parse().unwrap();
+        let previous = today.pred_opt().unwrap();
+        let amount = TrendAmount {
+            tokens: 90,
+            usd: 0.20,
+            unpriced: 20,
+        };
+        let day = TrendDay {
+            total: amount,
+            tools: [(
+                "codex".to_owned(),
+                TrendAmount {
+                    tokens: 70,
+                    usd: 0.20,
+                    unpriced: 0,
+                },
+            )]
+            .into(),
+            models: [("observed".to_owned(), amount)].into(),
+        };
+        let history = RetainedTrends {
+            days: Arc::new([(previous, day)].into()),
+            partial: true,
+            missing_detail: Arc::from([]),
+        };
+        let aliases = [("observed".to_owned(), "Fixture model".to_owned())].into();
+        let frame = Frame::from_devices(today, &history, &aliases);
+        assert!(frame.partial);
+        assert_eq!(frame.active, 1);
+        assert_eq!(frame.peak_tokens, 90);
+        assert!(frame.index(today).is_none());
+        let cell = &frame.cells[frame.index(previous).unwrap()];
+        assert_eq!(cell.known_cost(), Some(0.20));
+        let details = frame.day_details(cell, Palette::for_dark(true));
+        assert_eq!(details[0].usage, amount);
+        assert_eq!(details[0].series[0].0, "Codex");
+        assert_eq!(details[0].series[0].2.tokens, 70);
+        assert_eq!(details[1].series[0].0, "Fixture model");
     }
 
     #[test]

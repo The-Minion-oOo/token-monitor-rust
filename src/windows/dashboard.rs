@@ -764,7 +764,12 @@ impl OverviewFrame {
                                     pointer,
                                 );
                             } else {
-                                ui.small(desktop_locale::text(ui, Text::CollectingUsage));
+                                let status = if self.scoped.is_some() {
+                                    Text::UsageUnavailable
+                                } else {
+                                    Text::CollectingUsage
+                                };
+                                ui.small(desktop_locale::text(ui, status));
                             }
                             return;
                         }
