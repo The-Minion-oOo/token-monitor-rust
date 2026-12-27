@@ -958,16 +958,17 @@ impl HomeSessions {
                     .map(|root| recent.contains(root) || older.contains(root))
                     .collect::<Vec<_>>()
             });
-        rows.extend(
-            previous
-                .enumerate()
-                .filter(|(index, _)| {
-                    selected
-                        .as_ref()
-                        .map_or(*index < limit, |rows| rows[*index])
-                })
-                .map(|(_, row)| row.clone()),
-        );
+        let older: Vec<_> = previous
+            .enumerate()
+            .filter(|(index, _)| {
+                selected
+                    .as_ref()
+                    .map_or(*index < limit, |rows| rows[*index])
+            })
+            .map(|(_, row)| row)
+            .cloned()
+            .collect();
+        rows.extend(older);
         rows.sort_unstable_by(|a, b| a.order().cmp(&b.order()));
         for row in &mut rows {
             let previous = self.previous_tokens.get(&row.key).copied().unwrap_or(0);
