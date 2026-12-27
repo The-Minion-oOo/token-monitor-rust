@@ -310,8 +310,16 @@ pub(crate) fn follow_lifetime(
 impl LifetimeOverview {
     fn follow(&mut self, today: &ModelReport) {
         let day = today.day;
-        self.today = tool_tokens(today);
+        let current = tool_tokens(today);
+        if self.today != current {
+            self.counts = OverviewCounts::default();
+        }
+        self.today = current;
         let tokens = self.today.into_iter().map(u128::from).sum();
+        #[cfg(windows)]
+        if self.date_tokens.get(&day) != Some(&tokens) {
+            Arc::make_mut(&mut self.date_tokens).insert(day, tokens);
+        }
         self.peak_tokens = self.peak_tokens.max(tokens);
         if tokens > 0 && self.active_dates.last() != Some(&day) {
             let mut dates = std::mem::take(&mut self.active_dates).into_vec();
@@ -532,6 +540,8 @@ mod tests {
             active_dates: dates.map(|date| date.parse().unwrap()).into(),
             #[cfg(windows)]
             dates_complete: true,
+            #[cfg(windows)]
+            date_tokens: Default::default(),
             current_streak: 0,
             favorite_model: None,
             activity_prices: BTreeMap::new(),

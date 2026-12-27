@@ -5,7 +5,7 @@ use super::dashboard_details::{self, Item};
 use super::dashboard_flow;
 use super::dashboard_history_summary::Summary;
 use super::dashboard_ribbon::{Ribbon, RibbonGrouping, RibbonSlice};
-use super::dashboard_window::DeviceUsage;
+use super::dashboard_window::{DeviceUsage, LifetimeDays};
 use super::detail_tokens;
 use super::device_work::{self, Device};
 use super::limits_view::{self, compact};
@@ -369,10 +369,21 @@ impl TrayApp {
         let parts = totals.map(|total| {
             self.dashboard_token_parts(usage, period, &days, total, self.usage_freshness())
         });
-        (
-            DeviceUsage::from_local(totals, dashboard_price(&range), parts, range.totals),
-            range.pricing,
-        )
+        let fresh = self.usage_freshness();
+        let lifetime = verified_lifetime_overview(usage, fresh, self.lifetime_overview.as_deref());
+        let mut accounting =
+            DeviceUsage::from_local(totals, dashboard_price(&range), parts, range.totals);
+        if totals.is_some() {
+            accounting.counts = overview_metrics(
+                usage,
+                period,
+                &days,
+                fresh,
+                range.pricing.is_some(),
+                lifetime,
+            );
+        }
+        (accounting, range.pricing)
     }
 
     fn dashboard_range_usage(
@@ -404,6 +415,19 @@ impl TrayApp {
             }
         };
         (usage, days, range)
+    }
+
+    pub(super) fn dashboard_lifetime(&self) -> (DeviceUsage, Option<Arc<LifetimeDays>>) {
+        let (usage, _) = self.dashboard_device_accounting(Period::AllTime, None);
+        let (local, _, _) = self.dashboard_range_usage(Period::AllTime, None);
+        let dates = verified_lifetime_overview(
+            local,
+            self.usage_freshness(),
+            self.lifetime_overview.as_deref(),
+        )
+        .filter(|overview| overview.dates_complete)
+        .map(|overview| Arc::clone(&overview.date_tokens));
+        (usage, dates)
     }
 
     fn dashboard_token_parts(
@@ -461,7 +485,7 @@ pub(super) struct OverviewFrame {
     home_sessions: Arc<[HomeSession]>,
     /// Every limit account in the Dashboard's order, and whether the user set that order.
     pub(super) limits: (Vec<limits_view::Account>, bool),
-    history_summary: Option<Summary>,
+    pub(super) history_summary: Option<Summary>,
     attribution: Option<dashboard_attribution::Frame>,
     /// Model names for the lower panels and the drawer.
     aliases: super::model_settings::Aliases,
@@ -563,7 +587,7 @@ impl OverviewFrame {
             period,
             totals: usage.tokens,
             by_tool,
-            metrics: OverviewCounts::default(),
+            metrics: usage.counts,
             parts: None,
             separate_parts: usage.parts,
             days: Vec::new(),

@@ -498,6 +498,8 @@ pub(crate) struct LifetimeOverview {
     pub active_dates: Box<[NaiveDate]>,
     #[cfg(windows)]
     pub(crate) dates_complete: bool,
+    #[cfg(windows)]
+    pub(crate) date_tokens: Arc<BTreeMap<NaiveDate, u128>>,
     pub current_streak: usize,
     pub favorite_model: Option<String>,
     pub activity_prices: BTreeMap<NaiveDate, ActivityDayPrice>,
@@ -616,7 +618,7 @@ fn lifetime_overview(
             );
         }
         let day_tokens = day.tokens.into_iter().map(u128::from).sum();
-        if dates.insert(row.date, day_tokens > 0).is_some() {
+        if dates.insert(row.date, day_tokens).is_some() {
             return None;
         }
         peak_tokens = peak_tokens.max(day_tokens);
@@ -639,15 +641,15 @@ fn lifetime_overview(
     }
     counts.active_ms = graph.reported_active_ms().or(counts.active_ms);
     let current_streak = std::iter::successors(Some(models.day), |day| day.pred_opt())
-        .take_while(|day| dates.get(day) == Some(&true))
+        .take_while(|day| dates.get(day).is_some_and(|&tokens| tokens > 0))
         .count();
     let favorite_model = rolling_models
         .into_iter()
         .max_by(|(a, left), (b, right)| left.cmp(right).then_with(|| b.cmp(a)))
         .map(|(label, _)| label.into_owned());
     let active_dates: Box<[_]> = dates
-        .into_iter()
-        .filter_map(|(day, active)| active.then_some(day))
+        .iter()
+        .filter_map(|(&day, &tokens)| (tokens > 0).then_some(day))
         .collect();
     let ends = complete
         .then_some(&active_dates)
@@ -662,6 +664,8 @@ fn lifetime_overview(
         active_dates,
         #[cfg(windows)]
         dates_complete: complete,
+        #[cfg(windows)]
+        date_tokens: Arc::new(dates),
         current_streak,
         favorite_model,
         activity_prices,

@@ -2,12 +2,13 @@ use super::{Period, Text, desktop_locale};
 use crate::hub::history::dashboard::trends::TrendDays;
 use crate::hub::history::dashboard::{DerivedRange, DeviceHistories};
 use crate::hub::{AggregatePeriod, DeviceAccounting, DeviceReport, DeviceSummary};
-use crate::usage::ByTool;
+use crate::usage::{ByTool, OverviewCounts};
 use crate::windows::appearance::Palette;
 use crate::windows::usage_query::Answer;
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use eframe::egui::{self, Rect, Ui};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,6 +81,7 @@ impl PartialEq for RetainedTrends {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::windows) struct Usage {
     pub tokens: Option<u128>,
+    pub counts: OverviewCounts,
     pub price: Option<(f64, u128, u128)>,
     pub parts: Option<[u128; 5]>,
     pub tools: Option<ByTool<u128>>,
@@ -109,6 +111,7 @@ impl Usage {
                 });
         Self {
             tokens,
+            counts: OverviewCounts::default(),
             price,
             parts,
             tools,
@@ -119,8 +122,23 @@ impl Usage {
     }
 
     pub fn add(&mut self, usage: Option<&DeviceAccounting>) {
+        self.add_counts(
+            usage,
+            usage.map_or_else(OverviewCounts::default, |usage| usage.counts),
+        );
+    }
+
+    fn add_counts(&mut self, usage: Option<&DeviceAccounting>, counts: OverviewCounts) {
         self.sources += 1;
-        let Some(usage) = usage else { return };
+        let Some(usage) = usage else {
+            self.counts = OverviewCounts::default();
+            return;
+        };
+        self.counts = if self.sources == 1 {
+            counts
+        } else {
+            self.counts.add(counts)
+        };
         self.reported += 1;
         let tokens = u128::from(usage.tokens);
         let previous = self.tokens.unwrap_or(0);
@@ -169,6 +187,8 @@ pub(in crate::windows) enum Mode {
     Local,
     Peer,
 }
+
+pub(in crate::windows) type LifetimeDays = BTreeMap<NaiveDate, u128>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(in crate::windows) struct Evidence {
@@ -408,12 +428,40 @@ impl State {
         local: Usage,
         now: DateTime<Utc>,
     ) -> Usage {
+        self.usage_with_history(period, local, None, now)
+    }
+
+    pub(in crate::windows) fn usage_with_history(
+        &self,
+        period: Period,
+        local: Usage,
+        histories: Option<&DeviceHistories>,
+        now: DateTime<Utc>,
+    ) -> Usage {
         if period.derived().is_some() {
             return Usage::default();
         }
         let key = period.hub_key();
         let Some(feed) = &self.feed else {
             return local;
+        };
+        let histories = histories.filter(|histories| histories.matches(&feed.devices));
+        let add = |totals: &mut Usage, device: &DeviceSummary, usage: Option<&DeviceAccounting>| {
+            let counts = usage.map_or_else(OverviewCounts::default, |usage| {
+                let native = usage.counts;
+                if native.messages.is_some() && native.active_ms.is_some() {
+                    return native;
+                }
+                let retained = histories
+                    .and_then(|history| history.device(&device.id))
+                    .and_then(|history| history.counts(key, device, usage.tokens, now))
+                    .unwrap_or_default();
+                OverviewCounts {
+                    messages: native.messages.or(retained.messages),
+                    active_ms: native.active_ms.or(retained.active_ms),
+                }
+            });
+            totals.add_counts(usage, counts);
         };
         match &self.scope {
             Scope::Local => local,
@@ -425,7 +473,7 @@ impl State {
                         continue;
                     }
                     match device.aggregate_period(key, feed.published_at, now) {
-                        AggregatePeriod::Current(usage) => totals.add(usage),
+                        AggregatePeriod::Current(usage) => add(&mut totals, device, usage),
                         AggregatePeriod::Excluded => (),
                         AggregatePeriod::AwaitingPublication => return Usage::default(),
                     }
@@ -434,10 +482,11 @@ impl State {
             }
             Scope::Peer(id) => {
                 let mut totals = Usage::default();
-                totals.add(
-                    self.peer(id)
-                        .and_then(|peer| feed.accounting(peer, key, now)),
-                );
+                if let Some(peer) = self.peer(id) {
+                    add(&mut totals, peer, feed.accounting(peer, key, now));
+                } else {
+                    totals.add(None);
+                }
                 totals
             }
         }
@@ -477,6 +526,55 @@ impl State {
             }
         }
         Some(combined)
+    }
+
+    pub(in crate::windows) fn lifetime_days(
+        &self,
+        histories: &DeviceHistories,
+        local: Option<&LifetimeDays>,
+        mut today: NaiveDate,
+        now: DateTime<Utc>,
+    ) -> Option<(NaiveDate, LifetimeDays)> {
+        let feed = self.feed.as_ref().filter(|feed| feed.ready)?;
+        if !histories.matches(&feed.devices) {
+            return None;
+        }
+        let mut dates = match self.scope {
+            Scope::All | Scope::Local => local?.clone(),
+            Scope::Peer(_) => LifetimeDays::new(),
+        };
+        for peer in self.peers() {
+            let usage = feed.accounting(peer, "allTime", now)?;
+            let history = histories.device(&peer.id)?;
+            if let Some(day) = history.today(now) {
+                today = if self.local_usage() {
+                    today.max(day)
+                } else {
+                    day
+                };
+            }
+            for (day, tokens) in history.lifetime_days(usage.tokens)? {
+                *dates.entry(day).or_default() += tokens;
+            }
+        }
+        Some((today, dates))
+    }
+
+    pub(in crate::windows) fn lifetime_model<'a>(
+        &self,
+        histories: &'a DeviceHistories,
+        now: DateTime<Utc>,
+    ) -> Option<&'a str> {
+        let Scope::Peer(id) = &self.scope else {
+            return None;
+        };
+        let feed = self.feed.as_ref().filter(|feed| feed.ready)?;
+        if !histories.matches(&feed.devices) {
+            return None;
+        }
+        let peer = self.peer(id)?;
+        let usage = feed.accounting(peer, "allTime", now)?;
+        histories.device(id)?.lifetime_model(usage.tokens)
     }
 
     /// The models of the chosen devices. `local` answers for this computer. The other devices
@@ -813,6 +911,72 @@ mod tests {
         assert!(state.peer_report(Period::Week, None, now()).is_none());
         state.sync(Some(fixture(Source::Hosted, false)));
         assert!(state.peer_report(Period::Today, None, now()).is_none());
+    }
+
+    #[test]
+    fn retained_activity_counts_and_dates_require_matching_usage() {
+        let today = now().date_naive();
+        let yesterday = today.pred_opt().unwrap();
+        let wire = json!({"devices":[
+            {"deviceId":"local-copy", "hostname":"Fixture",
+                "periods":{"allTime":{"totalTokens":999}}},
+            {"deviceId":"peer", "hostname":"Peer",
+                "periodWindows":{"timeZone":"UTC","today":{"key":today,"endsAt":"2026-12-17T00:00:00Z"}},
+                "periods":{"today":{"totalTokens":20},"allTime":{"totalTokens":40}},
+                "historyAvailable":true,"history":{
+                    "daily":[{"date":today,"tokens":20,"messages":3,"activeTimeMs":2000}],
+                    "dailyTotals":[{"date":yesterday,"tokens":20},{"date":today,"tokens":20}],
+                    "summary":{"totalTokens":40,"activeDaysComplete":true,"messages":8,
+                        "activeTimeMs":5000,"favoriteModel":"example"}}}
+        ]});
+        let mut scope = State::default();
+        scope.sync(Some(Feed {
+            source: Source::Hosted,
+            local_id: Some("local-copy".into()),
+            published_at: Some(now()),
+            devices: DeviceSummary::read(&wire["devices"], now()).into(),
+            ready: true,
+        }));
+        let histories = DeviceHistories::read(&wire).unwrap();
+        let mut local = Usage::from_local(Some(15), None, None, None);
+        local.counts = OverviewCounts {
+            messages: Some(2),
+            active_ms: Some(1000),
+        };
+        let today_usage = scope.usage_with_history(Period::Today, local, Some(&histories), now());
+        assert_eq!(
+            today_usage.counts,
+            OverviewCounts {
+                messages: Some(5),
+                active_ms: Some(3000)
+            }
+        );
+        let local_dates = [(yesterday, 15)].into();
+        let (_, days) = scope
+            .lifetime_days(&histories, Some(&local_dates), today, now())
+            .unwrap();
+        assert_eq!(days, [(yesterday, 35), (today, 20)].into());
+        assert!(scope.select(2));
+        let all = scope.usage_with_history(Period::AllTime, local, Some(&histories), now());
+        assert_eq!(all.tokens, Some(40));
+        assert_eq!(
+            all.counts,
+            OverviewCounts {
+                messages: Some(8),
+                active_ms: Some(5000)
+            }
+        );
+        assert_eq!(scope.lifetime_model(&histories, now()), Some("example"));
+
+        let mut stale = wire;
+        stale["devices"][1]["history"]["daily"][0]["tokens"] = 19.into();
+        stale["devices"][1]["history"]["summary"]["totalTokens"] = 39.into();
+        let stale = DeviceHistories::read(&stale).unwrap();
+        let counts = scope
+            .usage_with_history(Period::Today, local, Some(&stale), now())
+            .counts;
+        assert_eq!(counts, OverviewCounts::default());
+        assert!(scope.lifetime_model(&stale, now()).is_none());
     }
 
     #[test]

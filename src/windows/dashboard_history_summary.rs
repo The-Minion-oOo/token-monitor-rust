@@ -1,3 +1,4 @@
+use super::dashboard_window::{DeviceUsage, LifetimeDays};
 use super::{
     appearance::Palette, currency, dashboard::duration_label, detail_tokens, model_settings,
 };
@@ -42,6 +43,43 @@ impl Summary {
                 .map(|model| model_settings::label(aliases, model).to_owned()),
             messages: overview.counts.messages,
         }
+    }
+
+    pub(super) fn scoped(
+        usage: DeviceUsage,
+        known_dates: Option<(chrono::NaiveDate, LifetimeDays)>,
+        model: Option<String>,
+    ) -> Self {
+        let tokens = usage.tokens.filter(|_| !usage.partial());
+        let price = usage.price.filter(|_| tokens.is_some());
+        let usd = price
+            .filter(|&(usd, tokens, unpriced)| {
+                crate::scanner_report::known_cost(usd, tokens, unpriced)
+            })
+            .map(|(usd, _, _)| usd);
+        let counts = tokens.map_or_else(Default::default, |_| usage.counts);
+        let mut summary = Self {
+            tokens,
+            usd,
+            unpriced: price.map_or(0, |(_, _, unpriced)| unpriced),
+            active_ms: counts.active_ms,
+            messages: counts.messages,
+            model: model.filter(|_| tokens.is_some()),
+            ..Self::default()
+        };
+        if let Some((today, dates)) =
+            known_dates.filter(|(_, dates)| Some(dates.values().sum()) == tokens)
+        {
+            let active = |day: &chrono::NaiveDate| dates.get(day).is_some_and(|&tokens| tokens > 0);
+            summary.active_days = Some(dates.keys().filter(|day| active(day)).count());
+            summary.streak = Some(
+                std::iter::successors(Some(today), |day| day.pred_opt())
+                    .take_while(active)
+                    .count(),
+            );
+            summary.peak = Some(dates.values().copied().max().unwrap_or_default());
+        }
+        summary
     }
 
     pub(super) fn draw(&self, ui: &mut Ui, display: currency::Display) {
@@ -193,6 +231,29 @@ mod tests {
     use super::super::dashboard_ribbon::{Ribbon, RibbonGrouping};
     use super::*;
     use egui::accesskit::{Action, ActionRequest, Role, TreeId};
+
+    #[test]
+    fn scoped_summary_only_counts_days_that_cover_the_lifetime_total() {
+        let today: chrono::NaiveDate = "2026-12-16".parse().unwrap();
+        let prior = today.pred_opt().unwrap();
+        let usage = DeviceUsage::from_local(Some(50), Some((0.2, 50, 10)), None, None);
+        let covered = Summary::scoped(
+            usage,
+            Some((today, [(prior, 30), (today, 20)].into())),
+            None,
+        );
+        assert_eq!(covered.active_days, Some(2));
+        assert_eq!(covered.streak, Some(2));
+        assert_eq!(covered.peak, Some(30));
+        assert_eq!(covered.usd, Some(0.2));
+        assert_eq!(covered.unpriced, 10);
+
+        let partial = Summary::scoped(usage, Some((today, [(today, 20)].into())), None);
+        assert_eq!(partial.tokens, Some(50));
+        assert_eq!(partial.active_days, None);
+        assert_eq!(partial.streak, None);
+        assert_eq!(partial.peak, None);
+    }
 
     fn contains_text(shape: &egui::Shape, value: &str) -> bool {
         match shape {

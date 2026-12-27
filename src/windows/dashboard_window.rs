@@ -9,6 +9,7 @@ use super::billing::{self, Billing};
 use super::codex_limits::claude::DashboardQuota;
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
 use super::dashboard_backdrop::{self, Background};
+use super::dashboard_history_summary::Summary;
 use super::dashboard_limits::{Provider, claude_source};
 use super::limit_providers::{Entry, Place, Providers};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
@@ -31,8 +32,8 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
 pub(super) use devices::{
-    Evidence as DeviceEvidence, Feed as DeviceFeed, Mode as DeviceMode, RetainedTrends,
-    Source as DeviceSource, State as DeviceState, Usage as DeviceUsage,
+    Evidence as DeviceEvidence, Feed as DeviceFeed, LifetimeDays, Mode as DeviceMode,
+    RetainedTrends, Source as DeviceSource, State as DeviceState, Usage as DeviceUsage,
 };
 pub(super) use header::{LayoutEvidence as HeaderLayout, action_background};
 pub(super) use settings_popup::{LayoutEvidence as SettingsLayout, Page as SettingsPage};
@@ -349,6 +350,17 @@ pub(super) struct Window {
     local_trends: dashboard_trends::scoped::LocalDays,
     scoped_trends: Option<TrendCache>,
     scoped_report: Option<ScopedReport>,
+    scoped_summary: Option<ScopedSummary>,
+}
+
+struct ScopedSummary {
+    generation: u64,
+    histories: Option<Arc<DeviceHistories>>,
+    local: (DeviceUsage, Option<Arc<LifetimeDays>>),
+    today: chrono::NaiveDate,
+    expires: Option<chrono::DateTime<chrono::Utc>>,
+    aliases: model_settings::Aliases,
+    summary: Summary,
 }
 
 struct ScopedReport {
@@ -437,6 +449,7 @@ impl Window {
             local_trends: dashboard_trends::scoped::LocalDays::default(),
             scoped_trends: None,
             scoped_report: None,
+            scoped_summary: None,
         }
     }
 
@@ -496,6 +509,7 @@ impl Window {
             self.hosted_history = None;
             self.scoped_trends = None;
             self.scoped_report = None;
+            self.scoped_summary = None;
             self.local_trends = dashboard_trends::scoped::LocalDays::default();
             self.minimized = false;
             ctx.send_viewport_cmd_to(id(), ViewportCommand::Close);
@@ -1385,6 +1399,52 @@ impl Window {
             });
         }
         self.scoped_report.as_ref()?.report.clone()
+    }
+
+    pub(super) fn prepare_scoped_summary(
+        &mut self,
+        scope: &DeviceState,
+        histories: Option<Arc<DeviceHistories>>,
+        local: (DeviceUsage, Option<Arc<LifetimeDays>>),
+        now: chrono::DateTime<chrono::Utc>,
+        aliases: &model_settings::Aliases,
+    ) -> Summary {
+        let today = now.with_timezone(&chrono::Local).date_naive();
+        let generation = scope.generation();
+        let same = |cached: &ScopedSummary| {
+            cached.generation == generation
+                && cached.histories.as_ref().map(Arc::as_ptr) == histories.as_ref().map(Arc::as_ptr)
+                && cached.local.0 == local.0
+                && cached.local.1.as_ref().map(Arc::as_ptr) == local.1.as_ref().map(Arc::as_ptr)
+                && cached.today == today
+                && cached.expires.is_none_or(|end| now < end)
+                && cached.aliases == *aliases
+        };
+        if let Some(cached) = self.scoped_summary.as_ref().filter(|cached| same(cached)) {
+            return cached.summary.clone();
+        }
+        let usage = scope.usage_with_history(Period::AllTime, local.0, histories.as_deref(), now);
+        let dates = histories
+            .as_deref()
+            .and_then(|history| scope.lifetime_days(history, local.1.as_deref(), today, now));
+        let model = histories
+            .as_deref()
+            .and_then(|history| scope.lifetime_model(history, now))
+            .map(|model| model_settings::label(aliases, model).to_owned());
+        let summary = Summary::scoped(usage, dates, model);
+        let expires = histories
+            .as_deref()
+            .and_then(|history| scope.next_history_day(history, now));
+        self.scoped_summary = Some(ScopedSummary {
+            generation,
+            histories,
+            local,
+            today,
+            expires,
+            aliases: aliases.clone(),
+            summary: summary.clone(),
+        });
+        summary
     }
 
     /// Whether the usage of every device is chosen.

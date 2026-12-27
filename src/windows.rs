@@ -3637,8 +3637,7 @@ impl TrayApp {
             if let Some(scope) = self.dashboard_window.device_scope() {
                 let derived = period.derived();
                 let wants_activity = self.dashboard_window.overview_activity_selected();
-                let histories =
-                    self.device_histories(&scope, derived.is_some() || wants_activity, ctx);
+                let histories = self.device_histories(&scope, true, ctx);
                 let now = Utc::now();
                 let today = now.with_timezone(&Local).date_naive();
                 let peer_models = self.dashboard_window.scoped_peer_report(
@@ -3657,13 +3656,25 @@ impl TrayApp {
                 } else {
                     None
                 };
+                let lifetime = if scope.local_usage() {
+                    self.dashboard_lifetime()
+                } else {
+                    (dashboard_window::DeviceUsage::default(), None)
+                };
+                let summary = self.dashboard_window.prepare_scoped_summary(
+                    &scope,
+                    histories.clone(),
+                    lifetime,
+                    now,
+                    &self.model_settings.aliases,
+                );
                 let (local, local_models) = if scope.local_usage() {
                     self.dashboard_device_accounting(period, derived)
                 } else {
                     (dashboard_window::DeviceUsage::default(), None)
                 };
-                if let Some(wait) = derived
-                    .and(histories.as_deref())
+                if let Some(wait) = histories
+                    .as_deref()
                     .and_then(|history| scope.next_history_day(history, now))
                     .and_then(|end| (end - now).to_std().ok())
                 {
@@ -3676,7 +3687,11 @@ impl TrayApp {
                         .unwrap_or_default(),
                     None => scope.usage(period, local, now),
                 };
-                let usage = read(&scope, local);
+                let usage = if derived.is_some() {
+                    read(&scope, local)
+                } else {
+                    scope.usage_with_history(period, local, histories.as_deref(), now)
+                };
                 let models = if usage.tokens.is_some() && !usage.partial() {
                     peer_models.map(|report| {
                         let mut report = (*report).clone();
@@ -3713,6 +3728,7 @@ impl TrayApp {
                 );
                 frame.limits = self.scoped_dashboard_limits(&scope);
                 frame.activity = activity;
+                frame.history_summary = Some(summary);
                 self.dashboard_window.publish_device_usage(
                     ctx,
                     &scope,
