@@ -1,7 +1,7 @@
 //! Adds a Codex account with the sign-in of the installed Codex, in a new folder of its own.
 //! What Codex writes into the folder is never opened here.
 
-use super::accounts::{Profile, Profiles, TAKEN};
+use super::accounts::{Profile, Profiles, Saved, TAKEN};
 use super::rpc::{self, Error};
 use crate::desktop_locale::{fill, language_of, phrase};
 use crate::desktop_look::rows;
@@ -38,7 +38,6 @@ pub(super) struct Logins {
 }
 
 struct Login {
-    label: String,
     link: Option<String>,
     events: Receiver<Event>,
     cancelled: Arc<AtomicBool>,
@@ -47,17 +46,18 @@ struct Login {
 
 enum Event {
     Link(String),
-    Ended(Result<PrivateFolder, &'static str>),
+    Ended(Result<Saved, &'static str>),
 }
 
 impl Login {
     fn start(
-        exe: PathBuf,
+        executable: impl FnOnce() -> Option<PathBuf> + Send + 'static,
         root: PathBuf,
         label: String,
         route: Option<proxy::Route>,
         time_limit: Duration,
         ctx: &Context,
+        save: impl FnOnce(Profile) -> Result<Saved, &'static str> + Send + 'static,
     ) -> Option<Self> {
         let (send, events) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -68,12 +68,26 @@ impl Login {
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         };
         let run = move || {
-            let ended = run(&exe, &root, route.as_ref(), time_limit, &stop, &say);
+            let ended = (|| {
+                let exe = executable().ok_or(Error::Missing.message(super::Source::Codex))?;
+                let folder = run(&exe, &root, route.as_ref(), time_limit, &stop, &say)?;
+                let home = folder
+                    .keep(SIGNED_IN)
+                    .map_err(|_| "Could not keep the folder of the Codex account.")?;
+                let added = if stop.load(Ordering::Relaxed) {
+                    Err("The sign-in was cancelled.")
+                } else {
+                    save(Profile::managed(label, home.clone()))
+                };
+                if added.is_err() {
+                    let _ = private_folder::remove(&home);
+                }
+                added
+            })();
             say(Event::Ended(ended));
         };
         let worker = thread::Builder::new().name("codex-login".into()).spawn(run);
         Some(Self {
-            label,
             link: None,
             events,
             cancelled,
@@ -82,7 +96,7 @@ impl Login {
     }
 
     /// Takes the approved sign-in link and reports when the command ends.
-    fn poll(&mut self) -> Option<Result<PrivateFolder, &'static str>> {
+    fn poll(&mut self) -> Option<Result<Saved, &'static str>> {
         loop {
             match self.events.try_recv() {
                 Ok(Event::Link(link)) => self.link = Some(link),
@@ -136,7 +150,7 @@ fn run(
         )?;
         Ok((folder, held))
     };
-    let (folder, _held) =
+    let (folder, held) =
         prepare().map_err(|_| "Could not create a folder for the Codex account.")?;
     let mut command = Command::new(exe);
     rpc::in_managed_home(&mut command, folder.path())
@@ -160,6 +174,8 @@ fn run(
     {
         thread::sleep(Duration::from_millis(5));
     }
+    // Release the home before a failed sign-in drops and deletes the folder.
+    drop(held);
     ended.map(|()| folder)
 }
 
@@ -235,6 +251,9 @@ fn approved_link(word: &[u8]) -> Option<String> {
 }
 
 impl Profiles {
+    pub(super) fn signing_in(&self) -> bool {
+        self.logins.running.is_some()
+    }
     pub(super) fn login_root(&self) -> PathBuf {
         self.path.with_file_name("codex-accounts")
     }
@@ -244,14 +263,14 @@ impl Profiles {
         private_folder::clean_up_owned(&self.login_root(), PENDING);
     }
 
-    /// Starts the sign-in with `exe`, which is the installed Codex. An empty name gets a number.
+    /// Starts the sign-in with the installed Codex. An empty name gets a number.
     pub(super) fn sign_in(
         &mut self,
-        exe: Option<PathBuf>,
+        executable: impl FnOnce() -> Option<PathBuf> + Send + 'static,
         route: Option<proxy::Route>,
         ctx: &Context,
     ) {
-        if self.logins.running.is_some() {
+        if self.signing_in() || self.removing() {
             return;
         }
         let mut label = self.logins.label.trim().to_owned();
@@ -262,10 +281,17 @@ impl Profiles {
             let free = free.find(|label| self.check(label) != Err(TAKEN));
             label = free.unwrap_or_default();
         }
-        let checked = self.check(&label);
-        let exe = checked.and_then(|()| exe.ok_or(Error::Missing.message(super::Source::Codex)));
-        let login = exe.and_then(|exe| {
-            Login::start(exe, self.login_root(), label, route, TIME_LIMIT, ctx).ok_or(FAILED)
+        let login = self.check(&label).and_then(|()| {
+            Login::start(
+                executable,
+                self.login_root(),
+                label,
+                route,
+                TIME_LIMIT,
+                ctx,
+                self.save_login(),
+            )
+            .ok_or(FAILED)
         });
         self.message = login.as_ref().err().copied();
         self.logins.running = login.ok();
@@ -279,29 +305,19 @@ impl Profiles {
         let Some(ended) = login.poll() else {
             return false;
         };
-        let label = std::mem::take(&mut login.label);
         self.logins.running = None;
-        let added = ended.and_then(|folder| {
-            // The last look before the folder stays.
-            self.check(&label)?;
-            let folder = folder.keep(SIGNED_IN);
-            let home = folder.map_err(|_| "Could not keep the folder of the Codex account.")?;
-            let added = self.add(Profile::managed(label, home.clone()));
-            if added.is_err() {
-                let _ = private_folder::remove(&home);
-            }
-            added
-        });
-        match added {
-            Ok(()) => {
+        match ended {
+            Ok(saved) => {
+                self.saved = saved;
                 self.logins.label.clear();
                 self.message = Some("Added the Codex account.");
+                true
             }
             Err(message) => {
                 self.message = Some(message);
+                false
             }
         }
-        added.is_ok()
     }
 
     pub(super) fn login_ui(&mut self, ui: &mut Ui) {
@@ -375,7 +391,7 @@ mod tests {
             let exe = self.root.path().join("codex.cmd");
             let script = format!("@echo off\r\necho %*>\"%~dp0args.txt\"\r\n{does}\r\n");
             fs::write(&exe, script).unwrap();
-            self.profiles.sign_in(Some(exe), None, &self.ctx);
+            self.profiles.sign_in(move || Some(exe), None, &self.ctx);
         }
 
         fn until(&mut self, done: impl Fn(&Self) -> bool) -> bool {
@@ -478,7 +494,8 @@ mod tests {
         test.profiles.logins.running = None;
         assert!(test.folders().is_empty());
 
-        test.profiles.sign_in(None, None, &test.ctx);
+        test.profiles.sign_in(|| None, None, &test.ctx);
+        assert!(!test.end());
         assert!(
             test.profiles
                 .message

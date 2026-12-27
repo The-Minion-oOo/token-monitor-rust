@@ -447,6 +447,33 @@ impl Providers {
         pair?.iter().copied().find(|own| *own != slot)
     }
 
+    #[cfg(any(windows, test))]
+    pub(super) fn prune_joins(&mut self, credentials: &Credentials) -> Result<(), &'static str> {
+        if self.saved.value.joined.is_empty() || credentials.ids().is_none() {
+            return Ok(());
+        }
+        let has = |check, slot| credentials.accounts(check).any(|record| record.id == slot);
+        let mut seen = BTreeSet::new();
+        let mut next = self.saved.value.clone();
+        next.joined.retain(|&[key, session]| {
+            if key == session
+                || !has("opencode", key)
+                || !has(tool_limits::OPENCODE_CONSOLE, session)
+                || seen.contains(&key)
+                || seen.contains(&session)
+            {
+                return false;
+            }
+            seen.extend([key, session]);
+            true
+        });
+        // Even if the settings file can't be written, a missing credential can't block a join.
+        let valid = next.joined.clone();
+        let saved = self.change(next);
+        self.saved.value.joined = valid;
+        saved
+    }
+
     #[cfg(windows)]
     pub(super) fn joined_console(&self, key: u64) -> Option<u64> {
         self.saved
@@ -867,13 +894,51 @@ mod tests {
         };
         let mut states = vec![
             state("opencode", 1),
-            state("openai", 2),
+            state("openai-credits", 2),
             state("opencode-console", 3),
         ];
         providers.join(&mut states, Utc::now());
         assert_eq!(states.len(), 3);
         assert!(providers.joined.is_empty());
         assert!(providers.set_joined(1, 1, true).is_err());
+    }
+
+    #[test]
+    fn removing_either_half_of_a_join_frees_the_other_on_reopening() {
+        let root = tempfile::tempdir().unwrap();
+        let mut credentials = Credentials::open(root.path());
+        let mut save = |check, key: &str| {
+            let credential = if check == tool_limits::OPENCODE_CONSOLE {
+                format!("__Host-console_session={key}")
+            } else {
+                key.into()
+            };
+            credentials
+                .save(
+                    None,
+                    check,
+                    &tool_limits::Credential::new(credential, String::new()),
+                )
+                .unwrap()
+        };
+        let key1 = save("opencode", "fixture-key-one");
+        let key2 = save("opencode", "fixture-key-two");
+        let console1 = save(tool_limits::OPENCODE_CONSOLE, "fixture-console-one");
+        let console2 = save(tool_limits::OPENCODE_CONSOLE, "fixture-console-two");
+        let open = || Providers::open(root.path(), limits(false, false), None);
+        let mut providers = open();
+        providers.set_joined(key1, console1, true).unwrap();
+        providers.set_joined(key2, console2, true).unwrap();
+        credentials.remove(console1).unwrap();
+        credentials.remove(key2).unwrap();
+        let mut providers = open();
+        providers.prune_joins(&credentials).unwrap();
+        assert_eq!(
+            (providers.joined_with(key1), providers.joined_with(console2)),
+            (None, None)
+        );
+        providers.set_joined(key1, console2, true).unwrap();
+        assert_eq!(open().joined_with(key1), Some(console2));
     }
 
     /// The enabled checks as `check` for a CLI, `check?` for a sign-in on this computer

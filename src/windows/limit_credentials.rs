@@ -17,6 +17,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use zeroize::Zeroizing;
@@ -173,6 +174,7 @@ pub(super) struct Credentials {
     /// Some names wait for the keyring.
     closed_names: bool,
     keyring: Keyring,
+    cleanup_failed: Arc<AtomicBool>,
 }
 
 /// Asks the keyring away from the windows, which look at the answer later.
@@ -223,6 +225,7 @@ impl Credentials {
             names: BTreeMap::new(),
             closed_names: false,
             keyring: Keyring::default(),
+            cleanup_failed: Arc::default(),
         };
         credentials.read_names();
         credentials.tidy();
@@ -449,12 +452,34 @@ impl Credentials {
         if !self.saved.unreadable
             && let Some(folder) = self.saved.path.parent()
         {
-            renewals::Renewals::new(folder).tidy(&self.saved.value.accounts);
+            let renewals = renewals::Renewals::new(folder);
+            match renewals.tidy(&self.saved.value.accounts) {
+                Ok(()) => self.cleanup_failed.store(false, Ordering::Relaxed),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    let failed = Arc::clone(&self.cleanup_failed);
+                    let answered = Arc::clone(&self.keyring.answered);
+                    let worker = thread::Builder::new().name("limit-renewal-cleanup".into());
+                    if worker
+                        .spawn(move || {
+                            failed.store(renewals.finish_tidy().is_err(), Ordering::Relaxed);
+                            answered();
+                        })
+                        .is_err()
+                    {
+                        self.cleanup_failed.store(true, Ordering::Relaxed);
+                    }
+                }
+                Err(_) => self.cleanup_failed.store(true, Ordering::Relaxed),
+            }
         }
     }
 
     pub(super) fn message(&self) -> Option<&'static str> {
-        self.saved.message
+        self.saved.message.or_else(|| {
+            self.cleanup_failed
+                .load(Ordering::Relaxed)
+                .then_some("Could not remove a renewed credential. Restart Token Monitor to retry.")
+        })
     }
 }
 

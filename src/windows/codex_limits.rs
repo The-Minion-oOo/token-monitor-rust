@@ -313,7 +313,10 @@ impl Limits {
         match self.signed_out {
             // After a sign-in in a terminal the limits come without a click.
             Some(before) if self.sign_in_written() != before => Some(now),
-            Some(_) => Some(now + limit_checks::LOOK),
+            Some(_) => Some(
+                due.filter(|due| *due <= now && self.background)
+                    .unwrap_or(now + limit_checks::LOOK),
+            ),
             None => due,
         }
     }
@@ -554,12 +557,13 @@ impl Limits {
         let route = self.proxy.as_ref().map(proxy::Settings::route).transpose();
         if let Some(choice) = sign_out {
             // Without its proxy Codex isn't started, and only the folder is deleted.
-            let exe = route.is_ok().then(rpc::executable).flatten();
+            let proxy_is_valid = route.is_ok();
+            let exe = move || proxy_is_valid.then(rpc::executable).flatten();
             accounts.remove(choice, exe, route.ok().flatten().flatten(), ctx);
             return;
         }
         match route {
-            Ok(route) => accounts.sign_in(rpc::executable(), route.flatten(), ctx),
+            Ok(route) => accounts.sign_in(rpc::executable, route.flatten(), ctx),
             Err(_) => {
                 let error = rpc::Error::ProxyConfiguration;
                 accounts.message = Some(error.message(self.source));

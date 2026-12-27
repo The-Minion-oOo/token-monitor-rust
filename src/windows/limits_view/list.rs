@@ -608,7 +608,13 @@ impl List {
                     if !self.waiting {
                         self.removing = None;
                         match parts.credentials.remove(slot) {
-                            Ok(()) => changed = true,
+                            Ok(()) => {
+                                if let Err(message) = parts.providers.prune_joins(parts.credentials)
+                                {
+                                    self.message = Some((entry.id, message));
+                                }
+                                changed = true;
+                            }
                             Err(message) => self.message = Some((entry.id, message)),
                         }
                     }
@@ -757,6 +763,9 @@ impl List {
         match saved {
             Ok(()) => self.close(),
             Err(message) => self.message = Some((entry.id, message)),
+        }
+        if let Err(message) = parts.providers.prune_joins(parts.credentials) {
+            self.message = Some((entry.id, message));
         }
         // A credential can be saved even when its name is not.
         true

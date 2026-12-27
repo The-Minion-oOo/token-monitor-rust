@@ -107,21 +107,37 @@ impl Renewals {
         }
     }
 
-    /// Forgets what belongs to no saved account. While another copy renews one, that copy
-    /// does it.
-    pub(super) fn tidy(&self, saved: &[Record]) {
-        let Ok(mut renewed) = self.read() else {
-            return;
-        };
-        let lost = |entry: &Entry| !saved.iter().any(|record| entry.belongs(record));
-        if renewed.accounts.iter().any(lost)
-            && let Ok(_lock) = profile_json::lock_directory(&self.0, LOCK)
-            && let Ok(now) = self.read()
+    /// Forgets what belongs to no saved account, without waiting for an active renewal.
+    pub(super) fn tidy(&self, saved: &[Record]) -> io::Result<()> {
+        if self
+            .read()?
+            .accounts
+            .iter()
+            .all(|entry| saved.iter().any(|record| entry.belongs(record)))
         {
-            renewed = now;
-            renewed.accounts.retain(|entry| !lost(entry));
-            let _ = self.write(&renewed);
+            return Ok(());
         }
+        let _lock = profile_json::lock_directory(&self.0, LOCK)?;
+        self.tidy_latest()
+    }
+
+    /// The lock holder may have had nothing to save. Finish the cleanup using the current file.
+    pub(super) fn finish_tidy(&self) -> io::Result<()> {
+        let _turn = self.turn(&AtomicBool::new(false))?;
+        self.tidy_latest()
+    }
+
+    fn tidy_latest(&self) -> io::Result<()> {
+        let saved = load(&self.0.join(super::FILE))?;
+        let mut renewed = self.read()?;
+        let count = renewed.accounts.len();
+        renewed
+            .accounts
+            .retain(|entry| saved.accounts.iter().any(|record| entry.belongs(record)));
+        if renewed.accounts.len() != count {
+            self.write(&renewed)?;
+        }
+        Ok(())
     }
 }
 
@@ -150,10 +166,9 @@ impl Turn<'_> {
             protected: seal(&scope(record), credential)?,
         });
         // The account can have been removed or replaced meanwhile.
-        if let Ok(saved) = load(&self.renewals.0.join(super::FILE)) {
-            let known = |entry: &Entry| saved.accounts.iter().any(|record| entry.belongs(record));
-            renewed.accounts.retain(known);
-        }
+        let saved = load(&self.renewals.0.join(super::FILE))?;
+        let known = |entry: &Entry| saved.accounts.iter().any(|record| entry.belongs(record));
+        renewed.accounts.retain(known);
         self.renewals.write(&renewed)
     }
 }
@@ -216,5 +231,27 @@ mod tests {
         assert!(renewals.read().unwrap().accounts.is_empty());
         fs::write(&file, "damaged").unwrap();
         turn.ready().unwrap();
+    }
+
+    #[test]
+    fn removal_retries_cleanup_when_the_renewal_had_nothing_to_save() {
+        let root = tempfile::tempdir().unwrap();
+        let (done, answered) = mpsc::channel();
+        let mut credentials = Credentials::open(root.path()).notify(move || {
+            let _ = done.send(());
+        });
+        let id = credentials
+            .save(None, "deepseek", &key("old-fixture"))
+            .unwrap();
+        let renewals = Renewals::new(root.path());
+        let turn = renewals.turn(&AtomicBool::new(false)).unwrap();
+        turn.keep(&saved(&credentials), &key("renewed-fixture"))
+            .unwrap();
+        credentials.remove(id).unwrap();
+        assert_eq!(renewals.read().unwrap().accounts.len(), 1);
+        drop(turn);
+        answered.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(renewals.read().unwrap().accounts.is_empty());
+        assert!(credentials.message().is_none());
     }
 }

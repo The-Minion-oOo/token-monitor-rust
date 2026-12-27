@@ -42,7 +42,7 @@ pub(in crate::windows) struct Profile {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
-struct Saved {
+pub(super) struct Saved {
     profiles: Vec<Profile>,
     active: Choice,
     default_binding: Option<String>,
@@ -61,7 +61,7 @@ pub(in crate::windows) struct Beside {
 pub(super) struct Profiles {
     pub(super) path: PathBuf,
     default_home: PathBuf,
-    saved: Saved,
+    pub(super) saved: Saved,
     readable: bool,
     pub intent: Option<Choice>,
     pub preview: Option<(Choice, Account)>,
@@ -318,29 +318,25 @@ impl Profiles {
     }
 
     pub fn add(&mut self, profile: Profile) -> Result<(), &'static str> {
-        let label = profile.label.trim();
-        self.check(label)?;
-        if !profile.home.is_absolute() {
-            return Err("Use a full folder path.");
-        }
-        let home = local_home(&profile.home)?;
-        if self
-            .saved
-            .profiles
-            .iter()
-            .any(|other| same_home(&other.home, &home))
-            || local_home(&self.default_home).is_ok_and(|default| same_home(&default, &home))
-        {
-            return Err(TAKEN);
-        }
+        self.check(profile.label.trim())?;
         let mut candidate = self.saved.clone();
-        candidate.last_slot = candidate.last_slot.max(DEFAULT_SLOT) + 1;
-        candidate.profiles.push(Profile {
-            slot: candidate.last_slot,
-            app_managed: profile.app_managed,
-            ..Profile::new(label.into(), home)
-        });
+        candidate.add(profile, &self.default_home)?;
         self.save(candidate)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn save_login(
+        &self,
+    ) -> impl FnOnce(Profile) -> Result<Saved, &'static str> + Send + 'static {
+        let path = self.path.clone();
+        let default_home = self.default_home.clone();
+        let mut candidate = self.saved.clone();
+        move |profile| {
+            candidate.add(profile, &default_home)?;
+            profile_json::write(&path, &candidate)
+                .map_err(|_| "Could not save the Codex profiles.")?;
+            Ok(candidate)
+        }
     }
 
     /// Takes a profile that isn't the active one out of the list.
@@ -388,11 +384,15 @@ impl Profiles {
         let active = self.shown(ui, self.active());
         #[cfg(windows)]
         let pending = pending || self.removing();
+        #[cfg(windows)]
+        let can_edit = !pending && !self.signing_in();
+        #[cfg(not(windows))]
+        let can_edit = !pending;
         let title = fill(ui, "Codex accounts · {active}", &[("active", &active)]);
         egui::CollapsingHeader::new(title)
             .id_salt("codex-accounts")
             .show(ui, |ui| {
-                ui.add_enabled_ui(!pending, |ui| {
+                ui.add_enabled_ui(can_edit, |ui| {
                     let mut selected = None;
                     egui::ComboBox::from_label(phrase(ui, "Limits profile"))
                         .selected_text(active)
@@ -468,8 +468,10 @@ impl Profiles {
                         #[cfg(windows)]
                         self.removal_ui(ui, choice);
                     }
-                    #[cfg(windows)]
-                    self.login_ui(ui);
+                });
+                #[cfg(windows)]
+                ui.add_enabled_ui(!pending, |ui| self.login_ui(ui));
+                ui.add_enabled_ui(can_edit, |ui| {
                     ui.collapsing(phrase(ui, "Add an existing Codex profile"), |ui| {
                         let label = ui.label(phrase(ui, "Profile name"));
                         ui.add(egui::TextEdit::singleline(&mut self.draft_label).char_limit(64))
@@ -509,6 +511,31 @@ impl Profiles {
 }
 
 impl Saved {
+    fn add(&mut self, profile: Profile, default_home: &Path) -> Result<(), &'static str> {
+        if !profile.home.is_absolute() {
+            return Err("Use a full folder path.");
+        }
+        let home = local_home(&profile.home)?;
+        if self
+            .profiles
+            .iter()
+            .any(|other| same_home(&other.home, &home))
+            || local_home(default_home).is_ok_and(|default| same_home(&default, &home))
+        {
+            return Err(TAKEN);
+        }
+        self.last_slot = self
+            .last_slot
+            .max(DEFAULT_SLOT)
+            .checked_add(1)
+            .ok_or("You can save up to 16 extra Codex profiles.")?;
+        self.profiles.push(Profile {
+            slot: self.last_slot,
+            app_managed: profile.app_managed,
+            ..Profile::new(profile.label.trim().into(), home)
+        });
+        Ok(())
+    }
     fn set_beside(&mut self, choice: Choice, on: bool) {
         match choice {
             Choice::Default => self.default_beside = on,

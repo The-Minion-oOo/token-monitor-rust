@@ -1100,9 +1100,9 @@ pub(super) mod tests {
             check(&mut lanes, Err(Status::SignedOut.into())),
             (Status::SignedOut, false)
         );
-        // Signed out, it is asked again after the interval, because a sign-in can follow.
-        assert!(lanes.start(now + seconds(299)).is_empty());
-        assert_eq!(lanes.wake(now), Some(now + seconds(300)));
+        // Nothing is sent to a signed-out provider until the user asks.
+        assert!(lanes.start(now + seconds(3600)).is_empty());
+        assert_eq!(lanes.wake(now), None);
         check(&mut lanes, Ok(reading(40.0)));
         assert_eq!(
             check(&mut lanes, Err(Status::NotSetUp.into())),

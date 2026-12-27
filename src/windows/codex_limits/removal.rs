@@ -100,11 +100,11 @@ impl Profiles {
     pub(super) fn remove(
         &mut self,
         choice: Choice,
-        exe: Option<PathBuf>,
+        executable: impl FnOnce() -> Option<PathBuf> + Send + 'static,
         route: Option<proxy::Route>,
         ctx: &Context,
     ) {
-        if self.removing() || choice == self.active() {
+        if self.removing() || self.signing_in() || choice == self.active() {
             return;
         }
         let (Some(home), Some(normal)) = (
@@ -130,7 +130,7 @@ impl Profiles {
                 let result = if same.is_some_and(|(normal, home)| normal == home) {
                     Err(FOREIGN)
                 } else {
-                    run(exe.as_deref(), &root, &home, route.as_ref(), &stop)
+                    run(executable().as_deref(), &root, &home, route.as_ref(), &stop)
                 };
                 let _ = send.send(result);
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -264,7 +264,7 @@ mod tests {
                 format!("@echo off\r\necho %* %CODEX_HOME%>\"%~dp0ran.txt\"\r\n{does}\r\n");
             fs::write(&exe, script).unwrap();
             self.profiles
-                .remove(choice, Some(exe), None, &Context::default());
+                .remove(choice, move || Some(exe), None, &Context::default());
             let started = Instant::now();
             let mut removed = false;
             while self.profiles.removing() {

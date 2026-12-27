@@ -2478,7 +2478,7 @@ impl TrayApp {
         dashboard_window.computer = hub_receiver.computer().into();
         hub_receiver.hide_titles(session_settings.titles_hidden());
         let found = first.then(|| limit_providers::found(&options.config));
-        let limit_providers = limit_providers::Providers::start(
+        let mut limit_providers = limit_providers::Providers::start(
             &state_root,
             limit_settings.saved(),
             dashboard_window.preferred_limits(),
@@ -2497,6 +2497,7 @@ impl TrayApp {
         };
         let limit_credentials =
             limit_credentials::Credentials::open(&state_root).notify(announce.clone());
+        let _ = limit_providers.prune_joins(&limit_credentials);
         let limit_history = Archive::open(
             state_root.join("limit-history.json"),
             limit_credentials.ids(),
