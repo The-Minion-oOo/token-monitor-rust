@@ -11,6 +11,7 @@ const LATE_UPLOAD: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct Choices {
     pub spend: bool,
+    pub lifetime_history: bool,
     pub sessions: bool,
     pub details: bool,
     pub projects: bool,

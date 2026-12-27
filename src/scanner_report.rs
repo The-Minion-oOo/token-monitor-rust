@@ -1013,6 +1013,9 @@ fn limit_models(models: &mut BTreeMap<String, ModelUsage>) -> Result<(), &'stati
 pub(crate) struct ScannerModelReport {
     pub(crate) group_by: String,
     pub(crate) entries: Rows<ScannerRow>,
+    #[cfg(desktop)]
+    #[serde(default)]
+    pub(crate) retained_partial: bool,
 }
 
 /// The usage of one model, session or workspace, as the report groups it.
@@ -1293,6 +1296,7 @@ struct ModelCosts {
     unavailable_tokens: u64,
 }
 
+#[cfg(desktop)]
 pub(crate) fn read_model_report<'a>(
     report: ScannerModelReport,
     dates: impl Iterator<Item = &'a Contribution>,
@@ -1301,7 +1305,6 @@ pub(crate) fn read_model_report<'a>(
     read_model_report_inner(report, dates, day, false).map(|(report, _)| report)
 }
 
-#[cfg(desktop)]
 pub(crate) fn read_model_report_with_coverage<'a>(
     report: ScannerModelReport,
     dates: impl Iterator<Item = &'a Contribution>,

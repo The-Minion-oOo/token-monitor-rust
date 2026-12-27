@@ -100,6 +100,7 @@ pub(super) struct Settings {
     pub(super) limits: String,
     /// Whether what was spent from balances goes along. It never does until setup is told to.
     pub(super) limits_spend: bool,
+    pub(super) share_lifetime_history: bool,
     pub(super) scanner: PathBuf,
     /// Seconds.
     pub(super) interval: u64,
@@ -121,6 +122,7 @@ impl Default for Settings {
             clients: "codex,claude".to_owned(),
             limits: String::new(),
             limits_spend: false,
+            share_lifetime_history: false,
             scanner: PathBuf::new(),
             interval: 300,
             language: Language::System,
@@ -303,6 +305,7 @@ impl Settings {
             clients: parse_clients(&self.clients)?,
             limits: limits::parse(&self.limits).ok_or_else(|| self.problem(Text::BadLimits))?,
             limits_spend: self.limits_spend,
+            share_lifetime_history: self.share_lifetime_history,
             name: self.name.clone(),
             interval: Duration::from_secs(self.interval),
             once: false,

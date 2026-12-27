@@ -27,6 +27,8 @@ pub(super) struct HubProfile {
     share_usage: bool,
     #[serde(default, skip_serializing_if = "is_off")]
     download_history: bool,
+    #[serde(default, skip_serializing_if = "is_off")]
+    share_lifetime_history: bool,
     /// What was spent from balances. An earlier yes to usage was only about what is left.
     #[serde(default)]
     share_spend: bool,
@@ -346,6 +348,7 @@ impl ProfileFile {
                 && !hub.protected_secret.is_empty()
                 && (!hub.share_usage || self.producer_id.is_some())
                 && (!hub.share_spend || hub.share_usage)
+                && (!hub.share_lifetime_history || hub.share_usage)
                 && (!hub.share_sessions || hub.share_usage)
                 && (!hub.share_details || hub.share_sessions)
                 && (!hub.share_projects || hub.share_sessions)
@@ -373,6 +376,7 @@ impl ProfileFile {
     fn end_extras(&mut self, index: usize) {
         self.end_sessions(index);
         self.end(index, |hub| &mut hub.share_spend);
+        self.end(index, |hub| &mut hub.share_lifetime_history);
     }
 
     /// Ends the sharing of sessions with a Hub and what depends on it. The Hub has to give back
@@ -666,6 +670,34 @@ impl Profiles {
         self.hubs()
             .iter()
             .any(|profile| profile.id == id && profile.share_spend)
+    }
+
+    pub(super) fn shares_lifetime_history(&self, id: u64) -> bool {
+        self.hubs()
+            .iter()
+            .any(|hub| hub.id == id && hub.share_usage && hub.share_lifetime_history)
+    }
+
+    pub(super) fn share_lifetime_history(
+        &mut self,
+        id: u64,
+        enabled: bool,
+    ) -> Result<(), &'static str> {
+        let mut next = self.file.clone().ok_or(READ_ERROR)?;
+        let index = next.index(id)?;
+        let profile = &mut next.hubs[index];
+        if enabled && !profile.share_usage {
+            return Err("Turn on local usage sharing for this Hub first.");
+        }
+        if profile.share_lifetime_history != enabled {
+            if enabled {
+                profile.share_lifetime_history = true;
+            } else {
+                next.end(index, |hub| &mut hub.share_lifetime_history);
+            }
+            self.install(next)?;
+        }
+        Ok(())
     }
 
     pub(super) fn downloads_history(&self, id: u64) -> bool {
@@ -1037,6 +1069,7 @@ impl Profiles {
             protected_secret: Vec::new(),
             share_usage: false,
             download_history: false,
+            share_lifetime_history: false,
             share_spend: false,
             share_sessions: false,
             share_details: false,
@@ -1060,6 +1093,7 @@ impl Profiles {
             record.protected_secret.clone_from(&saved.protected_secret);
             record.share_usage = saved.share_usage;
             record.download_history = saved.download_history;
+            record.share_lifetime_history = saved.share_lifetime_history;
             record.share_spend = saved.share_spend;
             record.share_sessions = saved.share_sessions;
             record.share_details = saved.share_details;
@@ -1319,6 +1353,35 @@ mod tests {
             .save(Some(first), "Renamed", FIRST, "fixture-new-secret")
             .unwrap();
         assert!(!profiles.downloads_history(first));
+    }
+
+    #[test]
+    fn lifetime_history_requires_its_own_consent_for_each_destination() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        let (first, _) = profiles
+            .save(None, "First", FIRST, "fixture-first-secret")
+            .unwrap();
+        let (second, _) = profiles
+            .save(None, "Second", SECOND, "fixture-second-secret")
+            .unwrap();
+        assert!(profiles.share_lifetime_history(first, true).is_err());
+        profiles.share_usage(first, true).unwrap();
+        profiles.share_usage(second, true).unwrap();
+        assert!(!Profiles::open(&root.0).shares_lifetime_history(first));
+        profiles.share_lifetime_history(first, true).unwrap();
+        profiles.save(Some(first), "Renamed", FIRST, "").unwrap();
+        let mut profiles = Profiles::open(&root.0);
+        assert!(profiles.shares_lifetime_history(first));
+        assert!(!profiles.shares_lifetime_history(second));
+        profiles.share_usage(first, false).unwrap();
+        profiles.share_usage(first, true).unwrap();
+        assert!(!profiles.shares_lifetime_history(first));
+        profiles.share_lifetime_history(first, true).unwrap();
+        profiles
+            .save(Some(first), "First", FIRST, "fixture-new-secret")
+            .unwrap();
+        assert!(!profiles.shares_lifetime_history(first));
     }
 
     #[test]

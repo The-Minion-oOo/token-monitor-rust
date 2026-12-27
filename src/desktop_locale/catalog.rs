@@ -1750,6 +1750,8 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Spacing", "間隔", "间隔", "간격", "間隔", "Espaçamento", "Espaciado"],
     ["Specific account", "指定帳號", "指定账号", "특정 계정", "指定アカウント", "Conta específica", "Cuenta específica"],
     ["Spend from balances", "餘額花費", "余额花费", "잔액 사용 금액", "残高から使った金額", "Gastos dos saldos", "Gastos de los saldos"],
+    ["Lifetime usage history", "完整用量記錄", "完整用量记录", "전체 사용 기록", "全期間の使用履歴", "Histórico de uso completo", "Historial de uso completo"],
+    ["Share older usage, daily models and activity totals with this Hub.", "與這個 Hub 分享較早的用量、每日使用的模型及活動總計。", "与此 Hub 分享较早的用量、每日使用的模型和活动总计。", "이 Hub와 이전 사용량, 일별 모델 및 활동 합계를 공유합니다.", "過去の使用量、日別のモデル、アクティビティの合計をこの Hub と共有します。", "Compartilha o uso anterior, os modelos por dia e os totais de atividade com este Hub.", "Comparte el uso anterior, los modelos por día y los totales de actividad con este Hub."],
     ["Spend per day", "每日花費", "每日花费", "하루 지출", "1日あたりの支出", "Gasto por dia", "Gasto por día"],
     ["Stable", "穩定版", "稳定版", "안정", "安定版", "Estável", "Estable"],
     ["Stale", "資料過期", "数据过期", "오래된 데이터", "データが古い", "Desatualizado", "Desactualizada"],

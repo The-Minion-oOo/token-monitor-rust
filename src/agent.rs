@@ -53,7 +53,7 @@ Without a terminal and with the secret in the environment, it ignores what setup
 
 With options, the agent uses only these and nothing from setup:
 
-  token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--once | --dry-run]";
+  token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--share-lifetime-history] [--once | --dry-run]";
 
 struct Options {
     hub: String,
@@ -65,6 +65,7 @@ struct Options {
     limits: Vec<&'static str>,
     /// Whether they have what was spent from balances.
     limits_spend: bool,
+    share_lifetime_history: bool,
     name: String,
     interval: Duration,
     once: bool,
@@ -81,6 +82,7 @@ impl Options {
             clients: parse_clients("codex,claude")?,
             limits: Vec::new(),
             limits_spend: false,
+            share_lifetime_history: false,
             name: "Token Monitor Agent".to_owned(),
             interval: Duration::from_secs(300),
             once: false,
@@ -110,6 +112,7 @@ impl Options {
                     options.interval = Duration::from_secs(seconds);
                 }
                 Some("--once") => options.once = true,
+                Some("--share-lifetime-history") => options.share_lifetime_history = true,
                 Some("--dry-run") => options.dry_run = true,
                 _ => {
                     return Err(invalid(
@@ -766,6 +769,7 @@ impl Sender {
             interval,
             once,
             limits_spend,
+            share_lifetime_history,
             ..
         } = &self.options;
         let scanner = self.scanner()?;
@@ -792,7 +796,11 @@ impl Sender {
             let _ = tokio::task::spawn_blocking(crate::device_kind::host).await;
             let mut body = scanner.update(
                 &overview.reports,
-                overview.graph.as_ref().filter(|_| !overview.partial),
+                overview
+                    .graph
+                    .as_ref()
+                    .filter(|_| !overview.partial)
+                    .map(|graph| (graph, *share_lifetime_history, overview.graph_matched)),
                 &self.device,
                 name,
                 *interval,

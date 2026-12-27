@@ -481,13 +481,14 @@ impl Receiver {
             .active
             .filter(|id| self.profiles.usage_device(*id).is_some());
         let spend = shares.is_some_and(|id| self.profiles.shares_spend(id));
+        let lifetime = self.shares_lifetime_history();
         let sessions = shares.is_some_and(|id| self.profiles.shares_sessions(id));
         let details = shares.is_some_and(|id| self.profiles.shares_details(id));
         let projects = shares.is_some_and(|id| self.profiles.shares_projects(id));
         let titles = shares.is_some_and(|id| self.title_sharing.enabled(&self.profiles, id));
         let mut switches = host.unwrap_or_default().to_vec();
         if self.active.is_some() {
-            switches.extend([spend, sessions, details, projects, titles]);
+            switches.extend([spend, lifetime, sessions, details, projects, titles]);
         }
         let on = switches.iter().filter(|on| **on).count();
         let detail = if switches.is_empty() {
@@ -509,7 +510,7 @@ impl Receiver {
             if self.active.is_none() {
                 self.shared_titles_ui(ui);
             } else {
-                let choices = [spend, sessions, details, projects, titles];
+                let choices = [spend, lifetime, sessions, details, projects, titles];
                 self.content_ui(ui, shares.is_some(), choices);
                 if on == 0 {
                     note(ui, "Additional sync is off for this Hub on this device.");
@@ -621,11 +622,12 @@ impl Receiver {
         shares: bool,
         [
             mut spend,
+            mut lifetime,
             mut sessions,
             mut details,
             mut projects,
             mut titles,
-        ]: [bool; 5],
+        ]: [bool; 6],
     ) {
         ui.add_enabled_ui(shares, |ui| {
             if spend_row(ui, &mut spend) {
@@ -633,6 +635,11 @@ impl Receiver {
             }
         });
         note(ui, SPEND);
+        ui.add_enabled_ui(shares, |ui| {
+            if lifetime_history_row(ui, &mut lifetime) {
+                self.share_lifetime_history(lifetime);
+            }
+        });
         ui.add_enabled_ui(shares, |ui| {
             if switch_row(ui, "Session usage", &mut sessions) {
                 self.share_sessions(sessions);
@@ -719,6 +726,15 @@ pub(in crate::windows) const SPEND: &str = "Send what was spent from each balanc
 
 pub(in crate::windows) fn spend_row(ui: &mut Ui, on: &mut bool) -> bool {
     switch_row(ui, "Spend from balances", on)
+}
+
+pub(in crate::windows) fn lifetime_history_row(ui: &mut Ui, on: &mut bool) -> bool {
+    let changed = switch_row(ui, "Lifetime usage history", on);
+    note(
+        ui,
+        "Share older usage, daily models and activity totals with this Hub.",
+    );
+    changed
 }
 
 fn upload_problem(status: &UploadStatus) -> Option<&'static str> {
@@ -1031,20 +1047,22 @@ mod tests {
         );
         wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
         assert_eq!(receiver.upload_label(), "Live");
-        let labels = drawn(|ui| receiver.content_ui(ui, false, [false; 5]));
+        let labels = drawn(|ui| receiver.content_ui(ui, false, [false; 6]));
+        assert!(!labels["Lifetime usage history"]);
         assert!(!labels["Session usage"] && !labels["Session titles"]);
         assert!(!labels["Spend from balances"]);
         receiver.share_usage(true);
-        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 5]));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 6]));
+        assert!(labels["Lifetime usage history"] && !receiver.shares_lifetime_history());
         assert!(labels["Session usage"] && !labels["Session titles"]);
         assert!(labels["Spend from balances"] && !receiver.shares_spend());
         assert!(!labels["Project names"] && !labels["Session details"]);
         receiver.confirm_titles = true;
-        let labels = drawn(|ui| receiver.content_ui(ui, true, [true; 5]));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [true; 6]));
         assert!(labels["Session titles"] && labels["Enable title sync"]);
         assert!(!receiver.title_sharing.enabled(&receiver.profiles, 1));
         // The question goes away with Session usage and doesn't come back.
-        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 5]));
+        let labels = drawn(|ui| receiver.content_ui(ui, true, [false; 6]));
         assert!(!labels.contains_key("Enable title sync") && !receiver.confirm_titles);
 
         let offer = |receiver: &mut Receiver, version| offer(receiver, version, true);

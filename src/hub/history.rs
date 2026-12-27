@@ -917,22 +917,25 @@ pub(crate) fn merge(histories: &[Value], today: NaiveDate) -> Value {
 pub(crate) fn local(daily: &[Value], today: NaiveDate) -> Value {
     let (months, _) = months(daily.iter());
     // The local collector may have only part of the first or newest month.
-    let through = today.to_string();
     let monthly = months
         .into_iter()
-        .filter_map(|(month, (row, observed))| {
-            let first = parse_date(&format!("{month}-01"))?;
-            let last = first
-                .checked_add_months(chrono::Months::new(1))?
-                .pred_opt()?
-                .min(today);
-            let expected = 1 + last.signed_duration_since(first).num_days();
-            (month.as_str() <= &through[..7] && i64::try_from(observed).ok()? == expected)
-                .then_some(row)
-        })
+        .filter_map(|(month, (row, observed))| covers_month(&month, observed, today).then_some(row))
         .collect::<Vec<_>>();
     let local = json!({"daily":daily,"monthly":monthly});
     local_preview(&local, today)
+}
+
+fn covers_month(month: &str, observed: usize, today: NaiveDate) -> bool {
+    let Some(first) = parse_date(&format!("{month}-01")).filter(|date| *date <= today) else {
+        return false;
+    };
+    first
+        .checked_add_months(chrono::Months::new(1))
+        .and_then(|next| next.pred_opt())
+        .is_some_and(|last| {
+            let expected = 1 + last.min(today).signed_duration_since(first).num_days();
+            i64::try_from(observed) == Ok(expected)
+        })
 }
 
 #[cfg(windows)]
@@ -955,8 +958,10 @@ pub(crate) fn upload_parts(daily: Vec<Value>, today: NaiveDate, complete: bool) 
         return None;
     }
     let monthly: Vec<_> = monthly
-        .into_values()
-        .map(|(row, _)| Value::Object(row))
+        .into_iter()
+        .filter_map(|(month, (row, observed))| {
+            (complete || covers_month(&month, observed, today)).then_some(Value::Object(row))
+        })
         .collect();
     let compact = complete.then(|| daily.iter().filter_map(compact_day).collect::<Vec<_>>());
     let first = activity_start(today);

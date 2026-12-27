@@ -3917,7 +3917,12 @@ impl TrayApp {
                 archive: self
                     .lifetime_overview
                     .as_ref()
-                    .and_then(|all| all.archive.as_ref()),
+                    .and_then(|all| all.archive.as_ref())
+                    .filter(|_| {
+                        self.android_sync
+                            .as_ref()
+                            .is_some_and(|sync| sync.choices().lifetime_history)
+                    }),
             };
             let usage = crate::hub::LocalUsage::new(self.hub_receiver.computer(), usage);
             hub.publish(usage, observed, self.hub_stale);
@@ -4067,6 +4072,7 @@ impl TrayApp {
             untracked: self.collection_settings.config().untracked,
         });
         let spend = self.hub_receiver.shares_spend();
+        let lifetime_history = self.hub_receiver.shares_lifetime_history();
         self.hub_receiver.offer_usage(
             observed.filter(|_| sends).map(|_| self.hub_usage_version),
             summary,
@@ -4076,6 +4082,7 @@ impl TrayApp {
                     device: id,
                     sharing,
                     details,
+                    lifetime_history,
                     connection,
                     interval: upload_interval,
                     titles: self
@@ -4108,6 +4115,7 @@ impl TrayApp {
                     device,
                     sharing: own.sharing(),
                     details: own.details,
+                    lifetime_history: own.lifetime_history,
                     connection,
                     interval: std::time::Duration::ZERO,
                     titles: None,

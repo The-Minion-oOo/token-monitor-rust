@@ -243,17 +243,21 @@ impl TrayApp {
             .android_sync
             .as_mut()
             .filter(|_| method == Method::Host);
+        let previous_lifetime = host
+            .as_ref()
+            .is_some_and(|sync| sync.choices().lifetime_history);
         let host_switches = host.as_ref().map(|sync| {
             let own = sync.choices();
             [
                 sync.accepts_titles(),
                 own.spend,
+                own.lifetime_history,
                 own.sessions,
                 own.details,
                 own.projects,
             ]
         });
-        let host_switches = host_switches.as_ref().map(<[bool; 5]>::as_slice);
+        let host_switches = host_switches.as_ref().map(<[bool; 6]>::as_slice);
         let mut change = Change::None;
         let listed = self.hub.is_some() || (client && self.hub_receiver.lists_this_device());
         wide_frame(ui, |ui| {
@@ -277,6 +281,13 @@ impl TrayApp {
                 },
             );
         });
+        if host
+            .as_ref()
+            .is_some_and(|sync| sync.choices().lifetime_history)
+            != previous_lifetime
+        {
+            self.publish_hub();
+        }
         if client {
             self.hub_receiver.remote_usage_ui(ui);
         }

@@ -1,7 +1,10 @@
-use crate::hub_wire::{local_zone, model_period, name_tracked, period_windows, scanned_history};
+use crate::hub_wire::{
+    local_zone, model_period, name_tracked, period_windows, rolling_history, scanned_history,
+};
 use crate::scanner_report::{
     Counters, Graph, LeftOut, ModelReport, Outline, Rows, ScannerClient, ScannerModelReport,
-    ScannerRow, SessionTime, Tokens, Tool, WholeReports, WindowBatch, read_model_report,
+    ScannerRow, SessionTime, Tokens, Tool, WholeReports, WindowBatch,
+    read_model_report_with_coverage,
 };
 use crate::this_system::{os, platform};
 use chrono::{Datelike, Local, NaiveDate, SecondsFormat, Utc};
@@ -115,6 +118,7 @@ pub(super) struct Overview {
     pub(super) partial: bool,
     pub(super) reports: [ModelReport; 3],
     pub(super) graph: Option<Graph>,
+    pub(super) graph_matched: bool,
     pub(super) sessions: Option<[Vec<SessionUse>; 3]>,
 }
 
@@ -287,7 +291,7 @@ impl<'a> Scanner<'a> {
 
     /// Reads the usage of Today, This Month and All Time, and whether prices were available.
     pub(crate) async fn reports(&self) -> io::Result<([ModelReport; 3], bool)> {
-        let (reports, graph, partial) = self.usage().await?;
+        let (reports, graph, partial, _) = self.usage().await?;
         Ok((
             reports,
             !partial && graph.is_some_and(|graph| !graph.partial()),
@@ -296,7 +300,7 @@ impl<'a> Scanner<'a> {
 
     /// The usage with its days, and the latest sessions if someone wants to see them.
     pub(super) async fn overview(&self, sessions: bool) -> io::Result<Overview> {
-        let (reports, graph, partial) = self.usage().await?;
+        let (reports, graph, partial, graph_matched) = self.usage().await?;
         let sessions = if sessions {
             self.sessions().await
         } else {
@@ -306,11 +310,12 @@ impl<'a> Scanner<'a> {
             partial,
             reports,
             graph,
+            graph_matched,
             sessions,
         })
     }
 
-    async fn usage(&self) -> io::Result<([ModelReport; 3], Option<Graph>, bool)> {
+    async fn usage(&self) -> io::Result<([ModelReport; 3], Option<Graph>, bool, bool)> {
         let day = Local::now().date_naive();
         let first = first_of_month(day);
         let zone = local_zone().unwrap_or_else(|| "UTC".to_owned());
@@ -343,7 +348,7 @@ impl<'a> Scanner<'a> {
                     "Tokscale returned a client outside the selected collection scope.",
                 ));
             }
-            let models = read_model_report(
+            let (models, matched) = read_model_report_with_coverage(
                 report,
                 dates
                     .clone()
@@ -356,14 +361,20 @@ impl<'a> Scanner<'a> {
                     "The local date changed during collection.",
                 ));
             }
-            Ok(models)
+            Ok((models, matched))
         };
-        let reports = [
-            report_for("today", Some(day..=day))?,
-            report_for("month", Some(first..=day))?,
-            report_for("allTime", None)?,
-        ];
-        Ok((reports, graph, partial))
+        let (today, _) = report_for("today", Some(day..=day))?;
+        let (month, _) = report_for("month", Some(first..=day))?;
+        let (all, matched) = report_for("allTime", None)?;
+        let graph = graph.filter(|graph| {
+            !partial
+                && graph
+                    .contributions
+                    .iter()
+                    .flat_map(|row| &row.clients)
+                    .all(|row| self.clients.contains(&row.client))
+        });
+        Ok(([today, month, all], graph, partial, matched))
     }
 
     fn windows(&self, zone: &str, day: NaiveDate, group_by: &str) -> Command {
@@ -395,7 +406,7 @@ impl<'a> Scanner<'a> {
     pub(super) fn update(
         &self,
         reports: &[ModelReport; 3],
-        graph: Option<&Graph>,
+        history: Option<(&Graph, bool, bool)>,
         device: &str,
         name: &str,
         interval: Duration,
@@ -436,9 +447,16 @@ impl<'a> Scanner<'a> {
             "periodWindows":period_windows(day),
         });
         // A Hub keeps the last history when an update has none.
-        if let Some(history) =
-            graph.and_then(|graph| scanned_history(graph, &reports[0], &reports[2]))
-        {
+        let history = history.and_then(|(graph, share_lifetime, matched)| {
+            if share_lifetime {
+                matched
+                    .then(|| scanned_history(graph, &reports[0], &reports[2]))
+                    .flatten()
+            } else {
+                rolling_history(graph, &reports[0])
+            }
+        });
+        if let Some(history) = history {
             report["history"] = history;
             report["historyAvailable"] = true.into();
         }
@@ -736,7 +754,13 @@ mod tests {
             }
             let reports = [report.clone(), report.clone(), all];
             scanner
-                .update(&reports, graph, "generated", "Generated", Duration::ZERO)
+                .update(
+                    &reports,
+                    graph.map(|graph| (graph, true, true)),
+                    "generated",
+                    "Generated",
+                    Duration::ZERO,
+                )
                 .unwrap()
         };
         let body = update(Some(&graph));

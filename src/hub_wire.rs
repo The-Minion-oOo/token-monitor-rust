@@ -173,7 +173,6 @@ fn add_price(row: &mut Value, cost: f64, unpriced: u64) {
 }
 
 /// The rows of the days. Only the recent ones keep the kinds of tokens.
-#[cfg(any(test, windows))]
 fn daily_rows(days: BTreeMap<NaiveDate, Breakdown>, today: NaiveDate) -> Vec<Value> {
     let recent = today - Days::new(COMPONENT_DAYS - 1);
     let rows = days.into_iter().filter_map(|(date, mut day)| {
@@ -230,7 +229,6 @@ fn with_fewer_days(bytes: &[u8], limit: usize) -> Option<Bytes> {
 }
 
 /// The daily history as a Hub reads it. A very large one starts later.
-#[cfg(any(test, windows))]
 fn upload_history(daily: Vec<Value>, today: NaiveDate) -> Option<Value> {
     let wire = crate::hub::history::upload_parts(daily, today, false)?;
     history_within(wire, today, MAX_HISTORY_BYTES)
@@ -263,6 +261,7 @@ pub(crate) struct ArchiveHistory {
     through: NaiveDate,
     prior: Value,
     today: Option<ArchiveDay>,
+    prior_tokens: ByTool<Tokens>,
     #[cfg(windows)]
     retained: BTreeMap<NaiveDate, ByTool<u64>>,
     active_ms: Option<u64>,
@@ -318,6 +317,7 @@ impl ArchiveHistory {
         let omitted = graph.omitted_daily_active_ms();
         let mut days = BTreeMap::new();
         let mut total = empty_tool_counts::<ModelUsage>();
+        let mut prior_tokens = empty_tool_counts::<Tokens>();
         for contribution in &graph.contributions {
             if contribution.date > all.day {
                 return None;
@@ -334,6 +334,9 @@ impl ArchiveHistory {
                 let usage = client.usage().ok()?;
                 day.tools[i].add(usage).ok()?;
                 total[i].add(usage).ok()?;
+                if contribution.date < all.day {
+                    prior_tokens[i].add(usage.tokens).ok()?;
+                }
                 let label = tool.shared_model(&client.model_id).into_owned();
                 day.models.entry(label).or_default().add(usage).ok()?;
                 day.messages[i] = day.messages[i]
@@ -389,6 +392,7 @@ impl ArchiveHistory {
             through: day,
             prior,
             today,
+            prior_tokens,
             #[cfg(windows)]
             retained,
             active_ms: graph.reported_active_ms(),
@@ -400,14 +404,30 @@ impl ArchiveHistory {
         day: NaiveDate,
         current: &Breakdown,
         models: Option<&ModelReport>,
+        all: Option<&ModelReport>,
     ) -> Option<Value> {
         if day != self.through {
             return None;
         }
         let today = self.today.as_ref();
-        let aligned = today.map_or_else(empty_tool_counts, |row| {
-            row.tools.map(|tool| tool.tokens.total())
-        }) == current.totals;
+        let components = current.components?;
+        let scanned = today.map_or_else(empty_tool_counts, |row| row.tools.map(|tool| tool.tokens));
+        let aligned = scanned == components;
+        let complete = aligned
+            || all
+                .filter(|report| report.day == day)
+                .is_some_and(|report| {
+                    Tool::ALL.into_iter().all(|tool| {
+                        let index = tool.index();
+                        let mut combined = self.prior_tokens[index];
+                        combined.add(components[index]).is_ok()
+                            && combined
+                                == report
+                                    .tools
+                                    .get(&tool)
+                                    .map_or(Tokens::default(), |row| row.tokens)
+                    })
+                });
         let mut point = if aligned && models.is_none() {
             today.map_or_else(
                 || current.history_point(day),
@@ -423,7 +443,7 @@ impl ArchiveHistory {
             point["perModel"] = model_points(models.models.values().flatten()).into();
         }
         let mut wire = self.prior.clone();
-        crate::hub::history::append_today(&mut wire, point, aligned)?;
+        crate::hub::history::append_today(&mut wire, point, complete)?;
         if let Some(ms) = self.active_ms.filter(|_| aligned).and_then(wire_counter) {
             wire["summary"]["activeTimeMs"] = ms.into();
         }
@@ -449,7 +469,44 @@ pub(crate) fn scanned_history(
     all: &ModelReport,
 ) -> Option<Value> {
     let current = Breakdown::priced(&usage_by_tool(&today.tools));
-    ArchiveHistory::read(graph, all)?.history(today.day, &current, Some(today))
+    ArchiveHistory::read(graph, all)?.history(today.day, &current, Some(today), Some(all))
+}
+
+/// The established agent history for destinations without lifetime sharing.
+pub(crate) fn rolling_history(graph: &Graph, today: &ModelReport) -> Option<Value> {
+    if graph.partial() {
+        return None;
+    }
+    let day = today.day;
+    let first = graph
+        .contributions
+        .iter()
+        .map(|row| row.date)
+        .min()
+        .unwrap_or(day)
+        .min(day)
+        .with_day(1)?
+        .max(activity_start(day));
+    let mut days: BTreeMap<_, _> = first
+        .iter_days()
+        .take_while(|date| *date < day)
+        .map(|date| (date, empty_tool_counts::<ModelUsage>()))
+        .collect();
+    for row in &graph.contributions {
+        if let Some(usage) = days.get_mut(&row.date) {
+            for client in &row.clients {
+                usage[client.client.tool.index()]
+                    .add(client.usage().ok()?)
+                    .ok()?;
+            }
+        }
+    }
+    days.insert(day, usage_by_tool(&today.tools));
+    let days = days
+        .into_iter()
+        .map(|(date, usage)| (date, Breakdown::priced(&usage)))
+        .collect();
+    upload_history(daily_rows(days, day), day)
 }
 
 #[derive(Default)]
@@ -883,7 +940,7 @@ impl Usage<'_> {
             .recent
             .map(|recent| &recent.today)
             .filter(|today| today.matches_today(self.snapshot));
-        archive.history(day, days.get(&day)?, models)
+        archive.history(day, days.get(&day)?, models, self.lifetime)
     }
 }
 
@@ -1140,6 +1197,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn raw_upload_does_not_promote_an_incomplete_month_after_a_retry() {
+        let today: NaiveDate = "2027-01-15".parse().unwrap();
+        let first: NaiveDate = "2026-12-20".parse().unwrap();
+        let daily = first
+            .iter_days()
+            .take_while(|day| *day <= today)
+            .map(|day| json!({"date":day, "tokens":10}))
+            .collect();
+        let wire = upload_history(daily, today).unwrap();
+        assert_eq!(wire["monthly"], json!([{"month":"2027-01", "tokens":150}]));
+        let body = serde_json::to_vec(&json!({"history":wire,"historyAvailable":true})).unwrap();
+        let retry: Value = serde_json::from_slice(&with_fewer_days(&body, 400).unwrap()).unwrap();
+        assert!(retry["history"]["daily"].as_array().unwrap().len() < 27);
+        assert_eq!(retry["history"]["monthly"], wire["monthly"]);
+    }
+
+    #[test]
     fn january_upload_keeps_previous_year_prices_and_lifetime_activity_after_a_retry() {
         let row = |model, input, cost, messages| {
             json!({
@@ -1211,6 +1285,29 @@ mod tests {
         );
         let omitted: Value = serde_json::from_slice(&with_fewer_days(&body, 256).unwrap()).unwrap();
         assert!(omitted.get("history").is_none());
+        let mut live = today.clone();
+        live.tools.insert(Tool::Codex, priced(81, 0.25));
+        live.models
+            .get_mut(&Tool::Codex)
+            .unwrap()
+            .insert(model.into(), priced(81, 0.25));
+        let mut advanced = all.clone();
+        advanced.tools.insert(Tool::Codex, priced(626, 0.875));
+        let sent = ArchiveHistory::read(&graph, &all)
+            .unwrap()
+            .history(
+                day,
+                &Breakdown::priced(&usage_by_tool(&live.tools)),
+                Some(&live),
+                Some(&advanced),
+            )
+            .unwrap();
+        assert_eq!(sent["summary"]["activeDaysComplete"], true);
+        assert_eq!(sent["summary"]["totalTokens"], 626);
+        assert_eq!(sent["summary"]["activeTimeMs"], 2500);
+        let last = sent["dailyTotals"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["tokens"], 81);
+        assert!(last.get("activeTimeMs").is_none());
         #[cfg(windows)]
         {
             let previous = day.pred_opt().unwrap();
