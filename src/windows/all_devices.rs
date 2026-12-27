@@ -825,7 +825,7 @@ pub(super) mod tests {
         let day = date("2026-12-20");
         let mut peer = laptop(day);
         peer["periods"]["today"] = json!({
-            "totalTokens": 100, "clients": {"codex": 100}, "costUsd": 2,
+            "totalTokens": 100, "outputTokens": 20, "clients": {"codex": 100}, "cost": 2,
             "unpricedTokens": 0, "capabilities": {"tokenComponents": false},
         });
         let all = of(&json!([peer]), day);
@@ -841,9 +841,11 @@ pub(super) mod tests {
         let today = &wire["today"];
         assert_eq!(today["costUsd"], 3.0);
         assert_eq!(today["unpricedTokens"], 0);
-        assert_eq!(today["unclassifiedTokens"], 100);
+        assert_eq!(today["outputTokens"], 20);
+        assert_eq!(today["unclassifiedTokens"], 80);
         assert_eq!(today["capabilities"]["tokenComponents"], false);
-        assert_eq!(history["daily"][1]["unclassifiedTokens"], 100);
+        assert_eq!(history["daily"][1]["outputTokens"], 20);
+        assert_eq!(history["daily"][1]["unclassifiedTokens"], 80);
     }
 
     #[test]

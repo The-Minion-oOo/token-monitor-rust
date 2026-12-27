@@ -633,9 +633,14 @@ impl DeviceAccounting {
 
     #[cfg(windows)]
     pub(crate) fn unknown_components(&self) -> u64 {
+        let known = [self.cache_read, self.cache_write, self.output]
+            .into_iter()
+            .flatten()
+            .fold(0, u64::saturating_add);
+        let remaining = self.tokens.saturating_sub(known);
         match self.unclassified {
-            Some(value) if value > 0 => value,
-            _ if !self.token_components => self.tokens,
+            Some(value) if value > 0 => value.min(remaining),
+            _ if !self.token_components => remaining,
             _ => 0,
         }
     }

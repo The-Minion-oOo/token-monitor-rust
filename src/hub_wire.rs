@@ -510,6 +510,20 @@ pub(crate) fn export(usage: Usage<'_>, models: Option<&DailyUsage>) -> [Value; 2
 pub(crate) fn add_device(period: &mut Value, day: NaiveDate, more: &crate::hub::DeviceReport) {
     let cost = period["costUsd"].as_f64().unwrap_or_default() + more.price.0;
     let unpriced = u128::from(period["unpricedTokens"].as_u64().unwrap_or_default()) + more.price.1;
+    let components = [
+        ("cacheReadTokens", more.components.cache_read),
+        ("cacheWriteTokens", more.components.cache_write),
+        (
+            "outputTokens",
+            more.components.output + more.components.reasoning,
+        ),
+    ];
+    let components = components.map(|(name, value)| {
+        (
+            name,
+            value.saturating_add(period[name].as_u64().unwrap_or_default()),
+        )
+    });
     let report = ModelReport {
         day,
         tools: more.tools.clone(),
@@ -542,6 +556,9 @@ pub(crate) fn add_device(period: &mut Value, day: NaiveDate, more: &crate::hub::
     add(period, &more);
     period["costUsd"] = json!(cost);
     period["unpricedTokens"] = u64::try_from(unpriced).unwrap_or(u64::MAX).into();
+    for (name, count) in components {
+        period[name] = count.into();
+    }
 }
 
 /// A history row for an export, from a device's current period report.

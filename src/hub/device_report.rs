@@ -18,6 +18,7 @@ pub(crate) struct DeviceReport {
     pub unsorted: Unsorted,
     pub timing: Option<Counters>,
     pub price: (f64, u128),
+    pub components: Tokens,
 }
 
 // A cost is always a number here.
@@ -110,12 +111,18 @@ impl DeviceReport {
     /// Today, this month or all time.
     pub(crate) fn period(period: &Value) -> Option<Self> {
         let tokens = count(field(period, "totalTokens", "total_tokens"))?;
+        let usd = field(period, "costUsd", "cost_usd");
+        let usd = if cost(usd).is_some() {
+            usd
+        } else {
+            &period["cost"]
+        };
         let total = Parts {
             tokens,
             output: field(period, "outputTokens", "output_tokens"),
             cache_read: field(period, "cacheReadTokens", "cache_read_tokens"),
             cache_write: field(period, "cacheWriteTokens", "cache_write_tokens"),
-            cost: field(period, "costUsd", "cost_usd"),
+            cost: usd,
             unpriced: field(period, "unpricedTokens", "unpriced_tokens"),
         }
         .usage();
@@ -237,6 +244,7 @@ impl DeviceReport {
     fn new(total: ModelUsage, tools: impl Iterator<Item = (Tool, ModelUsage)>) -> Self {
         let mut report = Self {
             price: (total.cost_usd, total.unpriced_tokens.into()),
+            components: total.tokens,
             ..Self::default()
         };
         let mut whole = true;
@@ -284,6 +292,7 @@ impl DeviceReport {
         .usage();
         let mut report = Self {
             price: (total.cost_usd, total.unpriced_tokens.into()),
+            components: total.tokens,
             ..Self::default()
         };
         // The cost is known for all tools together. It stays with the rest.
@@ -315,6 +324,7 @@ impl DeviceReport {
     pub(crate) fn add(&mut self, other: &Self) {
         self.price.0 += other.price.0;
         self.price.1 += other.price.1;
+        let _ = self.components.add(other.components);
         for (&tool, &usage) in &other.tools {
             let _ = self.tools.entry(tool).or_default().add(usage);
         }
@@ -334,12 +344,17 @@ impl DeviceReport {
 
     /// Adds the usage of this computer.
     pub(crate) fn add_own(&mut self, own: &ModelReport) {
+        let mut components = own.unsorted.rest.tokens;
+        for row in own.tools.values() {
+            let _ = components.add(row.tokens);
+        }
         self.add(&Self {
             tools: own.tools.clone(),
             models: own.models.clone(),
             unsorted: own.unsorted.clone(),
             timing: own.timing,
             price: own.pricing_totals(),
+            components,
         });
     }
 }
