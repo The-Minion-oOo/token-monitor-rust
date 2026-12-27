@@ -737,6 +737,7 @@ mod tests {
 
     fn usage_day(date: NaiveDate, count: u64) -> ChartDay {
         ChartDay {
+            other_tokens: 0,
             date,
             tokens: Some(Tool::ALL.map(|tool| if tool == Tool::Codex { count } else { 0 })),
         }
@@ -862,6 +863,7 @@ mod tests {
             .iter_days()
             .take_while(|day| *day <= today)
             .map(|day| ChartDay {
+                other_tokens: 0,
                 date: day,
                 tokens: recorded.get(&day).map(|&count| {
                     Tool::ALL.map(|tool| if tool == Tool::Codex { count } else { 0 })

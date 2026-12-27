@@ -45,8 +45,11 @@ pub(super) struct Shared {
     pub(super) rest: u64,
 }
 
-/// The tools and the cost of a day.
-type Day = (ByTool<u64>, f64);
+struct Day {
+    tools: ByTool<u64>,
+    other_tokens: u128,
+    usd: f64,
+}
 
 #[derive(Default)]
 pub(super) struct AllDevices {
@@ -102,10 +105,12 @@ impl AllDevices {
         usage: (u64, NaiveDate),
         now: DateTime<Utc>,
     ) -> bool {
-        let same_source = |a: &Option<DeviceFeed>, b: &Option<DeviceFeed>| {
-            a.as_ref().map(|feed| feed.source) == b.as_ref().map(|feed| feed.source)
+        let identity = |feed: &Option<DeviceFeed>| {
+            feed.as_ref()
+                .map(|feed| (feed.source, feed.local_id.clone()))
         };
-        if !same_source(&self.feed, &feed) {
+        let new_identity = identity(&self.feed) != identity(&feed);
+        if new_identity {
             self.history = None;
             self.read_at = None;
         }
@@ -130,7 +135,12 @@ impl AllDevices {
         if ended || new_devices && feed.as_ref().is_some_and(unknown) {
             self.read_at = None;
         }
-        let changed = new_devices || new_days || ended || ready(&self.feed) != ready(&feed);
+        let changed = new_identity
+            || new_devices
+            || new_days
+            || ended
+            || self.usage.1 != usage.1
+            || ready(&self.feed) != ready(&feed);
         self.feed = feed;
         if changed {
             self.others = Default::default();
@@ -211,14 +221,21 @@ impl AllDevices {
             }
         }
         let mut histories = vec![history.take()];
+        let mut through = day;
         for peer in feed.peers() {
-            match self.days_of(&peer.id).and_then(DeviceHistory::rows) {
-                Some(rows) => histories.push(rows),
+            let rows = self
+                .days_of(&peer.id)
+                .and_then(|history| history.export_rows(peer, self.now));
+            match rows {
+                Some((day, rows)) => {
+                    through = through.max(day);
+                    histories.push(rows);
+                }
                 None if peer.unused() => (),
                 None => return false,
             }
         }
-        *history = crate::hub::history::merge(&histories, day);
+        *history = crate::hub::history::merge(&histories, through);
         true
     }
 
@@ -261,7 +278,7 @@ impl AllDevices {
                     None => match peer.aggregate_period(key, feed.published_at, self.now) {
                         AggregatePeriod::Current(_) => peer.report(key).cloned(),
                         // Its day or month is over, and it didn't report the next one.
-                        _ => continue,
+                        _ => None,
                     },
                 };
                 match usage {
@@ -297,7 +314,7 @@ impl AllDevices {
                     day: own.day,
                     tools: usage.tools,
                     models: usage.models,
-                    timing: None,
+                    timing: usage.timing,
                     unsorted: usage.unsorted,
                 }
             })
@@ -321,8 +338,10 @@ impl AllDevices {
         }
         let others = self.days();
         for day in days {
-            if let (Some(tokens), Some((more, _))) = (&mut day.tokens, others.get(&day.date)) {
-                add(tokens, more);
+            if let Some(more) = others.get(&day.date) {
+                let tokens = day.tokens.get_or_insert_with(empty_tool_counts);
+                add(tokens, &more.tools);
+                day.other_tokens += more.other_tokens;
             }
         }
     }
@@ -331,8 +350,10 @@ impl AllDevices {
     pub(super) fn dates(&self) -> impl Iterator<Item = NaiveDate> {
         let days = self.any().then(|| self.days());
         let days = days.into_iter().flatten();
-        days.filter(|(_, (tokens, _))| tokens.iter().any(|count| *count > 0))
-            .map(|(day, _)| *day)
+        days.filter(|(_, usage)| {
+            usage.other_tokens > 0 || usage.tools.iter().any(|count| *count > 0)
+        })
+        .map(|(day, _)| *day)
     }
 
     /// The costs of each day with those of the others.
@@ -347,13 +368,13 @@ impl AllDevices {
         let days = self.days();
         Some(self.prices.get_or_init(|| {
             let mut prices = own.clone();
-            for (day, (tokens, usd)) in days {
+            for (day, usage) in days {
                 let price = prices.entry(*day).or_insert(ActivityDayPrice {
                     tokens: empty_tool_counts(),
                     usd: 0.0,
                 });
-                add(&mut price.tokens, tokens);
-                price.usd += usd;
+                add(&mut price.tokens, &usage.tools);
+                price.usd += usage.usd;
             }
             prices
         }))
@@ -366,28 +387,31 @@ impl AllDevices {
 
     fn other_days(&self) -> BTreeMap<NaiveDate, Day> {
         let mut days = BTreeMap::<_, Day>::new();
+        let empty = empty_tool_counts();
         for peer in self.feed.iter().flat_map(DeviceFeed::peers) {
             let mut own: BTreeMap<_, _> = (self.days_of(&peer.id).into_iter())
-                .flat_map(|history| history.tool_days())
-                .map(|(day, tokens, usd)| (day, (tokens, usd)))
+                .flat_map(DeviceHistory::accounting_days)
                 .collect();
-            let today = peer.observation_day.zip(peer.raw_accounting("today"));
-            if let Some((day, usage)) = today
-                && let Some(tokens) = usage.clients.as_deref()
-            {
-                let total = |tokens: &ByTool<u64>| tokens.iter().sum::<u64>();
-                let live = (tokens, usage.usd());
-                let known = own.entry(day).or_insert(live);
-                if total(tokens) >= total(known.0) {
-                    *known = live;
+            let reported = peer
+                .observation_day
+                .or_else(|| peer.observed_at.map(|at| at.date_naive()));
+            if let Some((day, usage)) = reported.zip(peer.raw_accounting("today")) {
+                let known = own.entry(day).or_insert(usage);
+                if usage.tokens >= known.tokens {
+                    *known = usage;
                 }
             }
-            for (day, (tokens, usd)) in own {
-                let (sum, cost) = days
-                    .entry(day)
-                    .or_insert_with(|| (empty_tool_counts(), 0.0));
-                add(sum, tokens);
-                *cost += usd;
+            for (day, usage) in own {
+                let tokens = usage.clients.as_deref().unwrap_or(&empty);
+                let known: u128 = tokens.iter().copied().map(u128::from).sum();
+                let sum = days.entry(day).or_insert_with(|| Day {
+                    tools: empty_tool_counts(),
+                    other_tokens: 0,
+                    usd: 0.0,
+                });
+                add(&mut sum.tools, tokens);
+                sum.other_tokens += u128::from(usage.tokens).saturating_sub(known);
+                sum.usd += usage.usd();
             }
         }
         days
@@ -419,11 +443,15 @@ impl TrayApp {
         };
         let wanted = self.all_devices.wants_days();
         let external = |feed: &DeviceFeed| matches!(feed.source, DeviceSource::Connected(_));
-        self.all_devices.reading = wanted && feed.as_ref().is_some_and(external);
+        let download = self.hub_receiver.downloads_history();
+        self.all_devices.reading = wanted && download && feed.as_ref().is_some_and(external);
         let days = match &feed {
             Some(feed) if wanted => match feed.source {
                 DeviceSource::Hosted => self.dashboard_window.dashboard_hosted_history(),
-                DeviceSource::Connected(_) => self.hub_receiver.dashboard_history(true, ctx),
+                DeviceSource::Connected(_) if download => {
+                    self.hub_receiver.dashboard_history(true, ctx)
+                }
+                DeviceSource::Connected(_) => self.hub_receiver.cached_dashboard_history(),
             },
             _ => None,
         };
@@ -622,7 +650,7 @@ pub(super) mod tests {
         assert_eq!(all.away(), Some(time("2026-12-20T12:00:00Z")));
         assert!(!away(&mut all, time("2026-12-20T23:59:00Z")));
         assert!(away(&mut all, time("2026-12-21T00:00:00Z")));
-        assert_eq!(total(&all, Period::Today), (Some(100), 10.0, 0, Some(0)));
+        assert_eq!(total(&all, Period::Today), (Some(100), 10.0, 0, Some(1)));
         assert_eq!(total(&all, Period::AllTime), (Some(600), 12.0, 10, Some(0)));
 
         // New usage here changes the sum at once.
@@ -641,6 +669,68 @@ pub(super) mod tests {
         let alone = of(&json!([here]), day);
         let usage = alone.add(Period::Today, range(&own));
         assert!(usage.shared.is_none() && usage.tokens() == Some(100));
+    }
+
+    #[test]
+    fn changing_hubs_or_the_local_id_expires_the_previous_scope() {
+        let day = date("2026-12-20");
+        let now = time("2026-12-20T12:00:00Z");
+        let mut here = laptop(day);
+        here["deviceId"] = "own".into();
+        here["periods"]["today"]["totalTokens"] = 75.into();
+        let devices = json!([here, laptop(day)]);
+        let mut all = of(&devices, day);
+        let own = own(day, 100);
+        assert_eq!(all.add(Period::Today, range(&own)).tokens(), Some(150));
+        assert!(all.complete(&[Period::Yesterday]));
+        let mut next = feed(&devices, now);
+        next.source = DeviceSource::Connected(uuid::Uuid::nil());
+        assert!(all.sync(Some(next.clone()), None, (1, day), now));
+        assert!(!all.complete(&[Period::Yesterday]));
+        assert_eq!(all.add(Period::Today, range(&own)).tokens(), Some(150));
+        next.local_id = Some("laptop".into());
+        assert!(all.sync(Some(next), None, (1, day), now));
+        assert_eq!(all.add(Period::Today, range(&own)).tokens(), Some(175));
+    }
+
+    #[test]
+    fn repeated_ids_count_once_and_separate_ids_with_one_name_count_twice() {
+        let day = date("2026-12-20");
+        let now = time("2026-12-20T12:00:00Z");
+        let mut alias = laptop(day);
+        alias["deviceId"] = "same-machine-new-id".into();
+        let devices = json!([laptop(day), laptop(day), alias]);
+        let mut all = AllDevices::default();
+        all.sync(Some(feed(&devices, now)), None, (1, day), now);
+        let own = own(day, 100);
+        assert_eq!(all.count(), 3);
+        assert_eq!(all.add(Period::Today, range(&own)).tokens(), Some(200));
+    }
+
+    #[test]
+    fn the_average_rate_uses_only_timed_tokens_and_their_durations() {
+        let day = date("2026-12-20");
+        let mut peer = laptop(day);
+        let today = &mut peer["periods"]["today"];
+        today["outputTokens"] = 35.into();
+        today["timedTokens"] = 40.into();
+        today["timedOutputTokens"] = 30.into();
+        today["timedDurationMs"] = 2000.into();
+        let mut untimed = laptop(day);
+        untimed["deviceId"] = "untimed".into();
+        let all = of(&json!([peer, untimed]), day);
+        let mut own = own(day, 100);
+        own.timing = Some(crate::live_rate::Counters {
+            timed_tokens: 60,
+            timed_output_tokens: 20,
+            total_duration_ms: 1000,
+        });
+        let usage = all.add(Period::Today, range(&own));
+        let timing = usage.pricing.unwrap().timing.unwrap();
+        assert_eq!(timing.timed_tokens, 100);
+        assert_eq!(timing.timed_output_tokens, 50);
+        assert_eq!(timing.total_duration_ms, 3000);
+        assert_eq!(usage.tokens(), Some(200));
     }
 
     #[test]
@@ -682,12 +772,14 @@ pub(super) mod tests {
         let before = date("2026-12-19");
         let all = of(&json!([laptop(day)]), day);
         let mut days = [before, day].map(|date| ChartDay {
+            other_tokens: 0,
             date,
             tokens: Some(crate::usage::core_counts(100, 0)),
         });
         all.add_days(&mut days);
         assert_eq!(days[0].tokens, Some(crate::usage::core_counts(100, 30)));
         assert_eq!(days[1].tokens, Some(crate::usage::core_counts(100, 40)));
+        assert_eq!(days[1].total(), Some(150));
         assert_eq!(all.dates().collect::<Vec<_>>(), [before, day]);
         let own = BTreeMap::from([(
             before,
@@ -700,5 +792,23 @@ pub(super) mod tests {
         assert_eq!(prices[&before].tokens, crate::usage::core_counts(100, 30));
         assert!((prices[&before].usd - 1.1).abs() < 1e-9);
         assert!(all.prices(None).is_none());
+    }
+
+    #[test]
+    fn a_day_without_tool_breakdown_still_counts_as_activity() {
+        let day = date("2026-12-20");
+        let mut peer = laptop(day);
+        peer["periods"]["today"] = json!({"totalTokens": 50});
+        peer["history"]["daily"][0] = json!({"date":"2026-12-19","tokens":30});
+        let all = of(&json!([peer]), day);
+        let before = day.pred_opt().unwrap();
+        let mut days = [before, day].map(|date| ChartDay {
+            date,
+            tokens: None,
+            other_tokens: 0,
+        });
+        all.add_days(&mut days);
+        assert_eq!(days.map(|day| day.total()), [Some(30), Some(50)]);
+        assert_eq!(all.dates().collect::<Vec<_>>(), [before, day]);
     }
 }

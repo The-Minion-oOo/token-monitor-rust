@@ -3,6 +3,8 @@
 
 use super::DeviceAccounting;
 use super::devices::{clean, cost, count, field};
+use crate::scanner_report::Counters;
+use crate::scanner_report::shared_model_label;
 use crate::usage::{ModelReport, ModelUsage, Tokens, Tool, Unsorted};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -14,6 +16,7 @@ pub(crate) struct DeviceReport {
     pub tools: BTreeMap<Tool, ModelUsage>,
     pub models: BTreeMap<Tool, Models>,
     pub unsorted: Unsorted,
+    pub timing: Option<Counters>,
 }
 
 // A cost is always a number here.
@@ -59,7 +62,7 @@ impl Parts<'_> {
     }
 }
 
-fn tool(id: &str) -> Option<Tool> {
+pub(super) fn tool(id: &str) -> Option<Tool> {
     let id = match id {
         "antigravity-cli" => "antigravity",
         id => id,
@@ -77,6 +80,22 @@ fn sum(rows: impl Iterator<Item = ModelUsage>) -> Option<ModelUsage> {
         total.add(row).ok()?;
     }
     Some(total)
+}
+
+fn timing(row: &Value, usage: Tokens) -> Option<Counters> {
+    if row["capabilities"]["throughput"] == false {
+        return None;
+    }
+    let timed = count(field(row, "timedTokens", "timed_tokens"))?;
+    let output = count(field(row, "timedOutputTokens", "timed_output_tokens"))?;
+    let duration = count(field(row, "timedDurationMs", "timed_duration_ms"))?;
+    (timed <= usage.total() && output <= timed && output <= usage.output && duration > 0).then_some(
+        Counters {
+            timed_tokens: u128::from(timed),
+            timed_output_tokens: u128::from(output),
+            total_duration_ms: u128::from(duration),
+        },
+    )
 }
 
 /// Adds usage. What can't be added is left out, because no real total is that large.
@@ -112,6 +131,7 @@ impl DeviceReport {
             Some((tool(id)?, usage.usage()))
         });
         let mut report = Self::new(total, tools);
+        report.timing = timing(period, total.tokens);
         // The kinds of tokens are known for each model, but not for each tool that used it.
         let mut kinds: BTreeMap<&str, Tokens> = entries(&period["models"])
             .filter_map(|(name, tokens)| {
@@ -150,7 +170,7 @@ impl DeviceReport {
                 if let Some(kinds) = kinds.get_mut(name.as_str()) {
                     usage.tokens = take(kinds, tokens);
                 }
-                add(&mut models, &label, usage);
+                add(&mut models, shared_model_label(&label), usage);
             }
             let fits = sum(models.values().copied())
                 .is_some_and(|sum| sum.tokens.total() <= known.tokens.total());
@@ -194,6 +214,7 @@ impl DeviceReport {
         let tools = entries(&day["perClient"])
             .filter_map(|(id, row)| Some((tool(id)?, parts(row)?.usage())));
         let mut report = Self::new(total, tools);
+        report.timing = timing(day, total.tokens);
         let models = entries(&day["perModel"]).filter_map(|(name, row)| Some((name, parts(row)?)));
         let models = loose(total, models);
         // With a single tool on that day, all of them are its own.
@@ -298,6 +319,9 @@ impl DeviceReport {
             add(&mut self.unsorted.models, name, *usage);
         }
         let _ = self.unsorted.rest.add(other.unsorted.rest);
+        if let Some(timing) = other.timing {
+            self.timing.get_or_insert_default().add(timing);
+        }
     }
 
     /// Adds the usage of this computer.
@@ -305,7 +329,8 @@ impl DeviceReport {
         self.add(&Self {
             tools: own.tools.clone(),
             models: own.models.clone(),
-            ..Self::default()
+            unsorted: own.unsorted.clone(),
+            timing: own.timing,
         });
     }
 }
@@ -337,7 +362,7 @@ fn loose<'a>(total: ModelUsage, rows: impl Iterator<Item = (&'a String, Parts<'a
     let mut models = Models::new();
     for (name, parts) in rows {
         if let Some(name) = clean(name, 120) {
-            add(&mut models, &name, parts.usage());
+            add(&mut models, shared_model_label(&name), parts.usage());
         }
     }
     let fits =

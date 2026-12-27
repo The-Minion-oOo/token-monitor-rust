@@ -2,7 +2,7 @@ use super::parse_date;
 use crate::hub::devices::day_models;
 use crate::hub::{DeviceAccounting, DeviceReport, DeviceSummary};
 use crate::session_history::SessionRange;
-use crate::usage::{ByTool, ModelTotal};
+use crate::usage::ModelTotal;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -96,7 +96,11 @@ pub(crate) struct DeviceHistory {
 
 #[cfg(windows)]
 fn pack(history: &Value) -> Vec<u8> {
-    let rows = serde_json::json!({"daily": history["daily"], "monthly": history["monthly"]});
+    let rows = serde_json::json!({
+        "daily": super::export_rows(&history["daily"], "date", true),
+        "monthly": super::export_rows(&history["monthly"], "month", true),
+        "dailyTotals": super::export_rows(&history["dailyTotals"], "date", false),
+    });
     let rows = serde_json::to_vec(&rows).unwrap_or_default();
     zstd::stream::encode_all(&rows[..], 1).unwrap_or_default()
 }
@@ -372,17 +376,66 @@ impl DeviceHistory {
         Some(sum)
     }
 
-    /// The daily and monthly rows as the device sent them.
+    /// The exported days and months, with live periods replacing older copies.
     #[cfg(windows)]
-    pub(crate) fn rows(&self) -> Option<Value> {
+    pub(crate) fn export_rows(
+        &self,
+        device: &DeviceSummary,
+        now: DateTime<Utc>,
+    ) -> Option<(NaiveDate, Value)> {
         let rows = zstd::stream::decode_all(&self.packed[..]).ok()?;
-        serde_json::from_slice(&rows).ok()
+        let mut rows: Value = serde_json::from_slice(&rows).ok()?;
+        let day = device
+            .observation_day
+            .or_else(|| self.today(now))
+            .or_else(|| device.observed_at.map(|at| at.date_naive()))
+            .filter(|day| day.signed_duration_since(now.date_naive()).num_days().abs() <= 1)?;
+        let today = device.accounting("today", now)?;
+        let month = device.accounting("month", now)?;
+        let live = crate::hub_wire::export_device_day(day, device.report("today")?, today)?;
+        let mut live_month =
+            crate::hub_wire::export_device_day(day, device.report("month")?, month)?;
+        live_month.as_object_mut()?.remove("date");
+        let month = day.format("%Y-%m").to_string();
+        live_month["month"] = month.clone().into();
+
+        let mut daily = BTreeMap::new();
+        for row in rows["daily"].as_array_mut()?.drain(..) {
+            daily.insert(parse_date(row["date"].as_str()?)?, row);
+        }
+        for mut row in rows["dailyTotals"].as_array_mut()?.drain(..) {
+            let date = parse_date(row["date"].as_str()?)?;
+            if daily
+                .get(&date)
+                .is_none_or(|detail| row["tokens"].as_u64() > detail["tokens"].as_u64())
+            {
+                row["tokenComponentsAvailable"] = false.into();
+                row["unclassifiedTokens"] = row["tokens"].clone();
+                daily.insert(date, row);
+            }
+        }
+        if daily
+            .get(&day)
+            .is_none_or(|saved| today.tokens >= saved["tokens"].as_u64().unwrap_or(0))
+        {
+            daily.insert(day, live);
+        }
+        let monthly = rows["monthly"].as_array_mut()?;
+        monthly.retain(|row| {
+            row["month"]
+                .as_str()
+                .is_some_and(|stored| stored < month.as_str())
+        });
+        monthly.push(live_month);
+        rows["daily"] = daily.into_values().collect::<Vec<_>>().into();
+        rows.as_object_mut()?.remove("dailyTotals");
+        Some((day, rows))
     }
 
-    /// Each day with its tools and its cost.
-    pub(crate) fn tool_days(&self) -> impl Iterator<Item = (NaiveDate, &ByTool<u64>, f64)> {
+    /// Each retained day's accounting, including totals without a tool breakdown.
+    pub(crate) fn accounting_days(&self) -> impl Iterator<Item = (NaiveDate, &DeviceAccounting)> {
         let days = self.overview.iter().flat_map(|overview| &overview.days);
-        days.filter_map(|(&day, usage)| Some((day, usage.clients.as_deref()?, usage.usd())))
+        days.map(|(&day, usage)| (day, usage))
     }
 
     /// The models behind `derived`, or nothing when a day with usage has no models that match it.

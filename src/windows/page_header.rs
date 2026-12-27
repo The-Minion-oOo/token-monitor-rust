@@ -326,13 +326,7 @@ impl TrayApp {
 
     fn headline(&self, view: Page) -> Headline {
         let own = lists_own_work(view);
-        let usage = || {
-            let usage = match own {
-                true => self.current_usage(),
-                false => self.all_usage(),
-            };
-            self.period_headline(usage, self.view_period(view))
-        };
+        let usage = || self.period_headline(self.usage_for_headline(view), self.view_period(view));
         let mut headline = headline(
             view,
             Local::now().date_naive(),
@@ -344,6 +338,14 @@ impl TrayApp {
             headline.devices = Devices::This;
         }
         headline
+    }
+
+    pub(super) fn usage_for_headline(&self, view: Page) -> UsageView<'_> {
+        if lists_own_work(view) {
+            self.current_usage()
+        } else {
+            self.all_usage()
+        }
     }
 
     pub(super) fn headline_ui(&mut self, ui: &mut Ui, view: Page) {

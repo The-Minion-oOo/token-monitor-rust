@@ -617,7 +617,11 @@ mod tests {
     fn the_grid_keeps_its_week_when_the_window_changes_its_size() {
         let first = NaiveDate::from_ymd_opt(2025, 12, 28).unwrap();
         let days: Vec<_> = (first.iter_days().take(364))
-            .map(|date| ChartDay { date, tokens: None })
+            .map(|date| ChartDay {
+                date,
+                tokens: None,
+                other_tokens: 0,
+            })
             .collect();
         let content = 52.0 * PITCH - (PITCH - TILE);
         let ctx = egui::Context::default();
@@ -689,6 +693,7 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
         let root = tempfile::tempdir().unwrap();
         let day = |date| ChartDay {
+            other_tokens: 0,
             date,
             tokens: Some(crate::usage::core_counts(120, 0)),
         };
@@ -774,6 +779,7 @@ mod tests {
         )]);
         let cost = CalendarMetric::Cost(Some(&prices));
         let row = |date, tokens| ChartDay {
+            other_tokens: 0,
             date,
             tokens: Some(tokens),
         };
@@ -915,6 +921,7 @@ mod tests {
             .take(95)
             .enumerate()
             .map(|(i, date)| ChartDay {
+                other_tokens: 0,
                 date,
                 tokens: Some(crate::usage::core_counts(
                     if i % 2 == 0 { i as u64 } else { 0 },

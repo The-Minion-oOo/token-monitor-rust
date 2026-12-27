@@ -783,11 +783,15 @@ impl DeviceSummary {
         let Some(devices) = devices.as_array() else {
             return Vec::new();
         };
+        let mut seen = BTreeSet::new();
         devices
             .iter()
             .filter_map(|row| {
                 let id = row["deviceId"].as_str()?;
                 if id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+                    return None;
+                }
+                if !seen.insert(id) {
                     return None;
                 }
                 let received_at = time(&row["receivedAt"]).or_else(|| time(&row["updatedAt"]));

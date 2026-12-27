@@ -475,7 +475,9 @@ pub(super) fn same_report<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
 
 impl PartialEq for ChartDay {
     fn eq(&self, other: &Self) -> bool {
-        self.date == other.date && self.tokens == other.tokens
+        self.date == other.date
+            && self.tokens == other.tokens
+            && self.other_tokens == other.other_tokens
     }
 }
 
@@ -1674,14 +1676,17 @@ mod tests {
         };
         let mut days = [
             ChartDay {
+                other_tokens: 0,
                 date: retained,
                 tokens: Some(core_counts(35, 0)),
             },
             ChartDay {
+                other_tokens: 0,
                 date: earlier,
                 tokens: Some(core_counts(50, 0)),
             },
             ChartDay {
+                other_tokens: 0,
                 date: today,
                 tokens: Some(core_counts(120, 0)),
             },
@@ -2057,10 +2062,12 @@ mod tests {
         let second = first.succ_opt().unwrap();
         let days = [
             ChartDay {
+                other_tokens: 0,
                 date: first,
                 tokens: Some(crate::usage::core_counts(240, 290)),
             },
             ChartDay {
+                other_tokens: 0,
                 date: second,
                 tokens: Some(crate::usage::core_counts(60, 90)),
             },

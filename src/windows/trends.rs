@@ -354,6 +354,7 @@ mod tests {
 
     fn day(date: &str, tokens: u64) -> ChartDay {
         ChartDay {
+            other_tokens: 0,
             date: date.parse().unwrap(),
             tokens: Some(core_counts(tokens, 0)),
         }

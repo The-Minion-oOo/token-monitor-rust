@@ -385,6 +385,41 @@ fn normalize_rows(value: &Value, key: &str, detailed: bool) -> Vec<Value> {
         .collect()
 }
 
+/// The fields a desktop export may include from a connected Hub.
+#[cfg(windows)]
+fn export_rows(value: &Value, key: &str, detailed: bool) -> Vec<Value> {
+    let mut rows = normalize_rows(value, key, detailed);
+    for row in &mut rows {
+        for &name in BREAKDOWNS {
+            let Some(items) = row.get_mut(name).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for (label, usage) in std::mem::take(items) {
+                let label = if name == "perClient" {
+                    super::device_report::tool(&label).map_or("other", |tool| tool.id())
+                } else {
+                    crate::scanner_report::shared_model_label(&label)
+                };
+                match items.get_mut(label) {
+                    Some(current) => {
+                        let mut sum = current.clone();
+                        if let Some((sum_fields, usage)) =
+                            sum.as_object_mut().zip(usage.as_object())
+                            && add_fields(sum_fields, usage).is_some()
+                        {
+                            *current = sum;
+                        }
+                    }
+                    None => {
+                        items.insert(label.into(), usage);
+                    }
+                }
+            }
+        }
+    }
+    rows
+}
+
 fn rows(value: &Value) -> impl DoubleEndedIterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }

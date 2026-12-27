@@ -1416,6 +1416,7 @@ fn saved_tokens(history: Option<&History>, date: NaiveDate) -> Option<ByTool<u64
 struct ChartDay {
     date: NaiveDate,
     tokens: Option<ByTool<u64>>,
+    other_tokens: u128,
 }
 
 #[derive(Clone, Copy)]
@@ -1622,7 +1623,7 @@ impl RangeUsage<'_> {
 impl ChartDay {
     fn total(&self) -> Option<u128> {
         self.tokens
-            .map(|counts| counts.into_iter().map(u128::from).sum())
+            .map(|counts| counts.into_iter().map(u128::from).sum::<u128>() + self.other_tokens)
     }
 
     fn label(&self, language: Language) -> String {
@@ -1642,6 +1643,14 @@ impl ChartDay {
             if tool.is_core() || count > 0 {
                 let _ = write!(label, " · {} {}", tool.name(), language.count(count));
             }
+        }
+        if self.other_tokens > 0 {
+            let _ = write!(
+                label,
+                " · {} {}",
+                language.phrase("Unclassified"),
+                language.count(self.other_tokens)
+            );
         }
         label
     }
@@ -1680,7 +1689,11 @@ fn chart_rows_between<'a>(
             } else {
                 saved_tokens(history, date)
             };
-            ChartDay { date, tokens }
+            ChartDay {
+                date,
+                tokens,
+                other_tokens: 0,
+            }
         })
 }
 
@@ -5638,13 +5651,9 @@ impl eframe::App for TrayApp {
                 accounts: &self.limit_accounts,
             },
         };
-        let own_facts = || surface_facts::Facts {
-            usage: usage(),
-            ..facts()
-        };
         self.bubble.update(ctx, currency, collapsible, facts);
         self.edge_dock
-            .update(ctx, currency, self.appearance.text_size(), own_facts);
+            .update(ctx, currency, self.appearance.text_size(), facts);
         if due {
             self.tray
                 .sync_recap(recap::season(Local::now().date_naive()));
@@ -5786,7 +5795,7 @@ fn estimated_cost(
     currency: currency::Display,
     language: Language,
 ) -> (String, f64, u128) {
-    let total = report.tool_totals().into_iter().sum();
+    let total = report.total_tokens();
     let (cost, unpriced) = report.pricing_totals();
     (
         currency.localized_cost(language, cost, total, unpriced),

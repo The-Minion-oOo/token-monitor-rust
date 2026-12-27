@@ -846,6 +846,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Double quota bar", "雙條額度條", "双条额度条", "이중 한도 바", "二重制限バー", "Barra de cota dupla", "Barra de cuota doble"],
     ["Double reset time", "雙排重設時間", "双排重置时间", "이중 초기화 시간", "2段リセット時間", "Horário de reset duplo", "Tiempo de restablecimiento doble"],
     ["Down", "下移", "下移", "아래로", "下へ", "Para baixo", "Bajar"],
+    ["Download Hub history for all-device views and exports", "下載 Hub 記錄，用於所有裝置的檢視與匯出", "下载 Hub 记录，用于所有设备的视图和导出", "모든 기기의 보기와 내보내기에 허브 기록 다운로드", "全デバイスの表示とエクスポート用にハブの履歴をダウンロード", "Baixar o histórico do Hub para ver e exportar todos os dispositivos", "Descargar el historial del Hub para ver y exportar todos los dispositivos"],
     ["Downloaded rate · {day}", "已下載匯率 · {day}", "已下载汇率 · {day}", "다운로드한 환율 · {day}", "ダウンロードしたレート · {day}", "Taxa baixada · {day}", "Tipo de cambio descargado · {day}"],
     ["Downloading pricing catalogs…", "正在下載價格目錄…", "正在下载价格目录…", "가격 목록을 다운로드하는 중…", "価格カタログをダウンロード中…", "Baixando os catálogos de preços…", "Descargando los catálogos de precios…"],
     ["Drag a provider to reorder the list.", "拖曳供應商可重新排序。", "拖动供应商可重新排序。", "제공자를 드래그해 순서를 바꿀 수 있습니다.", "プロバイダーをドラッグして並び替えできます。", "Arraste um provedor para reordenar a lista.", "Arrastra un proveedor para reordenar la lista."],

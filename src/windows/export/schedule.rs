@@ -80,13 +80,9 @@ struct Plan {
 }
 
 impl Plan {
-    /// A schedule from before keeps the usage of this computer, because its files would jump.
+    /// A schedule only includes other devices after the scope is chosen.
     fn devices(&self) -> Devices {
-        self.devices
-            .unwrap_or(match self.folder.as_os_str().is_empty() {
-                true => Devices::All,
-                false => Devices::This,
-            })
+        self.devices.unwrap_or(Devices::This)
     }
 }
 
@@ -324,11 +320,11 @@ mod tests {
         schedule.save(|plan| plan.devices = Some(Devices::All));
         assert_eq!(Schedule::open(root.path()).devices(), Devices::All);
 
-        // A schedule that never had a folder is a new one.
+        // Choosing a first folder never expands a schedule's scope.
         std::fs::write(&path, r#"{"enabled":true}"#).unwrap();
         let mut schedule = Schedule::open(root.path());
         schedule.save(|plan| plan.folder = folder);
-        assert_eq!(Schedule::open(root.path()).devices(), Devices::All);
+        assert_eq!(Schedule::open(root.path()).devices(), Devices::This);
     }
 
     #[test]
@@ -352,7 +348,7 @@ mod tests {
         let mut expected = Plan {
             folder: root.path().to_owned(),
             interval: Interval::ThirtyMinutes,
-            devices: Some(Devices::All),
+            devices: Some(Devices::This),
             ..Plan::default()
         };
         assert!(Schedule::open(root.path()).saved.value == expected);

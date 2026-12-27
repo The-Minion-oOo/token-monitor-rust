@@ -77,8 +77,8 @@ impl Choice {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Devices {
-    #[default]
     All,
+    #[default]
     This,
 }
 
@@ -259,6 +259,16 @@ impl UsageExport {
                         None,
                     ));
                 }
+            }
+            if day.other_tokens > 0 {
+                rows.push(Row::new(
+                    Dimension::Day,
+                    "unclassified",
+                    None,
+                    Some(day.date),
+                    day.other_tokens,
+                    None,
+                ));
             }
         }
         let dates = period.dates(today);

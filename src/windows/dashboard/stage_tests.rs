@@ -73,6 +73,7 @@ fn trends() -> Arc<ModelTrends> {
 
 fn activity(trends: &Arc<ModelTrends>) -> activity_stage::Frame {
     let days = trends.first.iter_days().take(370).map(|date| ChartDay {
+        other_tokens: 0,
         date,
         tokens: Some(trends.pricing.as_ref().unwrap().get(&date).map_or(
             core_counts(0, 0),

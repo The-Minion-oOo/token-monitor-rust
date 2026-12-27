@@ -34,13 +34,18 @@ fn local(count: u64, query: Query) -> Frame {
     for back in (0..count).rev() {
         let date = today() - Days::new(back);
         if back % 7 == 5 {
-            days.push(ChartDay { date, tokens: None });
+            days.push(ChartDay {
+                date,
+                tokens: None,
+                other_tokens: 0,
+            });
             continue;
         }
         let (codex, claude) = (1_000 + back * 10, 4_000 - back % 300);
         let codex_usage = usage(codex, 0.25, if back % 3 == 0 { 400 } else { 0 });
         let claude_usage = usage(claude, 1.5, 0);
         days.push(ChartDay {
+            other_tokens: 0,
             date,
             tokens: Some(core_counts(codex, claude)),
         });
@@ -300,6 +305,7 @@ fn the_oldest_row_compares_with_the_day_before_the_range() {
     assert!(find(&output, "+100%").is_none());
     frame.stamp += 1;
     frame.before = Some(Box::new(ChartDay {
+        other_tokens: 0,
         date: first.date - Days::new(1),
         tokens: Some(core_counts(half, 0)),
     }));

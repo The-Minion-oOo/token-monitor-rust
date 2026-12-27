@@ -1344,6 +1344,7 @@ mod tests {
             .iter_days()
             .take_while(|date| *date <= today)
             .map(|date| ChartDay {
+                other_tokens: 0,
                 date,
                 tokens: (date == today)
                     .then(|| Tool::ALL.map(|tool| if tool == Tool::Codex { 260 } else { 0 })),
@@ -1579,7 +1580,11 @@ mod tests {
         let date = Date::from_ymd_opt(2026, 12, 15).unwrap();
         let data = Arc::new(Frame::new(
             date,
-            vec![ChartDay { date, tokens: None }],
+            vec![ChartDay {
+                date,
+                tokens: None,
+                other_tokens: 0,
+            }],
             None,
             &Default::default(),
             None,
@@ -1608,7 +1613,11 @@ mod tests {
         let date = Date::from_ymd_opt(2026, 12, 15).unwrap();
         let frame = Arc::new(Frame::new(
             date,
-            vec![ChartDay { date, tokens: None }],
+            vec![ChartDay {
+                date,
+                tokens: None,
+                other_tokens: 0,
+            }],
             None,
             &Default::default(),
             None,

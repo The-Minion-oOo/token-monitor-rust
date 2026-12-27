@@ -113,7 +113,9 @@ impl Everything {
     fn daily_table(&self) -> String {
         let mut csv = table("date,tool,tokens,cost_usd");
         for (date, tool, row) in self.daily("perClient") {
-            let _ = write!(csv, "{date},{tool},{}", count(&row["tokens"]));
+            let _ = write!(csv, "{date},");
+            csv_text(&mut csv, tool);
+            let _ = write!(csv, ",{}", count(&row["tokens"]));
             end_row(&mut csv, &row["cost"]);
         }
         csv
@@ -365,6 +367,8 @@ mod tests {
             assert_eq!(json["snapshot"]["today"]["totalTokens"], 170);
             assert_eq!(json["snapshot"]["allTime"]["totalTokens"], 1670);
             assert_eq!(json["daily"][1]["tokens"], 180);
+            assert_eq!(json["daily"][2]["tokens"], 170);
+            assert_eq!(json["daily"][2]["perClient"]["claude"]["tokens"], 40);
             assert_eq!(json["devices"], 2);
             assert!(json["othersAsOf"].is_null());
             assert!(!json.to_string().to_lowercase().contains("laptop"));
@@ -378,6 +382,36 @@ mod tests {
         sample(|file| {
             let json: Value = serde_json::from_slice(&file.json("then").unwrap()).unwrap();
             assert!(json["devices"].is_null());
+        });
+    }
+
+    #[test]
+    fn export_keeps_compact_totals_and_filters_peer_history_labels_and_fields() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let mut peer = laptop(day);
+        let history = &mut peer["history"];
+        history["daily"][0]["private-note"] = "fixture display name".into();
+        history["daily"][0]["perModel"]["/fixture/private/profile"] =
+            json!({"tokens": 3, "note":"fixture display name"});
+        history["daily"][0]["perClient"]["fixture,tool"] = json!({"tokens": 3});
+        history["dailyTotals"] = json!([{"date":"2026-12-01","tokens":20,"cost":0.01}]);
+        let all = of(&json!([peer]), day);
+        with_devices(Some(&all), |file| {
+            let file = file.unwrap();
+            let json: Value = serde_json::from_slice(&file.json("then").unwrap()).unwrap();
+            assert_eq!(json["daily"][0]["tokens"], 20);
+            assert_eq!(json["daily"][0]["unclassifiedTokens"], 20);
+            assert_eq!(json["daily"][1]["perClient"]["other"]["tokens"], 3);
+            let contents = json.to_string();
+            for private in [
+                "private-note",
+                "fixture display name",
+                "/fixture/private",
+                "fixture,tool",
+            ] {
+                assert!(!contents.contains(private));
+                assert!(!file.daily_table().contains(private));
+            }
         });
     }
 

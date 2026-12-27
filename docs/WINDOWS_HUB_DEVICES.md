@@ -12,18 +12,18 @@ Each upload also names the type of the computer, such as laptop, desktop or serv
 
 Choose **Remove** on an offline device, then **Confirm removal** within three seconds. The combined total updates when the Hub removes that device. Its old upload revision receives `409`. The Hub still accepts full snapshots from producers with the shared secret, including uploads still in flight. The built-in Windows collector stays on the device list.
 
-A stale device’s current usage still contributes until its reported period ends. The Hub uses the producer’s period end time when supplied and falls back to the UTC date of the report for older producers. A quota-only update preserves the previous usage and its period. Usage history and project aggregation have their own checklist steps. [Javis device aggregation](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/usage.js)
+A stale device’s current usage still contributes until its reported period ends. The Hub uses the producer’s period end time when supplied and falls back to the UTC date of the report for older producers. A quota-only update preserves the previous usage and its period. Project aggregation has its own checklist step. [Javis device aggregation](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/usage.js)
 
 ## Usage of every device
 
-While this computer hosts a Hub or is connected to one, the total at the top counts every device on it, as in the original Token Monitor. So do Home, Tools, Models, Devices, Trends, the tray and the bubble, in every date range. The header says so, as in **TOTAL TOKENS · 3 DEVICES**. If you already use a Hub, these totals grow with this version.
+While this computer hosts a Hub or is connected to one, the total at the top counts every device on it, as in the original Token Monitor. So do Home, Tools, Models, Devices, Trends, the tray, the bubble and the usage totals in the Edge Dock. The header says so, as in **TOTAL TOKENS · 3 DEVICES**. If you already use a Hub, these totals grow with this version.
 
 - This computer always counts with its own reading, so its numbers never wait for the Hub, and what the Hub has of it isn’t added again.
 - Another device counts with what it reported last, also after it went offline, until the day or month of that report ends. Its All Time stays.
 - While the Hub is away, the last numbers still count, and a line under the total says how old they are. After a start without the Hub, only this computer counts, and the line says that.
-- If a device didn’t report the chosen range, the total says **Usage from available devices**. Yesterday and the longer ranges need the days of each device, which arrive a moment later.
+- If a device didn’t report the chosen range, the total says **Usage from available devices**. Today, This Month and All Time use the totals each device reports. Other ranges and the activity calendar may need the daily history. For a connected Hub, turn on **Download Hub history for all-device views and exports** in **Settings → Multi-device Sync**. This starts off for each Hub. The Hub this computer hosts uses the history it already has.
 - A tool that this version doesn’t know is in the total and under **Unclassified** in Models, but not in Tools.
-- Sessions, Projects and the Dashboard in this window still list the work of this computer, and their header says **THIS DEVICE**. The Edge Dock and the average rate also stay with it.
+- Sessions, Projects and the Dashboard in this window still list the work of this computer, and their header says **THIS DEVICE**. The Edge Dock’s live sessions and live rate also follow this computer. The title bar’s average rate combines the timed tokens and elapsed time reported by devices in the current view.
 
 A device is one ID. If two apps on one computer send to the same Hub under two IDs, or an agent inside WSL sends what this app reads there already, that usage counts twice. Turn one of them off, or give both the same source.
 

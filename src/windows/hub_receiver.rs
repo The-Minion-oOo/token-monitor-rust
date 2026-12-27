@@ -335,6 +335,23 @@ impl Receiver {
         cache.ready.clone()
     }
 
+    pub(super) fn downloads_history(&self) -> bool {
+        self.active
+            .is_some_and(|id| self.profiles.downloads_history(id))
+    }
+
+    /// Reuses an answer requested by an existing view without making another request.
+    pub(super) fn cached_dashboard_history(
+        &self,
+    ) -> Option<Arc<crate::hub::history::dashboard::DeviceHistories>> {
+        let cache = &self.dashboard_history;
+        let ready = cache.ready.as_ref()?;
+        let snapshot = self.state.snapshot.as_ref()?;
+        (cache.source == Some(self.outbound_connection)
+            && cache.key == snapshot.dashboard_history_key())
+        .then(|| Arc::clone(ready))
+    }
+
     pub(super) fn endpoint(&self) -> Option<Endpoint> {
         self.endpoint.clone()
     }

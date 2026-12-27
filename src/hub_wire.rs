@@ -540,6 +540,68 @@ pub(crate) fn add_device(period: &mut Value, day: NaiveDate, more: &crate::hub::
     add(period, &more);
 }
 
+/// A history row for an export, from a device's current period report.
+#[cfg(windows)]
+pub(crate) fn export_device_day(
+    day: NaiveDate,
+    report: &crate::hub::DeviceReport,
+    accounting: &crate::hub::DeviceAccounting,
+) -> Option<Value> {
+    let usage = Breakdown::priced(&usage_by_tool(&report.tools));
+    let mut row = usage.history_point(day)?;
+    row["tokens"] = accounting.tokens.into();
+    row.as_object_mut()?.remove("cost");
+    let unpriced = accounting.unpriced_tokens.unwrap_or_else(|| {
+        if accounting.cost_usd.is_some() {
+            0
+        } else {
+            accounting.tokens
+        }
+    });
+    add_price(&mut row, accounting.usd(), unpriced);
+    let unknown = accounting
+        .unclassified
+        .unwrap_or(if accounting.token_components {
+            0
+        } else {
+            accounting.tokens
+        });
+    row["unclassifiedTokens"] = unknown.into();
+    row["tokenComponentsAvailable"] = accounting.token_components.into();
+    let components = [
+        ("cacheReadTokens", accounting.cache_read),
+        ("cacheWriteTokens", accounting.cache_write),
+        ("outputTokens", accounting.output),
+    ];
+    for (name, value) in components {
+        match value {
+            Some(value) => row[name] = value.into(),
+            None => {
+                row.as_object_mut()?.remove(name);
+            }
+        }
+    }
+    let models = report.models.values().flat_map(|rows| rows.iter());
+    let loose = report.unsorted.models.iter();
+    row["perModel"] = model_points(models.chain(loose).collect()).into();
+    if unknown != 0 || !accounting.token_components {
+        for kind in ["perClient", "perModel"] {
+            for entry in row[kind]
+                .as_object_mut()
+                .into_iter()
+                .flat_map(Map::values_mut)
+            {
+                for (name, _) in components {
+                    entry.as_object_mut()?.remove(name);
+                }
+                entry["tokenComponentsAvailable"] = false.into();
+                entry["unclassifiedTokens"] = entry["tokens"].clone();
+            }
+        }
+    }
+    Some(row)
+}
+
 /// Adds every number, and keeps a capability only if both have it.
 #[cfg(windows)]
 fn add(sum: &mut Value, more: &Value) {

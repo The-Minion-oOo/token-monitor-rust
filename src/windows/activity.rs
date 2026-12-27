@@ -67,6 +67,7 @@ impl ActivityView {
             .iter_days()
             .take_while(|day| *day <= today)
             .map(|date| ChartDay {
+                other_tokens: 0,
                 date,
                 tokens: if date == today {
                     today_tokens
@@ -430,6 +431,7 @@ mod tests {
         let (first, today) = calendar_range(NaiveDate::from_ymd_opt(2026, 12, 27).unwrap(), None);
         let days: Vec<_> = (0..370)
             .map(|offset| ChartDay {
+                other_tokens: 0,
                 date: first + chrono::Days::new(offset),
                 tokens: None,
             })
@@ -496,6 +498,7 @@ mod tests {
         let older_live = today - chrono::Days::new(500);
         let row = DailyTotal::new(today, crate::usage::core_counts(100, 0));
         let days = [ChartDay {
+            other_tokens: 0,
             date: today,
             tokens: Some(row.tokens),
         }];
@@ -615,10 +618,15 @@ mod tests {
         ]
         .into_iter()
         .zip(first.iter_days())
-        .map(|(tokens, date)| ChartDay { date, tokens })
+        .map(|(tokens, date)| ChartDay {
+            date,
+            tokens,
+            other_tokens: 0,
+        })
         .collect();
         assert_eq!(activity_streaks(&days), [1, 3]);
         days.push(ChartDay {
+            other_tokens: 0,
             date: days.last().unwrap().date.succ_opt().unwrap(),
             tokens: Some([0; Tool::ALL.len()]),
         });

@@ -31,7 +31,7 @@ To keep both formats updated automatically, turn on **Auto-export to a folder** 
 
 ## Devices
 
-With a Hub, **Manual export devices** and **Auto-export devices** choose between **All devices** and **This computer**. A manual export and a new schedule start with **All devices**. A schedule from before this choice stays on **This computer**, so its files don’t change by themselves.
+With a Hub, **Manual export devices** and **Auto-export devices** choose between **All devices** and **This computer**. Manual exports, new schedules and schedules saved before this setting start with **This computer**. For all ranges or dates that need daily history from a connected Hub, enable [Hub history downloads](WINDOWS_HUB_DEVICES.md#usage-of-every-device) first.
 
 The JSON files say how many `devices` are in them, and never name one. The CSV files keep their columns, so another program can still read them. While the Hub is away, the last known numbers count and the JSON has their time as `othersAsOf`. If another device didn’t send the usage of the range, a manual export writes nothing and says so. A schedule waits, says why under its settings, and tries again.
 
