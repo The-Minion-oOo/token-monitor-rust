@@ -305,7 +305,7 @@ fn find_sources(
         (Tool::Antigravity, config.antigravity_cache.clone()),
     ];
     let cursor = config.cursor_cache.clone();
-    let rows = known_roots(config)
+    let rows = known_roots(config, running)
         .map(|(tool, path)| (tool, running.reaches(&path) && holds_sessions(&path), path))
         .chain(
             caches
@@ -327,7 +327,10 @@ fn find_sources(
     sources
 }
 
-fn known_roots(config: &Config) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
+fn known_roots<'a>(
+    config: &'a Config,
+    running: &RunningDistributions,
+) -> impl Iterator<Item = (Tool, PathBuf)> + 'a {
     let home = &config.scanner_home;
     let config_folder = home.join(".config");
     let kiro = [
@@ -337,7 +340,7 @@ fn known_roots(config: &Config) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
     ]
     .map(|app| app.join("User/globalStorage/kiro.kiroagent"));
     config
-        .roots()
+        .roots_for(running)
         .chain(tool_roots(home))
         .chain(extra_cli_tool_roots(home))
         .chain(owned(Tool::Kimi, kimi_work_root()))
@@ -540,10 +543,8 @@ fn extra_cli_tool_roots(home: &Path) -> Vec<(Tool, PathBuf)> {
         },
         |root| vec![root],
     );
-    if !cfg!(windows) {
-        let runs = headless.iter().map(|root| root.join("codex"));
-        roots.extend(owned(Tool::Codex, runs));
-    }
+    let runs = headless.iter().map(|root| root.join("codex"));
+    roots.extend(owned(Tool::Codex, runs));
     let mut mcode: Vec<_> = headless.iter().map(|root| root.join("mcode")).collect();
 
     if let Some(path) = ["MINIMAX_DATA_DIR", "MAVIS_DATA_DIR"]
@@ -1129,7 +1130,9 @@ mod tests {
     fn every_tool_has_a_known_source() {
         let folder = tempfile::tempdir().unwrap();
         let config = Config::fixture(folder.path());
-        let known: BTreeSet<_> = known_roots(&config).map(|(tool, _)| tool).collect();
+        let known: BTreeSet<_> = known_roots(&config, &RunningDistributions::default())
+            .map(|(tool, _)| tool)
+            .collect();
         let missing = tools().filter(|tool| !known.contains(tool));
         // Cursor has only its exports.
         assert_eq!(missing.collect::<Vec<_>>(), [Tool::Cursor]);
@@ -1275,10 +1278,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut config = Config::fixture(folder.path());
         let stopped = PathBuf::from(r"\\wsl.localhost\Stopped\home\test\zed");
-        let started = PathBuf::from(r"\\wsl$\Started\home\test\goose");
+        let started = PathBuf::from(r"\\wsl$\Started\home\test\qwen");
         config.extra_roots = [
             (Tool::Zed, vec![stopped.clone()]),
-            (Tool::Goose, vec![started.clone()]),
+            (Tool::Qwen, vec![started.clone()]),
         ]
         .into();
         config.cursor_cache.clone_from(&stopped);

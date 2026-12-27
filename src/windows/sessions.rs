@@ -1307,14 +1307,7 @@ fn cost_text(
     tokens: u128,
     unpriced: u128,
 ) -> Option<String> {
-    (usd.is_finite() && usd > 0.0).then(|| {
-        let amount = currency.cost(usd, tokens, unpriced);
-        if unpriced == 0 {
-            amount
-        } else {
-            language.fill("{amount} partial", &[("amount", &amount)])
-        }
-    })
+    (usd.is_finite() && usd > 0.0).then(|| currency.reported_cost(language, usd, tokens, unpriced))
 }
 
 fn session_totals_summary(

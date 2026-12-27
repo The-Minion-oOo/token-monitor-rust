@@ -18,7 +18,7 @@ impl From<&ModelReport> for Usage {
     fn from(report: &ModelReport) -> Self {
         let (cost, unpriced) = report.pricing_totals();
         Self {
-            tokens: report.tool_totals().into_iter().sum(),
+            tokens: report.total_tokens(),
             cost,
             unpriced,
         }
@@ -27,10 +27,10 @@ impl From<&ModelReport> for Usage {
 
 impl Usage {
     pub(super) fn cost_label(self) -> String {
-        if self.tokens != 0 && self.unpriced >= self.tokens {
+        if !crate::scanner_report::known_cost(self.cost, self.tokens, self.unpriced) {
             return "—".into();
         }
-        let partial = if self.unpriced > 0 { "+" } else { "" };
+        let partial = if self.unpriced > 0 { " + ?" } else { "" };
         format!("${}{partial}", Language::English.money(self.cost, 2))
     }
 }
@@ -162,7 +162,7 @@ mod tests {
                 unpriced: 20
             }
             .cost_label(),
-            "$0.15+"
+            "$0.15 + ?"
         );
     }
 }

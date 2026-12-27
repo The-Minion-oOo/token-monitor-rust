@@ -203,7 +203,10 @@ fn config(scanner: PathBuf, profile: &Path) -> io::Result<Config> {
     let exports = tokscale.unwrap_or_else(|| Config::default_tokscale_config(&home));
     Ok(Config {
         scanner: program(scanner),
-        cache: crate::platform::absolute(profile)?.join("tokscale"),
+        cache: crate::usage::tokscale_inputs::isolated_cache(
+            crate::platform::absolute(profile)?.join("tokscale"),
+            &exports,
+        )?,
         codex_home: folder("CODEX_HOME", ".codex")?,
         claude_home: folder("CLAUDE_CONFIG_DIR", ".claude")?,
         scanner_home: home.clone(),
@@ -213,12 +216,14 @@ fn config(scanner: PathBuf, profile: &Path) -> io::Result<Config> {
         antigravity_cache: exports.join("antigravity-cache/sessions"),
         antigravity_cache_ready: false,
         amp_exports: exports.join("amp-cache/threads"),
+        tokscale_inputs: std::sync::Arc::new(crate::usage::tokscale_inputs::Inputs::new(exports)),
         amp_mirror: Default::default(),
         untracked: [Tool::CatPaw].into(),
         codex_work: Default::default(),
         codex_work_walk: Default::default(),
         whole_reports: Default::default(),
         kept: Default::default(),
+        left_out: Default::default(),
         scan_wsl: false,
         wsl_sources: Default::default(),
         extra_roots: Default::default(),
@@ -273,24 +278,27 @@ pub(crate) fn usage_view(
 
 fn show_report(ui: &mut Ui, dashboard: bool, today: bool, report: &ModelReport) {
     let language = desktop_locale::language(ui);
-    let total = report.tool_totals().into_iter().sum::<u128>();
+    let total = report.total_tokens();
     let (cost, unpriced) = report.pricing_totals();
     let (text, secondary) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
     if today {
         ui.small(language.date(report.day));
     }
     token_total(ui, total, text, secondary);
-    if total > 0 && unpriced == total {
-        ui.label(language.text(Text::CostUnavailable));
+    if crate::scanner_report::known_cost(cost, total, unpriced) {
+        let amount = format!("${}", language.money(cost, 2));
+        let text = if unpriced == 0 {
+            amount
+        } else {
+            let unknown = language.fill(
+                "{count} unpriced tokens",
+                &[("count", &language.count(unpriced))],
+            );
+            format!("{amount} + {unknown}")
+        };
+        ui.label(text);
     } else {
-        ui.label(format!("${}", language.money(cost, 2)));
-    }
-    if unpriced > 0 {
-        ui.label(format!(
-            "{} {}",
-            language.count(unpriced),
-            language.text(Text::UnpricedTokens)
-        ));
+        ui.label(language.text(Text::CostUnavailable));
     }
     ui.separator();
     let mut tools: Vec<_> = report

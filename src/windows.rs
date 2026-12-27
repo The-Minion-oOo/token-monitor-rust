@@ -418,6 +418,18 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             Config::default_tokscale_config(&home)
         }
     }))?;
+    let cache = if benchmark {
+        cache
+    } else {
+        crate::usage::tokscale_inputs::isolated_cache(cache, &provider_cache)?
+    };
+    let tok_inputs = if benchmark && cache == provider_cache {
+        Default::default()
+    } else {
+        Arc::new(crate::usage::tokscale_inputs::Inputs::new(
+            provider_cache.clone(),
+        ))
+    };
     let antigravity_cache = provider_cache.join("antigravity-cache/sessions");
     let amp_exports = provider_cache.join("amp-cache/threads");
     if share_session_titles && !enable_hub {
@@ -466,6 +478,8 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             codex_work_walk: Default::default(),
             whole_reports: Default::default(),
             kept: Default::default(),
+            tokscale_inputs: tok_inputs,
+            left_out: Default::default(),
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             hide_titles: Default::default(),
@@ -2438,6 +2452,7 @@ struct TrayApp {
     detail_view: Option<DetailView>,
     detail_revision: u64,
     hub_observed_at: Option<DateTime<Utc>>,
+    snapshot_partial: bool,
     /// The sessions, details and projects that the last summary could have.
     /// What the connected and the own Hub get.
     hub_choices: [(SessionSharing, bool); 2],
@@ -2719,6 +2734,7 @@ impl TrayApp {
             detail_view: None,
             detail_revision: 0,
             hub_observed_at: None,
+            snapshot_partial: false,
             hub_choices: Default::default(),
             hub_stale: false,
             usage_senders: [&state_root; 2]
@@ -3861,6 +3877,7 @@ impl TrayApp {
         if let Some(hub) = &mut self.hub
             && let Some((snapshot, observed)) = self.snapshot.as_ref().zip(self.hub_observed_at)
             && !self.snapshot_saved
+            && !self.snapshot_partial
             && self.usage_senders[0].sends()
         {
             hub.set_collection_interval(self.collection_settings.interval());
@@ -3921,6 +3938,9 @@ impl TrayApp {
             SessionSharing::Off
         };
         self.hub_receiver.keep_last_summary(|id| {
+            if self.snapshot_partial {
+                return None;
+            }
             let (snapshot, at) = self.snapshot.as_ref().zip(self.hub_observed_at)?;
             let usage = crate::hub_wire::Usage {
                 snapshot,
@@ -3977,7 +3997,7 @@ impl TrayApp {
             .snapshot
             .as_ref()
             .zip(self.hub_observed_at)
-            .filter(|_| freshness.snapshot);
+            .filter(|_| freshness.snapshot && !self.snapshot_partial);
         let upload_interval = self.hub_receiver.upload_interval();
         let days_known = observed.zip(self.hub_session_days.as_ref()).is_some_and(
             |((snapshot, _), (day, rows))| {
@@ -4745,6 +4765,7 @@ impl eframe::App for TrayApp {
                 }
                 Update::Data {
                     snapshot,
+                    partial,
                     refresh,
                     models,
                     archived,
@@ -4754,7 +4775,9 @@ impl eframe::App for TrayApp {
                     self.live_models = models
                         .filter(|(prices, _)| self.collector.is_current_price(*prices))
                         .map(|(_, models)| models);
-                    self.follow_today();
+                    if !partial {
+                        self.follow_today();
+                    }
                     if let Some(rate) = rate
                         && self.collector.is_current_rate(&rate)
                     {
@@ -4771,8 +4794,11 @@ impl eframe::App for TrayApp {
                     publish_hub = true;
                     let archived = archived.map(|day| *day);
                     self.snapshot = Some(snapshot);
-                    self.activity_view.update_today(archived);
-                    self.dashboard_window.activity.update_today(archived);
+                    self.snapshot_partial = partial;
+                    if !partial {
+                        self.activity_view.update_today(archived);
+                        self.dashboard_window.activity.update_today(archived);
+                    }
                     self.dashboard_window.invalidate_activity_frame();
                     self.snapshot_saved = false;
                     self.message = None;
@@ -4785,6 +4811,7 @@ impl eframe::App for TrayApp {
                     self.dashboard_window.invalidate_activity_frame();
                     self.snapshot = Some(snapshot);
                     self.snapshot_saved = true;
+                    self.snapshot_partial = false;
                 }
                 Update::History {
                     history,
@@ -5807,20 +5834,6 @@ fn data_card_frame(ui: &Ui) -> egui::Frame {
         ))
 }
 
-fn estimated_cost(
-    report: &ModelReport,
-    currency: currency::Display,
-    language: Language,
-) -> (String, f64, u128) {
-    let total = report.total_tokens();
-    let (cost, unpriced) = report.pricing_totals();
-    (
-        currency.localized_cost(language, cost, total, unpriced),
-        cost,
-        unpriced,
-    )
-}
-
 /// The cost under a total is a little larger than the text around it.
 fn cost_size(ui: &Ui) -> f32 {
     egui::TextStyle::Body.resolve(ui.style()).size * 12.0 / 11.0
@@ -5843,7 +5856,12 @@ fn show_cost_metric(ui: &mut Ui, (label, usd, unpriced, currency): CostMetric<'_
         price.on_hover_text(format!("{name} · {source}"));
         if unpriced > 0 {
             ui.small(format!(
-                "{} {}",
+                "{}{} {}",
+                if label == language.text(Text::NoPricing) {
+                    ""
+                } else {
+                    "+ "
+                },
                 language.count(unpriced),
                 language.text(Text::UnpricedTokens)
             ));
@@ -6182,6 +6200,7 @@ mod tests {
             let updates = [
                 Update::Data {
                     snapshot,
+                    partial: false,
                     refresh: 0,
                     models: Some((0, Box::new(models()))),
                     archived: None,

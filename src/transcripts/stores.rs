@@ -196,7 +196,54 @@ impl Stores {
                 source.context = source.context.or(fact.context);
             }
         }
+        #[cfg(windows)]
+        if config.scan_wsl && !config.hides_titles() {
+            self.add_wsl_titles(config, sources, cancelled);
+        }
         self.files.complete()
+    }
+
+    #[cfg(windows)]
+    fn add_wsl_titles(
+        &mut self,
+        config: &Config,
+        sources: &mut Sources,
+        cancelled: &impl Fn() -> bool,
+    ) {
+        let mut wanted = BTreeMap::<Tool, BTreeSet<&str>>::new();
+        for ((tool, id), source) in sources.iter() {
+            if source.title.is_none() && config.tracks(*tool) {
+                wanted.entry(*tool).or_default().insert(id);
+            }
+        }
+        let mut titles = BTreeMap::<(Tool, String), Option<String>>::new();
+        config.wsl_sources.with_title_databases(
+            |tool| wanted.contains_key(&tool),
+            cancelled,
+            |tool, path| {
+                let facts = self
+                    .facts(tool, path, &wanted[&tool], cancelled)
+                    .into_iter()
+                    .flatten();
+                for (id, fact) in facts {
+                    if let Some(title) = &fact.title {
+                        titles
+                            .entry((tool, id.clone()))
+                            .and_modify(|known| {
+                                if known.as_ref() != Some(title) {
+                                    *known = None;
+                                }
+                            })
+                            .or_insert_with(|| Some(title.clone()));
+                    }
+                }
+            },
+        );
+        for (key, title) in titles {
+            if let Some(source) = sources.get_mut(&key) {
+                source.title = title;
+            }
+        }
     }
 
     /// Adds what T3 Code says about the sessions it runs in other tools, like [`Self::add`].
@@ -442,6 +489,29 @@ fn database(
     ids: &BTreeSet<&str>,
     stop: impl Fn() -> bool,
 ) -> Option<Facts> {
+    #[cfg(windows)]
+    if tool == Tool::OpenCode {
+        return ["session_v2", "session"].into_iter().find_map(|table| {
+            read_store(path, &[table], &stop, |db| {
+                let mut query = db.prepare(
+                    &CString::new(format!("SELECT title FROM {table} WHERE id = ?1")).ok()?,
+                )?;
+                let mut facts = Facts::new();
+                for &id in ids {
+                    if !query.scan(id, |row| {
+                        if let Some(title) = row.text(0).and_then(clean_title) {
+                            facts.entry(id.to_owned()).or_default().title = Some(title);
+                        }
+                        true
+                    }) && !db.found_too_much()
+                    {
+                        return None;
+                    }
+                }
+                (!facts.is_empty()).then_some(facts)
+            })
+        });
+    }
     let (table, columns, rest): (&str, &[&str], _) = match tool {
         // Cursor keeps its sign-in in another table of this database.
         Tool::Cursor => ("composerHeaders", &["value"], "WHERE composerId = ?1"),

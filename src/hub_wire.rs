@@ -248,6 +248,9 @@ fn history_within(mut daily: Vec<Value>, today: NaiveDate, limit: usize) -> Opti
 
 /// The history of a scan, with today as its period shows it, because a Hub compares the two.
 pub(crate) fn scanned_history(graph: &Graph, today: &ModelReport) -> Option<Value> {
+    if graph.partial() {
+        return None;
+    }
     let day = today.day;
     // The scan covers the days without usage too, also those of the first month.
     let earliest = graph.contributions.iter().map(|row| row.date).min();

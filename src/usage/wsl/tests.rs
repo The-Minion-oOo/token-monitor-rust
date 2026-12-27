@@ -1643,6 +1643,27 @@ fn copied_reports_are_added_to_matching_rows_and_dates() {
 }
 
 #[test]
+fn a_bad_row_never_takes_the_good_one_of_the_other_report_with_it() {
+    let mut fixture = Fixture::new();
+    fixture.write(".local/share/kilo/kilo.db", &database(b"rows"));
+    let bad = |client: &str, session: &str| {
+        let mut row = row(client, session, 5);
+        row["cost"] = json!(-9);
+        row
+    };
+    fixture.scanner(
+        &report(&[row("codex", "host", 100), bad("kilo", "linux")]),
+        &report(&[row("kilo", "linux", 40), bad("codex", "host")]),
+    );
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let calendar = Calendar::read().unwrap();
+    let today = scan_today(&fixture.config, &calendar, &stop, false, false).unwrap();
+    assert_eq!(today.snapshot.total, 140);
+    let named = [Some(Tool::Codex), Some(Tool::Kilo)].into();
+    assert_eq!(fixture.config.left_out.tools(), named);
+}
+
+#[test]
 fn copied_sessions_and_workspaces_are_added_even_when_the_main_report_leaves_them_out() {
     let workspace = |key: &str, path: &str| json!({"workspaceKey": key, "path": path});
     let copied = json!({
@@ -2247,4 +2268,59 @@ fn copied_homes_match_the_pinned_scanner() {
     assert!(found.tools.iter().all(|found| found.has_data), "{found:?}");
     // The aliases for Antigravity, Devin, Kilo and MiMo belong to one tool each.
     assert_eq!(found.tools.len(), expected.len() - 4);
+}
+
+#[test]
+fn copied_database_titles_require_live_wsl_and_skip_ambiguous_sessions() {
+    let fixture = Fixture::new();
+    let source = opencode(&fixture);
+    source.run("CREATE TABLE session_v2 (id TEXT, title TEXT); INSERT INTO session_v2 VALUES ('one', 'First generated title')");
+    fixture.read();
+
+    let title = |config: &Config| {
+        let catalog = crate::transcripts::TitleCache::default().scan_home(
+            config,
+            [(Tool::OpenCode, "one".to_owned())].into_iter(),
+            &RunningDistributions::default(),
+            || false,
+        );
+        catalog.sources[&(Tool::OpenCode, "one".into())]
+            .title
+            .clone()
+    };
+    assert_eq!(
+        title(&fixture.config).as_deref(),
+        Some("First generated title")
+    );
+    let mut disabled = fixture.config.clone();
+    disabled.scan_wsl = false;
+    assert_eq!(title(&disabled), None);
+    fixture
+        .config
+        .hide_titles
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(title(&fixture.config), None);
+    fixture
+        .config
+        .hide_titles
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+
+    fixture.run(&[]);
+    // The copied database still exists in the cache. It cannot supply a new title while stopped.
+    assert_eq!(title(&fixture.config), None);
+
+    let second = opencode_database(
+        &fixture
+            .mount("Other")
+            .join("home/person/.local/share/opencode/opencode.db"),
+    );
+    second.run("CREATE TABLE session_v2 (id TEXT, title TEXT); INSERT INTO session_v2 VALUES ('one', 'Second generated title')");
+    fixture.run(&["Sample", "Other"]);
+    fixture.refresh();
+    assert_eq!(title(&fixture.config), None);
+    fixture.run(&["Other"]);
+    assert_eq!(
+        title(&fixture.config).as_deref(),
+        Some("Second generated title")
+    );
 }

@@ -2043,11 +2043,11 @@ mod tests {
         let totals = crate::usage::core_counts(100, 0);
         assert_eq!(
             rows(Some(totals), Some(&priced)),
-            ["Today · 100 tokens · $0.05 (partial)"]
+            ["Today · 100 tokens · $0.05 + 50 unpriced tokens"]
         );
         assert_eq!(
             localized(Language::Korean, Some(totals), Some(&priced)),
-            ["오늘 · 100 토큰 · $0.05 (일부)"]
+            ["오늘 · 100 토큰 · $0.05 + 가격 미정 토큰 50개"]
         );
     }
 

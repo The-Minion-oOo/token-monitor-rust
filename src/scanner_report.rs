@@ -1,6 +1,7 @@
 use chrono::NaiveDate;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -384,14 +385,197 @@ impl Tool {
         }
     }
 
+    pub(crate) fn shared_model(self, model: &str) -> Cow<'_, str> {
+        let label = canonical_model_label(self.model_label(model));
+        if self != Self::Antigravity {
+            return label;
+        }
+        let alias = match label.as_ref() {
+            "gemini-flash-worker-agy"
+            | "model_placeholder_m669"
+            | "model_placeholder_m525"
+            | "model_placeholder_m526"
+            | "model_placeholder_m527"
+            | "model_placeholder_m528" => "gemini-4-hydrogen",
+            "gemini-pro-orchestrator-neon"
+            | "model_placeholder_m537"
+            | "model_placeholder_m532"
+            | "model_placeholder_m533"
+            | "model_placeholder_m534"
+            | "model_placeholder_m535" => "gemini-4-neon",
+            "gemini-pro-orchestrator-g1-pro"
+            | "gemini-pro-orchestrator-argon"
+            | "model_placeholder_m668"
+            | "model_placeholder_m681"
+            | "model_placeholder_m417"
+            | "model_placeholder_m418"
+            | "model_placeholder_m419" => "gemini-4-argon",
+            "gemini-pro-orchestrator"
+            | "model_placeholder_m667"
+            | "model_placeholder_m427"
+            | "model_placeholder_m437"
+            | "model_placeholder_m438" => "gemini-4-carbon",
+            _ => return label,
+        };
+        Cow::Borrowed(alias)
+    }
+
     #[cfg(desktop)]
     pub(crate) fn local_model(self, model: String) -> String {
-        let label = self.model_label(&model);
+        let label = self.shared_model(&model);
         if label == model {
             model
         } else {
-            label.to_owned()
+            label.into_owned()
         }
+    }
+}
+
+/// A row of a scanner report.
+pub(crate) trait Row {
+    /// Whether numbers that could be read can also be right.
+    fn is_valid(&self) -> bool {
+        true
+    }
+}
+
+/// The rows of one list. One that can't be read or can't be right is left out alone.
+pub(crate) struct Rows<T> {
+    rows: Vec<T>,
+    /// The tools of the rows that were left out, or `None` for a row that doesn't name one.
+    left_out: BTreeSet<Option<Tool>>,
+}
+
+impl<T> Default for Rows<T> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            left_out: BTreeSet::new(),
+        }
+    }
+}
+
+impl<T> std::ops::Deref for Rows<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.rows
+    }
+}
+
+impl<T> Rows<T> {
+    #[cfg(desktop)]
+    pub(crate) fn push_retained(&mut self, row: T) {
+        self.rows.push(row);
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
+        self.rows.retain(keep);
+    }
+
+    pub(crate) fn left_out(&self) -> &BTreeSet<Option<Tool>> {
+        &self.left_out
+    }
+}
+
+impl<T> IntoIterator for Rows<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Rows<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.iter()
+    }
+}
+
+impl<'de, T: serde::de::DeserializeOwned + Row> Deserialize<'de> for Rows<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct List<T>(std::marker::PhantomData<T>);
+        impl<'de, T: serde::de::DeserializeOwned + Row> serde::de::Visitor<'de> for List<T> {
+            type Value = Rows<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a list of rows")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut list: A,
+            ) -> Result<Rows<T>, A::Error> {
+                #[derive(Deserialize)]
+                struct Named {
+                    client: ScannerClient,
+                }
+                let mut rows = Rows::default();
+                while let Some(row) = list.next_element::<Box<RawValue>>()? {
+                    match serde_json::from_str::<T>(row.get()) {
+                        Ok(row) if row.is_valid() => rows.rows.push(row),
+                        _ => {
+                            let named = serde_json::from_str::<Named>(row.get());
+                            rows.left_out.insert(named.ok().map(|row| row.client.tool));
+                        }
+                    }
+                }
+                Ok(rows)
+            }
+        }
+        deserializer.deserialize_seq(List(std::marker::PhantomData))
+    }
+}
+
+/// The tools whose rows were left out of the last report of each kind.
+#[derive(Default)]
+pub(crate) struct LeftOut(Mutex<BTreeMap<[OsString; 4], BTreeSet<Option<Tool>>>>);
+
+impl LeftOut {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<[OsString; 4], BTreeSet<Option<Tool>>>> {
+        self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// A kind has no dates and no tools, so a later report takes the place of an earlier one.
+    pub(crate) fn record(&self, arguments: &[OsString], tools: BTreeSet<Option<Tool>>) {
+        let value = |name: &str| {
+            let mut rest = arguments.iter().skip_while(|argument| *argument != name);
+            rest.nth(1).cloned().unwrap_or_default()
+        };
+        let window = value("--window");
+        let window = window.to_string_lossy();
+        // The home of a WSL copy changes with each copy, but stays in the same folder.
+        let home = Path::new(&value("--home")).parent().map(Into::into);
+        let kind = [
+            arguments.first().cloned().unwrap_or_default(),
+            value("--group-by"),
+            window.split(':').next().unwrap_or_default().into(),
+            home.unwrap_or_default(),
+        ];
+        if tools.is_empty() {
+            self.lock().remove(&kind);
+        } else {
+            self.lock().insert(kind, tools);
+        }
+    }
+
+    pub(crate) fn tools(&self) -> BTreeSet<Option<Tool>> {
+        self.lock().values().flatten().copied().collect()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn has(&self, tool: Option<Tool>) -> bool {
+        self.lock().values().any(|tools| tools.contains(&tool))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn clear(&self) {
+        self.lock().clear();
     }
 }
 
@@ -401,41 +585,35 @@ pub(crate) struct Outline {
     /// An error that the scanner reports as JSON, which can have usage beside it.
     pub(crate) error: bool,
     /// The tools with usage, or `None` when this is no usage report or a part of one.
-    pub(crate) tools: Option<BTreeSet<String>>,
+    pub(crate) tools: Option<BTreeSet<&'static str>>,
+    /// The tools with rows that were left out.
+    pub(crate) left_out: BTreeSet<Option<Tool>>,
 }
 
 impl Outline {
     pub(crate) fn read(json: &[u8]) -> Self {
         #[derive(Deserialize)]
-        struct Row<'a> {
-            #[serde(borrow)]
-            client: Option<Cow<'a, str>>,
-            #[serde(borrow, default)]
-            clients: Vec<Row<'a>>,
-        }
-        #[derive(Deserialize)]
-        struct Parts<'a> {
-            #[serde(borrow)]
-            entries: Option<Vec<Row<'a>>>,
-            #[serde(borrow)]
-            windows: Option<BTreeMap<Cow<'a, str>, Parts<'a>>>,
-            #[serde(borrow)]
-            contributions: Option<Vec<Row<'a>>>,
+        struct Parts {
+            entries: Option<Rows<ScannerRow>>,
+            #[serde(default)]
+            sessions: Rows<SessionTime>,
+            contributions: Option<Rows<Contribution>>,
+            windows: Option<BTreeMap<String, Parts>>,
             error: Option<IgnoredAny>,
         }
-        fn add(parts: Parts<'_>, outline: &mut Outline) {
+        fn add(parts: Parts, outline: &mut Outline) {
             outline.error |= parts.error.is_some();
-            let rows = [parts.entries, parts.contributions];
-            if parts.windows.is_some() || rows.iter().any(Option::is_some) {
-                let tools = outline.tools.get_or_insert_default();
-                for row in rows.into_iter().flatten().flatten() {
-                    let within = row.clients.into_iter().filter_map(|row| row.client);
-                    for tool in row.client.into_iter().chain(within) {
-                        if !tools.contains(tool.as_ref()) {
-                            tools.insert(tool.into_owned());
-                        }
-                    }
-                }
+            if parts.windows.is_some() || parts.entries.is_some() || parts.contributions.is_some() {
+                outline.tools.get_or_insert_default();
+            }
+            let days = parts.contributions.unwrap_or_default();
+            outline.left_out.extend(&days.left_out);
+            outline.left_out.extend(&parts.sessions.left_out);
+            for day in days {
+                outline.add(&day.clients, |row| row.client);
+            }
+            if let Some(rows) = parts.entries {
+                outline.add(&rows, |row| row.client);
             }
             for window in parts.windows.into_iter().flat_map(BTreeMap::into_values) {
                 add(window, outline);
@@ -447,11 +625,17 @@ impl Outline {
         }
         outline
     }
+
+    pub(crate) fn add<T>(&mut self, rows: &Rows<T>, client: impl Fn(&T) -> ScannerClient) {
+        self.left_out.extend(&rows.left_out);
+        let tools = self.tools.get_or_insert_default();
+        tools.extend(rows.iter().map(|row| client(row).id));
+    }
 }
 
 /// The tools in the last whole report for each set of arguments.
 #[derive(Default)]
-pub(crate) struct WholeReports(Mutex<BTreeMap<Vec<OsString>, BTreeSet<String>>>);
+pub(crate) struct WholeReports(Mutex<BTreeMap<Vec<OsString>, BTreeSet<&'static str>>>);
 
 impl WholeReports {
     /// Names a report for its next scan. With an open range it goes on after midnight. Otherwise its
@@ -476,6 +660,21 @@ impl WholeReports {
         arguments
     }
 
+    pub(crate) fn accept_scan(
+        &self,
+        arguments: Vec<OsString>,
+        outline: Outline,
+        ended: bool,
+        skipped: &LeftOut,
+    ) -> bool {
+        let left_out = outline.left_out.clone();
+        let accepted = self.accept(arguments.clone(), outline, ended);
+        if accepted || !left_out.is_empty() {
+            skipped.record(&arguments, left_out);
+        }
+        accepted
+    }
+
     /// Whether a report counts. The scanner can return a whole one and still end with an error.
     /// Then no tool of the last whole one may be missing, because its logs may only be locked.
     pub(crate) fn accept(&self, arguments: Vec<OsString>, outline: Outline, ended: bool) -> bool {
@@ -484,11 +683,17 @@ impl WholeReports {
             Some(tools) => tools,
             None => return ended,
         };
+        if !outline.left_out.is_empty() && tools.is_empty() {
+            return false;
+        }
         let arguments = Self::key(arguments);
         let mut known = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
         if !ended {
             let last = known.get(&arguments);
             return last.is_none_or(|last| last.is_subset(&tools));
+        }
+        if !outline.left_out.is_empty() {
+            return true;
         }
         // The arguments hold dates and folders, so they change over time.
         if known.len() >= 64 {
@@ -539,13 +744,6 @@ impl<'de> Deserialize<'de> for ScannerClient {
         }
         deserializer.deserialize_str(ClientVisitor)
     }
-}
-
-#[cfg(desktop)]
-pub(crate) fn scanner_tool<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Tool, D::Error> {
-    ScannerClient::deserialize(deserializer).map(|client| client.tool)
 }
 
 #[derive(Clone, Copy, Default, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -636,13 +834,13 @@ impl Counters {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Performance {
-    timed_tokens: Option<u64>,
-    timed_output_tokens: Option<u64>,
-    timed_reasoning_tokens: Option<u64>,
-    total_duration_ms: Option<u64>,
+    pub(crate) timed_tokens: Option<u64>,
+    pub(crate) timed_output_tokens: Option<u64>,
+    pub(crate) timed_reasoning_tokens: Option<u64>,
+    pub(crate) total_duration_ms: Option<u64>,
 }
 
 impl Performance {
@@ -717,8 +915,30 @@ impl ModelUsage {
     }
 }
 
+#[cfg(desktop)]
+pub(crate) fn known_cost(cost: f64, tokens: u128, unpriced: u128) -> bool {
+    cost.is_finite() && cost >= 0.0 && (cost > 0.0 || unpriced == 0 || unpriced < tokens)
+}
+
 pub const OTHER_MODELS: &str = "Other models";
 const MAX_NAMED_MODELS: usize = 128;
+
+/// Groups display and share labels after accounting has used the original keys.
+pub(crate) fn canonical_model_label(model: &str) -> Cow<'_, str> {
+    let model = model.trim();
+    if model.len() > 96 {
+        return Cow::Borrowed(OTHER_MODELS);
+    }
+    if !model.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return Cow::Borrowed(shared_model_label(model));
+    }
+    let lower = model.to_ascii_lowercase();
+    if shared_model_label(&lower) == OTHER_MODELS {
+        Cow::Borrowed(OTHER_MODELS)
+    } else {
+        Cow::Owned(lower)
+    }
+}
 
 pub(crate) fn shared_model_label(model: &str) -> &str {
     if model == "tools/summaries" {
@@ -739,6 +959,18 @@ pub(crate) fn shared_model_label(model: &str) -> &str {
     };
     // Keep version dots, while excluding filenames, directory components and
     // arbitrary text. The scanner's original ID is used only to match prices.
+    let id = if let Some((name, tag)) = id.split_once(':') {
+        let sized = tag.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && tag
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'));
+        if name.len() <= 1 || tag.len() > 48 || (!sized && !tag.eq_ignore_ascii_case("latest")) {
+            return OTHER_MODELS;
+        }
+        name
+    } else {
+        id
+    };
     let bytes = id.as_bytes();
     if bytes.first().is_some_and(u8::is_ascii_alphanumeric)
         && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
@@ -747,7 +979,8 @@ pub(crate) fn shared_model_label(model: &str) -> &str {
                 || matches!(c, b'-' | b'_')
                 || (c == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
         })
-        && !matches!(id, "constructor" | "prototype")
+        && !id.eq_ignore_ascii_case("constructor")
+        && !id.eq_ignore_ascii_case("prototype")
     {
         model
     } else {
@@ -779,18 +1012,106 @@ fn limit_models(models: &mut BTreeMap<String, ModelUsage>) -> Result<(), &'stati
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScannerModelReport {
     pub(crate) group_by: String,
-    pub(crate) entries: Vec<ScannerModelRow>,
+    pub(crate) entries: Rows<ScannerRow>,
 }
 
+/// The usage of one model, session or workspace, as the report groups it.
 #[derive(Deserialize)]
-pub(crate) struct ScannerModelRow {
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScannerRow {
     pub(crate) client: ScannerClient,
+    pub(crate) session_id: Option<String>,
     pub(crate) model: String,
-    #[serde(flatten)]
-    pub(crate) tokens: ScannerTokens,
-    pub(crate) cost: f64,
+    #[cfg(desktop)]
+    pub(crate) workspace_key: Option<String>,
+    input: i64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    #[serde(default)]
+    reasoning: u64,
     pub(crate) performance: Option<Performance>,
+    pub(crate) cost: Option<f64>,
+    #[serde(default, deserialize_with = "optional_counter")]
+    pub(crate) message_count: Option<u64>,
 }
+
+impl ScannerRow {
+    #[cfg(desktop)]
+    pub(crate) fn retained(
+        tool: Tool,
+        session_id: Option<String>,
+        model: String,
+        workspace_key: Option<String>,
+        tokens: Tokens,
+        cost: f64,
+        messages: u64,
+    ) -> Self {
+        Self {
+            client: ScannerClient {
+                id: tool.id(),
+                tool,
+            },
+            session_id,
+            model,
+            workspace_key,
+            input: i64::try_from(tokens.input).unwrap_or(i64::MAX),
+            output: tokens.output,
+            cache_read: tokens.cache_read,
+            cache_write: tokens.cache_write,
+            reasoning: tokens.reasoning,
+            performance: None,
+            cost: Some(cost),
+            message_count: Some(messages),
+        }
+    }
+
+    pub(crate) fn reported_tokens(&self) -> ScannerTokens {
+        ScannerTokens {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
+            reasoning: self.reasoning,
+        }
+    }
+
+    pub(crate) fn tokens(&self) -> Result<Tokens, &'static str> {
+        self.reported_tokens().counts(self.client.tool)
+    }
+
+    pub(crate) fn timed(&self, tokens: Tokens) -> Option<Counters> {
+        self.performance
+            .as_ref()?
+            .counters(self.client.tool, tokens)
+    }
+}
+
+impl Row for ScannerRow {
+    fn is_valid(&self) -> bool {
+        self.tokens().is_ok() && self.cost.is_none_or(|cost| cost >= 0.0)
+    }
+}
+
+/// When a session was used, and what its log says about it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionTime {
+    pub(crate) client: ScannerClient,
+    pub(crate) session_id: String,
+    #[cfg(desktop)]
+    pub(crate) first_active_ms: Option<i64>,
+    pub(crate) last_active_ms: Option<i64>,
+    #[cfg(desktop)]
+    pub(crate) title: Option<String>,
+    #[cfg(desktop)]
+    pub(crate) parent_session_id: Option<String>,
+    #[cfg(desktop)]
+    #[serde(skip)]
+    pub(crate) kept: bool,
+}
+
+impl Row for SessionTime {}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -841,12 +1162,20 @@ impl ScannerTokens {
 
 #[derive(Deserialize)]
 pub(crate) struct Graph {
-    pub(crate) contributions: Vec<Contribution>,
+    pub(crate) contributions: Rows<Contribution>,
     #[serde(default, rename = "timeMetrics")]
     pub(crate) time_metrics: serde_json::Value,
 }
 
 impl Graph {
+    pub(crate) fn partial(&self) -> bool {
+        !self.contributions.left_out().is_empty()
+            || self
+                .contributions
+                .iter()
+                .any(|day| !day.clients.left_out().is_empty())
+    }
+
     pub(crate) fn reported_active_ms(&self) -> Option<u64> {
         self.time_metrics["totalActiveTimeMs"].as_u64()
     }
@@ -868,7 +1197,7 @@ impl Graph {
 #[derive(Deserialize)]
 pub(crate) struct Contribution {
     pub(crate) date: NaiveDate,
-    pub(crate) clients: Vec<GraphRow>,
+    pub(crate) clients: Rows<GraphRow>,
     // Tokscale omits dates with no measured interval. Explicit invalid values
     // cannot be treated like omissions, even if the whole-graph total is present.
     #[serde(
@@ -878,6 +1207,8 @@ pub(crate) struct Contribution {
     )]
     active_ms: Option<Option<u64>>,
 }
+
+impl Row for Contribution {}
 
 impl Contribution {
     pub(crate) fn active_ms(&self, omitted: Option<u64>) -> Option<u64> {
@@ -902,6 +1233,12 @@ pub(crate) struct GraphRow {
     pub(crate) cost_provenance: Option<Provenance>,
     #[serde(default, deserialize_with = "optional_counter")]
     pub(crate) messages: Option<u64>,
+}
+
+impl Row for GraphRow {
+    fn is_valid(&self) -> bool {
+        self.tokens.counts(self.client.tool).is_ok() && self.cost >= 0.0
+    }
 }
 
 impl GraphRow {
@@ -1014,29 +1351,29 @@ fn read_model_report_inner<'a>(
     let mut timing = Counters::default();
     for row in report.entries {
         let tool = row.client.tool;
-        let tokens = row.tokens.counts(tool)?;
-        if let Some(timed) = row.performance.and_then(|p| p.counters(tool, tokens)) {
+        let tokens = row.tokens()?;
+        if let Some(timed) = row.timed(tokens) {
             timing.add(timed);
         }
         total.add(tokens)?;
-        add_cost(&mut total_cost, row.cost)?;
-        let label = shared_model_label(tool.model_label(&row.model)).to_owned();
+        let cost = row.cost.unwrap_or(0.0);
+        add_cost(&mut total_cost, cost)?;
+        let label = tool.shared_model(&row.model).into_owned();
         // Only align graphs that reproduce this model report. Undated
         // usage and concurrent rewrites can make a dated graph incomplete.
         let graph_price = prices.remove(&(row.client, row.model));
         let covered = graph_price.as_ref().filter(|m| {
             m.tokens == tokens
-                && (m.reported_cost - row.cost).abs()
-                    <= 1e-10 * row.cost.abs().max(m.reported_cost.abs())
+                && (m.reported_cost - cost).abs() <= 1e-10 * cost.max(m.reported_cost)
         });
-        if covered.is_none() && (graph_price.is_some() || tokens.total() != 0 || row.cost != 0.0) {
+        if covered.is_none() && (graph_price.is_some() || tokens.total() != 0 || cost != 0.0) {
             if require_match {
                 return Err("Model details do not match the dated usage graph.");
             }
             graph_matches = false;
         }
         let (cost_usd, unpriced_tokens) = match covered {
-            Some(model) if model.unavailable_tokens == 0 => (row.cost, 0),
+            Some(model) if model.unavailable_tokens == 0 => (cost, 0),
             Some(model) => (model.estimated_cost, model.unavailable_tokens),
             None => (0.0, tokens.total()),
         };

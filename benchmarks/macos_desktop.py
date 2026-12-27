@@ -136,12 +136,12 @@ def edge_dock_replay(home, identity, stamp, scanner, command, wait):
 
 def floating_surfaces_replay(home, identity, stamp, scanner, command, wait):
     def check_menu(frame):
-        tokens, unpriced = frame['tokens'], frame['unpriced']
-        if tokens and unpriced >= tokens:
-            cost = '—'
+        tokens, unpriced, cost = frame['tokens'], frame['unpriced'], frame['cost']
+        if unpriced and unpriced >= tokens and cost == 0:
+            label = '—'
         else:
-            cost = f'${frame["cost"]:.2f}' + ('+' if unpriced else '')
-        expected = f'{cost} · {tokens}'
+            label = f'${cost:.2f}' + (' + ?' if unpriced else '')
+        expected = f'{label} · {tokens}'
         assert frame['menu_title'] == expected, (frame['menu_title'], expected, unpriced)
 
     command('bubble-on')

@@ -51,7 +51,15 @@ pub(super) enum Change {
 }
 
 pub(super) fn label<'a>(aliases: &'a Aliases, model: &'a str) -> &'a str {
-    aliases.get(model).map_or(model, String::as_str)
+    aliases
+        .get(model)
+        .or_else(|| {
+            aliases
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(model))
+                .map(|(_, alias)| alias)
+        })
+        .map_or(model, String::as_str)
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -298,7 +306,8 @@ impl Settings {
         Self {
             aliases,
             alias_path,
-            pricing_path: cache.join("custom-pricing.json"),
+            pricing_path: crate::usage::tokscale_inputs::managed_prices(cache)
+                .unwrap_or_else(|_| cache.join("custom-pricing.local.json")),
             ranking_path,
             rank_by_cost,
             ranking_error,

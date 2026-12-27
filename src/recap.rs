@@ -3,7 +3,7 @@
 
 pub(crate) mod formations;
 
-use crate::scanner_report::{Graph, shared_model_label};
+use crate::scanner_report::Graph;
 use crate::usage::WorkReport;
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
@@ -454,7 +454,8 @@ impl History {
                 day.output += output as f64;
                 bump(&mut day.tools, tool.id(), tokens);
                 bump(&mut day.tool_costs, tool.id(), usage.cost_usd);
-                let model = short_model(shared_model_label(tool.model_label(&row.model_id)));
+                let label = tool.shared_model(&row.model_id);
+                let model = short_model(&label);
                 if is_named(model) {
                     bump(&mut day.models, model, tokens);
                     bump(&mut day.model_costs, model, usage.cost_usd);

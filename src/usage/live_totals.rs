@@ -17,7 +17,7 @@ fn add_row(models: &mut Rows, tool: Tool, model: &str, usage: ModelUsage) -> Opt
     models
         .entry(tool)
         .or_default()
-        .entry(shared_model_label(tool.model_label(model)).to_owned())
+        .entry(tool.shared_model(model).into_owned())
         .or_default()
         .add(usage)
         .ok()
@@ -55,7 +55,7 @@ pub(super) fn live_models(scan: &Report, day: NaiveDate) -> Option<ModelReport> 
             cost_usd: entry.cost.unwrap_or(0.0),
             unpriced_tokens: entry.cost.map_or(tokens.total(), |_| 0),
         };
-        add_row(&mut models, entry.client, &entry.model, usage)?;
+        add_row(&mut models, entry.client.tool, &entry.model, usage)?;
     }
     report(day, models, Some(timing))
 }
@@ -73,7 +73,7 @@ pub(super) fn verified_today(graph: &Graph, models: &ModelReport) -> Option<Mode
     {
         let tool = entry.client.tool;
         let usage = entry.usage().ok()?;
-        let label = shared_model_label(tool.model_label(&entry.model_id));
+        let label = tool.shared_model(&entry.model_id);
         totals
             .entry((tool, label))
             .or_default()
@@ -87,7 +87,10 @@ pub(super) fn verified_today(graph: &Graph, models: &ModelReport) -> Option<Mode
         .iter()
         .flat_map(|(&tool, rows)| rows.keys().map(move |label| (tool, label.as_str())))
         .all(|key| {
-            row(&models.models, key.0, key.1).map(|usage| usage.tokens) == totals.get(&key).copied()
+            row(&models.models, key.0, key.1).map(|usage| usage.tokens)
+                == totals
+                    .get(&(key.0, std::borrow::Cow::Borrowed(key.1)))
+                    .copied()
         })
         .then_some(today)
         .and_then(|today| report(models.day, today, None))
@@ -126,8 +129,13 @@ fn price_today(
                 continue;
             }
             let added = previous.and_then(|row| {
-                let added = total.checked_sub(row.tokens.total())?;
-                (row.unpriced_tokens < row.tokens.total()).then_some((row, added))
+                let added = subtract(usage.tokens, row.tokens)?.total();
+                crate::scanner_report::known_cost(
+                    row.cost_usd,
+                    row.tokens.total().into(),
+                    row.unpriced_tokens.into(),
+                )
+                .then_some((row, added))
             });
             (usage.cost_usd, usage.unpriced_tokens) = match added {
                 Some((row, added)) => (row.cost_usd, row.unpriced_tokens + added),

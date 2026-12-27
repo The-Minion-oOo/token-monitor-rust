@@ -259,13 +259,18 @@ pub(super) struct Found {
     pub(super) used: bool,
     /// Whether it has a source folder, once that has been checked.
     pub(super) source: Option<bool>,
+    /// Whether some of its records could not be read.
+    pub(super) unread: bool,
 }
+
+const REVIEW: &str = "Needs review";
 
 impl Found {
     fn state(self, tool: Tool, tracked: bool) -> Option<&'static str> {
         // Their usage comes from copies made elsewhere, so nothing here can tell.
         let unknown = matches!(tool, Tool::Cursor | Tool::Antigravity);
         match (tracked, self.used) {
+            (true, _) if self.unread => Some(REVIEW),
             (true, true) => Some("Tracked"),
             (false, true) => Some("Has data"),
             (true, false) if self.source == Some(false) && !unknown => Some("Not installed"),
@@ -334,7 +339,7 @@ impl Settings {
             "Healthy {healthy} · Review {review} · Not installed {unavailable}",
             &[
                 ("healthy", &count("Tracked")),
-                ("review", &count("Waiting for data")),
+                ("review", &(count("Waiting for data") + count(REVIEW))),
                 ("unavailable", &count("Not installed")),
             ],
         )
@@ -765,15 +770,24 @@ mod tests {
     const USED: Found = Found {
         used: true,
         source: None,
+        unread: false,
     };
     const UNUSED: Found = Found {
         used: false,
         source: None,
+        unread: false,
     };
 
     #[test]
     fn each_tool_says_what_was_found() {
-        let state = |tool, tracked, used, source| Found { used, source }.state(tool, tracked);
+        let state = |tool, tracked, used, source| {
+            let found = Found {
+                used,
+                source,
+                unread: false,
+            };
+            found.state(tool, tracked)
+        };
         let tracked = |used, source| state(Tool::Grok, true, used, source);
         assert_eq!(tracked(true, Some(false)), Some("Tracked"));
         assert_eq!(tracked(false, None), Some("Waiting for data"));
@@ -788,6 +802,15 @@ mod tests {
         assert_eq!(off(false, Some(true)), Some("Detected"));
         assert_eq!(off(false, Some(false)), None);
         assert_eq!(off(false, None), None);
+        for found in [USED, UNUSED] {
+            let unread = Found {
+                unread: true,
+                ..found
+            };
+            assert_eq!(unread.state(Tool::Grok, true), Some("Needs review"));
+            let off = found.state(Tool::Grok, false);
+            assert_eq!(unread.state(Tool::Grok, false), off);
+        }
     }
 
     fn totals(usage: &[(Tool, u128)]) -> ByTool<u128> {

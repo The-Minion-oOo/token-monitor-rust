@@ -119,7 +119,7 @@ pub(crate) struct Project {
 /// A model as other devices see it. A name that looks like a path stays here.
 #[cfg(desktop)]
 pub(crate) fn shared_model(model: &str) -> String {
-    crate::scanner_report::shared_model_label(model).to_owned()
+    crate::scanner_report::canonical_model_label(model).into_owned()
 }
 
 pub(crate) fn normalized_label(value: &str) -> Option<String> {

@@ -12,6 +12,8 @@ use eframe::egui::{
 use std::path::{Path, PathBuf};
 
 const LABEL: f32 = 58.0;
+/// The scanner's report had rows that were left out.
+pub(super) const UNREAD: &str = "Some records could not be read and are not counted.";
 
 /// The counted usage of a tool on this device.
 #[derive(Default)]
@@ -28,6 +30,8 @@ pub(super) struct Details<'a> {
     pub(super) added: &'a [PathBuf],
     pub(super) in_wsl: bool,
     pub(super) tracked: bool,
+    /// Whether some of its records could not be read.
+    pub(super) unread: bool,
     pub(super) collection: &'static str,
     pub(super) usage: Usage,
     pub(super) today: NaiveDate,
@@ -146,6 +150,9 @@ impl Details<'_> {
 
     fn usage_ui(&self, ui: &mut Ui, look: Look) {
         let language = desktop_locale::language(ui);
+        if self.tracked && self.unread {
+            text(ui, phrase(ui, UNREAD), ui.visuals().warn_fg_color, 10.0);
+        }
         let titles = [Text::Today, Text::ThisMonth, Text::AllTime];
         ui.columns_const(|cells: &mut [Ui; 3]| {
             for (index, ui) in cells.iter_mut().enumerate() {
@@ -292,6 +299,7 @@ mod tests {
                     added: &[PathBuf::from(r"D:\Logs")],
                     in_wsl: true,
                     tracked,
+                    unread: false,
                     collection: "Read directly from local data",
                     usage: Usage::default(),
                     today: NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(),

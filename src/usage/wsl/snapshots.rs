@@ -436,6 +436,22 @@ impl Snapshot {
         &self.slot.folder
     }
 
+    pub(super) fn title_databases(&self) -> impl Iterator<Item = (Tool, PathBuf)> + '_ {
+        self.slot.files.keys().filter_map(|key| {
+            let path = Path::new(key);
+            let tool = if opencode_database(path) {
+                Tool::OpenCode
+            } else if path.ends_with(".zcode/cli/db/db.sqlite") {
+                Tool::Zcode
+            } else if path.ends_with("devin/cli/sessions.db") {
+                Tool::Devin
+            } else {
+                return None;
+            };
+            Some((tool, self.path().join(path)))
+        })
+    }
+
     /// The scanner names of the tools here that are tracked.
     pub(super) fn clients(&self, config: &Config) -> String {
         let clients: Vec<_> = self

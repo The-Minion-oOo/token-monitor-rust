@@ -34,7 +34,7 @@ The Hub listens on this computer only, unless I choose a private or Tailscale ad
 | `token-monitor-agent agent`, `hub` or `both` | Starts that role this time |
 | `token-monitor-agent run` | Starts with plain lines, as for a service. A role can follow. |
 | `token-monitor-agent setup` | Changes the setup. `--plain` asks for numbers, for example for a screen reader. |
-| `token-monitor-agent status` | Checks the setup, Tokscale and the Hub |
+| `token-monitor-agent status` | Checks the setup, Tokscale and the Hub, and names the tools with records that could not be read |
 | `token-monitor-agent once` | Sends the usage one time, for the agent role |
 | `token-monitor-agent preview` | Prints what would be sent |
 

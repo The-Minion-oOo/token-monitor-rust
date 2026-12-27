@@ -3,7 +3,7 @@ use super::display_options::Options;
 use super::installed_tools::Finder;
 use super::limit_credentials::Credentials;
 use super::profile_json::{self, Stored};
-use super::tool_details::{Details, Press, Usage};
+use super::tool_details::{Details, Press, UNREAD, Usage};
 use super::tool_list::{self, Found, SavedTool};
 use super::wsl_panel::Panel;
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
@@ -22,7 +22,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
-const MAX_FOLDERS_PER_TOOL: usize = 16;
+const MAX_FOLDERS_PER_TOOL: usize = crate::usage::tokscale_inputs::PER_TOOL;
 
 /// Makes `cursor_cache` the only folder the scanner reads for Cursor. `own` is where the
 /// synced usage goes, so a folder in it was never somebody else's choice.
@@ -207,16 +207,18 @@ fn load(path: &Path, base: &Config) -> io::Result<Profile> {
             return true;
         };
         let mut distinct = Vec::new();
-        for folder in folders.iter().filter_map(|path| clean_path(path).ok()) {
+        for folder in folders
+            .iter()
+            .take(crate::usage::tokscale_inputs::TOTAL)
+            .filter_map(|path| clean_path(path).ok())
+        {
             if !is_covered(&defaults, tool, &folder, &distinct) {
                 remove_children(&mut distinct, &folder);
                 distinct.push(folder);
             }
-            if distinct.len() >= MAX_FOLDERS_PER_TOOL {
-                break;
-            }
         }
         distinct.sort_by_key(|path| path_key(path));
+        distinct.truncate(MAX_FOLDERS_PER_TOOL);
         *folders = distinct;
         !folders.is_empty()
     });
@@ -307,6 +309,7 @@ impl Settings {
         let config = self.config();
         self.wsl.follow(config.clone());
         self.installed.scanned();
+        self.base.left_out.clear();
         config
     }
 
@@ -440,6 +443,14 @@ impl Settings {
         if folders.len() >= MAX_FOLDERS_PER_TOOL {
             return Err("A tool can have up to 16 extra folders.");
         }
+        let others: usize = self
+            .extra_roots()
+            .filter(|(tool, _)| *tool != self.tool)
+            .map(|(_, paths)| paths.len())
+            .sum();
+        if others + folders.len() >= crate::usage::tokscale_inputs::TOTAL {
+            return Err("Extra folders are limited to 64.");
+        }
         folders.push(path.clone());
         folders.sort_by_key(|path| path_key(path));
         let tool = SavedTool::Known(self.tool);
@@ -483,7 +494,11 @@ impl Settings {
             let mut sources = sources.get(&tool).into_iter().flatten();
             sources.any(|source| source.exists) || self.wsl.tools().any(|inside| inside == tool)
         });
-        Found { used, source }
+        Found {
+            used,
+            source,
+            unread: self.base.left_out.has(Some(tool)),
+        }
     }
 
     pub(super) fn summary(
@@ -520,6 +535,7 @@ impl Settings {
                 added: added.map_or(&[], Vec::as_slice),
                 in_wsl: self.wsl.tools().any(|inside| inside == tool),
                 tracked,
+                unread: self.base.left_out.has(Some(tool)),
                 collection: if !tracked {
                     "Not tracked"
                 } else if tool == Tool::Cursor && shown.cursor_source == CursorSource::Sync {
@@ -592,6 +608,10 @@ impl Settings {
                 ui,
                 "Rescan all usage on this device after importing or correcting older records.",
             );
+            // These name no tool, so no row of the list can say it.
+            if self.base.left_out.has(None) {
+                note(ui, UNREAD);
+            }
             if let Scan::Finished(outcome) = self.scan {
                 note(
                     ui,
@@ -766,7 +786,10 @@ impl Settings {
         }
         note(ui, "Default Codex and Claude folders are always included.");
         menu_with(ui, "Tool", self.tool.name(), |ui| {
-            for tool in [Tool::Codex, Tool::Claude] {
+            for tool in Tool::ALL
+                .into_iter()
+                .filter(|&tool| crate::usage::tokscale_inputs::supports_folders(tool))
+            {
                 ui.selectable_value(&mut self.tool, tool, tool.name());
             }
         });
@@ -863,8 +886,8 @@ fn clean_path_with(
     resolve: impl FnOnce(&Path) -> io::Result<PathBuf>,
 ) -> Result<PathBuf, &'static str> {
     let value = path.to_str().ok_or("Use a folder path with valid text.")?;
-    if !path.is_absolute() || value.len() > 4096 || value.contains([',', '\0', '\r', '\n']) {
-        return Err("Enter a full Windows folder path without commas.");
+    if !path.is_absolute() || value.len() > 4096 || value.contains(['\0', '\r', '\n']) {
+        return Err("Use a folder path with valid text.");
     }
     let absolute = std::path::absolute(path).map_err(|_| "Could not read the folder path.")?;
     // A share can be offline for a while, and this runs while the window opens.
@@ -888,9 +911,9 @@ fn clean_path_with(
     };
     if path
         .to_str()
-        .is_none_or(|value| value.len() > 4096 || value.contains([',', '\0', '\r', '\n']))
+        .is_none_or(|value| value.len() > 4096 || value.contains(['\0', '\r', '\n']))
     {
-        return Err("Enter a full Windows folder path without commas.");
+        return Err("Use a folder path with valid text.");
     }
     Ok(path)
 }
@@ -996,6 +1019,25 @@ pub(super) mod tests {
         assert_eq!(config.untracked, [Tool::CatPaw].into());
         assert_eq!(draw(&mut settings, None), Change::None);
         assert!(!settings.saved.path.exists());
+    }
+
+    #[test]
+    fn records_that_could_not_be_read_are_named_until_collection_starts_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(Config::fixture(folder.path()));
+        let left_out = settings.base.left_out.clone();
+        let named = |settings: &mut Settings| {
+            let labels = drawn(settings);
+            let has = |text: &str| labels.keys().any(|label| label.contains(text));
+            (has(UNREAD), has("Needs review"))
+        };
+        assert_eq!(named(&mut settings), (false, false));
+        left_out.record(&[], [None].into());
+        assert_eq!(named(&mut settings), (true, false));
+        left_out.record(&[], [Some(Tool::Codex)].into());
+        assert_eq!(named(&mut settings), (false, true));
+        settings.collector_config();
+        assert_eq!(named(&mut settings), (false, false));
     }
 
     #[test]

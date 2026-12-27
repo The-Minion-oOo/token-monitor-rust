@@ -243,7 +243,7 @@ impl Projects {
             let Some(id) = row.session_id.as_ref().filter(|id| !id.is_empty()) else {
                 continue;
             };
-            let key = (row.client, id.clone());
+            let key = (row.client.tool, id.clone());
             if let Some(project) = projects.workspace(row.workspace_key.as_deref()) {
                 let project = Arc::clone(project);
                 unknown.remove(&key);
@@ -252,7 +252,10 @@ impl Projects {
                 unknown.insert(key, SessionSource::default());
             }
         }
-        let claude = report.entries.iter().any(|row| row.client == Tool::Claude);
+        let claude = report
+            .entries
+            .iter()
+            .any(|row| row.client.tool == Tool::Claude);
         let found = Self::of_sessions(unknown, config, agents, titles, roots, &running, cancelled);
         projects.sessions.extend(found);
         if claude {
