@@ -1,11 +1,13 @@
 use super::activity_stage::{self, Metric, Stage};
 use super::appearance::Palette;
 use super::dashboard_attribution;
-use super::dashboard_details::{self, Item};
+use super::dashboard_details;
 use super::dashboard_flow;
 use super::dashboard_history_summary::Summary;
 use super::dashboard_ribbon::{Ribbon, RibbonGrouping, RibbonSlice};
+use super::dashboard_window::{DeviceUsage, LifetimeDays, ScopedRates};
 use super::detail_tokens;
+use super::device_work::{self, Device};
 use super::limits_view::{self, compact};
 use super::{
     ChartDay, DashboardTab, Page, Period, ProjectRange, TrayApp, UsageView, currency,
@@ -342,6 +344,7 @@ impl TrayApp {
             activity: None,
             work: None,
             work_error: false,
+            scoped: None,
         }
     }
 
@@ -349,7 +352,7 @@ impl TrayApp {
         &self,
         period: Period,
         derived: Option<DerivedRange>,
-    ) -> super::dashboard_window::DeviceUsage {
+    ) -> (DeviceUsage, Option<&crate::usage::ModelReport>) {
         let (usage, days, mut range) = self.dashboard_range_usage(period, derived);
         if let Some(derived) = derived {
             range.pricing = usage.gated_pricing(
@@ -366,12 +369,21 @@ impl TrayApp {
         let parts = totals.map(|total| {
             self.dashboard_token_parts(usage, period, &days, total, self.usage_freshness())
         });
-        super::dashboard_window::DeviceUsage::from_local(
-            totals,
-            dashboard_price(&range),
-            parts,
-            range.totals,
-        )
+        let fresh = self.usage_freshness();
+        let lifetime = verified_lifetime_overview(usage, fresh, self.lifetime_overview.as_deref());
+        let mut accounting =
+            DeviceUsage::from_local(totals, dashboard_price(&range), parts, range.totals);
+        if totals.is_some() {
+            accounting.counts = overview_metrics(
+                usage,
+                period,
+                &days,
+                fresh,
+                range.pricing.is_some(),
+                lifetime,
+            );
+        }
+        (accounting, range.pricing)
     }
 
     fn dashboard_range_usage(
@@ -403,6 +415,19 @@ impl TrayApp {
             }
         };
         (usage, days, range)
+    }
+
+    pub(super) fn dashboard_lifetime(&self) -> (DeviceUsage, Option<Arc<LifetimeDays>>) {
+        let (usage, _) = self.dashboard_device_accounting(Period::AllTime, None);
+        let (local, _, _) = self.dashboard_range_usage(Period::AllTime, None);
+        let dates = verified_lifetime_overview(
+            local,
+            self.usage_freshness(),
+            self.lifetime_overview.as_deref(),
+        )
+        .filter(|overview| overview.dates_complete)
+        .map(|overview| Arc::clone(&overview.date_tokens));
+        (usage, dates)
     }
 
     fn dashboard_token_parts(
@@ -459,14 +484,24 @@ pub(super) struct OverviewFrame {
     rate_unit: RateUnit,
     home_sessions: Arc<[HomeSession]>,
     /// Every limit account in the Dashboard's order, and whether the user set that order.
-    limits: (Vec<limits_view::Account>, bool),
-    history_summary: Option<Summary>,
+    pub(super) limits: (Vec<limits_view::Account>, bool),
+    pub(super) history_summary: Option<Summary>,
     attribution: Option<dashboard_attribution::Frame>,
     /// Model names for the lower panels and the drawer.
     aliases: super::model_settings::Aliases,
     pub(super) activity: Option<Arc<activity_stage::Frame>>,
     pub(super) work: Option<Arc<crate::usage::WorkReport>>,
     pub(super) work_error: bool,
+    scoped: Option<ScopedOverview>,
+}
+
+#[derive(PartialEq)]
+struct ScopedOverview {
+    rate_unavailable: bool,
+    rate_partial: bool,
+    devices: Vec<Device>,
+    usage_partial: bool,
+    work_partial: bool,
 }
 
 pub(super) fn same_report<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
@@ -508,6 +543,7 @@ impl PartialEq for OverviewFrame {
             activity,
             work,
             work_error,
+            scoped,
         } = other;
         self.period == *period
             && self.totals == *totals
@@ -531,10 +567,66 @@ impl PartialEq for OverviewFrame {
             && same_report(&self.activity, activity)
             && same_report(&self.work, work)
             && self.work_error == *work_error
+            && self.scoped == *scoped
     }
 }
 
 impl OverviewFrame {
+    pub(super) fn for_devices(
+        period: Period,
+        usage: DeviceUsage,
+        currency: currency::Display,
+        work: device_work::Frame,
+        report: Option<&crate::usage::ModelReport>,
+    ) -> Self {
+        let by_tool = usage.tools;
+        let work_partial = work.work.as_ref().is_some_and(|report| report.partial);
+        let work_report = work.work.map(|report| Arc::clone(&report.report));
+        let covered = usage.tokens.filter(|_| !usage.partial());
+        let attribution =
+            dashboard_attribution::Frame::scoped(covered, by_tool, report, &work.aliases);
+        Self {
+            period,
+            totals: usage.tokens,
+            by_tool,
+            metrics: usage.counts,
+            parts: None,
+            separate_parts: usage.parts,
+            days: Vec::new(),
+            model_report: None,
+            projects: None,
+            status: None,
+            cost: usage.price,
+            currency,
+            velocity: Default::default(),
+            rate_unit: RateUnit::TokensPerSecond,
+            home_sessions: work.live,
+            limits: (Vec::new(), false),
+            history_summary: None,
+            attribution: Some(attribution),
+            aliases: work.aliases,
+            activity: None,
+            work: work_report,
+            work_error: work.error,
+            scoped: Some(ScopedOverview {
+                rate_unavailable: false,
+                rate_partial: false,
+                devices: work.devices,
+                usage_partial: usage.partial(),
+                work_partial,
+            }),
+        }
+    }
+
+    pub(super) fn set_scoped_rates(&mut self, rates: ScopedRates, unit: RateUnit) {
+        self.velocity = rates.velocity;
+        self.rate_unit = unit;
+        if let Some(scope) = &mut self.scoped {
+            scope.rate_unavailable = rates.unavailable;
+            scope.rate_partial = rates.partial;
+        }
+    }
+
     pub(super) fn draw(
         &self,
         ui: &mut Ui,
@@ -630,6 +722,7 @@ impl OverviewFrame {
             report: self.work.as_ref(),
             error: self.work_error,
             totals: self.by_tool,
+            range_total: totals,
             range_cost: self.cost,
             parts: self.separate_parts,
             attribution: self.attribution.as_ref(),
@@ -637,9 +730,9 @@ impl OverviewFrame {
             current: flow_is_current,
             rate: active_rate
                 .filter(|_| flow_is_current)
-                .map(|(usage, _)| RateUnit::TokensPerSecond.of(usage)),
+                .map(|(rate, _)| rate.value(RateUnit::TokensPerSecond)),
             aliases: &self.aliases,
-            devices: None,
+            devices: self.scoped.as_ref().map(|scope| scope.devices.as_slice()),
             display: self.currency,
             now,
         };
@@ -652,16 +745,35 @@ impl OverviewFrame {
                     // The main window shows the total above every view.
                     let total = preferences.is_some().then_some((totals, cost.as_str()));
                     usage_card(ui, total, &ribbon, metrics, running_in_hero);
+                    if let Some(scope) = &self.scoped {
+                        let notice = if scope.usage_partial {
+                            Some(Text::DashboardPartialDevices)
+                        } else {
+                            totals.is_none().then_some(Text::UsageUnavailable)
+                        };
+                        if let Some(notice) = notice {
+                            ui.small(desktop_locale::text(ui, notice));
+                        }
+                    }
                 };
                 let velocity = |ui: &mut Ui, _: f32| {
+                    let unavailable = self
+                        .scoped
+                        .as_ref()
+                        .is_some_and(|scope| scope.rate_unavailable);
+                    let partial = self.scoped.as_ref().is_some_and(|scope| scope.rate_partial);
                     if velocity::card(
                         ui,
                         &self.velocity,
                         active_rate.is_some(),
                         self.rate_unit,
                         running,
+                        unavailable,
                     ) {
                         overview.switch_rate_unit = true;
+                    }
+                    if partial && !unavailable {
+                        ui.small(desktop_locale::text(ui, Text::DashboardPartialDevices));
                     }
                 };
                 let wide = ui.available_width() > 930.0;
@@ -699,7 +811,12 @@ impl OverviewFrame {
                                     pointer,
                                 );
                             } else {
-                                ui.small(desktop_locale::text(ui, Text::CollectingUsage));
+                                let status = if self.scoped.is_some() {
+                                    Text::UsageUnavailable
+                                } else {
+                                    Text::CollectingUsage
+                                };
+                                ui.small(desktop_locale::text(ui, status));
                             }
                             return;
                         }
@@ -714,21 +831,7 @@ impl OverviewFrame {
                                 .inner_margin(egui::Margin::symmetric(2, 0))
                                 .show(ui, |ui| overview.flow.draw(ui, data, benchmark))
                                 .inner;
-                            if let Some((key, opener)) = clicked {
-                                use dashboard_flow::Key;
-                                let item = match key {
-                                    Key::Device => Some(Item::Device),
-                                    Key::Workspace(key) => Some(Item::Workspace(key)),
-                                    Key::Session(tool, id) => Some(Item::local_session(tool, id)),
-                                    Key::Group(kind, tool, id) => {
-                                        Some(Item::local_group(kind, tool, id))
-                                    }
-                                    Key::Tool(tool) => Some(Item::Tool(tool)),
-                                    Key::Model(model) => Some(Item::Model(model)),
-                                    Key::Unclassified => None,
-                                };
-                                drawer_open = item.map(|item| (item, opener));
-                            }
+                            drawer_open = clicked.or(drawer_open.take());
                             if let Some(evidence) = evidence
                                 && overview.reported_flow.as_ref().is_none_or(
                                     |(previous, state)| *previous != period || *state != evidence,
@@ -829,6 +932,13 @@ impl OverviewFrame {
                             },
                             |ui| {
                                 drawer_open = work.draw(ui, &work_data).or(drawer_open.take());
+                                if self.scoped.as_ref().is_some_and(|scope| scope.work_partial) {
+                                    ui.add_space(6.0);
+                                    ui.small(desktop_locale::text(
+                                        ui,
+                                        Text::DashboardPartialDevices,
+                                    ));
+                                }
                             },
                             |ui, _| {
                                 if let Some(frame) = &self.attribution {
@@ -1053,37 +1163,6 @@ pub(super) fn duration_label(milliseconds: u64) -> String {
         format!("{minutes}m")
     } else {
         format!("{}h {}m", minutes / 60, minutes % 60)
-    }
-}
-
-pub(super) fn draw_device_usage(
-    ui: &mut Ui,
-    usage: super::dashboard_window::DeviceUsage,
-    currency: currency::Display,
-    grouping: RibbonGrouping,
-    work: Option<&super::device_work::Frame>,
-    overview: &mut Overview,
-) {
-    let language = desktop_locale::language(ui);
-    let cost = hero_cost(language, currency, usage.price);
-    let ribbon = Ribbon::new(Some(grouping), usage.parts, usage.tools.as_ref());
-    data_card(ui, |ui| {
-        let total = Some((usage.tokens, cost.as_str()));
-        usage_card(ui, total, &ribbon, OverviewCounts::default(), 0);
-    });
-    if usage.partial() {
-        ui.small(language.text(Text::DashboardPartialDevices));
-    } else if usage.tokens.is_none() {
-        ui.small(language.text(Text::UsageUnavailable));
-    }
-    if let Some(work) = work {
-        let Overview {
-            work: list,
-            details,
-            ..
-        } = overview;
-        ui.add_space(12.0);
-        work.draw(ui, &usage, currency, list, details);
     }
 }
 

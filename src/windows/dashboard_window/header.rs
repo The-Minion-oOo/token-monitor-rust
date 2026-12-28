@@ -214,9 +214,13 @@ pub(super) fn draw(
         egui::WidgetInfo::labeled(egui::Role::Image, true, language.text(Text::Dashboard))
     });
     let (device, choice, device_menu_open) = if device_width > 0.0 {
-        content
-            .devices
-            .draw(&mut left, device_width, *period, device_font)
+        content.devices.draw(
+            &mut left,
+            device_width,
+            *period,
+            device_font,
+            content.device_picker.as_ref(),
+        )
     } else {
         (Rect::ZERO, None, false)
     };

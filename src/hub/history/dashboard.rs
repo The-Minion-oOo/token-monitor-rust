@@ -92,6 +92,12 @@ pub(crate) struct DeviceHistory {
     snapshot_today: Option<DeviceAccounting>,
     retained_activity: bool,
     pub recap: crate::recap::History,
+    #[cfg(windows)]
+    lifetime_counts: Option<(u64, crate::usage::OverviewCounts)>,
+    #[cfg(windows)]
+    complete_dates: bool,
+    #[cfg(windows)]
+    lifetime_model: Option<String>,
 }
 
 #[cfg(windows)]
@@ -189,6 +195,28 @@ impl DeviceHistory {
             retained_activity,
             snapshot_today: DeviceAccounting::read(&row["retainedToday"]),
             recap: crate::recap::History::read(history),
+            #[cfg(windows)]
+            lifetime_counts: crate::hub::devices::count(&history["summary"]["totalTokens"]).map(
+                |tokens| {
+                    let summary = &history["summary"];
+                    (
+                        tokens,
+                        crate::usage::OverviewCounts {
+                            messages: crate::hub::devices::count(&summary["messages"]),
+                            active_ms: crate::hub::devices::count(&summary["activeTimeMs"]),
+                        },
+                    )
+                },
+            ),
+            #[cfg(windows)]
+            complete_dates: history["summary"]["activeDaysComplete"] == true
+                && history["dailyTotals"].is_array()
+                && history["dailyTotalsOmitted"].as_u64().unwrap_or(0) == 0,
+            #[cfg(windows)]
+            lifetime_model: history["summary"]["favoriteModel"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .map(|name| crate::scanner_report::canonical_model_label(name).into_owned()),
         })
     }
 
@@ -257,7 +285,7 @@ impl DeviceHistory {
         })
     }
 
-    fn today(&self, now: DateTime<Utc>) -> Option<NaiveDate> {
+    pub(crate) fn today(&self, now: DateTime<Utc>) -> Option<NaiveDate> {
         let snapshot_day = self.snapshot_day?;
         if now < self.ends_at? {
             Some(snapshot_day)
@@ -436,6 +464,74 @@ impl DeviceHistory {
     pub(crate) fn accounting_days(&self) -> impl Iterator<Item = (NaiveDate, &DeviceAccounting)> {
         let days = self.overview.iter().flat_map(|overview| &overview.days);
         days.map(|(&day, usage)| (day, usage))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn day_counts(
+        &self,
+        day: NaiveDate,
+        expected: u64,
+    ) -> Option<crate::usage::OverviewCounts> {
+        if self.cutoff.is_some_and(|cutoff| cutoff < day) {
+            return None;
+        }
+        let saved = self.overview.as_ref()?.days.get(&day)?;
+        (saved.tokens == expected).then_some(saved.counts)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn counts(
+        &self,
+        period: &str,
+        device: &DeviceSummary,
+        expected: u64,
+        now: DateTime<Utc>,
+    ) -> Option<crate::usage::OverviewCounts> {
+        use crate::usage::OverviewCounts;
+        if period == "allTime" {
+            let (tokens, counts) = self.lifetime_counts?;
+            return (tokens == expected).then_some(counts);
+        }
+        let through = self.today(now).or(device.observation_day)?;
+        if self.cutoff.is_some_and(|cutoff| cutoff < through) {
+            return None;
+        }
+        let start = match period {
+            "today" => through,
+            "month" => crate::usage::month_start(through),
+            _ => return None,
+        };
+        let days = self.overview.as_ref()?.days.range(start..=through);
+        let mut seen = false;
+        let mut tokens = 0_u128;
+        let mut counts = OverviewCounts::ZERO;
+        for (_, day) in days {
+            seen = true;
+            tokens += u128::from(day.tokens);
+            counts = counts.add(day.counts);
+        }
+        (seen && tokens == u128::from(expected)).then_some(counts)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn lifetime_days(
+        &self,
+        expected: u64,
+    ) -> Option<impl Iterator<Item = (NaiveDate, u128)> + '_> {
+        let days = self.accounting_days();
+        let total: u128 = days.map(|(_, usage)| u128::from(usage.tokens)).sum();
+        (self.complete_dates && self.overview.is_some() && total == u128::from(expected)).then(
+            || {
+                self.accounting_days()
+                    .map(|(day, usage)| (day, u128::from(usage.tokens)))
+            },
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn lifetime_model(&self, expected: u64) -> Option<&str> {
+        let (tokens, _) = self.lifetime_counts?;
+        (tokens == expected).then_some(self.lifetime_model.as_deref()?)
     }
 
     /// The models behind `derived`, or nothing when a day with usage has no models that match it.

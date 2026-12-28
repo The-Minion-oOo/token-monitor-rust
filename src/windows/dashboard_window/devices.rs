@@ -1,14 +1,17 @@
 use super::{Period, Text, desktop_locale};
 use crate::hub::history::dashboard::trends::TrendDays;
 use crate::hub::history::dashboard::{DerivedRange, DeviceHistories};
-use crate::hub::{AggregatePeriod, DeviceAccounting, DeviceSummary};
-use crate::usage::ByTool;
+use crate::hub::{AggregatePeriod, DeviceAccounting, DeviceReport, DeviceSummary};
+use crate::live_rate::{Rate, RateUnit};
+use crate::usage::{ByTool, OverviewCounts};
 use crate::windows::appearance::Palette;
 use crate::windows::usage_query::Answer;
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use eframe::egui::{self, Rect, Ui};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::windows) enum Source {
@@ -80,6 +83,7 @@ impl PartialEq for RetainedTrends {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::windows) struct Usage {
     pub tokens: Option<u128>,
+    pub counts: OverviewCounts,
     pub price: Option<(f64, u128, u128)>,
     pub parts: Option<[u128; 5]>,
     pub tools: Option<ByTool<u128>>,
@@ -109,6 +113,7 @@ impl Usage {
                 });
         Self {
             tokens,
+            counts: OverviewCounts::default(),
             price,
             parts,
             tools,
@@ -119,8 +124,23 @@ impl Usage {
     }
 
     pub fn add(&mut self, usage: Option<&DeviceAccounting>) {
+        self.add_counts(
+            usage,
+            usage.map_or_else(OverviewCounts::default, |usage| usage.counts),
+        );
+    }
+
+    fn add_counts(&mut self, usage: Option<&DeviceAccounting>, counts: OverviewCounts) {
         self.sources += 1;
-        let Some(usage) = usage else { return };
+        let Some(usage) = usage else {
+            self.counts = OverviewCounts::default();
+            return;
+        };
+        self.counts = if self.sources == 1 {
+            counts
+        } else {
+            self.counts.add(counts)
+        };
         self.reported += 1;
         let tokens = u128::from(usage.tokens);
         let previous = self.tokens.unwrap_or(0);
@@ -170,6 +190,51 @@ pub(in crate::windows) enum Mode {
     Peer,
 }
 
+pub(in crate::windows) type LifetimeDays = BTreeMap<NaiveDate, u128>;
+
+#[derive(PartialEq)]
+pub(in crate::windows) struct Picker {
+    pub generation: u64,
+    pub period: Period,
+    total: Option<u128>,
+    local: Option<u128>,
+    peers: BTreeMap<String, Option<u128>>,
+    rates: BTreeMap<String, (Rate, Instant)>,
+    partial: bool,
+}
+
+impl Picker {
+    fn detail(&self, ui: &Ui, tokens: Option<u128>, rate: Option<(Rate, Instant)>) -> String {
+        let language = desktop_locale::language(ui);
+        let units = crate::windows::detail_tokens::Mode::read(ui);
+        let amount = tokens.map_or_else(
+            || "—".to_owned(),
+            |tokens| units.compact_count(tokens, language),
+        );
+        let share = tokens
+            .zip(self.total.filter(|&total| total > 0 && !self.partial))
+            .map(|(tokens, total)| format!("{:.0}%", tokens as f64 * 100.0 / total as f64));
+        let now = Instant::now();
+        let rate = rate
+            .filter(|(_, expiry)| now < *expiry)
+            .map(|(rate, expiry)| {
+                ui.ctx()
+                    .request_repaint_after(expiry.saturating_duration_since(now));
+                let unit = RateUnit::TokensPerSecond;
+                format!(
+                    "{} {}",
+                    crate::windows::token_rate::amount(ui, rate.value(unit)),
+                    unit.label()
+                )
+            });
+        [Some(amount), share, rate]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(in crate::windows) struct Evidence {
     mode: Mode,
@@ -182,6 +247,50 @@ pub(in crate::windows) struct Evidence {
 }
 
 impl State {
+    pub(in crate::windows) fn picker(
+        &self,
+        period: Period,
+        local: Usage,
+        histories: Option<&DeviceHistories>,
+        rates: BTreeMap<String, (Rate, Instant)>,
+        now: DateTime<Utc>,
+    ) -> Picker {
+        let all = Self {
+            scope: Scope::All,
+            ..self.clone()
+        };
+        let account = |scope: &Self, own| match period.derived() {
+            Some(range) => histories
+                .and_then(|history| scope.retained_usage(range, history, own, now))
+                .unwrap_or_default(),
+            None => scope.usage(period, own, now),
+        };
+        let overall = account(&all, local);
+        let peers: BTreeMap<_, _> = all
+            .peers()
+            .map(|peer| {
+                (
+                    peer.id.clone(),
+                    account(&all.alone(&peer.id), Usage::default()).tokens,
+                )
+            })
+            .collect();
+        let reported = local.tokens.and_then(|local| {
+            peers
+                .values()
+                .try_fold(local, |total, &tokens| total.checked_add(tokens?))
+        });
+        Picker {
+            generation: self.generation,
+            period,
+            total: overall.tokens,
+            local: local.tokens,
+            partial: overall.partial() || reported.is_none() || reported != overall.tokens,
+            peers,
+            rates,
+        }
+    }
+
     pub(in crate::windows) fn sync(&mut self, feed: Option<Feed>) -> bool {
         if feed == self.feed {
             return false;
@@ -216,6 +325,13 @@ impl State {
             Scope::Local => false,
             Scope::Peer(id) => id == &peer.id,
         })
+    }
+
+    pub(in crate::windows) fn current_peers(&self) -> impl Iterator<Item = &DeviceSummary> {
+        self.feed
+            .iter()
+            .filter(|feed| feed.ready)
+            .flat_map(Feed::peers)
     }
 
     /// Two Hubs can each know a device by the same ID, usually the name of the computer.
@@ -302,6 +418,11 @@ impl State {
         self.feed.as_ref().map(|feed| feed.source)
     }
 
+    pub(super) fn rate_source(&self) -> Option<Source> {
+        let feed = self.feed.as_ref()?;
+        (feed.ready && feed.peers().next().is_some()).then_some(feed.source)
+    }
+
     pub(in crate::windows) fn uses_hosted_hub(&self) -> bool {
         self.feed
             .as_ref()
@@ -380,11 +501,15 @@ impl State {
             Scope::Peer(_) => Usage::default(),
         };
         for peer in self.peers() {
-            let rows = histories.device(&peer.id)?.derived(peer, range, now)?;
+            let history = histories.device(&peer.id)?;
+            let rows = history.derived(peer, range, now)?;
             let (sources, reported) = (total.sources + 1, total.reported + 1);
             total.tokens.get_or_insert(0);
-            for value in rows.values() {
-                total.add(Some(value));
+            for (day, value) in rows {
+                let counts = value
+                    .counts
+                    .with_fallback(history.day_counts(day, value.tokens).unwrap_or_default());
+                total.add_counts(Some(value), counts);
             }
             total.sources = sources;
             total.reported = reported;
@@ -408,12 +533,37 @@ impl State {
         local: Usage,
         now: DateTime<Utc>,
     ) -> Usage {
+        self.usage_with_history(period, local, None, now)
+    }
+
+    pub(in crate::windows) fn usage_with_history(
+        &self,
+        period: Period,
+        local: Usage,
+        histories: Option<&DeviceHistories>,
+        now: DateTime<Utc>,
+    ) -> Usage {
         if period.derived().is_some() {
             return Usage::default();
         }
         let key = period.hub_key();
         let Some(feed) = &self.feed else {
             return local;
+        };
+        let histories = histories.filter(|histories| histories.matches(&feed.devices));
+        let add = |totals: &mut Usage, device: &DeviceSummary, usage: Option<&DeviceAccounting>| {
+            let counts = usage.map_or_else(OverviewCounts::default, |usage| {
+                let native = usage.counts;
+                if native.messages.is_some() && native.active_ms.is_some() {
+                    return native;
+                }
+                let retained = histories
+                    .and_then(|history| history.device(&device.id))
+                    .and_then(|history| history.counts(key, device, usage.tokens, now))
+                    .unwrap_or_default();
+                native.with_fallback(retained)
+            });
+            totals.add_counts(usage, counts);
         };
         match &self.scope {
             Scope::Local => local,
@@ -425,7 +575,7 @@ impl State {
                         continue;
                     }
                     match device.aggregate_period(key, feed.published_at, now) {
-                        AggregatePeriod::Current(usage) => totals.add(usage),
+                        AggregatePeriod::Current(usage) => add(&mut totals, device, usage),
                         AggregatePeriod::Excluded => (),
                         AggregatePeriod::AwaitingPublication => return Usage::default(),
                     }
@@ -434,13 +584,99 @@ impl State {
             }
             Scope::Peer(id) => {
                 let mut totals = Usage::default();
-                totals.add(
-                    self.peer(id)
-                        .and_then(|peer| feed.accounting(peer, key, now)),
-                );
+                if let Some(peer) = self.peer(id) {
+                    add(&mut totals, peer, feed.accounting(peer, key, now));
+                } else {
+                    totals.add(None);
+                }
                 totals
             }
         }
+    }
+
+    /// Reads the reports covered by the same device periods as the dashboard total.
+    pub(in crate::windows) fn peer_report(
+        &self,
+        period: Period,
+        histories: Option<&DeviceHistories>,
+        now: DateTime<Utc>,
+    ) -> Option<DeviceReport> {
+        let feed = self.feed.as_ref().filter(|feed| feed.ready)?;
+        let mut combined = DeviceReport::default();
+        for peer in self.peers() {
+            if let Some(range) = period.derived() {
+                let histories = histories.filter(|histories| histories.matches(&feed.devices))?;
+                combined.add(&histories.device(&peer.id)?.report(peer, range, now)?);
+            } else {
+                let key = period.hub_key();
+                let usage = match self.scope {
+                    Scope::All => match peer.aggregate_period(key, feed.published_at, now) {
+                        AggregatePeriod::Current(usage) => usage?,
+                        AggregatePeriod::Excluded => continue,
+                        AggregatePeriod::AwaitingPublication => return None,
+                    },
+                    _ => feed.accounting(peer, key, now)?,
+                };
+                let report = peer
+                    .report(key)
+                    .filter(|report| report.tokens() == usage.tokens);
+                if let Some(report) = report {
+                    combined.add(report);
+                } else {
+                    combined.add(&DeviceReport::without_models(usage));
+                }
+            }
+        }
+        Some(combined)
+    }
+
+    pub(in crate::windows) fn lifetime_days(
+        &self,
+        histories: &DeviceHistories,
+        local: Option<&LifetimeDays>,
+        mut today: NaiveDate,
+        now: DateTime<Utc>,
+    ) -> Option<(NaiveDate, LifetimeDays)> {
+        let feed = self.feed.as_ref().filter(|feed| feed.ready)?;
+        if !histories.matches(&feed.devices) {
+            return None;
+        }
+        let mut dates = match self.scope {
+            Scope::All | Scope::Local => local?.clone(),
+            Scope::Peer(_) => LifetimeDays::new(),
+        };
+        for peer in self.peers() {
+            let usage = feed.accounting(peer, "allTime", now)?;
+            let history = histories.device(&peer.id)?;
+            if let Some(day) = history.today(now) {
+                today = if self.local_usage() {
+                    today.max(day)
+                } else {
+                    day
+                };
+            }
+            for (day, tokens) in history.lifetime_days(usage.tokens)? {
+                *dates.entry(day).or_default() += tokens;
+            }
+        }
+        Some((today, dates))
+    }
+
+    pub(in crate::windows) fn lifetime_model<'a>(
+        &self,
+        histories: &'a DeviceHistories,
+        now: DateTime<Utc>,
+    ) -> Option<&'a str> {
+        let Scope::Peer(id) = &self.scope else {
+            return None;
+        };
+        let feed = self.feed.as_ref().filter(|feed| feed.ready)?;
+        if !histories.matches(&feed.devices) {
+            return None;
+        }
+        let peer = self.peer(id)?;
+        let usage = feed.accounting(peer, "allTime", now)?;
+        histories.device(id)?.lifetime_model(usage.tokens)
     }
 
     /// The models of the chosen devices. `local` answers for this computer. The other devices
@@ -518,6 +754,7 @@ impl State {
         width: f32,
         period: Period,
         font: egui::FontId,
+        picker: Option<&Picker>,
     ) -> (Rect, Option<usize>, bool) {
         let language = desktop_locale::language(ui);
         let Some(label) = self.label(language) else {
@@ -536,6 +773,8 @@ impl State {
         let width = (ui.ctx().viewport_rect().width() - 16.0).clamp(1.0, 296.0);
         let height = (ui.ctx().viewport_rect().height() - 70.0).max(1.0);
         let palette = Palette::workspace(ui);
+        let picker =
+            picker.filter(|picker| picker.generation == self.generation && picker.period == period);
         let popup_id = egui::Popup::default_response_id(&trigger);
         let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         let opened = egui::Popup::menu(&trigger)
@@ -558,7 +797,36 @@ impl State {
                             (1, Scope::Local, crate::windows::devices::computer_name()),
                         ] {
                             let selected = self.scope == key;
-                            let response = row(ui, name, selected);
+                            let text = if index == 0 {
+                                let (online, total) = self.feed.as_ref().map_or((1, 1), |feed| {
+                                    let online = feed
+                                        .peers()
+                                        .filter(|peer| feed.ready && !peer.stale)
+                                        .count()
+                                        + 1;
+                                    (online, feed.peers().count() + 1)
+                                });
+                                let availability = language
+                                    .phrase("{online}/{total} online")
+                                    .replace("{online}", &language.count(online as u128))
+                                    .replace("{total}", &language.count(total as u128));
+                                let first = format!("{name} · {availability}");
+                                match picker {
+                                    Some(picker) => format!(
+                                        "{first}\n{}",
+                                        picker.detail(ui, picker.total, None)
+                                    ),
+                                    None => first,
+                                }
+                            } else {
+                                picker.map_or_else(
+                                    || name.to_owned(),
+                                    |picker| {
+                                        format!("{name}\n{}", picker.detail(ui, picker.local, None))
+                                    },
+                                )
+                            };
+                            let response = row(ui, &text, selected);
                             if selected {
                                 selected_index = index;
                             }
@@ -593,6 +861,20 @@ impl State {
                                             )
                                         },
                                     );
+                                    let detail = picker.map(|picker| {
+                                        picker.detail(
+                                            ui,
+                                            picker.peers.get(&device.id).copied().flatten(),
+                                            picker.rates.get(&device.id).copied(),
+                                        )
+                                    });
+                                    let name = if device.stale {
+                                        format!("{} · {}", device.name, language.phrase("Stale"))
+                                    } else {
+                                        device.name.clone()
+                                    };
+                                    let label =
+                                        detail.map_or(label, |detail| format!("{name}\n{detail}"));
                                     let response =
                                         row(ui, &label, selected).on_hover_text(&device.name);
                                     if selected {
@@ -604,6 +886,9 @@ impl State {
                                     controls.push(response);
                                 });
                             }
+                        }
+                        if picker.is_some_and(|picker| picker.partial) {
+                            ui.small(language.text(Text::DashboardPartialDevices));
                         }
                         let focused = controls
                             .iter()
@@ -647,10 +932,38 @@ impl State {
 }
 
 fn row(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    ui.add_sized(
-        [ui.available_width(), 26.0],
-        egui::Button::selectable(selected, label).truncate(),
-    )
+    let Some((name, detail)) = label.split_once('\n') else {
+        return ui.add_sized(
+            [ui.available_width(), 26.0],
+            egui::Button::selectable(selected, label).truncate(),
+        );
+    };
+    let height = crate::desktop_look::scaled(ui, 40.0);
+    let button = ui.add_sized(
+        [ui.available_width(), height],
+        egui::Button::selectable(selected, ""),
+    );
+    let palette = Palette::workspace(ui);
+    let width = (button.rect.width() - 16.0).max(1.0);
+    for (text, y, size, color) in [
+        (name, -8.0, 11.5, palette.text),
+        (detail, 8.0, 10.0, palette.secondary),
+    ] {
+        crate::windows::dashboard_drawer::text(
+            ui,
+            egui::pos2(
+                button.rect.left() + 8.0,
+                button.rect.center().y + crate::desktop_look::scaled(ui, y),
+            ),
+            egui::Align2::LEFT_CENTER,
+            text,
+            crate::desktop_look::font(ui, size),
+            color,
+            width,
+        );
+    }
+    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+    button.on_hover_text(label)
 }
 
 #[cfg(test)]
@@ -760,6 +1073,124 @@ mod tests {
         assert_eq!(state.usage(Period::Month, local, now()).tokens, Some(80));
         assert!(state.select(1));
         assert!(!state.scoped());
+    }
+
+    #[test]
+    fn peer_attribution_follows_scope_and_excludes_the_local_copy() {
+        let mut state = State::default();
+        state.sync(Some(fixture(Source::Hosted, true)));
+        let all = state.peer_report(Period::Today, None, now()).unwrap();
+        assert_eq!(all.tokens(), 50);
+        assert_eq!(all.tools[&crate::usage::Tool::Codex].tokens.total(), 20);
+        assert_eq!(all.tools[&crate::usage::Tool::Claude].tokens.total(), 30);
+        assert!(state.select(2));
+        let one = state.peer_report(Period::Today, None, now()).unwrap();
+        assert_eq!(one.tokens(), 20);
+        assert_eq!(one.tools.len(), 1);
+        assert!(state.peer_report(Period::Week, None, now()).is_none());
+        state.sync(Some(fixture(Source::Hosted, false)));
+        assert!(state.peer_report(Period::Today, None, now()).is_none());
+    }
+
+    #[test]
+    fn picker_keeps_fleet_figures_when_scoped_to_one_peer() {
+        let mut scope = State::default();
+        scope.sync(Some(fixture(Source::Hosted, true)));
+        let local = Usage::from_local(Some(10), None, None, None);
+        assert!(scope.select(2));
+        let picker = scope.picker(Period::Today, local, None, Default::default(), now());
+        assert_eq!(picker.total, Some(60));
+        assert_eq!(picker.local, Some(10));
+        assert_eq!(picker.peers["peer-1"], Some(20));
+        assert_eq!(picker.peers["peer-2"], Some(30));
+        assert!(!picker.partial);
+
+        scope.sync(Some(fixture(Source::Hosted, false)));
+        let picker = scope.picker(Period::Today, local, None, Default::default(), now());
+        assert_eq!(picker.total, Some(10));
+        assert_eq!(picker.peers["peer-1"], None);
+        assert!(picker.partial);
+    }
+
+    #[test]
+    fn retained_activity_counts_and_dates_require_matching_usage() {
+        let today = now().date_naive();
+        let yesterday = today.pred_opt().unwrap();
+        let wire = json!({"devices":[
+            {"deviceId":"local-copy", "hostname":"Fixture",
+                "periods":{"allTime":{"totalTokens":999}}},
+            {"deviceId":"peer", "hostname":"Peer",
+                "periodWindows":{"timeZone":"UTC","today":{"key":today,"endsAt":"2026-12-17T00:00:00Z"}},
+                "periods":{"today":{"totalTokens":20},"allTime":{"totalTokens":40}},
+                "historyAvailable":true,"history":{
+                    "daily":[{"date":today,"tokens":20,"messages":3,"activeTimeMs":2000}],
+                    "dailyTotals":[{"date":yesterday,"tokens":20,"messages":5,"activeTimeMs":3000},
+                        {"date":today,"tokens":20}],
+                    "summary":{"totalTokens":40,"activeDaysComplete":true,"messages":8,
+                        "activeTimeMs":5000,"favoriteModel":"example"}}}
+        ]});
+        let mut scope = State::default();
+        scope.sync(Some(Feed {
+            source: Source::Hosted,
+            local_id: Some("local-copy".into()),
+            published_at: Some(now()),
+            devices: DeviceSummary::read(&wire["devices"], now()).into(),
+            ready: true,
+        }));
+        let histories = DeviceHistories::read(&wire).unwrap();
+        let mut local = Usage::from_local(Some(15), None, None, None);
+        local.counts = OverviewCounts {
+            messages: Some(2),
+            active_ms: Some(1000),
+        };
+        let today_usage = scope.usage_with_history(Period::Today, local, Some(&histories), now());
+        assert_eq!(
+            today_usage.counts,
+            OverviewCounts {
+                messages: Some(5),
+                active_ms: Some(3000)
+            }
+        );
+        let local_dates = [(yesterday, 15)].into();
+        let (_, days) = scope
+            .lifetime_days(&histories, Some(&local_dates), today, now())
+            .unwrap();
+        assert_eq!(days, [(yesterday, 35), (today, 20)].into());
+        assert!(scope.select(2));
+        let week = scope
+            .retained_usage(DerivedRange::Week, &histories, local, now())
+            .unwrap();
+        assert_eq!(
+            week.counts,
+            OverviewCounts {
+                messages: Some(8),
+                active_ms: Some(5000),
+            }
+        );
+        let all = scope.usage_with_history(Period::AllTime, local, Some(&histories), now());
+        assert_eq!(all.tokens, Some(40));
+        assert_eq!(
+            all.counts,
+            OverviewCounts {
+                messages: Some(8),
+                active_ms: Some(5000)
+            }
+        );
+        assert_eq!(scope.lifetime_model(&histories, now()), Some("example"));
+
+        let mut stale = wire;
+        stale["devices"][1]["history"]["daily"][0]["tokens"] = 19.into();
+        stale["devices"][1]["history"]["summary"]["totalTokens"] = 39.into();
+        let stale = DeviceHistories::read(&stale).unwrap();
+        let counts = scope
+            .usage_with_history(Period::Today, local, Some(&stale), now())
+            .counts;
+        assert_eq!(counts, OverviewCounts::default());
+        let week = scope
+            .retained_usage(DerivedRange::Week, &stale, local, now())
+            .unwrap();
+        assert_eq!(week.counts, OverviewCounts::default());
+        assert!(scope.lifetime_model(&stale, now()).is_none());
     }
 
     #[test]

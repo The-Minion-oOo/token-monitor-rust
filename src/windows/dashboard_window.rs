@@ -1,6 +1,7 @@
 use super::activity::ActivityView;
 mod devices;
 mod header;
+mod rates;
 mod settings_popup;
 
 use super::activity_stage::{self, Metric, Stage};
@@ -9,16 +10,18 @@ use super::billing::{self, Billing};
 use super::codex_limits::claude::DashboardQuota;
 use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
 use super::dashboard_backdrop::{self, Background};
+use super::dashboard_history_summary::Summary;
 use super::dashboard_limits::{Provider, claude_source};
 use super::limit_providers::{Entry, Place, Providers};
 use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
-use super::{billing_calendar, billing_history, footer, model_intelligence, recap};
+use super::{billing_calendar, billing_history, footer, model_intelligence, model_settings, recap};
 use super::{
     dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
 };
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{install_sans, sans_style};
 use crate::desktop_plugins::DashboardPage;
+use crate::hub::DeviceReport;
 use crate::hub::history::dashboard::{DeviceHistories, trends::TrendDays};
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
 use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
@@ -30,10 +33,11 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
 pub(super) use devices::{
-    Evidence as DeviceEvidence, Feed as DeviceFeed, Mode as DeviceMode, RetainedTrends,
-    Source as DeviceSource, State as DeviceState, Usage as DeviceUsage,
+    Evidence as DeviceEvidence, Feed as DeviceFeed, LifetimeDays, Mode as DeviceMode, Picker,
+    RetainedTrends, Source as DeviceSource, State as DeviceState, Usage as DeviceUsage,
 };
 pub(super) use header::{LayoutEvidence as HeaderLayout, action_background};
+pub(super) use rates::View as ScopedRates;
 pub(super) use settings_popup::{LayoutEvidence as SettingsLayout, Page as SettingsPage};
 
 const DEFAULT_SIZE: [f32; 2] = [1180.0, 760.0];
@@ -168,11 +172,6 @@ impl Pane {
 
 enum Frame {
     Overview(Box<OverviewFrame>),
-    DeviceUsage(
-        Box<DeviceUsage>,
-        super::currency::Display,
-        Option<Box<super::device_work::Frame>>,
-    ),
     Trends(dashboard_trends::Frame),
     ScopedTrends(dashboard_trends::scoped::Frame),
     Subscriptions(Box<billing::Frame>),
@@ -224,6 +223,7 @@ struct WindowContent {
     refresh: footer::Refresh,
     caption: Option<dashboard_display_mode::Caption>,
     devices: devices::State,
+    device_picker: Option<Picker>,
     reported_scope: Option<DeviceEvidence>,
     background: Option<dashboard_backdrop::Presentation>,
     pane: Pane,
@@ -266,6 +266,7 @@ impl WindowContent {
             refresh: footer::Refresh::default(),
             caption: None,
             devices: devices::State::default(),
+            device_picker: None,
             reported_scope: None,
             background: None,
             pane: Pane::Overview,
@@ -291,10 +292,7 @@ impl WindowContent {
             self.overview.close_drawer();
             self.overview.close_flow();
             self.period = period;
-            if matches!(
-                self.frame,
-                Some(Frame::Overview(_) | Frame::DeviceUsage(..))
-            ) {
+            if matches!(self.frame, Some(Frame::Overview(_))) {
                 self.frame = None;
             }
         }
@@ -355,6 +353,28 @@ pub(super) struct Window {
     hosted_history: Option<(String, Arc<crate::hub::history::dashboard::DeviceHistories>)>,
     local_trends: dashboard_trends::scoped::LocalDays,
     scoped_trends: Option<TrendCache>,
+    scoped_report: Option<ScopedReport>,
+    scoped_summary: Option<ScopedSummary>,
+    scoped_rates: rates::Rates,
+}
+
+struct ScopedSummary {
+    generation: u64,
+    histories: Option<Arc<DeviceHistories>>,
+    local: (DeviceUsage, Option<Arc<LifetimeDays>>),
+    today: chrono::NaiveDate,
+    expires: Option<chrono::DateTime<chrono::Utc>>,
+    aliases: model_settings::Aliases,
+    summary: Summary,
+}
+
+struct ScopedReport {
+    generation: u64,
+    period: Period,
+    histories: Option<Arc<DeviceHistories>>,
+    observed: chrono::DateTime<chrono::Utc>,
+    expires: Option<chrono::DateTime<chrono::Utc>>,
+    report: Option<Arc<DeviceReport>>,
 }
 
 struct TrendCache {
@@ -364,6 +384,7 @@ struct TrendCache {
     today: chrono::NaiveDate,
     local_partial: bool,
     report: Option<RetainedTrends>,
+    activity: Option<(model_settings::Aliases, Arc<activity_stage::Frame>)>,
 }
 
 impl Window {
@@ -432,6 +453,9 @@ impl Window {
             hosted_history: None,
             local_trends: dashboard_trends::scoped::LocalDays::default(),
             scoped_trends: None,
+            scoped_report: None,
+            scoped_summary: None,
+            scoped_rates: Default::default(),
         }
     }
 
@@ -490,6 +514,9 @@ impl Window {
             self.recap = None;
             self.hosted_history = None;
             self.scoped_trends = None;
+            self.scoped_report = None;
+            self.scoped_summary = None;
+            self.scoped_rates = Default::default();
             self.local_trends = dashboard_trends::scoped::LocalDays::default();
             self.minimized = false;
             ctx.send_viewport_cmd_to(id(), ViewportCommand::Close);
@@ -642,27 +669,7 @@ impl Window {
                     } = &mut *content;
                     match pane {
                         Pane::Overview => {
-                            if scoped {
-                                if period == *previous_period
-                                    && let Some(Frame::DeviceUsage(usage, currency, work)) = frame
-                                {
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("dashboard-devices")
-                                        .auto_shrink([false, false])
-                                        .show(ui, |ui| {
-                                            super::dashboard::draw_device_usage(
-                                                ui,
-                                                **usage,
-                                                *currency,
-                                                preferences.ribbon_grouping,
-                                                work.as_deref(),
-                                                overview,
-                                            );
-                                        });
-                                } else {
-                                    ui.small(desktop_locale::text(ui, Text::CollectingUsage));
-                                }
-                            } else if period == *previous_period
+                            if period == *previous_period
                                 && let Some(Frame::Overview(frame)) = frame
                             {
                                 open =
@@ -760,8 +767,12 @@ impl Window {
         self.local_overview_period().is_some() && self.preferences.activity_stage.is_activity()
     }
 
+    pub(super) fn overview_activity_selected(&self) -> bool {
+        self.overview_period().is_some() && self.preferences.activity_stage.is_activity()
+    }
+
     pub(super) fn needs_flow_rate(&self) -> bool {
-        self.local_overview_period()
+        self.local_accounting_period()
             .is_some_and(dashboard_flow::shows_current_activity)
             && self.preferences.activity_stage == Stage::Flow
     }
@@ -887,11 +898,11 @@ impl Window {
     }
 
     pub(super) fn show_velocity(&self) -> bool {
-        self.preferences.show_velocity && self.local_overview_period().is_some()
+        self.preferences.show_velocity && self.local_accounting_period().is_some()
     }
 
     pub(super) fn show_limits(&self) -> bool {
-        self.preferences.show_limits && self.local_overview_period().is_some()
+        self.preferences.show_limits && self.local_accounting_period().is_some()
     }
 
     pub(super) fn repaint(&self, ctx: &Context) {
@@ -1335,6 +1346,7 @@ impl Window {
         if content.devices.sync(feed) {
             content.clear_scope();
         }
+        self.scoped_rates.sync_source(content.devices.rate_source());
         if generation != content.devices.generation() {
             ctx.request_repaint_of(id());
         }
@@ -1353,10 +1365,122 @@ impl Window {
         content.devices.scoped().then(|| content.devices.clone())
     }
 
+    pub(super) fn local_device_scope(&self) -> Option<devices::State> {
+        let content = self.content.lock().expect("Dashboard content");
+        (content.devices.mode() == DeviceMode::Local).then(|| content.devices.clone())
+    }
+
+    pub(super) fn scoped_rates(
+        &mut self,
+        scope: &DeviceState,
+        local: crate::live_rate::Velocity,
+        wall: chrono::DateTime<chrono::Utc>,
+        now: Instant,
+    ) -> ScopedRates {
+        self.scoped_rates.observe(scope, local, wall, now)
+    }
+
+    pub(super) fn scoped_peer_report(
+        &mut self,
+        scope: &devices::State,
+        period: Period,
+        histories: Option<&Arc<DeviceHistories>>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<Arc<DeviceReport>> {
+        let histories = period.derived().and(histories);
+        let generation = scope.generation();
+        let matches = |cached: &ScopedReport| {
+            cached.generation == generation
+                && cached.period == period
+                && cached.histories.as_ref().map(Arc::as_ptr) == histories.map(Arc::as_ptr)
+                && now >= cached.observed
+                && cached.expires.is_none_or(|end| now < end)
+        };
+        if !self.scoped_report.as_ref().is_some_and(matches) {
+            let expiry = if period.derived().is_some() {
+                histories.and_then(|histories| scope.next_history_day(histories, now))
+            } else {
+                scope
+                    .peers()
+                    .filter_map(|peer| peer.next_accounting_expiry(now))
+                    .min()
+            };
+            self.scoped_report = Some(ScopedReport {
+                generation,
+                period,
+                histories: histories.cloned(),
+                observed: now,
+                expires: expiry,
+                report: scope
+                    .peer_report(period, histories.map(Arc::as_ref), now)
+                    .map(Arc::new),
+            });
+        }
+        self.scoped_report.as_ref()?.report.clone()
+    }
+
+    pub(super) fn prepare_scoped_summary(
+        &mut self,
+        scope: &DeviceState,
+        histories: Option<Arc<DeviceHistories>>,
+        local: (DeviceUsage, Option<Arc<LifetimeDays>>),
+        now: chrono::DateTime<chrono::Utc>,
+        aliases: &model_settings::Aliases,
+    ) -> Summary {
+        let today = now.with_timezone(&chrono::Local).date_naive();
+        let generation = scope.generation();
+        let same = |cached: &ScopedSummary| {
+            cached.generation == generation
+                && cached.histories.as_ref().map(Arc::as_ptr) == histories.as_ref().map(Arc::as_ptr)
+                && cached.local.0 == local.0
+                && cached.local.1.as_ref().map(Arc::as_ptr) == local.1.as_ref().map(Arc::as_ptr)
+                && cached.today == today
+                && cached.expires.is_none_or(|end| now < end)
+                && cached.aliases == *aliases
+        };
+        if let Some(cached) = self.scoped_summary.as_ref().filter(|cached| same(cached)) {
+            return cached.summary.clone();
+        }
+        let usage = scope.usage_with_history(Period::AllTime, local.0, histories.as_deref(), now);
+        let dates = histories
+            .as_deref()
+            .and_then(|history| scope.lifetime_days(history, local.1.as_deref(), today, now));
+        let model = histories
+            .as_deref()
+            .and_then(|history| scope.lifetime_model(history, now))
+            .map(|model| model_settings::label(aliases, model).to_owned());
+        let summary = Summary::scoped(usage, dates, model);
+        let expires = histories
+            .as_deref()
+            .and_then(|history| scope.next_history_day(history, now));
+        self.scoped_summary = Some(ScopedSummary {
+            generation,
+            histories,
+            local,
+            today,
+            expires,
+            aliases: aliases.clone(),
+            summary: summary.clone(),
+        });
+        summary
+    }
+
     /// Whether the usage of every device is chosen.
     pub(super) fn every_device(&self) -> bool {
         let content = self.content.lock().expect("Dashboard content");
         content.devices.mode() == DeviceMode::All
+    }
+
+    pub(super) fn publish_device_picker(&self, ctx: &Context, picker: Picker) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.pane == Pane::Overview
+            && content.period == picker.period
+            && content.devices.generation() == picker.generation
+            && content.device_picker.as_ref() != Some(&picker)
+        {
+            content.device_picker = Some(picker);
+            ctx.request_repaint_of(id());
+        }
     }
 
     pub(super) fn publish_device_usage(
@@ -1364,8 +1488,7 @@ impl Window {
         ctx: &Context,
         scope: &devices::State,
         period: Period,
-        (usage, work): (DeviceUsage, Option<super::device_work::Frame>),
-        currency: super::currency::Display,
+        (usage, frame): (DeviceUsage, OverviewFrame),
         benchmark: bool,
     ) {
         let mut content = self.content.lock().expect("Dashboard content");
@@ -1376,16 +1499,8 @@ impl Window {
             return;
         }
         let evidence = scope.evidence(period, &usage);
-        if !matches!(
-            &content.frame,
-            Some(Frame::DeviceUsage(stored, display, shown))
-                if **stored == usage && *display == currency && shown.as_deref() == work.as_ref()
-        ) {
-            content.frame = Some(Frame::DeviceUsage(
-                Box::new(usage),
-                currency,
-                work.map(Box::new),
-            ));
+        if !matches!(&content.frame, Some(Frame::Overview(stored)) if **stored == frame) {
+            content.frame = Some(Frame::Overview(Box::new(frame)));
             ctx.request_repaint_of(id());
         }
         if benchmark && content.reported_scope != Some(evidence) {
@@ -1461,11 +1576,29 @@ impl Window {
                 today,
                 local_partial,
                 report,
+                activity: None,
             });
         }
         self.scoped_trends
             .as_ref()
             .and_then(|cache| cache.report.clone())
+    }
+
+    pub(super) fn prepare_device_activity(
+        &mut self,
+        scope: &DeviceState,
+        source: Option<Arc<DeviceHistories>>,
+        today: chrono::NaiveDate,
+        aliases: &model_settings::Aliases,
+    ) -> Option<Arc<activity_stage::Frame>> {
+        let report = self.prepare_scoped_trends(scope, source, today)?;
+        let cache = self.scoped_trends.as_mut()?;
+        if let Some((_, frame)) = cache.activity.as_ref().filter(|(old, _)| old == aliases) {
+            return Some(Arc::clone(frame));
+        }
+        let frame = Arc::new(activity_stage::Frame::from_devices(today, &report, aliases));
+        cache.activity = Some((aliases.clone(), Arc::clone(&frame)));
+        Some(frame)
     }
 
     pub(super) fn publish_scoped_trends(
@@ -1798,8 +1931,13 @@ impl Window {
                 Some(DeviceMode::Peer) => None,
                 _ => query.detail(true),
             }
-        } else if self.device_scope().is_some() {
-            None
+        } else if let Some(scope) = self.device_scope() {
+            (scope.local_usage() && self.overview_activity_selected()).then_some(
+                DetailView::ModelTrends {
+                    pricing: true,
+                    extended: true,
+                },
+            )
         } else if self.shows_activity() {
             Some(DetailView::ModelTrends {
                 pricing: true,
@@ -2075,16 +2213,22 @@ mod tests {
         };
 
         for (tokens, changed) in [(1, true), (1, false), (2, true)] {
+            let usage = DeviceUsage::from_local(Some(tokens), None, None, None);
             assert_eq!(
                 repaints(&|ctx| window.publish_device_usage(
                     ctx,
                     &scope,
                     window.period,
                     (
-                        DeviceUsage::from_local(Some(tokens), None, None, None),
-                        None
+                        usage,
+                        OverviewFrame::for_devices(
+                            window.period,
+                            usage,
+                            currency,
+                            Default::default(),
+                            None,
+                        ),
                     ),
-                    currency,
                     false,
                 )),
                 changed

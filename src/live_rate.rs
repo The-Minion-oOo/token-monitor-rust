@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
-const ACTIVE_FOR: Duration = Duration::from_secs(8);
+pub(crate) const ACTIVE_FOR: Duration = Duration::from_secs(8);
 /// How long the last reading stays up after the activity ends.
 const SHOWN_FOR: Duration = Duration::from_secs(180);
 pub const HISTORY: Duration = Duration::from_secs(300);
@@ -75,12 +75,43 @@ pub struct Latest<'a> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Velocity {
     /// The usage behind the rate, and when that changes.
-    pub current: Option<(Counters, Instant)>,
+    pub current: Option<(Rate, Instant)>,
     pub sampled: bool,
     /// Recent readings, oldest first. Points stay here past `HISTORY` until the next one,
     /// so an idle Dashboard has nothing to redraw.
-    pub history: Vec<(Instant, Counters)>,
+    pub history: Vec<(Instant, Rate)>,
     pub models: Vec<ModelRate>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rate {
+    output_per_second: f64,
+    tokens_per_minute: f64,
+}
+
+impl Rate {
+    pub fn value(self, unit: RateUnit) -> f64 {
+        match unit {
+            RateUnit::TokensPerSecond => self.output_per_second,
+            RateUnit::TokensPerMinute => self.tokens_per_minute,
+        }
+    }
+}
+
+impl From<Counters> for Rate {
+    fn from(usage: Counters) -> Self {
+        Self {
+            output_per_second: RateUnit::TokensPerSecond.of(usage),
+            tokens_per_minute: RateUnit::TokensPerMinute.of(usage),
+        }
+    }
+}
+
+impl std::ops::AddAssign for Rate {
+    fn add_assign(&mut self, other: Self) {
+        self.output_per_second += other.output_per_second;
+        self.tokens_per_minute += other.tokens_per_minute;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,9 +230,13 @@ impl Tracker {
         }
         let (usage, expires) = self.active(now);
         Velocity {
-            current: expires.map(|expires| (usage, expires)),
+            current: expires.map(|expires| (usage.into(), expires)),
             sampled: self.sampled,
-            history: self.history.iter().copied().collect(),
+            history: self
+                .history
+                .iter()
+                .map(|&(at, sample)| (at, sample.into()))
+                .collect(),
             models: models
                 .into_iter()
                 .map(|(label, (model, usage))| ModelRate {
@@ -349,13 +384,13 @@ mod tests {
         let velocity = tracker.velocity(now, |model| model);
         // Home, the tray and the Edge Dock read `reading`.
         let reading = tracker.reading(now).unwrap();
-        let (usage, expires) = velocity.current.unwrap();
+        let (rate, expires) = velocity.current.unwrap();
         assert_eq!(expires, reading.expires);
         assert_eq!(
-            [RateUnit::TokensPerSecond, RateUnit::TokensPerMinute].map(|unit| unit.of(usage)),
+            [RateUnit::TokensPerSecond, RateUnit::TokensPerMinute].map(|unit| rate.value(unit)),
             [reading.tokens_per_second, reading.tokens_per_minute]
         );
-        assert_eq!(velocity.history, [(now, usage)]);
+        assert_eq!(velocity.history, [(now, rate)]);
         let row = |label: &str, model: &str, usage| ModelRate {
             label: label.into(),
             model: model.into(),
@@ -367,6 +402,8 @@ mod tests {
         );
         // Two models with one name combine the way the headline does.
         let named = tracker.velocity(now, |_| "work");
+        let mut usage = gpt;
+        usage.add(sonnet);
         assert_eq!(named.models, [row("work", "gpt", usage)]);
         // Repeated counters and an expired reading leave the history alone.
         let later = now + ACTIVE_FOR;

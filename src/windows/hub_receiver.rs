@@ -288,6 +288,13 @@ impl Receiver {
         Some(&snapshot.limits)
     }
 
+    pub(super) fn dashboard_limits(&self, source: uuid::Uuid) -> Option<&SharedLimits> {
+        if self.outbound_connection != source || self.state.status != Status::Connected {
+            return None;
+        }
+        Some(&self.state.snapshot.as_ref()?.limits)
+    }
+
     pub(super) fn dashboard_history(
         &mut self,
         needed: bool,

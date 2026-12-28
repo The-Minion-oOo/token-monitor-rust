@@ -3636,15 +3636,58 @@ impl TrayApp {
         if let Some(period) = self.dashboard_window.overview_period() {
             if let Some(scope) = self.dashboard_window.device_scope() {
                 let derived = period.derived();
-                let histories = self.device_histories(&scope, derived.is_some(), ctx);
-                let local = if scope.local_usage() {
-                    self.dashboard_device_accounting(period, derived)
-                } else {
-                    dashboard_window::DeviceUsage::default()
-                };
+                let wants_activity = self.dashboard_window.overview_activity_selected();
+                let histories = self.device_histories(&scope, true, ctx);
                 let now = Utc::now();
-                if let Some(wait) = derived
-                    .and(histories.as_deref())
+                let today = now.with_timezone(&Local).date_naive();
+                let tick = Instant::now();
+                let local_velocity = if scope.local_usage() {
+                    self.live_rate.velocity(tick, |model| {
+                        model_settings::label(&self.model_settings.aliases, model)
+                    })
+                } else {
+                    Default::default()
+                };
+                let local_rate = local_velocity.current;
+                let rates = self
+                    .dashboard_window
+                    .scoped_rates(&scope, local_velocity, now, tick);
+                let peer_models = self.dashboard_window.scoped_peer_report(
+                    &scope,
+                    period,
+                    histories.as_ref(),
+                    now,
+                );
+                let activity = if wants_activity {
+                    self.dashboard_window.prepare_device_activity(
+                        &scope,
+                        histories.clone(),
+                        today,
+                        &self.model_settings.aliases,
+                    )
+                } else {
+                    None
+                };
+                let lifetime = if scope.local_usage() {
+                    self.dashboard_lifetime()
+                } else {
+                    (dashboard_window::DeviceUsage::default(), None)
+                };
+                let summary = self.dashboard_window.prepare_scoped_summary(
+                    &scope,
+                    histories.clone(),
+                    lifetime,
+                    now,
+                    &self.model_settings.aliases,
+                );
+                let (own_usage, own_models) = self.dashboard_device_accounting(period, derived);
+                let (local, local_models) = if scope.local_usage() {
+                    (own_usage, own_models)
+                } else {
+                    (dashboard_window::DeviceUsage::default(), None)
+                };
+                if let Some(wait) = histories
+                    .as_deref()
                     .and_then(|history| scope.next_history_day(history, now))
                     .and_then(|end| (end - now).to_std().ok())
                 {
@@ -3657,13 +3700,36 @@ impl TrayApp {
                         .unwrap_or_default(),
                     None => scope.usage(period, local, now),
                 };
-                let usage = read(&scope, local);
+                let usage = if derived.is_some() {
+                    read(&scope, local)
+                } else {
+                    scope.usage_with_history(period, local, histories.as_deref(), now)
+                };
+                let picker = scope.picker(
+                    period,
+                    own_usage,
+                    histories.as_deref(),
+                    rates.peers.clone(),
+                    now,
+                );
+                let models = if usage.tokens.is_some() && !usage.partial() {
+                    peer_models.map(|report| {
+                        let mut report = (*report).clone();
+                        if let Some(local) = local_models {
+                            report.add_own(local);
+                        }
+                        report.into_model_report(today)
+                    })
+                } else {
+                    None
+                };
                 let own = scope.local_usage().then_some(device_work::Device {
                     name: None,
                     kind: crate::device_kind::host(),
                     system: "Windows".to_owned(),
                     stale: false,
                     usage: local,
+                    rate: local_rate,
                 });
                 let peers = scope.peers().map(|peer| device_work::Device {
                     name: Some((peer.id.clone(), peer.name.clone())),
@@ -3671,18 +3737,44 @@ impl TrayApp {
                     system: peer.system.clone(),
                     stale: peer.stale,
                     usage: read(&scope.alone(&peer.id), Default::default()),
+                    rate: rates.peers.get(&peer.id).copied(),
                 });
                 let devices = own.into_iter().chain(peers).collect();
                 let work = self.device_work_frame(&scope, period, devices, ctx);
+                let mut frame = dashboard::OverviewFrame::for_devices(
+                    period,
+                    usage,
+                    self.currency.display(),
+                    work,
+                    models.as_ref(),
+                );
+                frame.limits = self.scoped_dashboard_limits(&scope);
+                frame.activity = activity;
+                frame.history_summary = Some(summary);
+                frame.set_scoped_rates(rates, self.home_settings.rate_unit());
+                self.dashboard_window.publish_device_picker(ctx, picker);
                 self.dashboard_window.publish_device_usage(
                     ctx,
                     &scope,
                     period,
-                    (usage, Some(work)),
-                    self.currency.display(),
+                    (usage, frame),
                     self.benchmark,
                 );
                 return;
+            }
+            if let Some(scope) = self.dashboard_window.local_device_scope() {
+                let derived = period.derived();
+                let histories = self.device_histories(&scope, derived.is_some(), ctx);
+                let now = Utc::now();
+                let rates = self.dashboard_window.scoped_rates(
+                    &scope,
+                    Default::default(),
+                    now,
+                    Instant::now(),
+                );
+                let (local, _) = self.dashboard_device_accounting(period, derived);
+                let picker = scope.picker(period, local, histories.as_deref(), rates.peers, now);
+                self.dashboard_window.publish_device_picker(ctx, picker);
             }
             let today = Local::now().date_naive();
             if self.dashboard_window.activity_frame_needed(today) {
@@ -3723,6 +3815,9 @@ impl TrayApp {
                 self.dashboard_window.overview_details()
             };
             let mut frame = self.prepare_dashboard_overview(period, details, true);
+            if let Some(scope) = self.dashboard_window.local_device_scope() {
+                frame.limits = self.scoped_dashboard_limits(&scope);
+            }
             frame.activity = self.dashboard_window.activity_frame();
             let (work, error) = self.dashboard_window.work();
             frame.work = work.filter(|report| report.projects.day == today);
@@ -3815,7 +3910,6 @@ impl TrayApp {
             } else {
                 Default::default()
             },
-            current: !matches!(period, Period::Yesterday),
             aliases: self.model_settings.aliases.clone(),
             devices,
         }

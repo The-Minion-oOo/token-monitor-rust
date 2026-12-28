@@ -609,6 +609,8 @@ fn read_models<'a>(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DeviceAccounting {
     pub tokens: u64,
+    #[cfg(windows)]
+    pub counts: crate::usage::OverviewCounts,
     pub cost_usd: Option<serde_json::Number>,
     pub unpriced_tokens: Option<u64>,
     pub cache_read: Option<u64>,
@@ -669,6 +671,11 @@ impl DeviceAccounting {
         );
         Self {
             tokens,
+            #[cfg(windows)]
+            counts: crate::usage::OverviewCounts {
+                messages: count(field(row, "messages", "messageCount")),
+                active_ms: count(field(row, "activeTimeMs", "active_time_ms")),
+            },
             cost_usd: usd.and_then(serde_json::Number::from_f64),
             unpriced_tokens: component("unpricedTokens", "unpriced_tokens"),
             cache_read,

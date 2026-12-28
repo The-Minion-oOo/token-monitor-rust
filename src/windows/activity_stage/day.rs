@@ -1,7 +1,9 @@
 use super::super::dashboard_day::DayDetail;
 use super::super::{Palette, model_chart, model_settings};
 use super::{Cell, ModelTrends, TrendAmount};
+use crate::hub::history::dashboard::trends::TrendDay;
 use crate::usage::{ModelUsage, Tool};
+use chrono::NaiveDate;
 use eframe::egui::Color32;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -19,6 +21,37 @@ fn amount(tokens: u128, price: Option<&ModelUsage>) -> TrendAmount {
             unpriced: price.unpriced_tokens.into(),
         },
     )
+}
+
+pub(super) fn scoped_details(
+    date: NaiveDate,
+    report: &TrendDay,
+    aliases: &model_settings::Aliases,
+    palette: Palette,
+) -> Vec<DayDetail> {
+    let tools = report.tools.iter().map(|(id, usage)| {
+        let tool = Tool::ALL.into_iter().find(|tool| tool.id() == id);
+        let label = tool.map_or_else(|| id.clone(), |tool| tool.name().to_owned());
+        let color = tool.map_or(palette.secondary, |tool| palette.tool_color(tool));
+        (label, color, *usage)
+    });
+    let models = report.models.iter().map(|(id, usage)| {
+        let label = model_settings::label(aliases, id);
+        (label.to_owned(), palette.model_color(id), *usage)
+    });
+    let mut result = Vec::with_capacity(2);
+    for (by_model, mut series) in [(false, tools.collect::<Vec<_>>()), (true, models.collect())] {
+        series.sort_by(|a, b| (Reverse(a.2.tokens), &a.0).cmp(&(Reverse(b.2.tokens), &b.0)));
+        if !by_model || !series.is_empty() {
+            result.push(DayDetail {
+                date,
+                by_model,
+                usage: report.total,
+                series,
+            });
+        }
+    }
+    result
 }
 
 /// The day by tool, then by model when its models are known.

@@ -1,4 +1,5 @@
 use super::super::dashboard_work::{self, Rows};
+use super::super::device_work::Device;
 use crate::desktop_locale::Language;
 use crate::session_activity::State;
 use crate::session_history::GroupKind;
@@ -15,6 +16,7 @@ const END_CAP: usize = dashboard_work::KEPT;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::windows) enum Key {
     Device,
+    ScopedDevice(Option<String>),
     Workspace(Option<String>),
     Session(Tool, String),
     /// Sessions that share a card, with the one that started the others.
@@ -28,6 +30,8 @@ impl Key {
     pub(super) fn display_id(&self) -> (&str, &str, &str) {
         match self {
             Self::Device => ("device", "", ""),
+            Self::ScopedDevice(None) => ("device", "local", ""),
+            Self::ScopedDevice(Some(id)) => ("device", "peer", id),
             Self::Workspace(Some(key)) => ("workspace", "recorded", key),
             Self::Workspace(None) => ("workspace", "unassigned", ""),
             Self::Session(tool, key) => ("session", tool.id(), key),
@@ -134,6 +138,8 @@ pub(super) enum Kind {
 pub(super) struct Graph {
     pub(super) kind: Kind,
     pub(super) device: Node,
+    scoped_devices: Vec<Node>,
+    endpoint_devices: Option<Vec<Option<usize>>>,
     pub(super) hubs: Vec<Node>,
     pub(super) endpoints: Vec<Node>,
     /// How many conversations there are. Background reviews aren't one.
@@ -157,6 +163,8 @@ impl Graph {
                 sources: Vec::new(),
                 details: Details::Device,
             },
+            scoped_devices: Vec::new(),
+            endpoint_devices: None,
             hubs: Vec::new(),
             endpoints: Vec::new(),
             conversations: None,
@@ -164,6 +172,140 @@ impl Graph {
             second: Vec::new(),
             active_workspaces: BTreeSet::new(),
             device_workspace: None,
+        }
+    }
+
+    pub(super) fn devices(&self) -> &[Node] {
+        if self.scoped_devices.is_empty() {
+            std::slice::from_ref(&self.device)
+        } else {
+            &self.scoped_devices
+        }
+    }
+
+    pub(super) fn connects_endpoint(&self, device: usize, endpoint: usize) -> bool {
+        self.endpoint_devices
+            .as_ref()
+            .is_none_or(|owners| owners.get(endpoint) == Some(&Some(device)))
+    }
+
+    pub(super) fn set_devices(
+        &mut self,
+        devices: &[Device],
+        report: Option<&WorkReport>,
+        language: Language,
+        now: std::time::Instant,
+        current: bool,
+    ) {
+        let projects: BTreeMap<_, _> = report
+            .into_iter()
+            .flat_map(|report| &report.projects.rows)
+            .map(|project| (&project.key, project))
+            .collect();
+        self.endpoint_devices = report.map(|report| {
+            self.endpoints
+                .iter()
+                .map(|endpoint| {
+                    let Details::Session { entry, .. } = endpoint.details else {
+                        return None;
+                    };
+                    let owner = report.entry_device(report.entries.get(entry)?)?;
+                    devices
+                        .iter()
+                        .position(|device| device.name.as_ref().map(|(id, _)| id.as_str()) == owner)
+                })
+                .collect()
+        });
+        self.first.clear();
+        self.device_workspace = None;
+        self.scoped_devices = devices
+            .iter()
+            .enumerate()
+            .map(|(from, device)| {
+                let (owner, name) = device.name.as_ref().map_or(
+                    (
+                        None,
+                        language.text(crate::desktop_locale::Text::DashboardThisDevice),
+                    ),
+                    |(id, name)| (Some(id), name.as_str()),
+                );
+                let tools = device
+                    .usage
+                    .tools
+                    .unwrap_or_else(crate::usage::empty_tool_counts);
+                let live = current && device.live_rate(now).is_some_and(|rate| rate > 0.0);
+                let live_tool = live
+                    && device.usage.tokens == Some(tools.iter().sum())
+                    && tools.iter().filter(|&&tokens| tokens > 0).count() == 1;
+                for (to, hub) in self.hubs.iter().enumerate() {
+                    let (tokens, tool, active) = match &hub.key {
+                        Key::Workspace(key) => {
+                            let Some(project) = projects.get(key) else {
+                                continue;
+                            };
+                            let tokens = match owner {
+                                Some(id) => project.devices.get(id).copied(),
+                                None => project
+                                    .devices
+                                    .values()
+                                    .try_fold(project.tokens.total(), |total, &peer| {
+                                        total.checked_sub(peer)
+                                    }),
+                            };
+                            (
+                                tokens.unwrap_or_default().into(),
+                                None,
+                                current && owner.is_none() && hub.active_count > 0,
+                            )
+                        }
+                        Key::Tool(tool) => (tools[tool.index()], Some(*tool), live_tool),
+                        _ => continue,
+                    };
+                    if tokens > 0 {
+                        self.first.push(Edge {
+                            from,
+                            to,
+                            tokens,
+                            active,
+                            tool,
+                        });
+                    }
+                }
+                let price = device.usage.price;
+                Node {
+                    key: Key::ScopedDevice(owner.cloned()),
+                    label: name.to_owned(),
+                    usage: Usage {
+                        tokens: device.usage.tokens,
+                        cost: price.map(|(usd, _, _)| usd),
+                        unpriced: price.map_or(0, |(_, _, unpriced)| unpriced),
+                    },
+                    accent: None,
+                    active_count: if owner.is_none() {
+                        self.device.active_count
+                    } else {
+                        0
+                    },
+                    sources: largest(
+                        Tool::ALL
+                            .into_iter()
+                            .zip(tools)
+                            .filter(|&(_, tokens)| tokens > 0)
+                            .map(|(tool, tokens)| Source::tool(tool, tokens)),
+                    ),
+                    details: Details::Device,
+                }
+            })
+            .collect();
+        if self.kind == Kind::Tools {
+            let active: BTreeSet<_> = self
+                .first
+                .iter()
+                .filter_map(|edge| edge.active.then_some(edge.to))
+                .collect();
+            for (index, hub) in self.hubs.iter_mut().enumerate() {
+                hub.active_count = usize::from(active.contains(&index));
+            }
         }
     }
 
@@ -369,23 +511,24 @@ impl Graph {
             .tools
             .iter()
             .filter(|row| row.usage.tokens > 0)
+            .filter_map(|row| Some((row.tool?, row)))
             .collect();
-        tools.sort_by_key(|row| (Reverse(row.usage.tokens), row.tool));
+        tools.sort_by_key(|&(tool, row)| (Reverse(row.usage.tokens), tool));
         graph.device.sources = largest(
             tools
                 .iter()
-                .map(|row| Source::tool(row.tool, row.usage.tokens)),
+                .map(|&(tool, row)| Source::tool(tool, row.usage.tokens)),
         );
         let mut positions = BTreeMap::new();
-        for row in tools.into_iter().take(HUB_CAP) {
+        for (tool, row) in tools.into_iter().take(HUB_CAP) {
             let index = graph.hubs.len();
-            let models = attribution.links.get(&row.tool);
-            positions.insert(row.tool, index);
+            let models = attribution.links.get(&tool);
+            positions.insert(tool, index);
             graph.hubs.push(Node {
-                key: Key::Tool(row.tool),
+                key: Key::Tool(tool),
                 label: row.label.clone(),
                 usage: Usage::from_attribution(row),
-                accent: Some(row.tool),
+                accent: Some(tool),
                 active_count: usize::from(live_rate),
                 sources: largest(models.into_iter().flatten().map(|value| Source {
                     label: value.label.clone(),
@@ -402,7 +545,7 @@ impl Graph {
                 to: index,
                 tokens: row.usage.tokens,
                 active: live_rate,
-                tool: Some(row.tool),
+                tool: Some(tool),
             });
         }
         let mut models: Vec<_> = attribution
@@ -437,7 +580,7 @@ impl Graph {
                 key: Key::Model(key.clone()),
                 label: row.label.clone(),
                 usage: Usage::from_attribution(row),
-                accent: Some(row.tool),
+                accent: row.tool,
                 active_count: 0,
                 sources: largest(sources),
                 details: Details::Attribution,
@@ -502,7 +645,98 @@ mod tests {
     use crate::session_activity::Live;
     use crate::usage::HomeSession;
     use crate::usage::dashboard_work_fixture::{NOW_MS, report};
+    use crate::windows::dashboard_window::DeviceUsage;
     use std::sync::Arc;
+
+    #[test]
+    fn scoped_tool_routes_follow_each_device_and_keep_its_id() {
+        let device = |id: &str, codex, claude| Device {
+            name: Some((id.to_owned(), "Workstation".into())),
+            kind: crate::device_kind::Kind::Desktop,
+            system: String::new(),
+            stale: false,
+            usage: DeviceUsage::from_local(
+                Some(codex + claude),
+                None,
+                None,
+                Some(crate::usage::core_counts(codex, claude)),
+            ),
+            rate: None,
+        };
+        let counts = crate::usage::core_counts(10, 20);
+        let attribution =
+            dashboard_attribution::Frame::scoped(Some(30), Some(counts), None, &Default::default());
+        let mut graph = Graph::tools(
+            "Fleet",
+            "Unknown",
+            Usage {
+                tokens: Some(30),
+                ..Default::default()
+            },
+            &attribution,
+            false,
+        );
+        let now = std::time::Instant::now();
+        let mut devices = [device("first", 10, 0), device("second", 0, 20)];
+        devices[0].rate = Some((
+            crate::live_rate::Rate::from(crate::live_rate::Counters {
+                timed_tokens: 10,
+                timed_output_tokens: 8,
+                total_duration_ms: 1000,
+            }),
+            now + std::time::Duration::from_secs(2),
+        ));
+        graph.set_devices(&devices, None, Language::default(), now, true);
+        for (node, id) in graph.devices().iter().zip(["first", "second"]) {
+            assert_eq!(node.key, Key::ScopedDevice(Some(id.to_owned())));
+        }
+        let links: Vec<_> = graph
+            .first
+            .iter()
+            .map(|edge| {
+                (
+                    &graph.devices()[edge.from].key,
+                    &graph.hubs[edge.to].key,
+                    edge.tokens,
+                )
+            })
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (
+                    &Key::ScopedDevice(Some("first".into())),
+                    &Key::Tool(Tool::Codex),
+                    10
+                ),
+                (
+                    &Key::ScopedDevice(Some("second".into())),
+                    &Key::Tool(Tool::Claude),
+                    20
+                ),
+            ]
+        );
+        let first = &graph.first[0];
+        let second = &graph.first[1];
+        let first_device = (0, first.from);
+        assert!(super::super::related(&graph, first_device, (1, first.to)));
+        assert!(!super::super::related(
+            &graph,
+            first_device,
+            (0, second.from)
+        ));
+        assert!(!super::super::related(&graph, first_device, (1, second.to)));
+        assert!(super::super::lineage(&graph, 0, first, first_device));
+        assert!(!super::super::lineage(&graph, 0, second, first_device));
+        assert!(first.active);
+        assert!(!second.active);
+        assert_eq!(graph.hubs[first.to].active_count, 1);
+        assert_eq!(graph.hubs[second.to].active_count, 0);
+
+        graph.set_devices(&devices, None, Language::default(), now, false);
+        assert!(graph.first.iter().all(|edge| !edge.active));
+        assert!(graph.hubs.iter().all(|hub| hub.active_count == 0));
+    }
 
     #[test]
     fn groups_share_a_card_and_a_split_session_keeps_exact_route_amounts() {
@@ -521,6 +755,7 @@ mod tests {
             report: Some(&report),
             error: false,
             totals: None,
+            range_total: None,
             range_cost: None,
             parts: None,
             attribution: None,

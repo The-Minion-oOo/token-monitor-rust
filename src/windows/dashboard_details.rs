@@ -4,7 +4,6 @@ use super::appearance::Palette;
 use super::dashboard_attribution::{self as attribution, share_text};
 use super::dashboard_drawer::{self as drawer, BarRow, DRAWER_COLUMNS, Drawer, Head, Mark};
 use super::dashboard_ribbon::{cache_hit, composition};
-use super::dashboard_window::DeviceUsage;
 use super::dashboard_work::{Data, Rows, badge, cost_text, entry_title};
 use super::device_work::{Device, device_mark};
 use super::sessions::{RowLive, model_text};
@@ -59,25 +58,6 @@ impl SessionKey {
 }
 
 impl Item {
-    pub(super) fn local_session(tool: Tool, id: String) -> Self {
-        Self::Session(SessionKey {
-            tool,
-            id,
-            owner: None,
-        })
-    }
-
-    pub(super) fn local_group(kind: GroupKind, tool: Tool, id: String) -> Self {
-        Self::Group(
-            kind,
-            SessionKey {
-                tool,
-                id,
-                owner: None,
-            },
-        )
-    }
-
     pub(super) fn entry(report: &WorkReport, entry: &WorkEntry) -> Self {
         let session = SessionKey::of(&report.sessions[entry.members[0]]);
         match entry.kind {
@@ -286,7 +266,7 @@ impl View {
                 None
             }
             Page::ScopedDevice(device) => {
-                scoped_device(ui, data.display, &device.usage);
+                scoped_device(ui, data.display, device);
                 None
             }
         });
@@ -846,12 +826,25 @@ fn device(ui: &mut Ui, data: &Data<'_>, rows: &Rows) {
         &[(Text::Sessions, sessions), activity],
     );
     let tools = data.attribution.map_or(&[][..], |frame| &frame.tools);
-    let tools = tools.iter().map(|row| (row.tool, row.usage.tokens));
+    let tools = tools
+        .iter()
+        .filter_map(|row| Some((row.tool?, row.usage.tokens)));
     device_tools(ui, data.total(), tools);
 }
 
-fn scoped_device(ui: &mut Ui, display: currency::Display, usage: &DeviceUsage) {
-    device_totals(ui, display, usage.tokens, usage.price, usage.parts, &[]);
+fn scoped_device(ui: &mut Ui, display: currency::Display, device: &Device) {
+    let usage = &device.usage;
+    let rate = device
+        .live_rate(std::time::Instant::now())
+        .map(|rate| format!("{} tok/s", super::token_rate::amount(ui, rate)));
+    device_totals(
+        ui,
+        display,
+        usage.tokens,
+        usage.price,
+        usage.parts,
+        &[(Text::DashboardLiveRate, rate)],
+    );
     if let Some(tokens) = usage.tools {
         let tools = Tool::ALL
             .into_iter()
@@ -928,6 +921,7 @@ fn device_tools(ui: &mut Ui, total: Option<u128>, tools: impl Iterator<Item = (T
 #[cfg(test)]
 mod tests {
     use super::super::appearance::text_that_does_not_fit;
+    use super::super::dashboard_window::DeviceUsage;
     use super::super::dashboard_work;
     use super::*;
     use crate::scanner_report::ModelUsage;
@@ -1020,6 +1014,7 @@ mod tests {
                 report: report.as_ref(),
                 error: false,
                 totals,
+                range_total: totals.map(|counts| counts.into_iter().sum()),
                 range_cost: Some((1.28, 4_650, 550)),
                 parts: None,
                 attribution: Some(&self.frame),
@@ -1165,7 +1160,25 @@ mod tests {
             system: system.to_owned(),
             stale: false,
             usage,
+            rate: None,
         }
+    }
+
+    #[test]
+    fn device_heading_counts_rows_without_a_session_report() {
+        let mut page = Page::new(report());
+        page.report = None;
+        page.devices = Some(vec![
+            peer("linux", "Workstation", "Linux", DeviceUsage::default()),
+            peer("windows", "Workstation", "Windows", DeviceUsage::default()),
+            peer("mac", "Workstation", "macOS", DeviceUsage::default()),
+        ]);
+        page.click("Devices");
+        assert!(
+            page.painted.windows(2).any(|pair| pair == ["Devices", "3"]),
+            "{:?}",
+            page.painted,
+        );
     }
 
     #[test]
