@@ -176,10 +176,14 @@ pub(super) enum Status {
     Pending,
     Ready,
     SignedOut,
+    /// A Cline app sign-in needs to be renewed in Cline.
+    ClineSignedOut,
     /// The provider refused the saved credential, or it is damaged.
     Rejected,
     /// Its CLI, its local source or its credential is missing, or the CLI is too old.
     NotSetUp,
+    /// WorkBuddy saved a session tagged as encrypted by the app.
+    AppSessionEncrypted,
     RateLimited,
     Unavailable,
     /// The keyring of this computer is locked, or the user didn't let the app use it.
@@ -484,6 +488,25 @@ impl Window {
             self.extra = true;
         }
         self
+    }
+
+    /// The additional pool before `timed` appended the window's length.
+    pub(super) fn additional_name(&self) -> Option<&str> {
+        let label = self.label.trim();
+        let name = if self.minutes > 0 {
+            let duration = duration_label(self.minutes);
+            if label == duration {
+                return None;
+            }
+            label
+                .strip_suffix(&duration)
+                .and_then(|name| name.strip_suffix(' '))
+                .unwrap_or(label)
+                .trim_end()
+        } else {
+            label
+        };
+        (!name.is_empty()).then_some(name)
     }
 
     pub(super) fn named(

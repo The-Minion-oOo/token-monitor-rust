@@ -776,7 +776,7 @@ impl List {
 fn refused(status: Status) -> bool {
     matches!(
         status,
-        Status::Rejected | Status::SignedOut | Status::NotSetUp
+        Status::Rejected | Status::SignedOut | Status::ClineSignedOut | Status::NotSetUp
     )
 }
 

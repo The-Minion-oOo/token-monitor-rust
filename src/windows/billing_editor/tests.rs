@@ -440,6 +440,61 @@ fn an_account_is_chosen_by_what_a_person_knows_about_it() {
 }
 
 #[test]
+fn masked_account_choices_keep_distinct_bindings_when_reordered() {
+    let account = |key: &str, shown: &str, mark: Option<&str>| Account {
+        service: "codex".into(),
+        binding: Binding {
+            account_key: key.into(),
+            ..Binding::default()
+        },
+        shown: Some(shown.into()),
+        mark: mark.map(str::to_owned),
+        ..Account::default()
+    };
+    let first = account("fixture-first", "alex@example.test", Some("#1"));
+    let second = account("fixture-second", "ajax@example.test", None);
+    let accounts = [first.clone(), second.clone()];
+    let masked = |accounts: &[Account]| {
+        rows::clicked(None, |ui| {
+            super::super::limit_settings::tests::mask(ui.ctx());
+            [
+                first.named(ui, accounts)[0].clone(),
+                second.named(ui, accounts)[0].clone(),
+            ]
+        })
+    };
+    let [one, two] = masked(&accounts);
+    assert_eq!(one, "a***x@example.test · #1");
+    assert!(two.starts_with("a***x@example.test · #"));
+    assert_ne!(one, two);
+
+    let reversed = [second.clone(), first.clone()];
+    assert_eq!(masked(&reversed), [one, two.clone()]);
+    let key = key_on(day(TODAY));
+    let overview = Overview::new(&[], &key);
+    let data = Data {
+        records: &[],
+        accounts: &reversed,
+        overview: &overview,
+        key: &key,
+    };
+    let mut editor = Editor::add(Record::default(), day(TODAY));
+    editor.pick("codex");
+    editor.choosing_account = true;
+    rows::clicked(Some(&two), |ui| {
+        super::super::limit_settings::tests::mask(ui.ctx());
+        editor.accounts(ui, data);
+    });
+    assert!(!editor.choosing_account);
+    assert_eq!(editor.record.binding.account_key, "fixture-second");
+    assert!(editor.record.binding.profile_name.is_empty());
+    assert!(editor.record.binding.account_email.is_empty());
+    let choices = services::choices(&[], &accounts);
+    let held = services::matched(&editor.record, &choices).unwrap();
+    assert_eq!(held.binding.account_key, "fixture-second");
+}
+
+#[test]
 fn a_date_is_picked_from_a_month_and_clearing_it_means_auto() {
     let today = day(TODAY);
     let saved = plan(json!({"nextRenewalOverride": "2026-02-20"}));

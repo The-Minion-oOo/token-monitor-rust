@@ -96,7 +96,7 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
             let columns = if count == 4 { 2 } else { count.min(3) } as f32;
             let width = ((WIDTH - 3.0 * (columns - 1.0)) / columns).floor();
             for own in &counted {
-                let name = own.title(language, false);
+                let name = super::window_title(language, account.provider, own, windows);
                 if segment_button(ui, 10.0, &name, own.label == window.label, width).clicked() {
                     limit_settings::set_history_window(ui.ctx(), provider, &own.label);
                 }
@@ -105,7 +105,8 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
     }
     ui.add_space(7.0);
     let left = super::value_now(language, window, false, now);
-    let reading = format!("{} · {left}", window.title(language, false));
+    let title = super::window_title(language, account.provider, window, windows);
+    let reading = format!("{title} · {left}");
     let reading = RichText::new(reading).font(bold_font(ui, 11.0));
     ui.label(reading.color(look.text));
     if let Some(detail) = &window.detail {

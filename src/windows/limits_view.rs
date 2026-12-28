@@ -2,6 +2,7 @@
 //! Dashboard share. Nothing here starts a request.
 
 mod antigravity;
+mod codex;
 pub(super) mod compact;
 mod history;
 pub(super) mod list;
@@ -20,7 +21,7 @@ use super::limit_readings::{
 };
 use super::limit_settings::{self, QuotaHistory};
 use super::reset_forecast;
-use super::shared_limits::own_key;
+use super::shared_limits::{Notice, own_key};
 use super::subscriptions::Binding;
 use super::tool_limits;
 use crate::desktop_locale::{Language, fill, language, language_of, phrase};
@@ -43,11 +44,25 @@ impl TrayApp {
         self.settle_refreshes(ui.ctx());
         let frame = self.home_billing_frame();
         let computer = self.hub_receiver.computer();
+        let notices: Vec<_> = self
+            .shared_limits
+            .notices()
+            .into_iter()
+            .filter(|notice| self.limit_providers.enabled(notice.provider))
+            .collect();
         let mut billing = self.billing.lock().expect("Billing");
         let refresh = billing.with_data(&ui.ctx().clone(), frame, |data| {
             let plans = data.map(|data| plan::Plans { data, computer });
             let refreshes = &self.refreshes;
-            page(ui, &self.limit_accounts, Beside { plans, refreshes })
+            page(
+                ui,
+                &self.limit_accounts,
+                Beside {
+                    plans,
+                    refreshes,
+                    notices: &notices,
+                },
+            )
         });
         drop(billing);
         if let Some(index) = refresh {
@@ -261,9 +276,11 @@ impl Account {
     pub(super) fn rows(&self, ctx: &egui::Context) -> Vec<String> {
         let (language, now) = (language_of(ctx), Utc::now());
         let mut rows = Vec::new();
-        for window in self.windows() {
-            let value = value_now(language, &window, limit_settings::show_used(ctx), now);
-            rows.extend([window.title(language, false), value]);
+        let windows = self.windows();
+        for window in &windows {
+            let value = value_now(language, window, limit_settings::show_used(ctx), now);
+            let title = window_title(language, self.provider, window, &windows);
+            rows.extend([title, value]);
             rows.extend(
                 window
                     .reset
@@ -483,6 +500,7 @@ fn billing_account(account: &Account, computer: &str) -> Option<billing_services
             ..Binding::default()
         },
         shown: account.name.clone(),
+        mark: account.mark.clone(),
         plan: account.plan().map(str::to_owned),
         own,
         only_money: balance.is_some() && windows.clone().all(|window| window.money.is_some()),
@@ -507,6 +525,8 @@ pub(super) fn status_text(status: Status) -> &'static str {
         Status::Ready | Status::Idle | Status::Pending => "",
         Status::NotSetUp => "Not signed in",
         Status::SignedOut | Status::Rejected => "Sign in again",
+        Status::ClineSignedOut => "Open Cline",
+        Status::AppSessionEncrypted => "Encrypted by app",
         Status::RateLimited => "Limited",
         Status::Unavailable => "Unavailable",
         Status::Locked => "Keyring locked",
@@ -617,11 +637,12 @@ fn ends_with_room(
 pub(super) struct Beside<'a> {
     plans: Option<Plans<'a>>,
     refreshes: &'a [Refresh],
+    notices: &'a [&'a Notice],
 }
 
 /// The Limits page. Returns the place of the account to check again.
 pub(super) fn page(ui: &mut Ui, accounts: &[Account], beside: Beside<'_>) -> Option<usize> {
-    if accounts.is_empty() {
+    if accounts.is_empty() && beside.notices.is_empty() {
         crate::desktop_look::rows::note(ui, "Turn on a provider under AI Tool Limits in Settings.");
         return None;
     }
@@ -638,6 +659,9 @@ pub(super) fn page(ui: &mut Ui, accounts: &[Account], beside: Beside<'_>) -> Opt
                 let block = ui.push_id(id, |ui| {
                     ui.add_space(if index == 0 { -1.0 } else { 12.0 });
                     let again = provider(ui, own, beside);
+                    for notice in beside.notices.iter().filter(|notice| notice.provider == id) {
+                        device_notice(ui, notice);
+                    }
                     if id == CODEX {
                         reset_forecast::ui(ui, [&font(ui, 11.0), &font(ui, 9.0)]);
                     }
@@ -651,9 +675,29 @@ pub(super) fn page(ui: &mut Ui, accounts: &[Account], beside: Beside<'_>) -> Opt
                 refresh = refresh.or(block.inner.map(|own| before + own));
                 before += own.len();
             }
+            for notice in beside.notices.iter().filter(|notice| {
+                accounts
+                    .iter()
+                    .all(|account| account.entry().id != notice.provider)
+            }) {
+                if let Some(entry) = super::limit_providers::find(notice.provider) {
+                    ui.label(crate::desktop_look::bold(ui, phrase(ui, entry.label)));
+                }
+                device_notice(ui, notice);
+            }
         });
     follow_the_clock(ui, accounts);
     refresh
+}
+
+fn device_notice(ui: &mut Ui, notice: &Notice) {
+    let action = phrase(ui, notice.text);
+    let device = notice
+        .device
+        .as_deref()
+        .unwrap_or_else(|| phrase(ui, "Paired device"));
+    let device = limit_settings::account_label(ui.ctx(), device);
+    crate::desktop_look::rows::note(ui, format!("{device} · {action}"));
 }
 
 /// One provider. Returns the place of the account to check again.
@@ -831,9 +875,14 @@ fn coming(
 fn note_of(ui: &Ui, account: &Account) -> String {
     match account.plan() {
         Some(plan) => plan.into(),
-        None if account.quota.is_none() => phrase(ui, status_text(account.status)).into(),
+        None if account.quota.is_none() => phrase(ui, account_status_text(account)).into(),
         None => String::new(),
     }
+}
+
+fn account_status_text(account: &Account) -> &'static str {
+    tool_limits::credential_action(account.provider.id(), account.status)
+        .unwrap_or_else(|| status_text(account.status))
 }
 
 /// Whether the reading of an account is no longer current.
@@ -892,7 +941,7 @@ fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect
         .painter()
         .layout_no_wrap(text.clone(), font.clone(), color);
     let end = rect.left() + galley.size().x;
-    let problem = status_text(account.status);
+    let problem = account_status_text(account);
     text_column(
         ui,
         rect,
@@ -911,6 +960,20 @@ fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect
         hint.on_hover_text(phrase(ui, problem));
     }
     Rect::from_center_size(egui::pos2(end + 12.0, rect.center().y), vec2(10.0, 10.0))
+}
+
+fn window_title(
+    language: Language,
+    provider: Provider,
+    window: &Window,
+    windows: &[Window],
+) -> String {
+    if provider == Provider::CODEX
+        && let Some(title) = codex::additional_title(language, window, windows)
+    {
+        return title;
+    }
+    window.title(language, false)
 }
 
 /// The meters, two on a line. A balance and the odd one at the end take the whole width.
@@ -937,7 +1000,15 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
                     0.0,
                     [(group.name, &style, look.text), ("", &style, look.muted)],
                 );
-                window_rows(ui, group.windows.iter().copied(), gap, colors, true, true);
+                window_rows(
+                    ui,
+                    group.windows.iter().copied(),
+                    gap,
+                    colors,
+                    true,
+                    true,
+                    None,
+                );
             }
         } else {
             window_rows(
@@ -947,10 +1018,12 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
                 colors,
                 false,
                 false,
+                None,
             );
         }
     } else {
-        window_rows(ui, &windows, gap, colors, false, true);
+        let codex = (account.provider == Provider::CODEX).then_some(windows.as_slice());
+        window_rows(ui, &windows, gap, colors, false, true, codex);
     }
     let area = area.with_max_y(ui.min_rect().bottom());
     history::attach(ui, area, account, &windows, colors[0]);
@@ -963,11 +1036,14 @@ fn window_rows<'a>(
     colors: [Color32; 2],
     grouped: bool,
     pair_rows: bool,
+    codex: Option<&[Window]>,
 ) {
     let mut windows = windows.into_iter().peekable();
     let mut first = true;
     while let Some(window) = windows.next() {
-        let fits = |window: &Window| grouped || window.used.is_some();
+        let fits = |window: &Window| {
+            (grouped || window.used.is_some()) && !(codex.is_some() && window.extra)
+        };
         let next = if pair_rows && fits(window) {
             windows.next_if(|next| fits(next))
         } else {
@@ -988,8 +1064,12 @@ fn window_rows<'a>(
             let left = rect.left() + (width + gap) * index as f32;
             let min = egui::pos2(left, rect.top());
             let rect = Rect::from_min_size(min, vec2(width, rect.height()));
-            let period = grouped.then(|| antigravity::period(window));
-            meter(ui, rect, window, colors, period);
+            let title = if grouped {
+                Some(phrase(ui, antigravity::period(window)).into())
+            } else {
+                codex.and_then(|siblings| codex::additional_title(language(ui), window, siblings))
+            };
+            meter(ui, rect, window, colors, title.as_deref());
             // The history of the account says it too.
             let card = limit_settings::history_card(ui.ctx()) == QuotaHistory::Hover;
             let detail = window.detail.as_ref();
@@ -1013,7 +1093,7 @@ fn meter(
     rect: Rect,
     window: &Window,
     [color, value_color]: [Color32; 2],
-    period: Option<&str>,
+    title: Option<&str>,
 ) {
     let look = Look::of(ui);
     let now = Utc::now();
@@ -1021,9 +1101,12 @@ fn meter(
     let ended = window.reset.is_some_and(|reset| reset <= now);
     let scale = (egui::TextStyle::Small.resolve(ui.style()).size / 9.75).max(1.0);
     let top = Rect::from_min_size(rect.min, vec2(rect.width(), 14.0 * scale));
-    let title = match period {
-        Some(period) => phrase(ui, period).into(),
-        None => window.title(language(ui), false),
+    let default_title;
+    let title = if let Some(title) = title {
+        title
+    } else {
+        default_title = window.title(language(ui), false);
+        &default_title
     };
     let value = value_now(language(ui), window, show_used, now);
     let small = font(ui, 10.0);
@@ -1031,7 +1114,7 @@ fn meter(
         ui,
         top,
         0.0,
-        [(&title, &small, look.muted), (&value, &small, value_color)],
+        [(title, &small, look.muted), (&value, &small, value_color)],
     );
     let bar = Rect::from_min_size(top.left_bottom() + vec2(0.0, 4.0), vec2(rect.width(), 6.0));
     let painter = ui.painter();

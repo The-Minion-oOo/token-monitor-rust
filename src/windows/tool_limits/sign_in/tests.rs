@@ -532,7 +532,7 @@ fn cline_and_factory_read_their_own_files() {
     for (first, second, expected) in [
         ("fixture-one", "fixture-two", Ok("workos:fixture-one")),
         ("", "WorkOS:fixture-two", Ok("workos:fixture-two")),
-        ("", "", Err(Error::Unauthorized)),
+        ("", "", Err(Error::ClineSignedOut)),
     ] {
         let providers = json!({"cline": entry(first), "cline-pass": entry(second)});
         computer.write(file, json!({"providers": providers}));
@@ -597,8 +597,24 @@ fn a_workbuddy_session_stays_with_its_site_until_it_ends() {
     let ended = [Err(Error::Unauthorized), Err(Error::Unauthorized)];
     assert_eq!(both(session(token(), "", "", 0)), ended);
     // A newer app seals the token. It isn't opened.
-    let sealed = session(json!({"$wbEncrypted": "fixture"}), "", "", 60);
-    assert_eq!(both(sealed), [Err(Error::NoSignIn), Err(Error::NoSignIn)]);
+    let sealed = session(
+        json!({"$wbEncrypted": 1, "envelope": "fixture"}),
+        "",
+        "",
+        60,
+    );
+    assert_eq!(
+        both(sealed),
+        [
+            Err(Error::AppSessionEncrypted),
+            Err(Error::AppSessionEncrypted)
+        ]
+    );
+    let incomplete = session(json!({"envelope": "fixture"}), "", "", 60);
+    assert_eq!(
+        both(incomplete),
+        [Err(Error::NoSignIn), Err(Error::NoSignIn)]
+    );
     assert_eq!(both(session(token(), "", "", 60)), [personal(), personal()]);
     computer.write(
         &format!("{LOCAL_FOLDER}/{WORKBUDDY}workbuddy-desktop.info.logged-out"),

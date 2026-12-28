@@ -387,8 +387,10 @@ impl Sources<'_> {
                 LimitStatus::Idle => ["unknown", ""],
                 LimitStatus::Pending => ["pending", ""],
                 LimitStatus::Ready => ["ok", ""],
-                LimitStatus::NotSetUp => ["not-configured", ""],
-                LimitStatus::SignedOut | LimitStatus::Rejected => ["failed", "unauthorized"],
+                LimitStatus::NotSetUp | LimitStatus::AppSessionEncrypted => ["not-configured", ""],
+                LimitStatus::SignedOut | LimitStatus::ClineSignedOut | LimitStatus::Rejected => {
+                    ["failed", "unauthorized"]
+                }
                 LimitStatus::RateLimited => ["failed", "rateLimited"],
                 LimitStatus::Unavailable => ["failed", "unavailable"],
                 LimitStatus::Locked => ["failed", "keyringLocked"],

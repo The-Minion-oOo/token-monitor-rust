@@ -47,17 +47,65 @@ pub(super) struct Shared {
 #[derive(Default)]
 struct Feed {
     limits: SharedLimits,
+    own: Vec<String>,
     rows: Vec<State>,
+    notices: Vec<Notice>,
 }
 
 impl Feed {
     fn follow(&mut self, limits: Option<&SharedLimits>, own: &[&str]) {
         let none = SharedLimits::default();
         let limits = limits.unwrap_or(&none);
-        if self.limits != *limits {
+        if self.limits != *limits || self.own.iter().map(String::as_str).ne(own.iter().copied()) {
             self.limits = limits.clone();
+            self.own = own.iter().map(|id| (*id).into()).collect();
             self.rows = read(limits, own);
+            self.notices = others(limits, own)
+                .filter_map(|row| Notice::read(row, limits))
+                .collect();
         }
+    }
+}
+
+/// An action on the computer that made a reading. These rows carry no quota.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct Notice {
+    pub provider: &'static str,
+    pub text: &'static str,
+    pub device: Option<String>,
+}
+
+impl Notice {
+    fn read(row: &Value, limits: &SharedLimits) -> Option<Self> {
+        let id = row["sourceDeviceId"].as_str().filter(|id| !id.is_empty())?;
+        if row["stale"] == true {
+            return None;
+        }
+        let (provider, text) = Self::action(row)?;
+        Some(Self {
+            provider,
+            text,
+            device: limits.devices.get(id).cloned(),
+        })
+    }
+
+    fn action(row: &Value) -> Option<(&'static str, &'static str)> {
+        Some(
+            match (
+                row["provider"].as_str()?,
+                row["status"].as_str()?,
+                row["actionRequired"].as_str()?,
+                row["source"].as_str()?,
+            ) {
+                ("antigravity", "unauthorized", "accountVerification", "oauth") => {
+                    ("antigravity", "Open Antigravity to verify")
+                }
+                ("workbuddy", "notConfigured", "appSessionEncrypted", "local" | "api") => {
+                    ("workbuddy", "Encrypted by app")
+                }
+                _ => return None,
+            },
+        )
     }
 }
 
@@ -177,6 +225,19 @@ impl Shared {
             .into_iter()
             .collect()
     }
+
+    #[cfg(windows)]
+    pub(super) fn notices(&self) -> Vec<&Notice> {
+        let mut notices: Vec<_> = self
+            .hosted
+            .notices
+            .iter()
+            .chain(&self.connected.notices)
+            .collect();
+        notices.sort_unstable();
+        notices.dedup();
+        notices
+    }
 }
 
 /// The limits without the times they were read at.
@@ -262,8 +323,8 @@ fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
         // The last good reading stays until it is too old.
         _ if quota.is_some() => "ok",
         Status::Ready | Status::Idle | Status::Pending => return None,
-        Status::SignedOut | Status::Rejected => "unauthorized",
-        Status::NotSetUp => "notConfigured",
+        Status::SignedOut | Status::ClineSignedOut | Status::Rejected => "unauthorized",
+        Status::NotSetUp | Status::AppSessionEncrypted => "notConfigured",
         Status::RateLimited => "rateLimited",
         Status::Unavailable | Status::Locked => "unavailable",
     };
@@ -294,6 +355,10 @@ fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
         "source": state.provider.source().to_lowercase(),
         "windows": windows,
     });
+    if status == "notConfigured" && state.status == Status::AppSessionEncrypted {
+        row["actionRequired"] = "appSessionEncrypted".into();
+        row["source"] = "local".into();
+    }
     if let Some(quota) = quota {
         row["updatedAt"] = stamp(quota.checked).into();
     }
@@ -347,9 +412,14 @@ fn write_window(window: &Window) -> Value {
     // The kind names a usual window of Codex or Claude, and its pool comes before that.
     let usual = matches!(window.minutes, 300 | 1440 | 10080 | 43200);
     let period = crate::tray_quota::duration_label(window.minutes);
-    let label = match window.label.strip_suffix(&period) {
-        Some(pool) if usual => pool.trim_end(),
-        _ => &window.label,
+    let label = if window.extra && window.minutes > 0 {
+        window.additional_name().unwrap_or_default()
+    } else {
+        window
+            .label
+            .strip_suffix(&period)
+            .filter(|_| usual)
+            .map_or(window.label.as_str(), str::trim_end)
     };
     // A Hub drops a longer name, so the start of it is better.
     let label: String = label.replace(" · ", " ").chars().take(32).collect();
@@ -408,15 +478,23 @@ fn write_window(window: &Window) -> Value {
 
 /// The readings of all devices but `own`, which are this computer.
 fn read(limits: &SharedLimits, own: &[&str]) -> Vec<State> {
+    others(limits, own)
+        .filter_map(|row| read_account(row, limits))
+        .collect()
+}
+
+fn others<'a>(limits: &'a SharedLimits, own: &[&str]) -> impl Iterator<Item = &'a Value> {
     let rows = limits.rows.as_array().into_iter().flatten();
-    let others = rows.filter(|row| {
+    rows.filter(move |row| {
         let device = row["sourceDeviceId"].as_str().unwrap_or_default();
         !own.contains(&device)
-    });
-    others.filter_map(|row| read_account(row, limits)).collect()
+    })
 }
 
 fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
+    if Notice::action(row).is_some() {
+        return None;
+    }
     let text = |key: &str| row[key].as_str().filter(|text| !text.is_empty());
     let id = text("provider")?;
     let service = SERVICES
@@ -1039,6 +1117,92 @@ mod tests {
             (windows.len(), &windows[0].amount),
             (2, &Some(ENDED.to_owned()))
         );
+    }
+
+    #[test]
+    fn paired_device_actions_have_no_quota_and_clear_with_the_feed() {
+        let verify = json!({
+            "provider": "antigravity", "status": "unauthorized", "source": "oauth",
+            "actionRequired": "accountVerification", "sourceDeviceId": "paired",
+            "updatedAt": stamp(Utc::now()),
+            "windows": [{"kind": "weekly", "usedPercent": 24, "label": "Gemini"}]
+        });
+        let mut sealed = write_account(
+            &state("workbuddy", Status::AppSessionEncrypted, vec![], 0),
+            None,
+        )
+        .unwrap();
+        sealed["sourceDeviceId"] = "paired".into();
+        assert_eq!(sealed["status"], "notConfigured");
+        assert_eq!(sealed["source"], "local");
+        let mut own = verify.clone();
+        own["sourceDeviceId"] = PC.into();
+        let mut stale = verify.clone();
+        stale["stale"] = true.into();
+        let mut wrong_source = verify.clone();
+        wrong_source["source"] = "cli".into();
+        wrong_source["windows"] = json!([]);
+        let mut healthy = verify.clone();
+        healthy["status"] = "ok".into();
+        healthy["windows"] = json!([{"kind": "weekly", "usedPercent": 24, "label": "Gemini"}]);
+        let limits = SharedLimits::read(
+            &json!({"providers": [verify, own, stale, wrong_source, healthy, sealed]}),
+            &json!([{"deviceId": "paired", "hostname": "Fixture laptop"}]),
+        );
+        let mut feed = Feed::default();
+        feed.follow(Some(&limits), &[PC]);
+        let notices: Vec<_> = feed
+            .notices
+            .iter()
+            .map(|row| (row.provider, row.text, row.device.as_deref()))
+            .collect();
+        assert_eq!(
+            notices,
+            [
+                (
+                    "antigravity",
+                    "Open Antigravity to verify",
+                    Some("Fixture laptop")
+                ),
+                ("workbuddy", "Encrypted by app", Some("Fixture laptop")),
+            ]
+        );
+        assert_eq!(feed.rows.len(), 1);
+        assert_eq!(feed.rows[0].status, Status::Ready);
+        assert!(read_account(&limits.rows[0], &limits).is_none());
+        feed.follow(Some(&limits), &[PC, "paired"]);
+        assert!(feed.notices.is_empty() && feed.rows.is_empty());
+        feed.follow(Some(&limits), &[PC]);
+        assert_eq!(feed.notices.len(), 2);
+        feed.follow(None, &[PC]);
+        assert!(feed.notices.is_empty() && feed.rows.is_empty());
+    }
+
+    #[test]
+    fn a_codex_pool_keeps_its_name_and_period_through_a_hub() {
+        let windows = [90, 43_200, 1_111].map(|minutes| {
+            let name = if minutes == 1_111 {
+                "Spark 1111m"
+            } else {
+                "Spark"
+            };
+            Window::timed(minutes, 25.0, None).pool(Some(name))
+        });
+        let remote = received(&[state("codex", Status::Ready, windows.to_vec(), 0)], false);
+        let remote = &remote[0].quota.as_ref().unwrap().windows;
+        assert_eq!(
+            remote
+                .iter()
+                .map(Window::additional_name)
+                .collect::<Vec<_>>(),
+            [Some("Spark"), Some("Spark"), Some("Spark 1111m"),]
+        );
+        for (peer, local) in remote.iter().zip(&windows) {
+            assert_eq!(peer.label, local.label);
+            assert_eq!(peer.minutes, local.minutes);
+            assert_eq!(peer.used, local.used);
+            assert!(peer.extra);
+        }
     }
 
     #[test]

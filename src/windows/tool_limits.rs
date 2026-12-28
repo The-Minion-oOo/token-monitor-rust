@@ -166,6 +166,15 @@ pub(super) fn credential_action(id: &str, status: Status) -> Option<&'static str
     let source = Provider::find(id)?.source;
     let key = source.endpoint().is_some() || source == Source::Copilot;
     match status {
+        Status::ClineSignedOut if source == Source::Cline => Some("Open Cline"),
+        Status::NotSetUp if source == Source::Grok => Some("Run grok login"),
+        Status::SignedOut | Status::Rejected if source == Source::Grok => Some("Re-login"),
+        Status::NotSetUp | Status::SignedOut if source == Source::Kiro => {
+            Some("Run kiro-cli login")
+        }
+        Status::NotSetUp | Status::SignedOut if source == Source::Ark => {
+            Some("Check arkcli login and plan")
+        }
         // The two reports are pasted each time, and a CLI has its own sign-in.
         _ if matches!(source, Source::KiroReport | Source::TypeSafeReport) => None,
         _ if source.local_command().is_some() => None,
@@ -202,7 +211,8 @@ pub(super) fn check_in_background(job: &Job, renewals: &Renewals) -> Result<Quot
         }
         Origin::SignIn => {
             let credential = sign_in::read(source)?;
-            let snapshot = check_sign_in(&credential, job.refused, read)?;
+            let snapshot = check_sign_in(&credential, job.refused, read)
+                .map_err(|failure| sign_in_failure(source, &credential, failure))?;
             let spends =
                 |row: &Reading| row.spend.as_ref().is_some_and(|own| own.counter.is_some());
             let sign_in = snapshot.rows.iter().any(spends);
@@ -212,6 +222,18 @@ pub(super) fn check_in_background(job: &Job, renewals: &Renewals) -> Result<Quot
         }
     };
     Ok(snapshot.quota(provider.id, job.max_age))
+}
+
+fn sign_in_failure(source: Source, credential: &Credential, mut failure: Failure) -> Failure {
+    if source == Source::Cline && failure.status == Status::SignedOut {
+        // Cline's app sessions use a WorkOS token. Its API keys use the same check.
+        failure.status = if credential.key.starts_with("workos:") {
+            Status::ClineSignedOut
+        } else {
+            Status::Rejected
+        };
+    }
+    failure
 }
 
 /// Asks with a credential before it is saved. The credential comes back, because a token that
@@ -482,6 +504,8 @@ pub(super) enum Error {
     /// The address moved. Nothing is sent to the new one.
     Redirected,
     NoSignIn,
+    ClineSignedOut,
+    AppSessionEncrypted,
 }
 
 impl From<Error> for Failure {
@@ -501,6 +525,8 @@ impl Error {
     fn status(self) -> Status {
         match self {
             Self::Unauthorized | Self::CliSignedOut => Status::SignedOut,
+            Self::ClineSignedOut => Status::ClineSignedOut,
+            Self::AppSessionEncrypted => Status::AppSessionEncrypted,
             Self::MissingCli
             | Self::OldCli
             | Self::CopilotCliVersion
@@ -528,6 +554,8 @@ impl Error {
             Self::CliSignedOut => "Sign in to Ark CLI or select an authenticated profile first.",
             Self::Timeout => "The usage command timed out.",
             Self::NoSignIn => "No sign-in was found on this computer.",
+            Self::ClineSignedOut => "Open Cline",
+            Self::AppSessionEncrypted => "Encrypted by app",
             Self::Unauthorized => "The provider rejected the credential.",
             Self::Forbidden => "This credential cannot read the requested account or plan.",
             Self::Throttled | Self::ThrottledFor(_) => {
