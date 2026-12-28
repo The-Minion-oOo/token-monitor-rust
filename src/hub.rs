@@ -1626,15 +1626,33 @@ mod tests {
     }
 
     fn send(hub: &Hub, method: &str, path: &str, auth: &str, body: &Value) -> String {
+        send_with_timeout(hub, method, path, auth, body, Duration::from_secs(2))
+    }
+
+    fn send_with_timeout(
+        hub: &Hub,
+        method: &str,
+        path: &str,
+        auth: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> String {
+        let started = std::time::Instant::now();
         let body = body.to_string();
         let headers = format!(
             "{auth}Content-Type: application/json\r\nContent-Length: {}\r\n",
             body.len()
         );
         let mut socket = request(hub, method, path, &headers);
+        socket.set_read_timeout(Some(timeout)).unwrap();
         socket.write_all(body.as_bytes()).unwrap();
         let mut text = String::new();
-        socket.read_to_string(&mut text).unwrap();
+        socket.read_to_string(&mut text).unwrap_or_else(|error| {
+            panic!(
+                "{method} {path}: response read failed after {:?}: {error}",
+                started.elapsed()
+            )
+        });
         text
     }
 
@@ -2056,8 +2074,13 @@ mod tests {
             .with_session_titles(true);
         let hub = Hub::start(settings).unwrap();
         let accepted = |method: &str, path: &str, body: &Value| {
-            let answer = send(&hub, method, path, &auth, body);
-            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+            // Setup flushes files before replying. Keep the short deadline for the removal reads.
+            let answer =
+                send_with_timeout(&hub, method, path, &auth, body, Duration::from_secs(10));
+            assert!(
+                answer.starts_with("HTTP/1.1 200"),
+                "{method} {path}: {answer}"
+            );
         };
         let now = Utc::now();
         let stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
