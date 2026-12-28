@@ -1,4 +1,5 @@
 use super::account_sync::{AccountSync, Request as AccountRequest};
+use super::shared_automatic::{Automatic, Request as AutoRequest, Step as AutoStep};
 use super::shared_form::Form;
 use crate::desktop_locale::{fill, phrase};
 use crate::hub::shared_settings::{Document, Kind};
@@ -59,6 +60,7 @@ impl Editor {
 enum RequestOwner {
     Editor { saving: bool },
     Account(AccountRequest),
+    Automatic(AutoRequest),
 }
 
 pub(super) struct SharedSettingsView {
@@ -109,9 +111,11 @@ impl SharedSettingsView {
         ui: &mut Ui,
         connection: &Connection,
         models: &mut model_settings::Settings,
+        automatic: &mut Automatic,
     ) -> model_settings::Change {
         let mut local_change = model_settings::Change::None;
         CollapsingHeader::new(phrase(ui, "Shared settings")).show(ui, |ui| {
+            automatic.ui(ui, self.pending.is_none());
             let before = self.kind;
             ComboBox::from_label(phrase(ui, "Shared setting"))
                 .selected_text(phrase(ui, name(self.kind)))
@@ -188,7 +192,7 @@ impl SharedSettingsView {
                         )
                         .clicked()
                     {
-                        match models.shared_draft(kind, &editor.document.value) {
+                        match models.shared_draft(kind) {
                             Ok(value) => editor.form = Form::read(kind, &value),
                             Err(error) => self.note = Some(error),
                         }
@@ -233,7 +237,7 @@ impl SharedSettingsView {
 
     fn request(&mut self, connection: &Connection, kind: Kind, edit: Option<(u64, Value)>) {
         if let Some((_, _, owner)) = &self.pending {
-            if matches!(owner, RequestOwner::Account(_)) {
+            if matches!(owner, RequestOwner::Account(_) | RequestOwner::Automatic(_)) {
                 self.deferred_editor = Some((kind, edit));
             }
             return;
@@ -289,9 +293,11 @@ impl SharedSettingsView {
         connection: &Connection,
         state: &State,
         accounts: &mut AccountSync,
+        mut automatic: Option<(&mut Automatic, &mut model_settings::Settings)>,
         ctx: &Context,
         benchmark: bool,
-    ) {
+    ) -> model_settings::Change {
+        let mut local_change = model_settings::Change::None;
         let snapshot = state
             .snapshot
             .as_ref()
@@ -305,9 +311,18 @@ impl SharedSettingsView {
             else {
                 continue;
             };
-            if let RequestOwner::Account(request) = owner {
-                accounts.reply(request, outcome, ctx);
-                continue;
+            match owner {
+                RequestOwner::Account(request) => {
+                    accounts.reply(request, outcome, ctx);
+                    continue;
+                }
+                RequestOwner::Automatic(request) => {
+                    if let Some((sync, models)) = &mut automatic {
+                        local_change = sync.reply(kind, request, outcome, models, ctx);
+                    }
+                    continue;
+                }
+                RequestOwner::Editor { .. } => {}
             }
             if kind == Kind::LimitAccountPresentation
                 && let Ok(
@@ -375,6 +390,22 @@ impl SharedSettingsView {
         {
             accounts.retry_request(ctx);
         }
+        if let Some(snapshot) = snapshot
+            && let Some((sync, models)) = automatic
+            && matches!(local_change, model_settings::Change::None)
+            && self.pending.is_none()
+        {
+            match sync.next(snapshot.settings_revisions, ctx, models) {
+                Some(AutoStep::Send(kind, request, edit)) => {
+                    if !self.send(connection, kind, edit, RequestOwner::Automatic(request)) {
+                        sync.retry(kind, ctx, "Could not send the shared setting request.");
+                    }
+                }
+                Some(AutoStep::Applied(change)) => local_change = change,
+                None => {}
+            }
+        }
+        local_change
     }
 
     fn needs_read(&mut self, marker: Option<u64>) -> bool {

@@ -630,7 +630,7 @@ impl Receiver {
             if self.state.status == Status::Connected
                 && let Some(connection) = &self.connection
             {
-                change = self.shared.ui(ui, connection, models);
+                change = self.shared.ui(ui, connection, models, &mut self.automatic);
             }
         });
         self.pending_names_ui(ui, false);

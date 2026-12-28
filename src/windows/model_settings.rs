@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
+mod aliases;
+use aliases::Grouping;
+
 const RATES: [(&str, &str, &str); 5] = [
     (
         "Input",
@@ -43,6 +46,40 @@ const RATES: [(&str, &str, &str); 5] = [
 ];
 
 pub(super) type Aliases = BTreeMap<String, String>;
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AliasSettings {
+    model_aliases: Aliases,
+    model_alias_grouping: Grouping,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum AliasFile {
+    Settings(AliasSettings),
+    Legacy(Aliases),
+}
+
+impl Default for AliasFile {
+    fn default() -> Self {
+        Self::Legacy(Aliases::new())
+    }
+}
+
+impl AliasFile {
+    fn read(path: &Path) -> Result<AliasSettings, &'static str> {
+        let settings =
+            match read::<Self>(path).map_err(|_| "Could not read the Windows aliases.")? {
+                Self::Settings(settings) => settings,
+                Self::Legacy(model_aliases) => AliasSettings {
+                    model_aliases,
+                    ..Default::default()
+                },
+            };
+        Ok(settings)
+    }
+}
 
 pub(super) enum Change {
     None,
@@ -153,6 +190,7 @@ fn write_model_rates(row: &mut Map<String, Value>, amounts: [Option<f64>; 5]) {
 struct Editor {
     model: String,
     alias: String,
+    extra_ids: String,
     rates: [String; 5],
     original_rates: Option<Value>,
     /// What the catalogs said about the price.
@@ -182,6 +220,9 @@ fn summary(ui: &Ui, rates: Rates) -> String {
 
 pub(super) struct Settings {
     pub(super) aliases: Aliases,
+    local_aliases: AliasSettings,
+    model_ids: BTreeSet<String>,
+    pub(super) sync_revisions: [u64; 2],
     alias_path: PathBuf,
     pricing_path: PathBuf,
     ranking_path: PathBuf,
@@ -197,18 +238,10 @@ pub(super) struct Settings {
 }
 
 impl Settings {
-    pub(super) fn shared_draft(
-        &self,
-        kind: SharedKind,
-        previous: &Value,
-    ) -> Result<Value, &'static str> {
+    pub(super) fn shared_draft(&self, kind: SharedKind) -> Result<Value, &'static str> {
         let value = match kind {
-            SharedKind::ModelAliases => {
-                let aliases: Aliases =
-                    read(&self.alias_path).map_err(|_| "Could not read the Windows aliases.")?;
-                serde_json::json!({"modelAliases":aliases,
-                    "modelAliasGrouping":previous["modelAliasGrouping"].as_str().unwrap_or("off")})
-            }
+            SharedKind::ModelAliases => serde_json::to_value(AliasFile::read(&self.alias_path)?)
+                .map_err(|_| "Could not read the Windows aliases.")?,
             SharedKind::CustomPricing => {
                 let pricing: Pricing =
                     read(&self.pricing_path).map_err(|_| "Could not read the Windows rates.")?;
@@ -239,34 +272,76 @@ impl Settings {
         kind: SharedKind,
         value: &Value,
     ) -> Result<Change, &'static str> {
+        self.apply_shared_changes(kind, value, &kind.empty())
+    }
+
+    /// `before` is the transferable part of the current local file. Other rows and tier
+    /// rules are local, so a Hub deletion only clears the fields included in that snapshot.
+    pub(super) fn apply_shared_changes(
+        &mut self,
+        kind: SharedKind,
+        value: &Value,
+        before: &Value,
+    ) -> Result<Change, &'static str> {
         let normalized = kind.normalize(value)?;
         match kind {
             SharedKind::ModelAliases => {
-                let mut aliases: Aliases =
-                    read(&self.alias_path).map_err(|_| "Could not read the Windows aliases.")?;
-                let rows = normalized["modelAliases"]
-                    .as_object()
-                    .expect("validated aliases");
-                for (model, alias) in rows {
-                    let alias = alias.as_str().expect("validated alias text");
-                    if !valid_alias(alias)
-                        || shared_model_label(model) != *model
-                        || model == OTHER_MODELS
-                    {
-                        return Err("A shared alias does not fit Windows model settings.");
-                    }
-                    aliases.insert(model.clone(), alias.to_owned());
+                let mut previous = AliasFile::read(&self.alias_path)?;
+                if let Some(rows) = before["modelAliases"].as_object() {
+                    previous
+                        .model_aliases
+                        .retain(|model, _| !rows.contains_key(model));
                 }
-                write(&self.alias_path, &aliases)
-                    .map_err(|_| "Could not save the Windows aliases.")?;
-                self.aliases = aliases;
+                let mut next: AliasSettings = serde_json::from_value(normalized)
+                    .map_err(|_| "Could not read the Hub aliases.")?;
+                if !next
+                    .model_aliases
+                    .iter()
+                    .all(|(model, alias)| aliases::is_model(model) && valid_alias(alias))
+                {
+                    return Err("A shared alias does not fit Windows model settings.");
+                }
+                let incoming: BTreeSet<_> = next
+                    .model_aliases
+                    .keys()
+                    .map(|model| crate::hub::shared_settings::alias_key(model))
+                    .collect();
+                next.model_aliases
+                    .extend(previous.model_aliases.into_iter().filter(|(model, _)| {
+                        !incoming.contains(&crate::hub::shared_settings::alias_key(model))
+                    }));
+                self.write_aliases(next)?;
                 Ok(Change::Alias)
             }
             SharedKind::CustomPricing => {
                 let mut pricing: Pricing =
                     read(&self.pricing_path).map_err(|_| "Could not read the Windows rates.")?;
                 let mut models = BTreeSet::new();
-                for item in normalized.as_array().expect("validated pricing") {
+                let old = before.as_array().into_iter().flatten();
+                let next = normalized.as_array().expect("validated pricing");
+                let kept: BTreeSet<_> = next
+                    .iter()
+                    .filter_map(|item| item["modelId"].as_str())
+                    .map(str::to_ascii_lowercase)
+                    .collect();
+                for model in old.filter_map(|item| item["modelId"].as_str()) {
+                    if kept.contains(&model.to_ascii_lowercase()) {
+                        continue;
+                    }
+                    let Some(key) = pricing.key(model).map(str::to_owned) else {
+                        continue;
+                    };
+                    let row = pricing
+                        .models
+                        .get_mut(&key)
+                        .and_then(Value::as_object_mut)
+                        .ok_or("A saved Windows model rate is unreadable.")?;
+                    write_model_rates(row, [None; 5]);
+                    if row.is_empty() {
+                        pricing.models.remove(&key);
+                    }
+                }
+                for item in next {
                     let model = item["modelId"].as_str().expect("validated model ID");
                     if shared_model_label(model) != model
                         || model == OTHER_MODELS
@@ -288,6 +363,7 @@ impl Settings {
                 write(&self.pricing_path, &pricing)
                     .map_err(|_| "Could not save the Windows rates.")?;
                 self.saved_models = Some(rates_by_model(pricing));
+                self.sync_revisions[1] = self.sync_revisions[1].wrapping_add(1);
                 Ok(Change::Price)
             }
             SharedKind::LimitAccountPresentation => Err("Account labels are edited on the Hub."),
@@ -296,8 +372,11 @@ impl Settings {
 
     pub(super) fn open(state: &Path, cache: &Path) -> Self {
         let alias_path = state.join("model-aliases.json");
-        let mut aliases: Aliases = read(&alias_path).unwrap_or_default();
-        aliases.retain(|model, alias| shared_model_label(model) == model && valid_alias(alias));
+        let mut local_aliases = AliasFile::read(&alias_path).unwrap_or_default();
+        local_aliases
+            .model_aliases
+            .retain(|model, alias| aliases::is_model(model) && valid_alias(alias));
+        let aliases = local_aliases.model_aliases.clone();
         let ranking_path = state.join("model-ranking.json");
         let (rank_by_cost, ranking_error) = match read(&ranking_path) {
             Ok(rank_by_cost) => (rank_by_cost, None),
@@ -305,6 +384,9 @@ impl Settings {
         };
         Self {
             aliases,
+            local_aliases,
+            model_ids: BTreeSet::new(),
+            sync_revisions: [0; 2],
             alias_path,
             pricing_path: crate::usage::tokscale_inputs::managed_prices(cache)
                 .unwrap_or_else(|_| cache.join("custom-pricing.local.json")),
@@ -386,7 +468,13 @@ impl Settings {
         let rates = rates.map(|rate| rate.map_or_else(String::new, |rate| rate.to_string()));
         self.editor = Some(Editor {
             model: model.to_owned(),
-            alias: self.aliases.get(model).cloned().unwrap_or_default(),
+            alias: self
+                .local_aliases
+                .model_aliases
+                .get(model)
+                .cloned()
+                .unwrap_or_default(),
+            extra_ids: String::new(),
             rates,
             original_rates: saved.cloned(),
             hint: None,
@@ -494,19 +582,74 @@ impl Settings {
     fn save_alias(&mut self) -> Result<&'static str, &'static str> {
         let editor = self.editor.as_ref().ok_or("Choose a model first.")?;
         let alias = editor.alias.trim();
-        if !valid_alias(alias) {
-            return Err("Use up to 64 characters for the display name.");
-        }
-        let mut aliases: Aliases =
-            read(&self.alias_path).map_err(|_| "Could not read saved display names.")?;
-        if alias.is_empty() {
-            aliases.remove(&editor.model);
-        } else {
-            aliases.insert(editor.model.clone(), alias.into());
-        }
-        write(&self.alias_path, &aliases).map_err(|_| "Could not save the display name.")?;
-        self.aliases = aliases;
+        let mut settings = AliasFile::read(&self.alias_path)?;
+        let ids = editor
+            .extra_ids
+            .split([',', '\n'])
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        aliases::changes(
+            &mut settings.model_aliases,
+            std::iter::once(editor.model.as_str()).chain(ids),
+            alias,
+        )?;
+        self.write_aliases(settings)?;
         Ok("Display name saved.")
+    }
+
+    fn write_aliases(&mut self, settings: AliasSettings) -> Result<(), &'static str> {
+        let saved = if settings.model_alias_grouping == Grouping::Off {
+            AliasFile::Legacy(settings.model_aliases.clone())
+        } else {
+            AliasFile::Settings(AliasSettings {
+                model_aliases: settings.model_aliases.clone(),
+                ..settings
+            })
+        };
+        write(&self.alias_path, &saved).map_err(|_| "Could not save the display name.")?;
+        self.local_aliases = settings;
+        self.resolve_aliases();
+        self.sync_revisions[0] = self.sync_revisions[0].wrapping_add(1);
+        Ok(())
+    }
+
+    fn resolve_aliases(&mut self) {
+        self.aliases = aliases::resolve(
+            &self.local_aliases.model_aliases,
+            &self.model_ids,
+            self.local_aliases.model_alias_grouping,
+        );
+    }
+
+    pub(super) fn automatic_aliases(&self) -> bool {
+        self.local_aliases.model_alias_grouping != Grouping::Off
+    }
+
+    pub(super) fn observe_models<'a>(
+        &mut self,
+        reports: impl Iterator<Item = &'a ModelReport>,
+    ) -> bool {
+        if !self.automatic_aliases() {
+            return false;
+        }
+        let model_ids = reports
+            .flat_map(|report| {
+                report
+                    .models
+                    .values()
+                    .flat_map(BTreeMap::keys)
+                    .chain(report.unsorted.models.keys())
+            })
+            .filter(|id| aliases::is_model(id))
+            .cloned()
+            .collect();
+        if self.model_ids == model_ids {
+            return false;
+        }
+        self.model_ids = model_ids;
+        let before = std::mem::take(&mut self.aliases);
+        self.resolve_aliases();
+        self.aliases != before
     }
 
     fn save_rates(&mut self, clear: bool) -> Result<&'static str, &'static str> {
@@ -540,6 +683,7 @@ impl Settings {
             .and_then(|key| pricing.models.get(key))
             .cloned();
         self.saved_models = Some(rates_by_model(pricing));
+        self.sync_revisions[1] = self.sync_revisions[1].wrapping_add(1);
         if clear {
             editor.rates = Default::default();
         }
@@ -560,6 +704,22 @@ impl Settings {
             self.saved_models = Some(pricing.map(rates_by_model).unwrap_or_default());
         }
         let listed = self.saved_list(ui);
+        let mut grouping = self.local_aliases.model_alias_grouping;
+        let caption = Grouping::CHOICES
+            .iter()
+            .find(|(mode, _)| *mode == grouping)
+            .map_or("Off", |(_, label)| *label);
+        let mut grouped = false;
+        rows::menu_with(ui, "Model alias grouping", caption, |ui| {
+            for (mode, label) in Grouping::CHOICES {
+                if ui
+                    .selectable_value(&mut grouping, mode, phrase(ui, label))
+                    .changed()
+                {
+                    grouped = true;
+                }
+            }
+        });
         let suggestions: BTreeSet<_> = reports
             .flat_map(|report| report.models.values().flat_map(BTreeMap::keys))
             .map(String::as_str)
@@ -569,7 +729,7 @@ impl Settings {
                     .flat_map(BTreeMap::keys)
                     .map(String::as_str),
             )
-            .chain(self.aliases.keys().map(String::as_str))
+            .chain(self.local_aliases.model_aliases.keys().map(String::as_str))
             .filter(|model| *model != OTHER_MODELS && shared_model_label(model) == *model)
             .collect();
         let mut select = None;
@@ -622,6 +782,14 @@ impl Settings {
                     .on_hover_text(phrase(ui, "Leave blank to use the model ID."))
                     .clicked();
             });
+            let extra = ui.label(phrase(ui, "Other model IDs"));
+            ui.add(
+                rows::text_edit(&mut editor.extra_ids)
+                    .hint_text(phrase(ui, "Separate model IDs with commas"))
+                    .desired_width(220.0)
+                    .char_limit(4096),
+            )
+            .labelled_by(extra.id);
             ui.add_space(10.0);
             rows::note(ui, "USD per million tokens");
             egui::Grid::new("model-rate-fields")
@@ -665,6 +833,13 @@ impl Settings {
         }
         let (change, result) = if alias {
             (Change::Alias, Some(self.save_alias()))
+        } else if grouped {
+            let result = AliasFile::read(&self.alias_path).and_then(|mut settings| {
+                settings.model_alias_grouping = grouping;
+                self.write_aliases(settings)?;
+                Ok("Model grouping saved.")
+            });
+            (Change::Alias, Some(result))
         } else if let Some(clear) = rates {
             (Change::Price, Some(self.save_rates(clear)))
         } else {
@@ -916,9 +1091,7 @@ mod tests {
                 .unwrap()
                 .contains_key("input_cost_per_token")
         );
-        let draft = settings
-            .shared_draft(aliases, &json!({"modelAliasGrouping":"prefix"}))
-            .unwrap();
+        let draft = settings.shared_draft(aliases).unwrap();
         assert_eq!(draft["modelAliases"]["untouched"], "Local only");
         assert_eq!(draft["modelAliasGrouping"], "prefix");
         let editor = settings.editor.as_ref().unwrap();

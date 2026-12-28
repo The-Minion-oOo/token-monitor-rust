@@ -432,12 +432,18 @@ pub(super) fn model_parts(
     aliases: &model_settings::Aliases,
     palette: Palette,
 ) -> Vec<Part> {
-    let part = |(model, row): (&str, crate::windows::home::model_rows::ModelTotals)| {
-        let name = model_settings::label(aliases, model).to_owned();
-        let mark = model_mark(model, row.codex_only());
-        (mark, name, row.tokens, palette.model_color(model))
-    };
-    combine_models(report).into_iter().map(part).collect()
+    combine_models(report, aliases)
+        .into_iter()
+        .map(|(name, row)| {
+            let mark = model_mark(row.model, row.codex_only());
+            (
+                mark,
+                name.to_owned(),
+                row.tokens,
+                palette.model_color(row.model),
+            )
+        })
+        .collect()
 }
 
 /// Each part with its share, the largest first. A bar compares it with the largest.

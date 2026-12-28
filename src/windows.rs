@@ -3110,13 +3110,11 @@ impl TrayApp {
             let named = named.or_else(|| self.limit_credentials.name(slot?));
             let named = named.or_else(|| self.limit_credentials.name(joined()?));
             let named = named.or_else(|| self.codex_limits.profile_name(slot?));
-            // An order of this computer comes before that of the Hub.
             let own = slot.and_then(|slot| self.limit_providers.account_place(slot));
             let shared = key.and_then(|key| hub.provider_rank(key));
-            let rank = match (own, shared) {
-                (Some(own), _) => Some((0, own)),
-                (None, shared) => shared.map(|rank| (1, rank)),
-            };
+            let rank = shared
+                .map(|rank| (0, rank))
+                .or_else(|| own.map(|rank| (1, rank)));
             (rank, named.map(Into::into))
         });
         if self.limit_accounts != accounts {
@@ -4724,6 +4722,40 @@ impl TrayApp {
         self.dashboard_window.refresh_detail(&self.collector);
     }
 
+    fn apply_model_settings_change(&mut self, change: model_settings::Change) {
+        match change {
+            model_settings::Change::None => {}
+            model_settings::Change::Alias => {
+                self.observe_alias_models();
+                self.invalidate_model_names();
+            }
+            model_settings::Change::Price => self.refresh_model_costs(),
+        }
+    }
+
+    fn observe_alias_models(&mut self) {
+        if self.model_settings.automatic_aliases() {
+            let reports = self
+                .lifetime
+                .iter()
+                .chain(self.live_models.as_deref())
+                .chain(
+                    self.recent_models
+                        .iter()
+                        .flat_map(|recent| [&recent.today, &recent.month]),
+                );
+            if self.model_settings.observe_models(reports) {
+                self.invalidate_model_names();
+            }
+        }
+    }
+
+    fn invalidate_model_names(&mut self) {
+        self.session_view.filtered_day = None;
+        self.dashboard_window.invalidate_activity_frame();
+        self.invalidate_surfaces();
+    }
+
     fn invalidate_surfaces(&mut self) {
         self.tray.invalidate();
         self.edge_dock.invalidate();
@@ -4915,9 +4947,17 @@ impl eframe::App for TrayApp {
             settings.conceal();
         }
         let mut updated = false;
+        let mut alias_models_changed = false;
         let mut publish_hub = false;
         while let Ok(update) = self.collector.updates.try_recv() {
             updated = true;
+            alias_models_changed |= matches!(
+                &update,
+                Update::Data { .. }
+                    | Update::Reset
+                    | Update::RecentModels(..)
+                    | Update::Lifetime(..)
+            );
             self.usage_revision += 1;
             match update {
                 Update::SourceIdle => {
@@ -5206,6 +5246,9 @@ impl eframe::App for TrayApp {
                     }
                 }
             }
+        }
+        if alias_models_changed {
+            self.observe_alias_models();
         }
         self.poll_support_report();
         if let Some(settings) = &mut self.android_sync {
@@ -5682,11 +5725,13 @@ impl eframe::App for TrayApp {
         if self.plugins.poll(ctx) {
             self.report_plugins_after_draw = true;
         }
-        self.hub_receiver.poll(
+        let settings = self.hub_receiver.poll_with_models(
             ctx,
             self.visible && self.page == Page::Sessions,
             self.benchmark,
+            Some(&mut self.model_settings),
         );
+        self.apply_model_settings_change(settings);
         self.sync_all_devices(ctx);
         if self.dashboard_window.reading() {
             let hosted = self.hub.as_ref().map(|hub| hub.address);

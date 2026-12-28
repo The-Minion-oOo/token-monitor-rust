@@ -1,8 +1,7 @@
 use super::appearance::Palette;
 use super::{
     BenchmarkEvent, Page, Period, PluginPageAction, TrayApp, UsageView,
-    collection_settings::Change, emit_benchmark, frame_window, limits_view, model_settings,
-    tool_details,
+    collection_settings::Change, emit_benchmark, frame_window, limits_view, tool_details,
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
@@ -453,16 +452,8 @@ impl TrayApp {
                         .lifetime
                         .iter()
                         .chain(self.recent_models.iter().map(|r| &r.today));
-                    match self.model_settings.ui(ui, reports) {
-                        model_settings::Change::None => {}
-                        model_settings::Change::Alias => {
-                            self.session_view.filtered_day = None;
-                            self.edge_dock.invalidate();
-                            // Its day details hold the names.
-                            self.dashboard_window.invalidate_activity_frame();
-                        }
-                        model_settings::Change::Price => self.refresh_model_costs(),
-                    }
+                    let change = self.model_settings.ui(ui, reports);
+                    self.apply_model_settings_change(change);
                 });
             }
             Section::Limits => {

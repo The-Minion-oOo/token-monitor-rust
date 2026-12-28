@@ -912,7 +912,39 @@ fn movable(
 }
 
 fn move_account(parts: &mut Parts, slots: &[u64], moved: Option<(u64, usize)>) -> bool {
-    moved.is_some_and(|(slot, row)| parts.providers.move_account(slots, slot, row).is_ok())
+    let Some((slot, row)) = moved else {
+        return false;
+    };
+    if parts.providers.move_account(slots, slot, row).is_err() {
+        return false;
+    }
+
+    let verified = |slot| {
+        let mut accounts = parts.accounts.iter().filter(|a| a.slot == Some(slot));
+        let account = accounts.next()?;
+        if accounts.next().is_some() {
+            return None;
+        }
+        account.details()?.key.as_ref()
+    };
+    if let Some(moved_account) = verified(slot) {
+        let provider = moved_account.provider;
+        let mut ordered: Vec<_> = slots
+            .iter()
+            .filter_map(|&slot| {
+                let account = verified(slot).filter(|account| account.provider == provider)?;
+                Some((parts.providers.account_place(slot)?, account.key.clone()))
+            })
+            .collect();
+        ordered.sort_by_key(|(place, _)| *place);
+        let mut seen = std::collections::BTreeSet::new();
+        let keys = ordered
+            .into_iter()
+            .filter_map(|(_, key)| seen.insert(key.clone()).then_some(key))
+            .collect();
+        parts.hub.queue_account_order(provider, keys);
+    }
+    true
 }
 
 /// The order of the Codex accounts of this computer, once there are several.
