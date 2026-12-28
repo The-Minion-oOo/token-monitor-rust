@@ -248,6 +248,14 @@ impl LatestSnapshot {
         false
     }
 
+    fn recover_ranges(
+        &mut self,
+        uploads: &mut uploads::Uploads,
+    ) -> Result<bool, fixed_ranges::Fault> {
+        Ok(uploads.recover_ranges(&self.titles)?
+            && self.refresh(Local::now().date_naive(), Utc::now(), uploads))
+    }
+
     fn refresh(&mut self, day: NaiveDate, now: DateTime<Utc>, uploads: &uploads::Uploads) -> bool {
         self.checked_at = Some(now);
         self.waiting = false;
@@ -421,14 +429,18 @@ async fn update_staleness(state: ServerState) {
         timer.tick().await;
         let outdated = state.uploads.try_lock().map_or(true, |uploads| {
             let latest = state.latest.borrow();
-            latest.outdated(Local::now().date_naive(), Utc::now(), &uploads)
+            uploads.range_maintenance_needed()
+                || latest.outdated(Local::now().date_naive(), Utc::now(), &uploads)
         });
         if outdated {
             let state = state.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 state.change(|latest, uploads| {
+                    let recovered = latest.recover_ranges(uploads).unwrap_or_default();
+                    let _ = uploads.retry_range_flush();
                     let (day, now) = (Local::now().date_naive(), Utc::now());
-                    latest.outdated(day, now, uploads) && latest.refresh(day, now, uploads)
+                    (latest.outdated(day, now, uploads) && latest.refresh(day, now, uploads))
+                        || recovered
                 });
             })
             .await;
@@ -533,7 +545,6 @@ impl Server {
     fn on(listener: TcpListener, settings: HubSettings, standalone: bool) -> io::Result<Self> {
         listener.set_nonblocking(true)?;
         let listener = listener::Bounded::new(tokio::net::TcpListener::from_std(listener)?);
-        let uploads = uploads::Uploads::default();
         let mut initial = LatestSnapshot {
             standalone,
             secret: settings.secret.into(),
@@ -550,10 +561,15 @@ impl Server {
                     .as_ref()
                     .map(|path| path.with_file_name(subscriptions::FILE)),
             ),
-            shared_settings: shared_settings::Store::open(settings.profile),
+            shared_settings: shared_settings::Store::open(settings.profile.clone()),
             ..LatestSnapshot::default()
         };
-        if standalone {
+        let uploads = uploads::Uploads::open(
+            settings.profile.as_deref(),
+            &initial.secret,
+            &initial.titles,
+        );
+        if standalone || !uploads.devices().is_empty() {
             initial.refresh(Local::now().date_naive(), Utc::now(), &uploads);
         }
         let (latest, _) = watch::channel(initial);
@@ -814,8 +830,16 @@ impl Hub {
     /// The earlier secret stops working at once. What came with it goes with the next change.
     pub fn replace_secret(&self, secret: &str) {
         let secret = secret.as_bytes().into();
-        self.latest.send_modify(|latest| latest.secret = secret);
-        self.queue(|state| state.change(|_, _| false));
+        self.latest.send_modify(|latest| {
+            latest.secret = secret;
+            latest.removals.0 += 1;
+        });
+        self.queue(|state| {
+            state.change(|latest, _| {
+                latest.removals.1 += 1;
+                true
+            });
+        });
     }
 
     /// The uploads aren't served until this is done, so what it removes isn't either.
@@ -845,13 +869,18 @@ impl Hub {
         }
         self.remove(|latest, uploads| {
             latest.titles.accept(false);
+            if latest.recover_ranges(uploads).is_err() {
+                crate::output::warn("Could not remove titles from the Hub's retained ranges.");
+            }
             let devices: Vec<_> = uploads
                 .devices()
                 .iter()
                 .map(|device| device.id().to_owned())
                 .collect();
             for device in devices {
-                uploads.invalidate_titles(&device);
+                if uploads.invalidate_titles(&device).is_err() {
+                    crate::output::warn("Could not remove titles from the Hub's retained ranges.");
+                }
             }
             latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
         });
@@ -925,7 +954,15 @@ impl Hub {
         if id != LOCAL_DEVICE_ID {
             let id = id.to_owned();
             self.remove(move |latest, uploads| {
-                if latest.titles.retire(&id).is_ok() && uploads.remove(&id) {
+                if latest.recover_ranges(uploads).is_err() || latest.titles.retire(&id).is_err() {
+                    crate::output::warn("Could not remove the Hub's retained device ranges.");
+                    return;
+                }
+                if uploads.persist_removal(&id).is_err() {
+                    let _ = uploads.invalidate_titles(&id);
+                    crate::output::warn("Could not remove the Hub's retained device ranges.");
+                    latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
+                } else if uploads.remove(&id) {
                     latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
                 }
             });
@@ -1128,6 +1165,7 @@ async fn remove_device(
     }
     tokio::task::spawn_blocking(move || {
         let mut result = StatusCode::OK;
+        let mut storage_unavailable = false;
         state.change(|latest, uploads| {
             if !authorized(&headers, &latest.secret) {
                 result = StatusCode::UNAUTHORIZED;
@@ -1137,16 +1175,34 @@ async fn remove_device(
                 result = StatusCode::BAD_REQUEST;
                 return false;
             }
+            let recovered = match latest.recover_ranges(uploads) {
+                Ok(recovered) => recovered,
+                Err(_) => {
+                    storage_unavailable = true;
+                    result = StatusCode::SERVICE_UNAVAILABLE;
+                    return false;
+                }
+            };
             if latest.titles.retire(&device).is_err() {
                 result = StatusCode::SERVICE_UNAVAILABLE;
-                return false;
+                return recovered;
             }
-            uploads.remove(&device)
-                && latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
+            if uploads.persist_removal(&device).is_err() {
+                storage_unavailable = true;
+                result = StatusCode::SERVICE_UNAVAILABLE;
+                let _ = uploads.invalidate_titles(&device);
+                return latest.refresh(Local::now().date_naive(), Utc::now(), uploads) || recovered;
+            }
+            (uploads.remove(&device)
+                && latest.refresh(Local::now().date_naive(), Utc::now(), uploads))
+                || recovered
         });
         match result {
             StatusCode::UNAUTHORIZED => unauthorized(),
             StatusCode::BAD_REQUEST => reply(result, json!({"error":"local_device"})),
+            StatusCode::SERVICE_UNAVAILABLE if storage_unavailable => {
+                reply(result, json!({"error":"fixed_range_storage_unavailable"}))
+            }
             StatusCode::SERVICE_UNAVAILABLE => {
                 reply(result, json!({"error":"title_policy_unavailable"}))
             }

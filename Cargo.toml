@@ -18,6 +18,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 http = "1"
 iana-time-zone = "0.1"
 json-patch = { version = "5.0", default-features = false }
+ring = "0.17"
 ryu-js = "1"
 semver = "1"
 serde = { version = "1", features = ["derive"] }

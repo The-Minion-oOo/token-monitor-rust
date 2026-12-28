@@ -288,6 +288,10 @@ impl Device {
         self.received = now;
     }
 
+    pub(super) fn received_at(&self) -> DateTime<Utc> {
+        self.received
+    }
+
     pub(super) fn limits(&self, now: DateTime<Utc>) -> Option<limits::Source<'_>> {
         self.limits.as_ref().map(|limits| limits::Source {
             device: &self.id,
@@ -359,6 +363,45 @@ impl Device {
                     .map(|period| (key.to_owned(), Value::Object(period.clone())))
             })
             .collect();
+        self.wire_with_periods(now, periods)
+    }
+
+    /// Enough of the normalized record to keep the offline device in the range views.
+    pub(super) fn retained_record(&self) -> Value {
+        let periods = PERIODS
+            .into_iter()
+            .zip(&self.periods)
+            .filter_map(|(key, data)| Some((key.to_owned(), Value::Object(data.clone()?))))
+            .collect();
+        let mut record = self.wire_with_periods(self.received, periods);
+        if let Some(stamp) = &self.fixed_stamp {
+            record["updatedAt"] = json!(stamp);
+        }
+        if let Some(history) = self.history.wire() {
+            record["history"] = history.clone();
+        }
+        if self.usage_unknown {
+            record["allTimeTokensUnavailable"] = true.into();
+        }
+        if let Some(cutoff) = self.history_cutoff {
+            record["historyThrough"] = json!(cutoff);
+        }
+        record
+    }
+
+    pub(super) fn restore_record(record: &Value) -> Option<Self> {
+        let id = record["deviceId"]
+            .as_str()
+            .filter(|id| super::uploads::valid_device(id))?;
+        let mut device = Self::new(id, record, time(&record["receivedAt"])?);
+        device.history_cutoff = record["historyThrough"]
+            .as_str()
+            .and_then(history::parse_date);
+        device.fixed_observation()?;
+        Some(device)
+    }
+
+    fn wire_with_periods(&self, now: DateTime<Utc>, periods: Map<String, Value>) -> Value {
         let mut object = json!({
             "deviceId": self.id, "hostname": self.name.as_deref().unwrap_or(&self.id),
             "updatedAt": self.updated.unwrap_or(self.received), "receivedAt": self.received,
