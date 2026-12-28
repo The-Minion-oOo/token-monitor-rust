@@ -454,12 +454,11 @@ fn workbuddy_total(own: &[Account]) -> Option<Account> {
     let [first, _, ..] = own else {
         return None;
     };
-    let window = |account: &Account| match account.quota.as_ref()?.windows.as_slice() {
-        [window] if !is_stale(account) => Some(window.clone()),
-        _ => None,
-    };
-    let mut total = window(first)?;
-    let mut sum = Credits::default();
+    let windows = &first.quota.as_ref()?.windows;
+    if windows.is_empty() {
+        return None;
+    }
+    let mut sums = vec![Credits::default(); windows.len()];
     let mut keys = std::collections::BTreeSet::new();
     for account in own {
         let details = account.details()?;
@@ -468,29 +467,67 @@ fn workbuddy_total(own: &[Account]) -> Option<Account> {
             .as_ref()
             .and_then(|origin| origin.key.clone());
         let key = details.key.as_ref().map(|key| key.key.clone()).or(origin)?;
-        let one = window(account)?;
-        let credits = one.credits?;
-        let fits = |amount: f64| (0.0..=credits.limit).contains(&amount);
-        let alike = account.provider == first.provider
-            && (&one.label, one.reset) == (&total.label, total.reset);
-        if !alike || !keys.insert(key) || !fits(credits.used) || !fits(credits.left) {
+        let own_windows = &account.quota.as_ref()?.windows;
+        if account.provider != first.provider
+            || is_stale(account)
+            || own_windows.len() != windows.len()
+            || !keys.insert(key)
+        {
             return None;
         }
-        sum.used += credits.used;
-        sum.limit += credits.limit;
-        sum.left += credits.left;
+        let mut matched = vec![false; windows.len()];
+        for one in own_windows {
+            let credits = one.credits?;
+            let fits = |amount: f64| (0.0..=credits.limit).contains(&amount);
+            let index = windows.iter().position(|other| {
+                one.label == other.label
+                    && one.kind == other.kind
+                    && one.reset == other.reset
+                    && one.end == other.end
+                    && one.length == other.length
+                    && one.minutes == other.minutes
+            })?;
+            if matched[index]
+                || !credits.limit.is_finite()
+                || credits.limit <= 0.0
+                || !fits(credits.used)
+                || !fits(credits.left)
+            {
+                return None;
+            }
+            matched[index] = true;
+            let sum = &mut sums[index];
+            sum.used += credits.used;
+            sum.limit += credits.limit;
+            sum.left += credits.left;
+        }
     }
-    let used = (sum.limit.is_finite() && sum.limit > 0.0).then(|| sum.used / sum.limit * 100.0);
-    total.used = Some(used?);
-    let [used, limit, left] = [sum.used, sum.limit, sum.left].map(tool_limits::credits);
-    total.detail = Some(format!("{used} of {limit} credits used · {left} remaining"));
-    total.label = "Total credits".into();
-    total.credits = Some(sum);
+    let combined: Vec<_> = windows
+        .iter()
+        .cloned()
+        .zip(sums)
+        .map(|(mut window, sum)| {
+            if ![sum.used, sum.limit, sum.left]
+                .into_iter()
+                .all(f64::is_finite)
+            {
+                return None;
+            }
+            window.used = Some(sum.used / sum.limit * 100.0);
+            let [used, limit, left] = [sum.used, sum.limit, sum.left].map(tool_limits::credits);
+            window.detail = Some(format!("{used} of {limit} credits used · {left} remaining"));
+            if windows.len() == 1 {
+                window.label = "Total credits".into();
+            }
+            window.credits = Some(sum);
+            Some(window)
+        })
+        .collect::<Option<_>>()?;
     let quotas = || own.iter().filter_map(|account| account.quota.as_ref());
     let mut quota = quotas().min_by_key(|quota| quota.expires())?.clone();
     quota.checked = quotas().map(|quota| quota.checked).min()?;
     quota.history = Default::default();
-    quota.windows = vec![total];
+    quota.windows = combined;
     quota.accounts.clear();
     Some(Account {
         name: None,

@@ -152,15 +152,18 @@ pub(super) fn read(
     match command.map(|command| command.read(home, cancel)) {
         // Without a Claude Code that knows the command, the status line is all there is.
         None | Some(Err(Error::Missing)) => saved,
-        Some(windows) => Ok(Snapshot {
-            checked: Utc::now(),
-            windows: windows?,
-            account: None,
-            plan: None,
-            credits: None,
-            reset_credits: None,
-            reset_ends: Vec::new(),
-        }),
+        Some(usage) => {
+            let usage = usage?;
+            Ok(Snapshot {
+                checked: Utc::now(),
+                windows: usage.windows,
+                account: None,
+                plan: usage.plan,
+                credits: None,
+                reset_credits: None,
+                reset_ends: Vec::new(),
+            })
+        }
     }
 }
 

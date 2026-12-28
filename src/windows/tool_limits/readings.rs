@@ -134,9 +134,27 @@ impl Snapshot {
             .map(|row| {
                 let known = accounts.iter().position(|known| known.key == row.account);
                 let owner = known.unwrap_or_else(|| {
+                    let plan = self.plan.clone().or_else(|| {
+                        if id != "volcengine" {
+                            return None;
+                        }
+                        let (name, _) = row.label.split_once(" · ")?;
+                        let same = self
+                            .rows
+                            .iter()
+                            .filter(|other| other.account == row.account)
+                            .all(|other| {
+                                other
+                                    .label
+                                    .split_once(" · ")
+                                    .is_some_and(|(label, _)| label == name)
+                            });
+                        (same && matches!(name, "Coding Plan" | "Agent Plan"))
+                            .then(|| name.to_owned())
+                    });
                     accounts.push(Account {
                         key: row.account.clone(),
-                        plan: self.plan.clone(),
+                        plan,
                         ..Default::default()
                     });
                     accounts.len() - 1
@@ -198,7 +216,34 @@ pub(super) fn parse(
         Source::MiniMaxBalanceCn => minimax_balance(&body, "CNY")?,
         Source::Kimi => coding::kimi(&body)?,
         Source::Cline => coding::cline(&body)?,
-        Source::ZaiGlobal | Source::ZaiChina | Source::ZaiTeam => coding::glm(&body)?,
+        Source::ZaiGlobal | Source::ZaiChina => coding::glm(&body)?,
+        Source::ZaiTeam => {
+            let fields = [
+                "planName",
+                "plan_name",
+                "packageName",
+                "package_name",
+                "plan",
+                "plan_type",
+                "planType",
+                "level",
+            ];
+            plan = fields
+                .into_iter()
+                .find_map(|key| body["data"][key].as_str().and_then(plan_name))
+                .map(|name| {
+                    name.split_whitespace()
+                        .map(|word| match word.to_ascii_lowercase().as_str() {
+                            "glm" => "GLM",
+                            "zai" | "z.ai" => "Z.ai",
+                            _ => word,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .or_else(|| Some("Team".into()));
+            coding::glm(&body)?
+        }
         Source::OpenRouterKey => cloud::openrouter_key(&body, received)?,
         Source::OpenRouterCredits => cloud::openrouter_credits(&body)?,
         Source::Ollama => cloud::ollama(&body, &mut notices)?,

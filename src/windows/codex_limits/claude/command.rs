@@ -46,6 +46,11 @@ pub(in crate::windows) struct Command {
     exe: Option<PathBuf>,
 }
 
+pub(super) struct Usage {
+    pub(super) windows: Vec<Window>,
+    pub(super) plan: Option<String>,
+}
+
 impl Command {
     pub(in crate::windows) fn new(folder: PathBuf) -> Self {
         Self { folder, exe: None }
@@ -57,7 +62,7 @@ impl Command {
         Self { folder, exe }
     }
 
-    pub(super) fn read(&self, home: &Path, cancel: &AtomicBool) -> Result<Vec<Window>, Error> {
+    pub(super) fn read(&self, home: &Path, cancel: &AtomicBool) -> Result<Usage, Error> {
         let exe = self.exe.clone().or_else(executable);
         let exe = exe.ok_or(Error::Missing)?;
         prepare(&self.folder).map_err(|_| Error::Start)?;
@@ -86,7 +91,10 @@ impl Command {
         if windows.is_empty() {
             return Err(Error::Unavailable);
         }
-        Ok(windows)
+        Ok(Usage {
+            windows,
+            plan: plan(&text).map(str::to_owned),
+        })
     }
 }
 
@@ -158,6 +166,7 @@ fn executable() -> Option<PathBuf> {
 fn windows(text: &str, now: DateTime<Local>) -> Vec<Window> {
     let mut found = [(300, None, None), (10080, None, None)];
     let mut current = None;
+    let mut dated_reset = None;
     for line in text.lines() {
         let plain: String = line.chars().filter(char::is_ascii_alphanumeric).collect();
         let plain = plain.to_ascii_lowercase();
@@ -169,21 +178,53 @@ fn windows(text: &str, now: DateTime<Local>) -> Vec<Window> {
                 || rest.starts_with(|first: char| first.is_ascii_digit());
             current = whole.then_some(1);
         }
+        let when = reset_with_shape(line, now);
+        dated_reset = dated_reset.or(when.filter(|(_, dated)| *dated));
         if let Some(index) = current {
             let (_, percent, reset) = &mut found[index];
             *percent = percent.or_else(|| used(line));
-            *reset = reset.or_else(|| resets(line, now));
+            *reset = reset.or(when);
         }
+    }
+    // A redraw can put both resets in the weekly section. A distinct date plus a
+    // bare time is enough to assign them. Two bare times do not say which is which.
+    if found[0].2.is_none()
+        && found[1].2.is_some_and(|(_, dated)| !dated)
+        && let Some(dated) = dated_reset
+    {
+        found[0].2 = found[1].2;
+        found[1].2 = Some(dated);
     }
     let windows = found.into_iter().filter_map(|(minutes, used, reset)| {
         Some(Window {
             bucket: None,
             minutes,
             used: used?,
-            reset,
+            reset: reset.map(|(at, _)| at),
         })
     });
     windows.collect()
+}
+
+fn plan(text: &str) -> Option<&'static str> {
+    text.lines().find_map(|line| {
+        let (heading, value) = line.split_once(':')?;
+        let heading = heading.trim();
+        if !heading.eq_ignore_ascii_case("plan") && !heading.eq_ignore_ascii_case("subscription") {
+            return None;
+        }
+        let name = value.to_ascii_lowercase().replace([' ', '_', '-'], "");
+        let name = name.strip_prefix("claude").unwrap_or(&name);
+        Some(match name {
+            "free" => "Free",
+            "pro" => "Pro",
+            "max" | "max5x" => "Max",
+            "ultra" | "max20x" => "Ultra",
+            "team" => "Team",
+            "enterprise" => "Enterprise",
+            _ => return None,
+        })
+    })
 }
 
 /// The used share in a line such as `12% used` or `88% left`.
@@ -204,7 +245,7 @@ fn used(line: &str) -> Option<f64> {
 
 /// The time in a line such as `Resets 7:30pm`, `resets Dec 28 at 7pm (Europe/Paris)` or
 /// `Resets Jun 19`. Claude Code writes it in the time zone of this computer and without a year.
-fn resets(line: &str, now: DateTime<Local>) -> Option<DateTime<Utc>> {
+fn reset_with_shape(line: &str, now: DateTime<Local>) -> Option<(DateTime<Utc>, bool)> {
     let line = line.to_ascii_lowercase();
     let (_, text) = line.split_once("resets")?;
     let text = text.split('(').next()?;
@@ -233,7 +274,8 @@ fn resets(line: &str, now: DateTime<Local>) -> Option<DateTime<Utc>> {
     let local = |date: NaiveDate, time| date.and_time(time).and_local_timezone(Local).earliest();
     // One that has just passed isn't the next day's or year's.
     let later = |at: &DateTime<Local>| *at > now - TimeDelta::minutes(10);
-    let at = if let Some(time) = clock(&words) {
+    let time = clock(&words);
+    let at = if let Some(time) = time {
         let today = now.date_naive();
         local(today, time)
             .filter(later)
@@ -254,7 +296,9 @@ fn resets(line: &str, now: DateTime<Local>) -> Option<DateTime<Utc>> {
             .filter(later)
             .or_else(|| on(now.year() + 1))?
     };
-    Some(at.to_utc()).filter(plausible)
+    Some(at.to_utc())
+        .filter(plausible)
+        .map(|at| (at, time.is_none()))
 }
 
 #[cfg(test)]
@@ -279,6 +323,9 @@ mod tests {
         assert_eq!(weekly.used, 20.0);
         assert_eq!(session.reset, Some(local("2026-12-28 18:00").to_utc()));
         assert_eq!(weekly.reset, Some(local("2026-12-29 19:00").to_utc()));
+        assert_eq!(plan(text), Some("Ultra"));
+        assert_eq!(plan("Subscription: Max 5x"), Some("Max"));
+        assert_eq!(plan("Plan: fixture@example.test"), None);
     }
 
     /// Every window as its minutes, used share and reset in local time.

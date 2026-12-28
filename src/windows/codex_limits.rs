@@ -171,7 +171,11 @@ impl rpc::Snapshot {
                     provider: AccountProvider::Codex,
                     key,
                 }),
-            plan: self.plan.as_deref().and_then(codex_plan),
+            plan: if provider == Provider::CLAUDE {
+                self.plan.clone()
+            } else {
+                self.plan.as_deref().and_then(codex_plan)
+            },
             credits: self.credits.map(|credits| match credits {
                 rpc::Credits::Balance(balance) => balance.to_string(),
                 rpc::Credits::Unlimited => "∞".into(),

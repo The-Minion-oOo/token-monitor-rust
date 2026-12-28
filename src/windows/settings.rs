@@ -200,8 +200,16 @@ impl TrayApp {
             ),
         ];
         ui.add_space(3.0);
+        let room = ui.available_height();
+        let height = if self.shown_view() == Page::Usage && room >= 440.0 {
+            // Keep the Home total in view below the open settings sections.
+            room - 124.0
+        } else {
+            room
+        };
         egui::ScrollArea::vertical()
             .id_salt("settings-sections")
+            .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;

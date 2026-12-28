@@ -332,13 +332,17 @@ fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
     let id = state.provider.id();
     let account = quota.and_then(|quota| quota.accounts.first());
     let key = account.and_then(|account| account.key.as_ref());
-    let plan = account.and_then(|account| account.plan.as_deref());
+    let entry = state.provider.entry().id;
+    // These plan names are derived for the local Limits view.
+    let plan = account
+        .and_then(|account| account.plan.as_deref())
+        .filter(|_| !matches!(entry, "claude" | "volcengine" | "zaiteam"));
     let mut windows: Vec<_> = quota
         .iter()
         .flat_map(|quota| &quota.windows)
         // That a plan ran out stays on this computer.
         .filter(|window| window.amount.as_deref() != Some(ENDED) && window.typesafe_usage.is_none())
-        .map(write_window)
+        .map(|window| window_wire(window, entry != "trae"))
         .collect();
     if let Some(credits) = account.and_then(|account| account.credits.as_deref()) {
         let mut window = json!({
@@ -403,7 +407,12 @@ fn amount(window: &mut Value, text: &str) {
     }
 }
 
+#[cfg(test)]
 fn write_window(window: &Window) -> Value {
+    window_wire(window, true)
+}
+
+fn window_wire(window: &Window, share_credit_totals: bool) -> Value {
     let kind = match window.kind {
         Kind::Session => "session",
         Kind::Daily => "daily",
@@ -459,7 +468,7 @@ fn write_window(window: &Window) -> Value {
     if window.note_only {
         row["showMeter"] = false.into();
     }
-    if let Some(credits) = window.credits {
+    if let Some(credits) = window.credits.filter(|_| share_credit_totals) {
         row["metric"] = "credits".into();
         row["currency"] = "CREDITS".into();
         row["used"] = json!(credits.used);
@@ -1482,6 +1491,35 @@ mod tests {
         let origin = account.origin.as_ref().unwrap();
         assert_eq!(origin.device.as_deref(), Some("Laptop"));
         assert_eq!(origin.source, Some("RPC"));
+    }
+
+    #[test]
+    fn new_local_plan_labels_and_trae_credit_components_are_not_shared() {
+        for (id, title) in [
+            ("claude", "Ultra"),
+            ("volcengine", "Agent Plan"),
+            ("zaiteam", "GLM Team Plus"),
+        ] {
+            let mut own = state(id, Status::Ready, session(20.0), 1);
+            own.quota.as_mut().unwrap().accounts = vec![Account {
+                plan: Some(title.into()),
+                ..Default::default()
+            }];
+            let wire = write(&[own], PC, AGAIN);
+            assert_eq!(wire["providers"][0]["accountLabel"], "", "{id}");
+            assert_eq!(wire["providers"][0]["windows"][0]["usedPercent"], 20.0);
+        }
+        let mut trae = state("trae", Status::Ready, session(100.0), 1);
+        trae.quota.as_mut().unwrap().windows[0].credits = Some(Credits {
+            used: 285.0,
+            limit: 260.0,
+            left: 0.0,
+        });
+        let wire = write(&[trae], PC, AGAIN);
+        let window = &wire["providers"][0]["windows"][0];
+        assert_eq!(window["usedPercent"], 100.0);
+        assert!(window.get("limit").is_none());
+        assert!(window.get("remaining").is_none());
     }
 
     #[test]
