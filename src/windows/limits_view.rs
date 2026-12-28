@@ -299,6 +299,9 @@ impl Account {
             .quota
             .as_ref()
             .map_or(Vec::new(), |q| q.windows.clone());
+        if self.provider.id() == "cline" {
+            cline_month_detail(&mut windows);
+        }
         if let Some(credits) = self.details().and_then(|account| account.credits.clone()) {
             windows.push(Window::named(
                 "Credits".into(),
@@ -309,6 +312,29 @@ impl Account {
             ));
         }
         windows
+    }
+}
+
+fn cline_month_detail(windows: &mut Vec<Window>) {
+    let monthly_spend = windows.iter().position(|window| {
+        window.spent
+            && window.label == "Usage credits"
+            && window
+                .money
+                .as_ref()
+                .is_some_and(|(currency, _)| currency == "USD")
+    });
+    let Some(spend) = monthly_spend else { return };
+    if let Some(balance) = windows
+        .iter()
+        .position(|window| window.credit_balance.is_some())
+    {
+        let amount = windows[spend].value(Language::English, false);
+        let detail = limit_readings::LocalDetail::Text("Month spent", amount);
+        windows[balance].local_details = Some([detail].as_slice().into());
+        windows.remove(spend);
+    } else {
+        windows[spend].label = "Month spent".into();
     }
 }
 

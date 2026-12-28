@@ -455,12 +455,19 @@ fn write_window(window: &Window) -> Value {
     if window.extra {
         row["additional"] = true.into();
     }
+    if window.note_only {
+        row["showMeter"] = false.into();
+    }
     if let Some(credits) = window.credits {
         row["metric"] = "credits".into();
         row["currency"] = "CREDITS".into();
         row["used"] = json!(credits.used);
         row["limit"] = json!(credits.limit);
         row["remaining"] = json!(credits.left);
+    } else if let Some(balance) = window.credit_balance {
+        row["metric"] = "credits".into();
+        row["currency"] = "CREDITS".into();
+        row["remaining"] = json!(balance);
     } else if let Some((currency, total)) = &window.money {
         row["currency"] = currency.to_uppercase().into();
         if window.spent {
@@ -665,6 +672,15 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
         _ => Kind::Billing,
     };
     let label = window["label"].as_str().unwrap_or_default();
+    let cline = provider.id() == "cline";
+    if cline
+        && label == "Credits"
+        && window["metric"] == "credits"
+        && window["currency"] == "CREDITS"
+    {
+        let balance = window["remaining"].as_f64().filter(|value| *value >= 0.0)?;
+        return Some(Window::balance_in_credits(balance));
+    }
     let used = window["usedPercent"].as_f64();
     let reset = instant(&window["resetsAt"]);
     let length = window["windowMinutes"].as_f64().filter(|m| *m > 0.0);
@@ -745,6 +761,7 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
         read
     };
     read.extra |= extra;
+    read.note_only = cline && label == "Usage credits" && read.spent;
     read.end = End::from_name(window["boundaryKind"].as_str());
     let whole = (window["currency"] == "CREDITS" && used.is_some()).then_some([
         spent,
@@ -1253,6 +1270,48 @@ mod tests {
         for own in received(&rows, false) {
             assert!(own.quota.unwrap().windows[0].local_details.is_none());
         }
+    }
+
+    #[test]
+    fn cline_credit_balance_and_paid_usage_keep_different_units() {
+        let credits = Window::balance_in_credits(0.5);
+        let mut spend = Window::named(
+            "Usage credits".into(),
+            None,
+            None,
+            Some("$1.25".into()),
+            None,
+        );
+        spend.money = Some(("USD".into(), "1.25".into()));
+        spend.note_only = true;
+        spend.spent = true;
+        let reading = state(
+            "cline",
+            Status::Ready,
+            vec![Window::timed(300, 25.0, None), credits, spend],
+            0,
+        );
+        let mut shared = Shared::default();
+        shared.update(std::slice::from_ref(&reading), PC, Duration::from_secs(300));
+        for include_spend in [false, true] {
+            let upload = shared.upload(include_spend).unwrap();
+            let windows = upload["providers"][0]["windows"].as_array().unwrap();
+            assert_eq!(windows.len(), if include_spend { 3 } else { 2 });
+            assert_eq!(windows[1]["currency"], "CREDITS");
+            assert_eq!(windows[1]["remaining"], 0.5);
+            assert_eq!(windows[1]["showMeter"], false);
+            assert!(windows[1].get("limit").is_none());
+            if include_spend {
+                assert_eq!(windows[2]["currency"], "USD");
+                assert_eq!(windows[2]["used"], 1.25);
+                assert_eq!(windows[2]["showMeter"], false);
+            }
+        }
+        let received = received(&[reading], false);
+        let windows = &received[0].quota.as_ref().unwrap().windows;
+        assert_eq!(windows[1].credit_balance, Some(0.5));
+        assert!(!windows[1].shows_meter() && !windows[2].shows_meter());
+        assert_eq!(windows[2].money, Some(("USD".into(), "1.25".into())));
     }
 
     #[test]

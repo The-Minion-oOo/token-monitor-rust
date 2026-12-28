@@ -364,6 +364,8 @@ pub(super) struct Window {
     pub(super) local_details: Option<Arc<[LocalDetail]>>,
     /// The detail gives an exact amount spent or enough amounts to calculate it.
     pub(super) spend_detail: bool,
+    /// The provider supplied a number without a quota meter.
+    pub(super) note_only: bool,
     pub(super) label: String,
     /// The length of a Codex or Claude window. Zero for the other providers.
     pub(super) minutes: u32,
@@ -381,6 +383,8 @@ pub(super) struct Window {
     pub(super) amount: Option<String>,
     /// The currency and the number of a balance, or of what was `spent`.
     pub(super) money: Option<(String, String)>,
+    /// A prepaid credit balance with its own unit and no denominator.
+    pub(super) credit_balance: Option<f64>,
     pub(super) spent: bool,
     pub(super) spend: Option<Spend>,
     pub(super) credits: Option<Credits>,
@@ -491,8 +495,10 @@ impl Window {
             antigravity_lane: None,
             amount: None,
             money: None,
+            credit_balance: None,
             spent: false,
             spend_detail: false,
+            note_only: false,
             credits: None,
             spend: None,
             reset: reset.filter(plausible),
@@ -559,8 +565,10 @@ impl Window {
             antigravity_lane: None,
             amount,
             money: None,
+            credit_balance: None,
             spent: false,
             spend_detail: false,
+            note_only: false,
             credits: None,
             spend: None,
             reset: reset.filter(plausible),
@@ -568,12 +576,25 @@ impl Window {
         }
     }
 
+    pub(super) fn balance_in_credits(credits: f64) -> Self {
+        let mut row = Self::named(
+            "Credits".into(),
+            None,
+            None,
+            Some(format!("{credits:.4}")),
+            None,
+        );
+        row.credit_balance = Some(credits);
+        row.note_only = true;
+        row
+    }
+
     pub(super) fn left(&self) -> Option<f64> {
         self.used.map(|used| 100.0 - used)
     }
 
     pub(super) fn shows_meter(&self) -> bool {
-        self.antigravity_lane.is_none() || self.used.is_some()
+        !self.note_only && (self.antigravity_lane.is_none() || self.used.is_some())
     }
 
     /// A top-up meter uses the remaining funds and this month's spend for display.

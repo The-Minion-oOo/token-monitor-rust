@@ -20,6 +20,7 @@ const JOURNAL_ERROR: &str = "Could not keep the pending account labels on this c
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(in crate::windows) enum Provider {
     Antigravity,
+    Cline,
     Codex,
     CommandCode,
     Factory,
@@ -36,8 +37,9 @@ pub(in crate::windows) enum Provider {
 }
 
 impl Provider {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Antigravity,
+        Self::Cline,
         Self::Codex,
         Self::CommandCode,
         Self::Factory,
@@ -61,6 +63,7 @@ impl Provider {
     fn name(self) -> &'static str {
         match self {
             Self::Antigravity => "antigravity",
+            Self::Cline => "cline",
             Self::Codex => "codex",
             Self::CommandCode => "commandcode",
             Self::Factory => "factory",

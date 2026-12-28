@@ -68,7 +68,7 @@ impl Window {
     }
 }
 
-pub(super) fn cline(body: &Value) -> Result<Vec<Reading>, Error> {
+pub(in crate::windows::tool_limits) fn cline(body: &Value) -> Result<Vec<Reading>, Error> {
     if body["success"] != true {
         return Err(Error::Unavailable);
     }

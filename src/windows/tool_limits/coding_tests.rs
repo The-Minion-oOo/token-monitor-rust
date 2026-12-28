@@ -122,6 +122,10 @@ fn clinepass_reads_one_scoped_plan_request_in_window_order() {
         &Credential::new("fixture-clinepass".into(), String::new()),
         &AtomicBool::new(false),
         |host, route, headers| {
+            if route == "/api/v1/users/me" {
+                assert_eq!(host, "api.cline.bot");
+                return Err(http::Error::Status(404));
+            }
             assert_eq!(
                 (host, route),
                 ("api.cline.bot", "/api/v1/users/me/plan/usage-limits")
