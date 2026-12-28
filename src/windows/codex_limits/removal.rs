@@ -66,29 +66,39 @@ fn run(
     if !ours()? {
         return Ok(true);
     }
-    let signed_out = {
-        let _home = private_folder::hold(home).map_err(|_| FOREIGN)?;
-        private_folder::verify_account_files(home).map_err(|_| FOREIGN)?;
-        exe.is_some_and(|exe| {
-            let mut command = Command::new(exe);
-            rpc::in_managed_home(&mut command, home)
-                .arg("logout")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if let Some(route) = route {
-                route.apply(&mut command);
-            }
-            let child = in_background(&mut command).spawn();
-            child.is_ok_and(|mut child| wait(&mut child, TIME_LIMIT, cancelled).is_ok())
-        })
-    };
+    let signed_out = logout(exe, home, route, cancelled)?;
     for _ in 0..TRIES {
-        if !ours()? || private_folder::remove(home).is_ok() {
+        if !ours()? || private_folder::remove_owned(home).is_ok() {
             return Ok(signed_out);
         }
     }
     Err(STAYED)
+}
+
+pub(super) fn logout(
+    exe: Option<&Path>,
+    home: &Path,
+    route: Option<&proxy::Route>,
+    cancelled: &AtomicBool,
+) -> Result<bool, &'static str> {
+    let _home = private_folder::hold(home).map_err(|_| FOREIGN)?;
+    if !private_folder::marked(home) {
+        return Err(FOREIGN);
+    }
+    private_folder::verify_account_files(home).map_err(|_| FOREIGN)?;
+    Ok(exe.is_some_and(|exe| {
+        let mut command = Command::new(exe);
+        rpc::in_managed_home(&mut command, home)
+            .arg("logout")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(route) = route {
+            route.apply(&mut command);
+        }
+        let child = in_background(&mut command).spawn();
+        child.is_ok_and(|mut child| wait(&mut child, TIME_LIMIT, cancelled).is_ok())
+    }))
 }
 
 impl Profiles {

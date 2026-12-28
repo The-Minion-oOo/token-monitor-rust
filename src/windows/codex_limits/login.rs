@@ -71,16 +71,20 @@ impl Login {
             let ended = (|| {
                 let exe = executable().ok_or(Error::Missing.message(super::Source::Codex))?;
                 let folder = run(&exe, &root, route.as_ref(), time_limit, &stop, &say)?;
-                let home = folder
-                    .keep(SIGNED_IN)
-                    .map_err(|_| "Could not keep the folder of the Codex account.")?;
+                let home = match folder.keep(SIGNED_IN) {
+                    Ok(home) => home,
+                    Err(folder) => {
+                        end_setup(&exe, folder.path(), route.as_ref());
+                        return Err("Could not keep the folder of the Codex account.");
+                    }
+                };
                 let added = if stop.load(Ordering::Relaxed) {
                     Err("The sign-in was cancelled.")
                 } else {
                     save(Profile::managed(label, home.clone()))
                 };
                 if added.is_err() {
-                    let _ = private_folder::remove(&home);
+                    end_setup(&exe, &home, route.as_ref());
                 }
                 added
             })();
@@ -119,6 +123,12 @@ impl Drop for Login {
             let _ = worker.join();
         }
     }
+}
+
+fn end_setup(exe: &Path, home: &Path, route: Option<&proxy::Route>) {
+    // Cancelling the setup doesn't cancel signing out. Only the new home is used.
+    let _ = super::removal::logout(Some(exe), home, route, &AtomicBool::new(false));
+    let _ = private_folder::remove_owned(home);
 }
 
 const FAILED: &str = "Codex didn’t finish the sign-in.";
@@ -187,17 +197,18 @@ pub(super) fn wait(
 ) -> Result<(), &'static str> {
     let started = Instant::now();
     let ended = loop {
+        match child.try_wait() {
+            Ok(None) => (),
+            Ok(Some(status)) if status.success() => break Ok(()),
+            _ => break Err(FAILED),
+        }
         if cancelled.load(Ordering::Relaxed) {
             break Err("The sign-in was cancelled.");
         }
         if started.elapsed() > time_limit {
             break Err("The sign-in took too long. Try again.");
         }
-        match child.try_wait() {
-            Ok(None) => thread::sleep(Duration::from_millis(50)),
-            Ok(Some(status)) if status.success() => break Ok(()),
-            _ => break Err(FAILED),
-        }
+        thread::sleep(Duration::from_millis(50));
     };
     // Only Codex itself. The browser it opened stays.
     let _ = child.kill();
@@ -461,6 +472,56 @@ mod tests {
         test.sign_in(SIGNS_IN);
         assert_eq!(test.profiles.message, Some(TAKEN));
         assert!(test.profiles.logins.running.is_none() && test.folders().len() == 1);
+    }
+
+    #[test]
+    fn review_a_a_successful_login_is_signed_out_when_saving_the_profile_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("codex.cmd");
+        fs::write(
+            &exe,
+            concat!(
+                "@echo off\r\n",
+                "echo %*>>\"%~dp0args.txt\"\r\n",
+                "echo %CODEX_HOME%>>\"%~dp0homes.txt\"\r\n",
+                "exit /b 0\r\n",
+            ),
+        )
+        .unwrap();
+        let login_root = root.path().join("accounts");
+        let mut login = Login::start(
+            move || Some(exe),
+            login_root.clone(),
+            "Fixture".into(),
+            None,
+            Duration::from_secs(5),
+            &Context::default(),
+            |_| Err("Fixture could not save."),
+        )
+        .unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        let result = loop {
+            if let Some(result) = login.poll() {
+                break result;
+            }
+            assert!(Instant::now() < end);
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(matches!(result, Err("Fixture could not save.")));
+        assert_eq!(fs::read_dir(login_root).unwrap().count(), 0);
+        let args = fs::read_to_string(root.path().join("args.txt")).unwrap();
+        assert_eq!(args.lines().count(), 2, "{args}");
+        let mut commands = args
+            .lines()
+            .filter_map(|line| line.split_whitespace().last());
+        assert_eq!(commands.next(), Some("login"));
+        assert_eq!(commands.next(), Some("logout"));
+        let homes = fs::read_to_string(root.path().join("homes.txt")).unwrap();
+        assert!(
+            homes
+                .lines()
+                .all(|path| Path::new(path).starts_with(root.path()))
+        );
     }
 
     #[test]

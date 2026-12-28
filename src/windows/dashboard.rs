@@ -320,6 +320,8 @@ impl TrayApp {
             totals,
             by_tool: range_usage.totals,
             metrics,
+            metrics_dates_partial: period == Period::AllTime
+                && lifetime.is_some_and(|overview| !overview.dates_complete),
             parts,
             separate_parts,
             days,
@@ -472,6 +474,7 @@ pub(super) struct OverviewFrame {
     totals: Option<u128>,
     by_tool: Option<ByTool<u128>>,
     metrics: OverviewCounts,
+    metrics_dates_partial: bool,
     parts: Option<[u128; 4]>,
     separate_parts: Option<[u128; 5]>,
     days: Vec<ChartDay>,
@@ -525,6 +528,7 @@ impl PartialEq for OverviewFrame {
             totals,
             by_tool,
             metrics,
+            metrics_dates_partial,
             parts,
             separate_parts,
             days,
@@ -549,6 +553,7 @@ impl PartialEq for OverviewFrame {
             && self.totals == *totals
             && self.by_tool == *by_tool
             && self.metrics == *metrics
+            && self.metrics_dates_partial == *metrics_dates_partial
             && self.parts == *parts
             && self.separate_parts == *separate_parts
             && self.days == *days
@@ -590,6 +595,7 @@ impl OverviewFrame {
             totals: usage.tokens,
             by_tool,
             metrics: usage.counts,
+            metrics_dates_partial: false,
             parts: None,
             separate_parts: usage.parts,
             days: Vec::new(),
@@ -745,6 +751,12 @@ impl OverviewFrame {
                     // The main window shows the total above every view.
                     let total = preferences.is_some().then_some((totals, cost.as_str()));
                     usage_card(ui, total, &ribbon, metrics, running_in_hero);
+                    if self.metrics_dates_partial {
+                        ui.small(desktop_locale::phrase(
+                            ui,
+                            "Time and messages include dated records only",
+                        ));
+                    }
                     if let Some(scope) = &self.scoped {
                         let notice = if scope.usage_partial {
                             Some(Text::DashboardPartialDevices)

@@ -305,7 +305,7 @@ impl Limits {
 
     fn next_check(&self, now: Instant) -> Option<Instant> {
         let due = if self.background {
-            self.timing.due(self.settings, now)
+            Some(self.timing.due(self.settings, now))
         } else {
             self.attempted
                 .map(|attempted| attempted + self.timing.interval(self.settings))
@@ -313,10 +313,9 @@ impl Limits {
         match self.signed_out {
             // After a sign-in in a terminal the limits come without a click.
             Some(before) if self.sign_in_written() != before => Some(now),
-            Some(_) => Some(
-                due.filter(|due| *due <= now && self.background)
-                    .unwrap_or(now + limit_checks::LOOK),
-            ),
+            Some(_) => Some(due.map_or(now + limit_checks::LOOK, |due| {
+                due.min(now + limit_checks::LOOK)
+            })),
             None => due,
         }
     }
@@ -736,6 +735,38 @@ impl Limits {
             "invalid"
         };
         emit_benchmark(BenchmarkEvent::CodexProxy { status });
+    }
+
+    #[cfg(windows)]
+    pub(super) fn legacy_quota_alert(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Option<crate::desktop_plugins::LegacyCodex<'_>> {
+        if self.source != Source::Codex || self.switching.is_some() {
+            return None;
+        }
+        let State::Loaded(reading) = &self.state else {
+            return None;
+        };
+        let snapshot = &reading.snapshot;
+        if !fresh(snapshot.checked, now, self.max_age()) {
+            return None;
+        }
+        let mut sessions = snapshot
+            .windows
+            .iter()
+            .filter(|window| window.bucket.is_none() && window.minutes == 300);
+        let window = sessions.next()?;
+        if sessions.next().is_some() {
+            return None;
+        }
+        let reset = window.reset.filter(|reset| *reset > now)?;
+        Some(crate::desktop_plugins::LegacyCodex {
+            binding: snapshot.account.as_ref()?.binding(),
+            checked: snapshot.checked,
+            reset,
+            started: reset - TimeDelta::minutes(i64::from(window.minutes)),
+        })
     }
 
     pub(super) fn verified_presentation_key(&self, now: DateTime<Utc>) -> Option<&str> {

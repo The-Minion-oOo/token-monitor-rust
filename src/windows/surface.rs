@@ -303,6 +303,13 @@ pub(super) unsafe fn popup_message<S>(
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
+/// Updates the native name exposed for this window.
+pub(super) fn label_window(window: HWND, title: &str, scope: Option<&str>) {
+    let title = scope.map_or_else(|| title.to_owned(), |scope| format!("{title} · {scope}"));
+    let title: Vec<_> = title.encode_utf16().chain([0]).collect();
+    unsafe { SetWindowTextW(window, title.as_ptr()) };
+}
+
 pub(super) fn cursor() -> Option<POINT> {
     let mut point = POINT::default();
     (unsafe { GetCursorPos(&mut point) } != 0).then_some(point)

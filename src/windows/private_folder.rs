@@ -19,9 +19,10 @@ use windows_sys::Win32::Security::{
     SetSecurityDescriptorDacl,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    GetFileInformationByHandle,
+    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, DELETE, FILE_ALL_ACCESS,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileDispositionInfo, GetFileInformationByHandle, SetFileInformationByHandle,
 };
 
 const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
@@ -48,24 +49,24 @@ impl PrivateFolder {
     }
 
     /// Keeps it for good, under a name that [`clean_up`] doesn't look for.
-    pub(super) fn keep(self, prefix: &str) -> io::Result<PathBuf> {
-        let parent = self.0.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let _parent = hold(parent)?;
-        directory(&fs::symlink_metadata(&self.0)?)?;
-        let name = self.0.file_name().and_then(|name| name.to_str());
-        let number = name.map_or("", |name| &name[name.len().saturating_sub(DIGITS)..]);
-        let kept = self.0.with_file_name(format!("{prefix}{number}"));
-        // A virus scanner can hold a new file for a moment.
-        let mut tries = 0;
-        while let Err(error) = fs::rename(&self.0, &kept) {
-            if tries == 5 {
-                return Err(error);
+    pub(super) fn keep(mut self, prefix: &str) -> Result<PathBuf, Self> {
+        let rename = || -> io::Result<PathBuf> {
+            let parent = self.0.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let _parent = hold(parent)?;
+            directory(&fs::symlink_metadata(&self.0)?)?;
+            let name = self.0.file_name().and_then(|name| name.to_str());
+            let number = name.map_or("", |name| &name[name.len().saturating_sub(DIGITS)..]);
+            let kept = self.0.with_file_name(format!("{prefix}{number}"));
+            retry(|| fs::rename(&self.0, &kept))?;
+            Ok(kept)
+        };
+        match rename() {
+            Ok(kept) => {
+                self.0.clear();
+                Ok(kept)
             }
-            tries += 1;
-            thread::sleep(Duration::from_millis(50));
+            Err(_) => Err(self),
         }
-        std::mem::forget(self);
-        Ok(kept)
     }
 
     /// Like dropping it, but says whether something stayed.
@@ -76,7 +77,13 @@ impl PrivateFolder {
 
 impl Drop for PrivateFolder {
     fn drop(&mut self) {
-        let _ = remove(&self.0);
+        if !self.0.as_os_str().is_empty() {
+            let _ = if marked(&self.0) {
+                remove_owned(&self.0)
+            } else {
+                remove(&self.0)
+            };
+        }
     }
 }
 
@@ -153,6 +160,10 @@ pub(super) fn hold(path: &Path) -> io::Result<Vec<fs::File>> {
 
 pub(super) fn mark_owned(path: &Path) -> io::Result<()> {
     let _folder = hold(path)?;
+    write_marker(path)
+}
+
+fn write_marker(path: &Path) -> io::Result<()> {
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -222,30 +233,47 @@ pub(super) fn verify_account_files(home: &Path) -> io::Result<()> {
 /// Removes the folders that stayed because the app ended before it could. Only for a time
 /// when none is in use.
 pub(super) fn clean_up(parent: &Path, prefix: &str) {
-    clean_matching(parent, prefix, |_| true);
+    clean_matching(parent, prefix, remove);
 }
 
 pub(super) fn clean_up_owned(parent: &Path, prefix: &str) {
-    clean_matching(parent, prefix, marked);
+    clean_matching(parent, prefix, remove_owned);
 }
 
-fn clean_matching(parent: &Path, prefix: &str, matches: impl Fn(&Path) -> bool) {
+fn clean_matching(parent: &Path, prefix: &str, remove: impl Fn(&Path) -> io::Result<()>) {
     let Ok(_parent) = hold(parent) else {
         return;
     };
     for folder in fs::read_dir(parent).into_iter().flatten().flatten() {
         let path = folder.path();
-        let owned = is_named(&path, prefix) && hold(&path).is_ok_and(|_| matches(&path));
-        if owned {
+        if is_named(&path, prefix) {
             let _ = remove(&path);
         }
     }
 }
 
-pub(super) fn remove(path: &Path) -> io::Result<()> {
+fn retry(mut attempt: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     // A virus scanner can hold a new file for a moment.
-    let mut tries = 0;
-    loop {
+    for _ in 0..5 {
+        match attempt() {
+            Err(error)
+                if !matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
+                ) => {}
+            result => return result,
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    attempt()
+}
+
+pub(super) fn remove(path: &Path) -> io::Result<()> {
+    remove_folder(path, |path| fs::remove_dir_all(path))
+}
+
+fn remove_folder(path: &Path, delete: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    retry(|| {
         let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let _parent = match hold(parent) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -255,13 +283,57 @@ pub(super) fn remove(path: &Path) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             result => directory(&result?)?,
         }
-        match fs::remove_dir_all(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(_) if tries < 5 => tries += 1,
-            result => return result,
+        delete(path)
+    })
+}
+
+pub(super) fn remove_owned(path: &Path) -> io::Result<()> {
+    remove_folder(path, |path| {
+        // The open directory cannot be replaced during the ownership check or deletion.
+        let folder = fs::OpenOptions::new()
+            .access_mode(FILE_GENERIC_READ | DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        directory(&folder.metadata()?)?;
+        if !marked(path) {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
-        thread::sleep(Duration::from_millis(50));
-    }
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            if entry.file_name().eq_ignore_ascii_case(ACCOUNT_MARKER) {
+                continue;
+            }
+            let child = entry.path();
+            let deleted = if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(child)
+            } else {
+                fs::remove_file(child)
+            };
+            if let Err(error) = deleted
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(error);
+            }
+        }
+        fs::remove_file(path.join(ACCOUNT_MARKER))?;
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // The open handle and the disposition buffer remain valid throughout the call.
+        let deleted = unsafe {
+            SetFileInformationByHandle(
+                folder.as_raw_handle(),
+                FileDispositionInfo,
+                (&raw const disposition).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        if deleted == 0 {
+            let error = io::Error::last_os_error();
+            let _ = write_marker(path);
+            return Err(error);
+        }
+        Ok(())
+    })
 }
 
 /// Everything made inside later gets the same single entry, and nothing from `path`'s parent.
@@ -340,6 +412,27 @@ mod tests {
                 && EqualSid(sid, user.sid()) != 0;
             (only, control & SE_DACL_PROTECTED == 0)
         }
+    }
+
+    #[test]
+    fn review_a_a_held_file_does_not_lose_the_marker_needed_for_cleanup() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("pending-0123456789abcdef");
+        fs::create_dir(&home).unwrap();
+        mark_owned(&home).unwrap();
+        let file = home.join("retained.txt");
+        fs::write(&file, "fixture").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(file)
+            .unwrap();
+
+        clean_up_owned(root.path(), "pending-");
+        assert!(marked(&home));
+        drop(held);
+        clean_up_owned(root.path(), "pending-");
+        assert!(!home.exists());
     }
 
     #[test]

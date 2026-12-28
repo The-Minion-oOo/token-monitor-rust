@@ -85,18 +85,6 @@ impl Uploads {
         uploads
     }
 
-    pub(super) fn recover_ranges(
-        &mut self,
-        titles: &titles::Store,
-    ) -> Result<bool, fixed_ranges::Fault> {
-        let Some((ranges, devices)) = self.fixed_ranges.recover(titles)? else {
-            return Ok(false);
-        };
-        self.fixed_ranges = ranges;
-        self.restore_peers(devices);
-        Ok(true)
-    }
-
     fn restore_peers(&mut self, mut devices: Vec<Device>) {
         devices.sort_by_key(Device::received_at);
         for device in devices {
@@ -563,18 +551,11 @@ fn commit_reply(
         if !Arc::ptr_eq(&latest.secret, credential) {
             return false;
         }
-        let recovered = match latest.recover_ranges(uploads) {
-            Ok(recovered) => recovered,
-            Err(_) => {
-                result = Err(Fault::StorageUnavailable);
-                return false;
-            }
-        };
         let (mut ack, refresh) = match commit(uploads, &latest.titles) {
             Ok(committed) => committed,
             Err(error) => {
                 result = Err(error);
-                return recovered;
+                return false;
             }
         };
         if options.fixed_ranges {
@@ -600,7 +581,7 @@ fn commit_reply(
             ack["stats"] = frame.published.stats.clone();
         }
         result = Ok(ack);
-        changed || recovered
+        changed
     });
     // The window can replace the secret while a commit runs.
     if !Arc::ptr_eq(&state.latest.borrow().secret, credential) {
@@ -992,6 +973,43 @@ mod tests {
         store.lock().unwrap().commit(late, &revoked).unwrap();
         let stale = snapshot(&store, "fixture");
         assert!(stale["today"]["sessions"]["demo"].get("title").is_none());
+    }
+
+    #[tokio::test]
+    async fn review_a_ordinary_uploads_keep_working_when_retained_ranges_cannot_be_read() {
+        for stored in [
+            b"{".as_slice(),
+            br#"{"version":999,"ranges":[]}"#.as_slice(),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let database = root.path().join("hub-fixed-ranges.json");
+            std::fs::write(&database, stored).unwrap();
+            let (latest, state) = server();
+            {
+                let latest = latest.borrow();
+                *state.uploads.lock().unwrap() = Uploads::open(
+                    Some(&root.path().join("settings.json")),
+                    &latest.secret,
+                    &latest.titles,
+                );
+            }
+            for (name, total) in [("first", 42), ("second", 51)] {
+                let body = json!({"deviceId":name, "today":{"totalTokens":total}});
+                let mut request = Request::new(Body::from(body.to_string()));
+                request
+                    .headers_mut()
+                    .insert(AUTHORIZATION, HeaderValue::from_static("Bearer fixture-A"));
+                let accepted = receive(state.clone(), request, Kind::Snapshot { negotiate: true })
+                    .await
+                    .unwrap();
+                assert_eq!(accepted["deviceId"], name);
+                assert_eq!(
+                    snapshot(&state.uploads, name)["today"]["totalTokens"],
+                    total
+                );
+            }
+            assert_eq!(std::fs::read(&database).unwrap(), stored);
+        }
     }
 
     #[tokio::test]

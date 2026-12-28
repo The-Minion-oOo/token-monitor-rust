@@ -16,8 +16,8 @@ use chrono::SecondsFormat;
 use chrono::{DateTime, Datelike, Days, Local, MappedLocalTime, Months, NaiveDate, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Later days keep the kinds of tokens in an upload, as in Javis's app. Earlier ones have totals.
 const COMPONENT_DAYS: u64 = 30;
@@ -25,6 +25,8 @@ const COMPONENT_DAYS: u64 = 30;
 const MAX_HISTORY_BYTES: usize = 768 * 1024;
 /// A little less than the 1 MiB that older Hubs and some proxies accept, as in Javis's app.
 const SMALL_UPLOAD_BYTES: usize = 1024 * 1024 - 16 * 1024;
+/// A server or proxy can change its upload limit without reconnecting.
+const RECHECK_UPLOAD_LIMIT: Duration = Duration::from_secs(60 * 60);
 
 // The archive retains totals by tool. Only the live observation has component counts.
 struct Breakdown {
@@ -184,27 +186,41 @@ fn daily_rows(days: BTreeMap<NaiveDate, Breakdown>, today: NaiveDate) -> Vec<Val
 
 /// How large an update one Hub accepts. It is unknown, or 0, until the Hub refuses one.
 #[derive(Clone, Default)]
-pub(crate) struct UploadLimit(Arc<AtomicUsize>);
+pub(crate) struct UploadLimit(Arc<Mutex<Option<(usize, Instant)>>>);
 
 impl UploadLimit {
     /// The update itself, or one with fewer days if the Hub refused such a large one before.
     pub(crate) fn fit(&self, bytes: Bytes) -> Bytes {
-        let limit = self.0.load(Ordering::Relaxed);
-        if limit == 0 || bytes.len() <= limit {
+        self.fit_at(bytes, Instant::now())
+    }
+
+    fn fit_at(&self, bytes: Bytes, now: Instant) -> Bytes {
+        let remembered = *self.0.lock().expect("Hub upload limit");
+        let Some((limit, _)) =
+            remembered.filter(|&(limit, until)| now < until && bytes.len() > limit)
+        else {
             return bytes;
-        }
+        };
         with_fewer_days(&bytes, limit).unwrap_or(bytes)
     }
 
     /// What to send after the Hub refused this update as too large, if it can be smaller.
     pub(crate) fn refused(&self, bytes: &Bytes) -> Option<Bytes> {
+        self.refused_at(bytes, Instant::now())
+    }
+
+    fn refused_at(&self, bytes: &Bytes, now: Instant) -> Option<Bytes> {
         let limit = if bytes.len() > SMALL_UPLOAD_BYTES {
             SMALL_UPLOAD_BYTES
         } else {
             bytes.len() / 2
         };
         let smaller = with_fewer_days(bytes, limit)?;
-        self.0.store(limit, Ordering::Relaxed);
+        let mut remembered = self.0.lock().expect("Hub upload limit");
+        let limit = remembered
+            .filter(|&(_, until)| now < until)
+            .map_or(limit, |(previous, _)| limit.min(previous));
+        *remembered = Some((limit, now + RECHECK_UPLOAD_LIMIT));
         Some(smaller)
     }
 }
@@ -1209,6 +1225,27 @@ fn day_start<Z: TimeZone>(zone: &Z, day: NaiveDate) -> Option<DateTime<Utc>> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_a_a_hub_retries_full_history_after_the_reduction_expires() {
+        let payload: Bytes = serde_json::to_vec(&json!({
+            "history": {"daily":[{"date":"2026-12-28","tokens":500}],"monthly":[]},
+            "historyAvailable": true,
+            "status": "example",
+        }))
+        .unwrap()
+        .into();
+        let limit = UploadLimit::default();
+        let sender = limit.clone();
+        let other_hub = UploadLimit::default();
+        let refused_at = Instant::now();
+        let later = |seconds| refused_at + std::time::Duration::from_secs(seconds);
+        let shorter = sender.refused_at(&payload, refused_at).unwrap();
+        assert!(shorter.len() < payload.len());
+        assert_eq!(limit.fit_at(payload.clone(), later(1)), shorter);
+        assert_eq!(other_hub.fit_at(payload.clone(), later(1)), payload);
+        assert_eq!(limit.fit_at(payload.clone(), later(3_600)), payload);
+    }
 
     #[test]
     fn raw_upload_does_not_promote_an_incomplete_month_after_a_retry() {

@@ -1038,6 +1038,7 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
     let edit = egui::TextEdit::singleline(&mut credential.key).password(true);
     private_field(ui, ("limit-key", id), label, edit, MAX_KEY_LENGTH);
     let extra = match source {
+        Source::Cline => Some("Read credit balance and spending"),
         Source::ZaiGlobal | Source::ZaiChina => Some("Check cash balance"),
         Source::ThirdParty(third_party::Mode::NewApiAccount | third_party::Mode::Sub2Api) => {
             Some("Fetch spending history")
@@ -1371,7 +1372,7 @@ fn check_api_with(
         if !source.accepts_key(key) {
             return Err(Error::Unauthorized);
         }
-        return cline::check(Utc::now(), cancel, |route| {
+        return cline::check(Utc::now(), cancel, credential.extra_requests, |route| {
             request_for(cline::HOST, route, key)
         });
     }

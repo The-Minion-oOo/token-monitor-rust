@@ -185,6 +185,7 @@ fn frame(directory: &std::path::Path, live: bool) -> OverviewFrame {
             messages: Some(4_321),
             active_ms: Some(480_004),
         },
+        metrics_dates_partial: false,
         parts: None,
         separate_parts: None,
         days: Vec::new(),

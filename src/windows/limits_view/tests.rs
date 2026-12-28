@@ -462,6 +462,40 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
 }
 
 #[test]
+fn review_a_codex_page_alerts_ignore_an_extra_pool() {
+    let now = Utc::now();
+    let reset = now + TimeDelta::minutes(90);
+    let main = Window::timed(300, 96.0, Some(reset));
+    let extra = Window::timed(300, 97.0, Some(reset)).pool(Some("Example pool"));
+    let mut ready = state("codex", Status::Ready, vec![main, extra]);
+    ready.account = Some(3);
+    ready
+        .quota
+        .as_mut()
+        .unwrap()
+        .accounts
+        .push(limit_readings::Account {
+            key: Some(
+                super::super::hub_receiver::AccountIdentity::from_verified_parts(
+                    AccountProvider::Codex,
+                    &["generated"],
+                ),
+            ),
+            ..Default::default()
+        });
+    let accounts = accounts(vec![ready], |_, _| (None, None));
+    let ctx = egui::Context::default();
+    let readings = accounts[0].sessions(&ctx, Some(3), now);
+    assert_eq!(
+        readings
+            .iter()
+            .map(|reading| reading.codex)
+            .collect::<Vec<_>>(),
+        [true, false]
+    );
+}
+
+#[test]
 fn the_alerts_get_every_session_window_and_no_other() {
     let now = Utc::now();
     let timed = |minutes| {

@@ -235,6 +235,17 @@ impl Window {
             });
         }
         if changed_data {
+            if state
+                .data
+                .as_ref()
+                .is_none_or(|old| old.scope != data.scope)
+            {
+                crate::windows::surface::label_window(
+                    window,
+                    "Token Monitor Edge Dock",
+                    data.scope,
+                );
+            }
             if !changed
                 && !motion_changed
                 && state.seen
@@ -617,7 +628,11 @@ impl State {
     }
 
     fn schedule_hover(&self, window: HWND, now: Instant) {
-        let wait = if self.geometry.is_none() || self.suppressed() || self.dragging() {
+        let wait = if self.geometry.is_none()
+            || self.suppressed()
+            || self.dragging()
+            || self.unseen.is_now()
+        {
             None
         } else if self.hover.view == View::Peek && self.handle.growing() {
             Some(MOTION_MS)
@@ -679,7 +694,7 @@ impl State {
     }
 
     fn update_hover(&mut self, window: HWND) {
-        if self.dragging() {
+        if self.dragging() || self.unseen.is_now() {
             return;
         }
         let now = Instant::now();
@@ -1057,6 +1072,7 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_WTSSESSION_CHANGE | WM_POWERBROADCAST => {
                     state.unseen.read(message, wparam, lparam);
+                    state.schedule_hover(window, Instant::now());
                     state.sync_turning(window);
                 }
                 WM_LBUTTONDOWN => state.press(window),
@@ -1872,6 +1888,7 @@ mod tests {
             ..Layout::default()
         };
         let readouts = Readouts {
+            scope: None,
             cells: Vec::new(),
             language: Language::English,
             palette: Palette::for_dark(true),
@@ -1886,6 +1903,29 @@ mod tests {
         };
         dock.update(&layout, readouts, motion);
         assert!(dock.popup.state.borrow().drag.is_none() && !held());
+    }
+
+    #[test]
+    fn review_a_the_dock_stops_checking_the_pointer_while_the_session_is_locked() {
+        use crate::windows::surface::tests::{keep_off_screen, two_displays};
+        let dock = Window::new(false, Some("DISPLAY1".into()), |_| {}, |_| {}).unwrap();
+        let window = dock.popup.window;
+        keep_off_screen(window);
+        {
+            let mut state = dock.popup.state.borrow_mut();
+            state.displays = two_displays();
+            state.reflow(window, false);
+            assert!(state.geometry.is_some() && state.hover.auto_hides());
+            state.schedule_hover(window, Instant::now());
+        }
+        let scheduled = || {
+            POINTER_CHECK.with_borrow(|check| check.docks.iter().any(|(dock, _)| *dock == window))
+        };
+        assert!(scheduled());
+        unsafe { SendMessageW(window, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK as usize, 0) };
+        assert!(!scheduled());
+        unsafe { SendMessageW(window, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK as usize, 0) };
+        assert!(scheduled());
     }
 
     #[test]
@@ -1944,6 +1984,7 @@ mod tests {
             // are far from it too.
             state.displays = crate::windows::surface::tests::two_displays();
             state.data = Some(Readouts {
+                scope: None,
                 cells: Vec::new(),
                 language: Language::English,
                 palette: Palette::for_dark(true),
@@ -1989,6 +2030,7 @@ mod tests {
             cells(&state.items, facts, &style(false, false)).cells
         });
         state.data = Some(Readouts {
+            scope: None,
             cells,
             language: Language::English,
             palette: Palette::for_dark(true),
@@ -2070,6 +2112,7 @@ mod tests {
             ..Line::from("42 tok/s".to_owned())
         }];
         state.data = Some(Readouts {
+            scope: None,
             cells,
             language: Language::English,
             palette: Palette::for_dark(true),
@@ -2136,6 +2179,7 @@ mod tests {
             })
             .collect();
         state.data = Some(Readouts {
+            scope: None,
             cells,
             language: Language::English,
             palette: Palette::for_dark(true),
@@ -2214,6 +2258,7 @@ mod tests {
             cells(&state.items, facts, &style(false, false)).cells
         });
         state.data = Some(Readouts {
+            scope: None,
             cells,
             language: Language::English,
             palette: Palette::for_dark(true),
@@ -2327,6 +2372,7 @@ mod tests {
             cells[3].models.truncate(1);
             state.models = models;
             state.data = Some(Readouts {
+                scope: None,
                 cells,
                 language: Language::English,
                 palette: Palette::for_dark(true),
@@ -2433,6 +2479,7 @@ mod tests {
         state.hover.view = View::Card(active);
         state.history = opened.filter(|opened| *opened).map(|_| 0);
         state.data = Some(Readouts {
+            scope: None,
             cells,
             language,
             palette: Palette::for_dark(!name.contains("light")),

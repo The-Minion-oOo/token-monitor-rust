@@ -28,7 +28,11 @@ const TIME_METRICS: &[&str] = &[
     "maxConcurrentSessions",
     "sessionCount",
 ];
-const BREAKDOWNS: &[&str] = &["perClient", "perModel"];
+const BREAKDOWNS: &[(&str, &str)] = &[
+    ("perClient", "perClientOmitted"),
+    ("perModel", "perModelOmitted"),
+];
+const MAX_BREAKDOWN_ENTRIES: usize = 512;
 /// A history that would grow over this with the kept days stays as it came.
 const MAX_KEPT_BYTES: usize = 2 * 1024 * 1024;
 
@@ -360,6 +364,15 @@ fn number_fields(raw: &Value) -> Option<Map<String, Value>> {
 }
 
 fn normalize_rows(value: &Value, key: &str, detailed: bool) -> Vec<Value> {
+    normalize_rows_with_limit(value, key, detailed, MAX_BREAKDOWN_ENTRIES)
+}
+
+fn normalize_rows_with_limit(
+    value: &Value,
+    key: &str,
+    detailed: bool,
+    max_entries: usize,
+) -> Vec<Value> {
     rows(value)
         .filter_map(|entry| {
             let key_value = row_key(entry, key)?;
@@ -376,8 +389,13 @@ fn normalize_rows(value: &Value, key: &str, detailed: bool) -> Vec<Value> {
                 compact
             };
             if detailed {
-                for &name in BREAKDOWNS {
-                    if let Some(items) = entry[name].as_object() {
+                for &(name, omitted) in BREAKDOWNS {
+                    let items = entry[name].as_object();
+                    if entry[omitted] == true
+                        || items.is_some_and(|items| items.len() > max_entries)
+                    {
+                        row.insert(omitted.into(), true.into());
+                    } else if let Some(items) = items {
                         let values: Map<String, Value> = items
                             .iter()
                             .filter_map(|(label, fields)| {
@@ -402,12 +420,55 @@ fn normalize_rows(value: &Value, key: &str, detailed: bool) -> Vec<Value> {
         .collect()
 }
 
+#[cfg(test)]
+#[test]
+fn review_a_detailed_history_can_omit_an_over_limit_breakdown_and_keep_totals() {
+    let values = json!([{
+        "date": "2026-12-28",
+        "tokens": 140,
+        "cost": 0.5,
+        "perClient": {"codex": {"tokens": 70}, "claude": {"tokens": 70}},
+        "perModel": {"gpt-5": {"tokens": 140}},
+    }]);
+    let normalized = normalize_rows_with_limit(&values, "date", true, 1);
+    assert_eq!(normalized[0]["tokens"], 140);
+    assert_eq!(normalized[0]["cost"], 0.5);
+    assert!(normalized[0].get("perClient").is_none());
+    assert_eq!(normalized[0]["perClientOmitted"], true);
+    assert_eq!(normalized[0]["perModel"]["gpt-5"]["tokens"], 140);
+    let mut result = json!({"perClient":{"codex":{"tokens":70}}});
+    let second = json!({"perClient":{"claude":{"tokens":70}}});
+    merge_breakdown(
+        result.as_object_mut().unwrap(),
+        second.as_object().unwrap(),
+        "perClient",
+        "perClientOmitted",
+        1,
+    )
+    .unwrap();
+    assert_eq!(result, json!({"perClientOmitted":true}));
+    merge_breakdown(
+        result.as_object_mut().unwrap(),
+        second.as_object().unwrap(),
+        "perClient",
+        "perClientOmitted",
+        1,
+    )
+    .unwrap();
+    assert_eq!(result, json!({"perClientOmitted":true}));
+    assert!(untracked_part(&values[0], "date", &BTreeSet::new(), Some(&result)).is_none());
+    let existing = json!({"perClient":{" Codex CLI ":{"tokens":2},"claude":{"tokens":0}}});
+    let preserved = untracked_part(&values[0], "date", &BTreeSet::new(), Some(&existing)).unwrap();
+    assert_eq!(preserved["tokens"], 70);
+    assert_eq!(preserved["perClient"]["claude"]["tokens"], 70);
+}
+
 /// The fields a desktop export may include from a connected Hub.
 #[cfg(windows)]
 fn export_rows(value: &Value, key: &str, detailed: bool) -> Vec<Value> {
     let mut rows = normalize_rows(value, key, detailed);
     for row in &mut rows {
-        for &name in BREAKDOWNS {
+        for &(name, _) in BREAKDOWNS {
             let Some(items) = row.get_mut(name).and_then(Value::as_object_mut) else {
                 continue;
             };
@@ -509,24 +570,58 @@ fn add_fields(current: &mut Map<String, Value>, additions: &Map<String, Value>) 
         current.insert("tokenComponentsAvailable".into(), available.into());
     }
     for (key, value) in additions {
-        if matches!(key.as_str(), "date" | "month" | "tokenComponentsAvailable") {
+        if matches!(key.as_str(), "date" | "month" | "tokenComponentsAvailable")
+            || BREAKDOWNS
+                .iter()
+                .any(|&(name, omitted)| key == name || key == omitted)
+        {
             continue;
         }
         if let Some(old) = current.get_mut(key) {
-            if BREAKDOWNS.contains(&key.as_str()) {
-                let old = old.as_object_mut()?;
-                for (label, counts) in value.as_object()? {
-                    if let Some(prior) = old.get_mut(label) {
-                        add_fields(prior.as_object_mut()?, counts.as_object()?)?;
-                    } else {
-                        old.insert(label.clone(), counts.clone());
-                    }
-                }
-            } else {
-                add_value(old, value, key == "cost")?;
-            }
+            add_value(old, value, key == "cost")?;
         } else {
             current.insert(key.clone(), value.clone());
+        }
+    }
+    for &(name, omitted) in BREAKDOWNS {
+        merge_breakdown(current, additions, name, omitted, MAX_BREAKDOWN_ENTRIES)?;
+    }
+    Some(())
+}
+
+fn merge_breakdown(
+    current: &mut Map<String, Value>,
+    additions: &Map<String, Value>,
+    name: &str,
+    omitted: &str,
+    limit: usize,
+) -> Option<()> {
+    let incoming = additions.get(name).and_then(Value::as_object);
+    let prior = current.get(name).and_then(Value::as_object);
+    let too_many = incoming.is_some_and(|incoming| {
+        let prior_len = prior.map_or(0, Map::len);
+        let new = incoming
+            .keys()
+            .filter(|label| prior.is_none_or(|prior| !prior.contains_key(*label)));
+        new.take(limit.saturating_sub(prior_len) + 1).count() + prior_len > limit
+    });
+    if current.get(omitted).is_some_and(|value| value == true)
+        || additions.get(omitted).is_some_and(|value| value == true)
+        || too_many
+    {
+        current.remove(name);
+        current.insert(omitted.into(), true.into());
+    } else if let Some(incoming) = incoming {
+        let current = current
+            .entry(name)
+            .or_insert_with(|| Value::Object(Map::new()));
+        let current = current.as_object_mut()?;
+        for (label, counts) in incoming {
+            if let Some(prior) = current.get_mut(label) {
+                add_fields(prior.as_object_mut()?, counts.as_object()?)?;
+            } else {
+                current.insert(label.clone(), counts.clone());
+            }
         }
     }
     Some(())
@@ -546,17 +641,22 @@ fn untracked_part(
     if key == "date" {
         part.insert("tokenComponentsAvailable".into(), true.into());
     }
+    if target.is_some_and(|target| target["perClientOmitted"] == true) {
+        return None;
+    }
+    let reported: BTreeSet<_> = target
+        .and_then(|target| target["perClient"].as_object())
+        .into_iter()
+        .flatten()
+        .filter(|(_, fields)| count(&fields["tokens"]).unwrap_or(0) > 0)
+        .filter_map(|(name, _)| normalized_client(name))
+        .collect();
     for (client, fields) in row["perClient"].as_object()? {
-        let name = normalized_client(client);
+        let Some(name) = normalized_client(client) else {
+            continue;
+        };
         let tokens = count(&fields["tokens"]).unwrap_or(0);
-        let reported = target
-            .and_then(|target| target["perClient"].as_object())
-            .into_iter()
-            .flatten()
-            .any(|(other, fields)| {
-                normalized_client(other) == name && count(&fields["tokens"]).unwrap_or(0) > 0
-            });
-        if tokens == 0 || reported || name.is_none_or(|name| tracked.contains(&name)) {
+        if tokens == 0 || reported.contains(&name) || tracked.contains(&name) {
             continue;
         }
         let mut added = fields.as_object()?.clone();
@@ -814,9 +914,15 @@ fn summary(
         "peakDayTokens": peak,
         "currentStreak": if previous == Some(today) { run } else { 0 },
         "longestStreak": longest,
-        "favoriteModel": favorite_model(daily),
+        "favoriteModel": if daily.iter().any(|row| row["perModelOmitted"] == true) {
+            String::new()
+        } else {
+            favorite_model(daily)
+        },
     });
-    if let Some(messages) = sum_counters(messages) {
+    if !monthly.iter().any(|row| row["perClientOmitted"] == true)
+        && let Some(messages) = sum_counters(messages)
+    {
         result["messages"] = messages.into();
     }
     if let Some(time) = active_time {
@@ -841,8 +947,9 @@ pub(crate) fn decorate_stats(stats: &mut Value, history: &Value) {
             .rev()
             .map(|row| {
                 let mut object = row.as_object().cloned().unwrap_or_default();
-                for field in BREAKDOWNS {
-                    object.remove(*field);
+                for &(field, omitted) in BREAKDOWNS {
+                    object.remove(field);
+                    object.remove(omitted);
                 }
                 Value::Object(object)
             })
@@ -900,6 +1007,45 @@ fn months<'a>(daily: impl Iterator<Item = &'a Value>) -> (Months, bool) {
     (months, invalid)
 }
 
+#[cfg(all(windows, test))]
+#[test]
+fn review_a_merged_export_leaves_out_a_month_with_an_incomplete_device() {
+    let today = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+    let local = local(
+        &[
+            json!({"date": "2025-12-31", "tokens": 200}),
+            json!({"date": "2026-01-01", "tokens": 300}),
+            json!({"date": "2026-01-02", "tokens": 400}),
+        ],
+        today,
+    );
+    let peer = json!({
+        "daily": [
+            {"date": "2025-12-31", "tokens": 25},
+            {"date": "2026-01-02", "tokens": 100},
+        ],
+        "monthly": [
+            {"month": "2025-11", "tokens": 800},
+            {"month": "2025-12", "tokens": 500},
+            {"month": "2026-01", "tokens": 100},
+        ],
+    });
+    let merged = merge(&[local, peer], today);
+    let months: Vec<_> = merged["monthly"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["month"].as_str().unwrap(),
+                row["tokens"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(months, [("2025-11", 800), ("2026-01", 800)]);
+    assert_eq!(merged["daily"][0]["tokens"], 225);
+}
+
 /// The histories of several devices as one.
 #[cfg(windows)]
 pub(crate) fn merge(histories: &[Value], today: NaiveDate) -> Value {
@@ -910,7 +1056,39 @@ pub(crate) fn merge(histories: &[Value], today: NaiveDate) -> Value {
         cutoff: None,
     };
     let sources: Vec<_> = histories.iter().map(source).collect();
-    aggregate(&sources, today)
+    let mut merged = aggregate(&sources, today);
+    let mut incomplete = BTreeSet::new();
+    for history in histories {
+        let full: BTreeSet<_> = rows(&history["monthly"])
+            .filter_map(|row| row_key(row, "month"))
+            .collect();
+        incomplete.extend(
+            rows(&history["daily"])
+                .chain(rows(&history["dailyTotals"]))
+                .filter_map(|row| row_key(row, "date").map(|day| &day[..7]))
+                .filter(|month| !full.contains(month)),
+        );
+    }
+    if !incomplete.is_empty() {
+        if let Some(monthly) = merged["monthly"].as_array_mut() {
+            monthly.retain(|row| {
+                row_key(row, "month").is_some_and(|month| !incomplete.contains(month))
+            });
+        }
+        // The export has verified period totals separately. The monthly rows cannot give a lifetime sum.
+        for name in [
+            "totalTokens",
+            "totalCost",
+            "activeTimeMs",
+            "messages",
+            "unpricedTokens",
+        ] {
+            if let Some(summary) = merged["summary"].as_object_mut() {
+                summary.remove(name);
+            }
+        }
+    }
+    merged
 }
 
 /// The daily rows of one device with the months that they cover completely.

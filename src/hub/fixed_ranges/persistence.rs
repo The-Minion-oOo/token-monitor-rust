@@ -167,7 +167,7 @@ impl Storage {
 
 impl Store {
     pub(in crate::hub) fn maintenance_needed(&self) -> bool {
-        self.unreadable || self.dirty
+        self.dirty
     }
 
     pub(in crate::hub) fn open(
@@ -178,15 +178,10 @@ impl Store {
         let Some(profile) = profile else {
             return (Self::default(), Vec::new());
         };
-        Self::load(profile.with_file_name(FILE), secret, titles, true)
+        Self::load(profile.with_file_name(FILE), secret, titles)
     }
 
-    fn load(
-        path: PathBuf,
-        secret: &Arc<[u8]>,
-        titles: &titles::Store,
-        report: bool,
-    ) -> (Self, Vec<Device>) {
+    fn load(path: PathBuf, secret: &Arc<[u8]>, titles: &titles::Store) -> (Self, Vec<Device>) {
         let mut store = Self::default();
         let mut peers = Vec::new();
         let mut rewrite = false;
@@ -240,9 +235,9 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             _ => {
                 store.unreadable = true;
-                if report {
-                    crate::output::warn("Could not read the Hub's retained fixed ranges.");
-                }
+                crate::output::warn(
+                    "Could not read the Hub's retained fixed ranges. Using memory until restart.",
+                );
                 None
             }
         };
@@ -257,23 +252,10 @@ impl Store {
         (store, peers)
     }
 
-    pub(in crate::hub) fn recover(
-        &self,
-        titles: &titles::Store,
-    ) -> Result<Option<(Self, Vec<Device>)>, Fault> {
-        let Some(storage) = self.storage.as_ref().filter(|_| self.unreadable) else {
-            return Ok(None);
-        };
-        let (store, devices) = Self::load(storage.path.clone(), &storage.secret, titles, false);
-        if store.unreadable {
-            return Err(Fault::Unavailable);
-        }
-        Ok(Some((store, devices)))
-    }
-
     pub(in crate::hub) fn rotate(&mut self, secret: &Arc<[u8]>) {
         *self = Self {
             storage: self.storage.take(),
+            unreadable: self.unreadable,
             ..Self::default()
         };
         if let Some(storage) = &self.storage {
@@ -284,18 +266,17 @@ impl Store {
                 secret: Arc::clone(secret),
                 scope: OnceLock::new(),
             }));
-            if exists {
+            if exists && !self.unreadable {
                 self.flush_on_open_or_rotation();
             }
         }
     }
 
     pub(in crate::hub) fn remove_durable(&mut self, id: &str) -> Result<(), Fault> {
-        if self.unreadable
-            || self.retained.contains_key(id)
-            || self.retired.contains_key(id)
-            || self.dirty
-        {
+        if self.unreadable {
+            return Err(Fault::Unavailable);
+        }
+        if self.retained.contains_key(id) || self.retired.contains_key(id) || self.dirty {
             self.edit(|next| next.forget(id))
         } else {
             self.forget(id);
@@ -318,9 +299,6 @@ impl Store {
         without_pages: bool,
         evictions: &[&str],
     ) -> Result<(), Fault> {
-        if self.unreadable {
-            return Err(Fault::Unavailable);
-        }
         let id = device.id();
         let observation = device.fixed_observation();
         let drops_publication = without_pages || self.changes_observation(id, observation.as_ref());
@@ -385,7 +363,7 @@ impl Store {
     }
 
     pub(super) fn edit(&mut self, apply: impl FnOnce(&mut Self)) -> Result<(), Fault> {
-        if self.storage.is_none() {
+        if self.storage.is_none() || self.unreadable {
             apply(self);
         } else {
             let mut next = self.clone();
@@ -819,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn recovers_unreadable_storage_and_scrubs_titles_without_losing_other_devices() {
+    fn restarts_after_unreadable_storage_and_scrubs_titles_without_losing_other_devices() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         let database = root.path().join(FILE);
@@ -862,11 +840,19 @@ mod tests {
         let (mut locked, devices) = open(&path, &revoked);
         assert!(devices.is_empty());
         assert_eq!(locked.retry_flush(), Err(Fault::Unavailable));
-        assert!(matches!(locked.recover(&revoked), Err(Fault::Unavailable)));
         fs::remove_dir(&database).unwrap();
         fs::rename(&backup, &database).unwrap();
+        let restored_bytes = fs::read(&database).unwrap();
+        assert_eq!(locked.retry_flush(), Err(Fault::Unavailable));
+        assert_eq!(locked.remove_durable(other.id()), Err(Fault::Unavailable));
+        assert_eq!(
+            locked.revoke_and_flush(titled.id()),
+            Err(Fault::Unavailable)
+        );
+        locked.rotate(&Arc::from(&b"another-fixture-secret"[..]));
+        assert_eq!(fs::read(&database).unwrap(), restored_bytes);
 
-        let (mut store, peers) = locked.recover(&revoked).unwrap().unwrap();
+        let (mut store, peers) = open(&path, &revoked);
         assert_eq!(peers.len(), 2);
         store.retry_flush().unwrap();
         assert_eq!(

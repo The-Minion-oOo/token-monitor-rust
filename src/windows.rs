@@ -3023,7 +3023,11 @@ impl TrayApp {
         let active = self.codex_limits.active_slot();
         let accounts = self.limit_accounts.iter();
         let readings = accounts.flat_map(|account| account.sessions(ctx, active, now));
-        let Some(alerts) = self.plugins.observe_quota(readings.collect(), open, now) else {
+        let legacy = self.codex_limits.legacy_quota_alert(now);
+        let Some(alerts) = self
+            .plugins
+            .observe_quota(readings.collect(), open, now, legacy)
+        else {
             return;
         };
         self.report_plugins_after_draw = true;
@@ -3138,8 +3142,12 @@ impl TrayApp {
         }
         if let Some(window) = self.chrome.window() {
             self.popover.end_preview(window, visible);
-            if visible && !self.visible && tray_only {
-                self.popover.open_at_tray(window, self.tray.icon_bounds());
+            if visible && !self.visible {
+                if tray_only {
+                    self.popover.open_at_tray(window, self.tray.icon_bounds());
+                } else {
+                    self.placement.reopen_normal(window);
+                }
             }
         }
         self.tray_start = false;

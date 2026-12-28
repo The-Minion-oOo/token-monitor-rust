@@ -53,20 +53,27 @@ impl Place {
 
     /// The work area of the display that has most of it, if one has any of it.
     fn work(&self) -> Option<Rect> {
-        let shared = |area: Rect| {
-            let span = |start: i32, length: i32, from: i32, size: i32| {
-                i64::from((start + length).min(from + size) - start.max(from)).max(0)
-            };
-            span(self.x, self.width, area.x, area.width)
-                * span(self.y, self.height, area.y, area.height)
+        let bounds = Rect {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
         };
         let displays = displays().into_iter();
         displays
-            .map(|display| (shared(display.bounds), display.work))
+            .map(|display| (overlap(bounds, display.bounds), display.work))
             .filter(|(shared, _)| *shared > 0)
             .max_by_key(|(shared, _)| *shared)
             .map(|(_, work)| work)
     }
+}
+
+fn overlap(bounds: Rect, area: Rect) -> i64 {
+    let span = |start: i32, length: i32, from: i32, size: i32| {
+        i64::from((start + length).min(from + size) - start.max(from)).max(0)
+    };
+    span(bounds.x, bounds.width, area.x, area.width)
+        * span(bounds.y, bounds.height, area.y, area.height)
 }
 
 pub(super) struct Placement {
@@ -140,6 +147,41 @@ impl Placement {
         set(x, y, width, height, 0);
     }
 
+    /// A display can go away while the window is hidden.
+    pub(super) fn reopen_normal(&self, window: HWND) {
+        if self.left_alone || is_maximized(window) || unsafe { IsIconic(window) } != 0 {
+            return;
+        }
+        let Some(bounds) = window_rect(window) else {
+            return;
+        };
+        let screens = displays();
+        if screens
+            .iter()
+            .any(|display| overlap(bounds, display.bounds) > 0)
+        {
+            return;
+        }
+        let screen = screens
+            .iter()
+            .find(|display| display.primary)
+            .or(screens.first());
+        if let Some(screen) = screen {
+            let (x, y) = clamp(bounds, screen.work, 0);
+            unsafe {
+                SetWindowPos(
+                    window,
+                    null_mut(),
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                )
+            };
+        }
+    }
+
     /// Whether to maximize the window, which has just become visible.
     pub(super) fn take_maximized(&mut self, window: HWND) -> bool {
         self.maximize
@@ -153,7 +195,9 @@ impl Placement {
         if self.left_alone {
             return;
         }
-        if !self.maximize && unsafe { IsWindowVisible(window) != 0 && IsIconic(window) == 0 } {
+        if (!self.maximize || at_tray)
+            && unsafe { IsWindowVisible(window) != 0 && IsIconic(window) == 0 }
+        {
             let place = if is_maximized(window) {
                 self.seen.map(|seen| Place {
                     maximized: true,
@@ -250,6 +294,75 @@ mod tests {
                 None => assert_eq!((at, size), ((before.x, before.y), (400, 300))),
             }
         }
+    }
+
+    #[test]
+    fn review_a_tray_only_can_save_a_size_after_reopening_a_maximized_profile() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, WS_VISIBLE};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut placement = Placement::open(root.path());
+        placement.seen = Some(Place {
+            maximized: true,
+            ..place(120, 130)
+        });
+        placement.flush();
+        let mut reopened = Placement::open(root.path());
+        let window = Fixture::open(WS_VISIBLE);
+        reopened.restore(window.0);
+        let bounds = window_rect(window.0).unwrap();
+        unsafe {
+            SetWindowPos(
+                window.0,
+                null_mut(),
+                0,
+                0,
+                bounds.width + 33,
+                bounds.height,
+                SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+        let resized = window_rect(window.0).unwrap();
+        assert_ne!(bounds.width, resized.width);
+        reopened.follow(&Context::default(), window.0, true);
+        reopened.flush();
+        assert_eq!(
+            Placement::open(root.path()).saved.unwrap().width,
+            resized.width
+        );
+    }
+
+    #[test]
+    fn review_a_reopening_a_hidden_window_recovers_its_offscreen_position() {
+        let root = tempfile::tempdir().unwrap();
+        let placement = Placement::open(root.path());
+        let window = Fixture::open(0);
+        let before = window_rect(window.0).unwrap();
+        let moved = unsafe {
+            SetWindowPos(
+                window.0,
+                null_mut(),
+                -30_000,
+                -30_000,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        };
+        assert_ne!(moved, 0);
+        let lost = window_rect(window.0).unwrap();
+        assert_eq!((lost.x, lost.y), (-30_000, -30_000));
+        placement.reopen_normal(window.0);
+        let restored = window_rect(window.0).unwrap();
+        assert!(
+            displays()
+                .iter()
+                .any(|display| display.work.contains(restored.x, restored.y))
+        );
+        assert_eq!(
+            (restored.width, restored.height),
+            (before.width, before.height)
+        );
     }
 
     #[test]

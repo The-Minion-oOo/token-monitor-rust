@@ -248,14 +248,6 @@ impl LatestSnapshot {
         false
     }
 
-    fn recover_ranges(
-        &mut self,
-        uploads: &mut uploads::Uploads,
-    ) -> Result<bool, fixed_ranges::Fault> {
-        Ok(uploads.recover_ranges(&self.titles)?
-            && self.refresh(Local::now().date_naive(), Utc::now(), uploads))
-    }
-
     fn refresh(&mut self, day: NaiveDate, now: DateTime<Utc>, uploads: &uploads::Uploads) -> bool {
         self.checked_at = Some(now);
         self.waiting = false;
@@ -436,11 +428,9 @@ async fn update_staleness(state: ServerState) {
             let state = state.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 state.change(|latest, uploads| {
-                    let recovered = latest.recover_ranges(uploads).unwrap_or_default();
                     let _ = uploads.retry_range_flush();
                     let (day, now) = (Local::now().date_naive(), Utc::now());
-                    (latest.outdated(day, now, uploads) && latest.refresh(day, now, uploads))
-                        || recovered
+                    latest.outdated(day, now, uploads) && latest.refresh(day, now, uploads)
                 });
             })
             .await;
@@ -869,9 +859,6 @@ impl Hub {
         }
         self.remove(|latest, uploads| {
             latest.titles.accept(false);
-            if latest.recover_ranges(uploads).is_err() {
-                crate::output::warn("Could not remove titles from the Hub's retained ranges.");
-            }
             let devices: Vec<_> = uploads
                 .devices()
                 .iter()
@@ -954,7 +941,7 @@ impl Hub {
         if id != LOCAL_DEVICE_ID {
             let id = id.to_owned();
             self.remove(move |latest, uploads| {
-                if latest.recover_ranges(uploads).is_err() || latest.titles.retire(&id).is_err() {
+                if latest.titles.retire(&id).is_err() {
                     crate::output::warn("Could not remove the Hub's retained device ranges.");
                     return;
                 }
@@ -1176,27 +1163,18 @@ async fn remove_device(
                 result = StatusCode::BAD_REQUEST;
                 return false;
             }
-            let recovered = match latest.recover_ranges(uploads) {
-                Ok(recovered) => recovered,
-                Err(_) => {
-                    storage_unavailable = true;
-                    result = StatusCode::SERVICE_UNAVAILABLE;
-                    return false;
-                }
-            };
             if latest.titles.retire(&device).is_err() {
                 result = StatusCode::SERVICE_UNAVAILABLE;
-                return recovered;
+                return false;
             }
             if uploads.persist_removal(&device).is_err() {
                 storage_unavailable = true;
                 result = StatusCode::SERVICE_UNAVAILABLE;
                 let _ = uploads.invalidate_titles(&device);
-                return latest.refresh(Local::now().date_naive(), Utc::now(), uploads) || recovered;
+                return latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
             }
-            (uploads.remove(&device)
-                && latest.refresh(Local::now().date_naive(), Utc::now(), uploads))
-                || recovered
+            uploads.remove(&device)
+                && latest.refresh(Local::now().date_naive(), Utc::now(), uploads)
         });
         match result {
             StatusCode::UNAUTHORIZED => unauthorized(),

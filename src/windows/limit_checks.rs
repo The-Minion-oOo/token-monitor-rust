@@ -29,8 +29,10 @@ const APART: Duration = Duration::from_secs(60);
 const MIN_AGE: Duration = Duration::from_secs(10 * 60);
 /// After this many failures in a row a check waits for the chosen interval too.
 const QUICK_RETRIES: u32 = 6;
-/// How often the file of a refused sign-in is looked at. Nothing is sent while it is the same.
+/// How often the file of a refused sign-in is checked for changes during backoff.
 pub(super) const LOOK: Duration = Duration::from_secs(60);
+/// The wait doubles at most five times after repeated refusals.
+const REFUSAL_DOUBLINGS: u32 = 5;
 /// The most that is added to a wait the provider asked for.
 const JITTER: Duration = Duration::from_secs(5);
 
@@ -115,7 +117,6 @@ enum Next {
         at: Instant,
         limited: bool,
     },
-    Stopped,
 }
 
 /// Decides when one provider is checked again.
@@ -123,6 +124,7 @@ enum Next {
 pub(super) struct Timing {
     next: Next,
     failures: u32,
+    refusals: u32,
     burn: BurnRate,
     /// A provider can ask for more time between checks than the settings do.
     least: Duration,
@@ -147,7 +149,7 @@ impl Timing {
         let interval = |reset| Next::Interval { started, reset };
         self.next = match result {
             Ok(quota) => {
-                self.failures = 0;
+                (self.failures, self.refusals) = (0, 0);
                 self.burn.record(quota.checked, &quota.windows);
                 let resets = quota.windows.iter().filter_map(|window| window.reset);
                 let waits = resets.filter_map(|reset| (reset - Utc::now()).to_std().ok());
@@ -155,7 +157,11 @@ impl Timing {
                 interval(reset.map(|reset| reset.max(started + APART)))
             }
             Err(failure) => match failure.status {
-                Status::SignedOut | Status::ClineSignedOut | Status::Rejected => Next::Stopped,
+                Status::Rejected => {
+                    self.failures = 0;
+                    self.refusals = self.refusals.saturating_add(1);
+                    interval(None)
+                }
                 status @ (Status::RateLimited | Status::Unavailable) => {
                     let cap = RETRY * 2u32.pow(self.failures.min(QUICK_RETRIES));
                     self.failures += 1;
@@ -170,7 +176,7 @@ impl Timing {
                     }
                 }
                 _ => {
-                    self.failures = 0;
+                    (self.failures, self.refusals) = (0, 0);
                     interval(None)
                 }
             },
@@ -190,19 +196,18 @@ impl Timing {
     }
 
     /// When the next check is due.
-    pub(super) fn due(&self, settings: Saved, now: Instant) -> Option<Instant> {
-        Some(match self.next {
+    pub(super) fn due(&self, settings: Saved, now: Instant) -> Instant {
+        match self.next {
             Next::Now => now,
             Next::Interval { started, reset } => {
-                let timed = started + self.interval(settings);
+                let timed = started + self.interval(settings) * refusal_intervals(self.refusals);
                 reset.map_or(timed, |reset| timed.min(reset))
             }
             Next::Retry { started, at, .. } if self.failures > QUICK_RETRIES => {
                 at.max(started + self.interval(settings))
             }
             Next::Retry { at, .. } => at,
-            Next::Stopped => return None,
-        })
+        }
     }
 
     pub(super) fn interval(&self, settings: Saved) -> Duration {
@@ -213,6 +218,10 @@ impl Timing {
         };
         chosen.max(self.least)
     }
+}
+
+fn refusal_intervals(refusals: u32) -> u32 {
+    1 << refusals.saturating_sub(1).min(REFUSAL_DOUBLINGS)
 }
 
 /// Between 0 and 1, so several copies of the app don't retry together.
@@ -232,11 +241,17 @@ struct Lane {
     status: Status,
     /// The last good reading. It stays through a failure that can pass.
     quota: Option<Quota>,
-    refused: Option<[u8; 32]>,
+    refused: Option<Refused>,
     no_plan: bool,
     /// Someone asked for it, and that check hasn't ended yet.
     asked: bool,
     running: Option<Running>,
+}
+
+struct Refused {
+    sign_in: [u8; 32],
+    times: u32,
+    at: Instant,
 }
 
 #[derive(Clone)]
@@ -360,7 +375,7 @@ impl Lanes {
             .iter_mut()
             .filter(|lane| lane.wanted && lane.running.is_none())
             .filter(|lane| estimates || !lane.local())
-            .filter_map(|lane| Some((lane.timing.due(settings, now)?, lane)))
+            .map(|lane| (lane.timing.due(settings, now), lane))
             .filter(|(due, _)| *due <= now)
             .collect();
         due.sort_by_key(|(due, _)| *due);
@@ -377,7 +392,7 @@ impl Lanes {
                     wanted: lane.check.clone(),
                     max_age: lane.max_age(settings),
                     cancelled,
-                    refused: lane.refused,
+                    refused: lane.resting(settings, now),
                 }
             })
             .collect()
@@ -424,7 +439,9 @@ impl Lanes {
             }
             Err(failure) => {
                 lane.status = failure.status;
-                lane.refused = failure.refused.or(lane.refused);
+                if let Some(sign_in) = failure.refused {
+                    lane.refuse(sign_in, self.settings, running.started);
+                }
                 lane.no_plan = failure.no_plan;
                 if !failure.status.passes() {
                     lane.quota = None;
@@ -444,7 +461,7 @@ impl Lanes {
             .iter()
             .filter(|lane| lane.wanted && lane.running.is_none())
             .filter(|lane| estimates || !lane.local())
-            .filter_map(|lane| lane.timing.due(self.settings, now))
+            .map(|lane| lane.timing.due(self.settings, now))
             .min()
     }
 
@@ -472,6 +489,31 @@ impl Lanes {
 }
 
 impl Lane {
+    fn resting(&self, settings: Saved, now: Instant) -> Option<[u8; 32]> {
+        let refused = self.refused.as_ref()?;
+        let again = refused.at + self.timing.interval(settings) * refusal_intervals(refused.times);
+        (now < again).then_some(refused.sign_in)
+    }
+
+    fn refuse(&mut self, sign_in: [u8; 32], settings: Saved, started: Instant) {
+        if self.resting(settings, started) != Some(sign_in) {
+            let times = self
+                .refused
+                .as_ref()
+                .filter(|before| before.sign_in == sign_in)
+                .map_or(1, |before| before.times.saturating_add(1));
+            self.refused = Some(Refused {
+                sign_in,
+                times,
+                at: started,
+            });
+        }
+        self.timing.next = Next::Interval {
+            started,
+            reset: Some(started + LOOK.min(self.timing.interval(settings))),
+        };
+    }
+
     fn local(&self) -> bool {
         self.check.check == OPENCODE_LOCAL
     }
@@ -766,28 +808,28 @@ pub(super) mod tests {
         let now = Instant::now();
         let mut timing = Timing::default();
         let fixed = settings(r#"{"refresh_minutes":15}"#);
-        assert_eq!(timing.due(fixed, now), Some(now));
+        assert_eq!(timing.due(fixed, now), now);
         timing.started(now);
         timing.finished(Ok(&reading(10.0)), now, now + seconds(3), 0.5);
-        assert_eq!(timing.due(fixed, now), Some(now + seconds(900)));
+        assert_eq!(timing.due(fixed, now), now + seconds(900));
         // A new interval counts from the same check.
-        assert_eq!(timing.due(settings("{}"), now), Some(now + seconds(300)));
+        assert_eq!(timing.due(settings("{}"), now), now + seconds(300));
         let adaptive = settings(r#"{"adaptive":true,"refresh_minutes":30}"#);
-        assert_eq!(timing.due(adaptive, now), Some(now + seconds(300)));
+        assert_eq!(timing.due(adaptive, now), now + seconds(300));
 
         let at = |offset| Some(Utc::now() + TimeDelta::seconds(offset));
         let mut soon = reading(10.0);
         soon.windows[0].reset = at(60);
         timing.finished(Ok(&soon), now, now, 0.5);
-        let due = timing.due(fixed, now).unwrap() - now;
+        let due = timing.due(fixed, now) - now;
         assert!(due > seconds(85) && due <= seconds(90), "{due:?}");
         soon.windows[0].reset = at(5);
         timing.finished(Ok(&soon), now, now + seconds(1), 0.5);
-        assert_eq!(timing.due(fixed, now), Some(now + seconds(60)));
+        assert_eq!(timing.due(fixed, now), now + seconds(60));
         // A provider that still reports the old reset is not asked again early.
         soon.windows[0].reset = at(-5);
         timing.finished(Ok(&soon), now, now, 0.5);
-        assert_eq!(timing.due(fixed, now), Some(now + seconds(900)));
+        assert_eq!(timing.due(fixed, now), now + seconds(900));
     }
 
     #[test]
@@ -797,31 +839,26 @@ pub(super) mod tests {
         let mut timing = Timing::default();
         let wait = |timing: &mut Timing, status, random| {
             timing.finished(Err(Status::into(status)), now, now, random);
-            timing.due(saved, now).map(|due| (due - now).as_secs_f64())
+            (timing.due(saved, now) - now).as_secs_f64()
         };
         for expected in [5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 300.0, 300.0] {
-            assert_eq!(wait(&mut timing, Status::Unavailable, 1.0), Some(expected));
+            assert_eq!(wait(&mut timing, Status::Unavailable, 1.0), expected);
         }
         // Then it is asked no more often than a provider that answers.
-        assert_eq!(wait(&mut timing, Status::Unavailable, 0.0), Some(300.0));
+        assert_eq!(wait(&mut timing, Status::Unavailable, 0.0), 300.0);
         let slow = settings(r#"{"refresh_minutes":30}"#);
-        assert_eq!(timing.due(slow, now), Some(now + seconds(1800)));
+        assert_eq!(timing.due(slow, now), now + seconds(1800));
         timing.refresh();
-        assert_eq!(timing.due(saved, now), Some(now));
+        assert_eq!(timing.due(saved, now), now);
 
-        assert_eq!(wait(&mut timing, Status::RateLimited, 1.0), Some(300.0));
+        assert_eq!(wait(&mut timing, Status::RateLimited, 1.0), 300.0);
         timing.refresh();
-        assert_eq!(timing.due(saved, now), Some(now + seconds(300)));
+        assert_eq!(timing.due(saved, now), now + seconds(300));
         // One good reading starts the back-off over.
         timing.finished(Ok(&reading(1.0)), now, now, 0.0);
-        assert_eq!(wait(&mut timing, Status::Unavailable, 1.0), Some(5.0));
+        assert_eq!(wait(&mut timing, Status::Unavailable, 1.0), 5.0);
 
-        assert_eq!(wait(&mut timing, Status::NotSetUp, 1.0), Some(300.0));
-        for status in [Status::SignedOut, Status::Rejected] {
-            assert_eq!(wait(&mut timing, status, 1.0), None);
-            timing.refresh();
-            assert_eq!(timing.due(saved, now), Some(now));
-        }
+        assert_eq!(wait(&mut timing, Status::NotSetUp, 1.0), 300.0);
         assert!((0.0..=1.0).contains(&random()));
     }
 
@@ -859,7 +896,7 @@ pub(super) mod tests {
             };
             timing.finished(Err(failure), now, now, random);
             timing.refresh();
-            timing.due(saved, now).unwrap() - now
+            timing.due(saved, now) - now
         };
         assert_eq!(wait(20, 0.0), seconds(20));
         assert_eq!(wait(20, 1.0), seconds(22));
@@ -867,7 +904,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn each_saved_account_has_its_own_check_and_a_rejected_one_stops() {
+    fn each_saved_account_has_its_own_check_and_a_rejected_one_waits_longer() {
         let root = tempfile::tempdir().unwrap();
         let mut credentials = Credentials::open(root.path());
         let key = |key: &str| Credential::new(key.into(), String::new());
@@ -905,13 +942,21 @@ pub(super) mod tests {
             ]
         );
         // The other account is still checked on schedule.
-        for minutes in [5, 10, 60] {
+        for (minutes, expected) in [(5, &both[..]), (10, &both[1..]), (15, &both[..])] {
             let later = now + seconds(minutes * 60);
             let due = lanes.start(later);
-            assert!(due.len() == 1 && due[0].wanted == both[1]);
-            lanes.finish(&both[1], read(), later, 0.5);
+            assert_eq!(due.len(), expected.len());
+            for job in due {
+                assert!(expected.contains(&job.wanted));
+                let result = if job.wanted == both[0] {
+                    Err(Status::Rejected.into())
+                } else {
+                    read()
+                };
+                lanes.finish(&job.wanted, result, later, 0.5);
+            }
         }
-        let later = now + seconds(3600);
+        let later = now + seconds(900);
 
         // An updated credential starts over in the place of the old one.
         let id = credentials.save(Some(first), "deepseek", &key("fixture-c"));
@@ -971,7 +1016,56 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_refused_sign_in_waits_for_a_manual_refresh() {
+    fn review_a_signed_out_accounts_retry_and_refusals_back_off() {
+        let now = Instant::now();
+        let saved = Saved::default();
+        let mut timing = Timing::default();
+        for status in [Status::SignedOut, Status::ClineSignedOut] {
+            timing.finished(Err(status.into()), now, now, 0.5);
+            assert_eq!(timing.due(saved, now), now + seconds(300));
+        }
+        for intervals in [1, 2, 4, 8, 16, 32, 32] {
+            timing.finished(Err(Status::Rejected.into()), now, now, 0.5);
+            assert_eq!(timing.due(saved, now), now + seconds(300 * intervals));
+        }
+        timing.finished(Ok(&reading(10.0)), now, now, 0.5);
+        timing.finished(Err(Status::Rejected.into()), now, now, 0.5);
+        assert_eq!(timing.due(saved, now), now + seconds(300));
+        timing.refresh();
+        assert_eq!(timing.due(saved, now), now);
+    }
+
+    #[test]
+    fn review_a_a_locally_stored_refused_sign_in_eventually_reaches_the_provider() {
+        let now = Instant::now();
+        let sign_in = Wanted {
+            origin: Origin::SignIn,
+            ..cli("cline")
+        };
+        let mut lanes = Lanes::default();
+        lanes.configure(std::slice::from_ref(&sign_in), Saved::default());
+        assert_eq!(lanes.start(now)[0].refused, None);
+        lanes.finish(&sign_in, Err(Failure::refused([7; 32])), now, 0.5);
+        let mut sent = Vec::new();
+        for minute in 1..=16 {
+            let at = now + seconds(60 * minute);
+            assert!(lanes.start(at - seconds(1)).is_empty());
+            let jobs = lanes.start(at);
+            assert_eq!(
+                jobs.len(),
+                1,
+                "the credential file is rechecked at minute {minute}"
+            );
+            if jobs[0].refused.is_none() {
+                sent.push(minute);
+            }
+            lanes.finish(&sign_in, Err(Failure::refused([7; 32])), at, 0.5);
+        }
+        assert_eq!(sent, [5, 15]);
+    }
+
+    #[test]
+    fn a_manual_refresh_bypasses_the_wait_for_a_refused_sign_in() {
         let sign_in = Wanted {
             origin: Origin::SignIn,
             ..cli("cline")
@@ -982,9 +1076,9 @@ pub(super) mod tests {
         assert_eq!(lanes.start(now)[0].refused, None);
         lanes.finish(&sign_in, Err(Failure::refused([7; 32])), now, 0.5);
         assert_eq!(lanes.states()[0].status, Status::SignedOut);
-        let later = now + seconds(3600);
+        let later = now + seconds(59);
         assert!(lanes.start(later).is_empty());
-        assert_eq!(lanes.wake(later), None);
+        assert_eq!(lanes.wake(later), Some(now + LOOK));
         lanes.refresh(None);
         assert_eq!(lanes.start(later)[0].refused, None);
     }
@@ -1100,9 +1194,8 @@ pub(super) mod tests {
             check(&mut lanes, Err(Status::SignedOut.into())),
             (Status::SignedOut, false)
         );
-        // Nothing is sent to a signed-out provider until the user asks.
-        assert!(lanes.start(now + seconds(3600)).is_empty());
-        assert_eq!(lanes.wake(now), None);
+        assert!(lanes.start(now + seconds(299)).is_empty());
+        assert_eq!(lanes.wake(now), Some(now + seconds(300)));
         check(&mut lanes, Ok(reading(40.0)));
         assert_eq!(
             check(&mut lanes, Err(Status::NotSetUp.into())),

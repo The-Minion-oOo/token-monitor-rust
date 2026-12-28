@@ -243,7 +243,7 @@ impl Account {
                 checked: quota.checked,
                 reset: window.reset,
                 remaining,
-                codex: codex && window.reset.is_some(),
+                codex: codex && !window.extra && window.reset.is_some(),
             })
         });
         sessions.collect()

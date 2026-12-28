@@ -660,20 +660,13 @@ pub(super) async fn put(
             if !Arc::ptr_eq(&latest.secret, &credential) {
                 return false;
             }
-            let recovered = match latest.recover_ranges(uploads) {
-                Ok(recovered) => recovered,
-                Err(fault) => {
-                    response = fault.response();
-                    return false;
-                }
-            };
             let Some((device, ranges)) = uploads.fixed_producer(&id) else {
                 response = Fault::Conflict.response();
-                return recovered;
+                return false;
             };
             let Some(observation) = device.fixed_observation() else {
                 response = Fault::Conflict.response();
-                return recovered;
+                return false;
             };
             let titled = page
                 .session_title_sync_generation
@@ -683,26 +676,26 @@ pub(super) async fn put(
             match ranges.stage(&id, &observation, page, titled, Instant::now()) {
                 Ok(Admission::Ready(complete)) => {
                     response = reply(StatusCode::OK, json!({"complete":complete}));
-                    (complete && latest.take_upload(uploads)) || recovered
+                    complete && latest.take_upload(uploads)
                 }
                 Ok(Admission::Named(snapshot)) => match ranges.publish(&id, snapshot, Some(device))
                 {
                     Ok(()) => {
                         response = reply(StatusCode::OK, json!({"complete":true}));
-                        latest.take_upload(uploads) || recovered
+                        latest.take_upload(uploads)
                     }
                     Err(error) => {
                         response = error.response();
-                        recovered
+                        false
                     }
                 },
                 Ok(Admission::Daily(snapshot)) => {
                     pending = Some(snapshot);
-                    recovered
+                    false
                 }
                 Err(error) => {
                     response = error.response();
-                    recovered
+                    false
                 }
             }
         });
