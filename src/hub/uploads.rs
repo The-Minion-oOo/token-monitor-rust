@@ -131,8 +131,8 @@ impl Uploads {
         self.take(id).is_some()
     }
 
-    pub(super) fn persist_removal(&self, id: &str) -> Result<(), fixed_ranges::Fault> {
-        self.fixed_ranges.save_without(|device| device == id)
+    pub(super) fn persist_removal(&mut self, id: &str) -> Result<(), fixed_ranges::Fault> {
+        self.fixed_ranges.remove_durable(id)
     }
 
     pub(super) fn project_revisions(&self) -> Value {
@@ -210,20 +210,22 @@ impl Uploads {
         Some((&producer.device, &mut self.fixed_ranges))
     }
 
-    pub(super) fn invalidate_titles(&mut self, id: &str) {
-        if self.fixed_ranges.revoke_titles(id) {
-            self.fixed_ranges.persist_changes();
-        }
+    pub(super) fn retry_range_flush(&mut self) -> Result<(), fixed_ranges::Fault> {
+        self.fixed_ranges.retry_flush()
+    }
+
+    pub(super) fn invalidate_titles(&mut self, id: &str) -> Result<(), fixed_ranges::Fault> {
+        let result = self.fixed_ranges.revoke_and_flush(id);
         let Some(entry) = self
             .entries
             .iter_mut()
             .find(|entry| entry.device.id() == id)
         else {
-            return;
+            return result;
         };
         entry.revision = None;
         if !entry.has_titles {
-            return;
+            return result;
         }
         let snapshot = serde_json::from_slice::<Value>(&entry.snapshot)
             .ok()
@@ -238,6 +240,7 @@ impl Uploads {
         } else {
             self.remove(id);
         }
+        result
     }
 
     fn commit(&mut self, mut prepared: Prepared, titles: &titles::Store) -> Result<Value, Fault> {
@@ -267,7 +270,6 @@ impl Uploads {
             return Err(Fault::BodyTooLarge);
         }
         let id = prepared.device.id();
-        let observation = prepared.device.fixed_observation();
         let mut count = self.entries.len() + usize::from(prior.is_none());
         let mut bytes =
             self.bytes - prior.map_or(0, |entry| entry.snapshot.len()) + prepared.snapshot.len();
@@ -282,12 +284,8 @@ impl Uploads {
             bytes -= entry.snapshot.len();
             projected -= entry.projected_bytes;
         }
-        let replaces_ranges = prepared.without_pages
-            || self
-                .fixed_ranges
-                .changes_observation(id, observation.as_ref());
         self.fixed_ranges
-            .save_without(|device| (replaces_ranges && device == id) || evictions.contains(&device))
+            .update_producer(&prepared.device, prepared.without_pages, &evictions)
             .map_err(|_| Fault::StorageUnavailable)?;
         let evicted_count = evictions.len();
         self.take(id);
@@ -295,7 +293,6 @@ impl Uploads {
             let evicted = self.entries.pop_front().expect("nonempty upload store");
             self.subtract(&evicted);
             self.project_pages.discard(evicted.device.id());
-            self.fixed_ranges.forget(evicted.device.id());
         }
         let revision = prepared.negotiate.then(Uuid::new_v4);
         let mut ack = json!({"ok": true, "deviceId": prepared.device.id()});
@@ -305,14 +302,6 @@ impl Uploads {
         let id = prepared.device.id();
         let claim = prepared.device.project_claim();
         self.project_pages.retain_claim(id, claim);
-        if prepared.without_pages {
-            // The producer has ended the sharing, or another one sends for the same computer. Then
-            // the first one hears that its pages are missing and sends them again.
-            self.fixed_ranges.forget(id);
-        } else {
-            self.fixed_ranges
-                .retain_observation(id, observation.as_ref());
-        }
         acknowledge_projects(&mut ack, &self.project_pages, id, claim);
         if let Some(revision) = revision {
             ack["upload"] = json!({"version": 1, "revision": revision.to_string()});
@@ -964,7 +953,7 @@ mod tests {
         .unwrap();
 
         let revoked = save_policy(false, 2);
-        store.lock().unwrap().invalidate_titles("fixture");
+        store.lock().unwrap().invalidate_titles("fixture").unwrap();
         let retained = snapshot(&store, "fixture");
         assert!(retained["today"]["sessions"]["demo"].get("title").is_none());
         assert_eq!(retained["today"]["sessions"]["demo"]["totalTokens"], 7);

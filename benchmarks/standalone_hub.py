@@ -129,6 +129,7 @@ def publish_range(port, secret, payload):
     end_at = (now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat()
     payload['updatedAt'] = now.isoformat()
     payload['periodWindows'] = {'timeZone': 'UTC', 'today': {'key': end, 'endsAt': end_at}}
+    payload['history'] = {'daily': [{'date': end, 'tokens': 350, 'cost': 0}]}
     assert request(port, '/api/ingest', secret, 'POST', payload)[0] == 200
     revision = str(uuid.uuid4())
     route = f"/api/fixed-ranges?deviceId={payload['deviceId']}"
@@ -195,6 +196,9 @@ def test(exe, directory):
         status, permit = request(port, policy, secret, 'PUT', {'enabled': True, 'owner': owner, 'claim': True})
         assert status == 200 and permit['generation'] == 1
         route, index = publish_range(port, secret, payload)
+        correction = dict(payload, history=None)
+        assert request(port, '/api/ingest', secret, 'POST', correction)[0] == 200
+        assert request(port, '/api/stats', secret)[1]['devices'][0]['historyAvailable'] is False
         ephemeral = dict(payload, deviceId='fixture-without-ranges')
         assert request(port, '/api/ingest', secret, 'POST', ephemeral)[0] == 200
         with stream(port, secret) as active:
@@ -205,7 +209,9 @@ def test(exe, directory):
         assert request(port, route, secret) == (200, index)
         status, page = request(port, route + f"&revision={index['revision']}&page=0", secret)
         assert status == 200 and page['rows'][0][3]['totalTokens'] == 350
-        assert [device['deviceId'] for device in request(port, '/api/stats', secret)[1]['devices']] == [DEVICE]
+        devices = request(port, '/api/stats', secret)[1]['devices']
+        assert [device['deviceId'] for device in devices] == [DEVICE]
+        assert devices[0]['historyAvailable'] is False
         assert request(port, STATE_ROUTE, secret)[1] == settings
         assert request(port, policy, secret, 'PUT', {'enabled': True, 'owner': owner})[1] == permit
         with stream(port, secret, v4=True) as active:

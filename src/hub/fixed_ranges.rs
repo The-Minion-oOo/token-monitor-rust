@@ -64,18 +64,22 @@ enum Admission {
     Daily(Snapshot),
 }
 
+#[derive(Clone)]
 struct Staged {
     snapshot: Snapshot,
     expires: Instant,
 }
 
-#[derive(Default)]
+type Retired = BTreeMap<String, (DateTime<Utc>, Vec<String>)>;
+
+#[derive(Clone, Default)]
 pub(super) struct Store {
     stages: BTreeMap<String, Staged>,
     current: BTreeMap<String, Snapshot>,
-    retired: BTreeMap<String, (DateTime<Utc>, Vec<String>)>,
-    retained: BTreeMap<String, Value>,
-    storage: Option<persistence::Storage>,
+    retired: Retired,
+    retained: BTreeMap<String, Arc<Value>>,
+    storage: Option<Arc<persistence::Storage>>,
+    dirty: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -113,13 +117,13 @@ impl Store {
         self.retained.remove(id);
     }
 
-    pub(super) fn changes_observation(&self, id: &str, observation: Option<&Observation>) -> bool {
+    fn changes_observation(&self, id: &str, observation: Option<&Observation>) -> bool {
         self.current
             .get(id)
             .is_some_and(|published| Some(&published.observed) != observation)
     }
 
-    pub(super) fn retain_observation(&mut self, id: &str, observation: Option<&Observation>) {
+    fn retain_observation(&mut self, id: &str, observation: Option<&Observation>) {
         if self
             .stages
             .get(id)
@@ -144,32 +148,37 @@ impl Store {
     }
 
     pub(super) fn revoke_titles(&mut self, id: &str) -> bool {
-        if let Some(stage) = self.stages.remove(id)
+        let revoked_stage = if let Some(stage) = self.stages.remove(id)
             && stage.snapshot.title_generation.is_some()
         {
             self.retire(id, stage.snapshot);
-        }
+            true
+        } else {
+            false
+        };
         if self
             .current
             .get(id)
             .is_some_and(|value| value.title_generation.is_some())
             && let Some(mut snapshot) = self.current.remove(id)
         {
-            if let Some(view) = &mut snapshot.legacy {
+            if snapshot.legacy.is_some() {
                 daily::strip_titles(&mut snapshot.pages);
-                daily::strip_titles(&mut view.pages);
                 snapshot.title_generation = None;
-                let old =
-                    std::mem::replace(&mut snapshot.revision, uuid::Uuid::new_v4().to_string());
-                self.retire_revision(id, snapshot.observed.instant, old);
-                self.current.insert(id.to_owned(), snapshot);
-            } else {
-                self.retained.remove(id);
-                self.retire(id, snapshot);
+                if let Ok(view) = daily::prepare(&snapshot) {
+                    snapshot.legacy = Some(view);
+                    let old =
+                        std::mem::replace(&mut snapshot.revision, uuid::Uuid::new_v4().to_string());
+                    self.retire_revision(id, snapshot.observed.instant, old);
+                    self.current.insert(id.to_owned(), snapshot);
+                    return true;
+                }
             }
+            self.retained.remove(id);
+            self.retire(id, snapshot);
             return true;
         }
-        false
+        revoked_stage
     }
 
     fn retire(&mut self, id: &str, snapshot: Snapshot) {
@@ -177,6 +186,17 @@ impl Store {
     }
 
     fn retire_revision(&mut self, id: &str, instant: DateTime<Utc>, revision: String) {
+        if !self.retired.contains_key(id)
+            && self.retired.len() >= 2 * super::uploads::MAX_DEVICES
+            && let Some((oldest, _)) = self
+                .retired
+                .iter()
+                .filter(|(id, _)| !self.current.contains_key(*id))
+                .min_by_key(|(_, (date, _))| date)
+        {
+            let oldest = oldest.clone();
+            self.retired.remove(&oldest);
+        }
         let entry = self
             .retired
             .entry(id.to_owned())
@@ -353,16 +373,25 @@ impl Store {
         if other + size > PUBLISHED_BYTES {
             return Err(Fault::Busy);
         }
-        if self.storage.is_some() {
-            let record = device.ok_or(Fault::Unavailable)?.retained_record();
-            self.save(|previous| previous == id, Some((&snapshot, &record)))?;
-            self.retained.insert(id.to_owned(), record);
-        }
-        self.stages.remove(id);
-        if let Some(previous) = self.current.insert(id.to_owned(), snapshot) {
-            self.retire(id, previous);
-        }
-        Ok(())
+        let record = self
+            .storage
+            .is_some()
+            .then(|| {
+                device
+                    .map(Device::retained_record)
+                    .map(Arc::new)
+                    .ok_or(Fault::Unavailable)
+            })
+            .transpose()?;
+        self.edit(|next| {
+            if let Some(record) = record {
+                next.retained.insert(id.to_owned(), record);
+            }
+            next.stages.remove(id);
+            if let Some(previous) = next.current.insert(id.to_owned(), snapshot) {
+                next.retire(id, previous);
+            }
+        })
     }
 
     fn staged_bytes(&self) -> usize {
@@ -809,5 +838,41 @@ mod tests {
             Err(Fault::Conflict)
         );
         assert_eq!(store.revision(DEVICE), None);
+    }
+
+    #[test]
+    fn staging_has_a_separate_budget_from_complete_publications() {
+        let mut store = Store::default();
+        let observed = observation();
+        let now = Instant::now();
+        assert!(matches!(
+            store.stage(DEVICE, &observed, page(0, "one"), None, now),
+            Ok(Admission::Ready(false))
+        ));
+        let Admission::Named(mut finished) = store
+            .stage(DEVICE, &observed, page(1, "two"), None, now)
+            .unwrap()
+        else {
+            panic!("the final page must complete the range");
+        };
+        finished.bytes = STORE_BYTES + 1;
+        assert_eq!(
+            store.publish(DEVICE, finished.clone(), None),
+            Err(Fault::TooLarge)
+        );
+        finished.bytes = STORE_BYTES;
+        store.publish(DEVICE, finished.clone(), None).unwrap();
+        store
+            .publish("other-device", finished.clone(), None)
+            .unwrap();
+        assert_eq!(store.published_bytes(), PUBLISHED_BYTES);
+        assert_eq!(
+            store.publish("third-device", finished, None),
+            Err(Fault::Busy)
+        );
+        assert!(matches!(
+            store.stage("third-device", &observed, page(0, "one"), None, now),
+            Ok(Admission::Ready(false))
+        ));
     }
 }

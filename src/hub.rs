@@ -863,7 +863,9 @@ impl Hub {
                 .map(|device| device.id().to_owned())
                 .collect();
             for device in devices {
-                uploads.invalidate_titles(&device);
+                if uploads.invalidate_titles(&device).is_err() {
+                    crate::output::warn("Could not remove titles from the Hub's retained ranges.");
+                }
             }
             latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
         });
@@ -941,7 +943,7 @@ impl Hub {
                     return;
                 }
                 if uploads.persist_removal(&id).is_err() {
-                    uploads.invalidate_titles(&id);
+                    let _ = uploads.invalidate_titles(&id);
                     crate::output::warn("Could not remove the Hub's retained device ranges.");
                     latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
                 } else if uploads.remove(&id) {
@@ -1164,7 +1166,7 @@ async fn remove_device(
             if uploads.persist_removal(&device).is_err() {
                 storage_unavailable = true;
                 result = StatusCode::SERVICE_UNAVAILABLE;
-                uploads.invalidate_titles(&device);
+                let _ = uploads.invalidate_titles(&device);
                 return latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
             }
             uploads.remove(&device)

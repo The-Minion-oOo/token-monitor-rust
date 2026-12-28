@@ -1,6 +1,8 @@
 use super::{
-    Device, Fault, Index, PUBLISHED_BYTES, Row, STORE_BYTES, Snapshot, Store, daily, schema, titles,
+    Device, Fault, Index, MAX_RETIRED, PUBLISHED_BYTES, Retired, Row, STORE_BYTES, Snapshot, Store,
+    daily, schema, titles,
 };
+use crate::hub::uploads::{MAX_DEVICES, valid_device};
 use crate::profile_json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,6 +28,8 @@ struct Saved {
     version: u8,
     scope: Scope,
     ranges: Vec<Range>,
+    #[serde(default)]
+    retired: Retired,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +48,7 @@ struct Document<'a> {
     version: u8,
     scope: &'a Scope,
     ranges: Vec<Entry<'a>>,
+    retired: &'a Retired,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -149,11 +154,12 @@ impl Range {
 }
 
 impl Storage {
-    fn write(&self, ranges: Vec<Entry<'_>>) -> io::Result<()> {
+    fn write(&self, ranges: Vec<Entry<'_>>, retired: &Retired) -> io::Result<()> {
         let bytes = serde_json::to_vec(&Document {
             version: VERSION,
             scope: self.scope.get_or_init(|| Scope::new(&self.secret)),
             ranges,
+            retired,
         })?;
         profile_json::write_bytes(&self.path, bytes, FILE_LIMIT)
     }
@@ -174,7 +180,20 @@ impl Store {
         let mut rewrite = false;
         let scope = match profile_json::read_limited::<Saved>(&path, FILE_LIMIT) {
             Ok(saved) if saved.version == VERSION && saved.scope.matches(secret) => {
-                if saved.ranges.len() <= super::super::uploads::MAX_DEVICES {
+                if saved.retired.len() <= 2 * MAX_DEVICES {
+                    store.retired = saved
+                        .retired
+                        .into_iter()
+                        .filter(|(id, (_, revisions))| {
+                            valid_device(id)
+                                && revisions.len() <= MAX_RETIRED
+                                && revisions
+                                    .iter()
+                                    .all(|revision| schema::valid_revision(revision))
+                        })
+                        .collect();
+                }
+                if saved.ranges.len() <= MAX_DEVICES {
                     let mut used = 0;
                     for range in saved.ranges {
                         let Ok((device, snapshot)) = range.restore() else {
@@ -190,7 +209,9 @@ impl Store {
                         let revoked = snapshot
                             .title_generation
                             .is_some_and(|generation| !titles.permits(&id, Some(generation)));
-                        store.retained.insert(id.clone(), device.retained_record());
+                        store
+                            .retained
+                            .insert(id.clone(), Arc::new(device.retained_record()));
                         store.current.insert(id.clone(), snapshot);
                         rewrite |= revoked && store.revoke_titles(&id);
                         if store.current.contains_key(&id) {
@@ -211,13 +232,13 @@ impl Store {
                 None
             }
         };
-        store.storage = Some(Storage {
+        store.storage = Some(Arc::new(Storage {
             path,
             scope: scope.map_or_else(OnceLock::new, OnceLock::from),
             secret: Arc::clone(secret),
-        });
+        }));
         if rewrite {
-            store.persist_changes();
+            store.flush_on_open_or_rotation();
         }
         (store, peers)
     }
@@ -227,63 +248,139 @@ impl Store {
             storage: self.storage.take(),
             ..Self::default()
         };
-        if let Some(storage) = &mut self.storage {
-            storage.secret = Arc::clone(secret);
-            if storage.scope.take().is_some() || storage.path.exists() {
-                self.persist_changes();
+        if let Some(storage) = &self.storage {
+            let path = storage.path.clone();
+            let exists = storage.scope.get().is_some() || path.exists();
+            self.storage = Some(Arc::new(Storage {
+                path,
+                secret: Arc::clone(secret),
+                scope: OnceLock::new(),
+            }));
+            if exists {
+                self.flush_on_open_or_rotation();
             }
         }
     }
 
-    pub(in crate::hub) fn save_without(&self, remove: impl Fn(&str) -> bool) -> Result<(), Fault> {
-        if self.retained.keys().any(|key| remove(key)) {
-            self.save(remove, None)?;
+    pub(in crate::hub) fn remove_durable(&mut self, id: &str) -> Result<(), Fault> {
+        if self.retained.contains_key(id) || self.retired.contains_key(id) || self.dirty {
+            self.edit(|next| next.forget(id))
+        } else {
+            self.forget(id);
+            Ok(())
         }
-        Ok(())
     }
 
     pub(in crate::hub) fn refresh_device(&mut self, device: &Device) -> Result<(), Fault> {
-        let id = device.id();
-        if let Some(previous) = self.retained.get(id)
-            && let Some(snapshot) = self.current.get(id)
-        {
-            let record = device.retained_record();
-            if &record != previous {
-                self.save(|key| key == id, Some((snapshot, &record)))?;
-                self.retained.insert(id.to_owned(), record);
-            }
+        if let Some(record) = self.changed_record(device) {
+            self.edit(|next| {
+                next.retained.insert(device.id().to_owned(), record);
+            })?;
         }
         Ok(())
     }
 
-    pub(in crate::hub) fn persist_changes(&self) {
-        if self.save(|_| false, None).is_err() {
+    pub(in crate::hub) fn update_producer(
+        &mut self,
+        device: &Device,
+        without_pages: bool,
+        evictions: &[&str],
+    ) -> Result<(), Fault> {
+        let id = device.id();
+        let observation = device.fixed_observation();
+        let drops_publication = without_pages || self.changes_observation(id, observation.as_ref());
+        let updated = (!drops_publication)
+            .then(|| self.changed_record(device))
+            .flatten();
+        let removes_saved = |id| self.retained.contains_key(id) || self.retired.contains_key(id);
+        let durable = updated.is_some()
+            || self.dirty
+            || (drops_publication && removes_saved(id))
+            || self.retired.get(id).is_some_and(|(date, _)| {
+                observation
+                    .as_ref()
+                    .is_some_and(|value| value.instant > *date)
+            })
+            || evictions.iter().copied().any(removes_saved);
+        let apply = |next: &mut Self| {
+            for evicted in evictions {
+                next.forget(evicted);
+            }
+            if without_pages {
+                next.forget(id);
+            } else {
+                next.retain_observation(id, observation.as_ref());
+            }
+            if let Some(updated) = updated {
+                next.retained.insert(id.to_owned(), updated);
+            }
+        };
+        if durable {
+            self.edit(apply)
+        } else {
+            apply(self);
+            Ok(())
+        }
+    }
+
+    fn changed_record(&self, device: &Device) -> Option<Arc<Value>> {
+        let previous = self.retained.get(device.id())?;
+        let mut record = device.retained_record();
+        // A limits-only keepalive can advance receipt time without changing the published data.
+        let received = std::mem::replace(&mut record["receivedAt"], previous["receivedAt"].clone());
+        if &record == previous.as_ref() {
+            return None;
+        }
+        record["receivedAt"] = received;
+        Some(Arc::new(record))
+    }
+
+    pub(in crate::hub) fn revoke_and_flush(&mut self, device: &str) -> Result<(), Fault> {
+        if self.revoke_titles(device) || self.dirty {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::hub) fn retry_flush(&mut self) -> Result<(), Fault> {
+        if self.dirty {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn edit(&mut self, apply: impl FnOnce(&mut Self)) -> Result<(), Fault> {
+        if self.storage.is_none() {
+            apply(self);
+        } else {
+            let mut next = self.clone();
+            apply(&mut next);
+            next.flush()?;
+            *self = next;
+        }
+        Ok(())
+    }
+
+    fn flush_on_open_or_rotation(&mut self) {
+        if self.flush().is_err() {
             crate::output::warn("Could not save the Hub's retained fixed ranges.");
         }
     }
 
-    pub(super) fn save(
-        &self,
-        omit: impl Fn(&str) -> bool,
-        replacement: Option<(&Snapshot, &Value)>,
-    ) -> Result<(), Fault> {
+    fn flush(&mut self) -> Result<(), Fault> {
         let Some(storage) = &self.storage else {
             return Ok(());
         };
-        let mut entries: Vec<_> = self
+        let entries = self
             .current
             .iter()
-            .filter_map(|(id, snapshot)| {
-                if omit(id) {
-                    return None;
-                }
-                Some(Entry::new(snapshot, self.retained.get(id)?))
-            })
+            .filter_map(|(id, snapshot)| Some(Entry::new(snapshot, self.retained.get(id)?)))
             .collect();
-        if let Some((snapshot, device)) = replacement {
-            entries.push(Entry::new(snapshot, device));
-        }
-        storage.write(entries).map_err(|_| Fault::Unavailable)
+        let result = storage
+            .write(entries, &self.retired)
+            .map_err(|_| Fault::Unavailable);
+        self.dirty = result.is_err();
+        result
     }
 }
 
@@ -464,35 +561,87 @@ mod tests {
                 ),
                 Ok(true)
             );
+            let first = || page(&published, REPLACEMENT, daily, false);
+            let last = || {
+                let mut page = first();
+                page.page = 1;
+                page.ranges = None;
+                page.total_pages = None;
+                page.rows[0].2 = "codex:second".into();
+                page.rows[0].3["sessionId"] = "second".into();
+                page
+            };
+            assert_eq!(submit(&mut store, &published, first(), None), Ok(false));
             fs::rename(&database, &backup).unwrap();
             fs::create_dir(&database).unwrap();
             assert_eq!(
-                submit(
-                    &mut store,
-                    &published,
-                    page(&published, REPLACEMENT, daily, true),
-                    None
-                ),
+                submit(&mut store, &published, last(), None),
                 Err(Fault::Unavailable)
             );
             assert_eq!(store.revision(DEVICE), Some(REVISION));
-            assert!(store.save_without(|id| id == DEVICE).is_err());
+            assert!(store.remove_durable(DEVICE).is_err());
             fs::remove_dir(&database).unwrap();
             fs::rename(&backup, &database).unwrap();
+            if daily {
+                assert_eq!(submit(&mut store, &published, first(), None), Ok(false));
+            }
+            assert_eq!(submit(&mut store, &published, last(), None), Ok(true));
+            assert_eq!(open(&path, &titles).0.revision(DEVICE), Some(REPLACEMENT));
+            store.remove_durable(DEVICE).unwrap();
+            assert!(open(&path, &titles).1.is_empty());
+        }
+    }
+
+    #[test]
+    fn keeps_same_observation_corrections_and_rejects_retired_revisions_after_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let database = root.path().join(FILE);
+        let backup = root.path().join("fixture-backup.json");
+        let titles = titles::Store::default();
+        let published = device(DEVICE);
+        let (mut store, _) = open(&path, &titles);
+        for revision in [REVISION, REPLACEMENT] {
             assert_eq!(
                 submit(
                     &mut store,
                     &published,
-                    page(&published, REPLACEMENT, daily, true),
+                    page(&published, revision, false, true),
                     None
                 ),
                 Ok(true)
             );
-            assert_eq!(open(&path, &titles).0.revision(DEVICE), Some(REPLACEMENT));
-            store.save_without(|id| id == DEVICE).unwrap();
-            store.forget(DEVICE);
-            assert!(open(&path, &titles).1.is_empty());
         }
+        let mut correction = published.retained_record();
+        correction["history"] = Value::Null;
+        correction["periods"]["today"]["totalTokens"] = 8.into();
+        let corrected = Device::restore_record(&correction).unwrap();
+
+        fs::rename(&database, &backup).unwrap();
+        fs::create_dir(&database).unwrap();
+        assert_eq!(
+            store.update_producer(&corrected, false, &[]),
+            Err(Fault::Unavailable)
+        );
+        assert_eq!(store.retained[DEVICE]["history"]["daily"][0]["tokens"], 7);
+        fs::remove_dir(&database).unwrap();
+        fs::rename(&backup, &database).unwrap();
+        store.update_producer(&corrected, false, &[]).unwrap();
+        let (mut restored, devices) = open(&path, &titles);
+        assert_eq!(devices.len(), 1);
+        let record = devices[0].retained_record();
+        assert!(record.get("history").is_none());
+        assert_eq!(record["periods"]["today"]["totalTokens"], 8);
+        assert_eq!(restored.revision(DEVICE), Some(REPLACEMENT));
+        assert_eq!(
+            submit(
+                &mut restored,
+                &corrected,
+                page(&corrected, REVISION, false, true),
+                None
+            ),
+            Err(Fault::Conflict)
+        );
     }
 
     #[test]
@@ -540,5 +689,94 @@ mod tests {
                 .unwrap()
                 .contains("Generated title")
         );
+    }
+
+    #[test]
+    fn retrying_a_title_scrub_keeps_the_redacted_page_layout_on_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        profile_json::write(
+            &root.path().join(titles::FILE),
+            &json!({
+                "version":1, "devices": { (DEVICE): {"enabled":true,"generation":1} },
+            }),
+        )
+        .unwrap();
+        let published = device(DEVICE);
+        let titles = titles::Store::open(Some(root.path()), true);
+        let (mut store, _) = open(&path, &titles);
+        let day = published.fixed_observation().unwrap().day;
+        let mut first = page(&published, REVISION, true, false);
+        let entry = first
+            .ranges
+            .as_mut()
+            .unwrap()
+            .get_mut(&schema::Key::Date(day))
+            .unwrap();
+        entry.sessions = 1600;
+        entry.totals["totalTokens"] = 1600.into();
+        let title = "界".repeat(120);
+        let rows = |start: usize| {
+            (start..start + 800)
+                .map(|index| {
+                    let session = format!("sample-{index:04}");
+                    Row(
+                        schema::Key::Date(day),
+                        schema::Kind::Sessions,
+                        format!("codex:{session}"),
+                        json!({
+                            "client":"codex","sessionId":session,"totalTokens":1,"title":title,
+                        }),
+                    )
+                })
+                .collect()
+        };
+        first.rows = rows(0);
+        let second = schema::Page {
+            observed_at: first.observed_at.clone(),
+            page: 1,
+            revision: REVISION.into(),
+            rows: rows(800),
+            ranges: None,
+            total_pages: None,
+            session_title_sync_generation: None,
+        };
+        assert_eq!(submit(&mut store, &published, first, Some(1)), Ok(false));
+        assert_eq!(submit(&mut store, &published, second, Some(1)), Ok(true));
+        let index = ReadQuery {
+            device_id: None,
+            revision: None,
+            page: None,
+            daily: None,
+        };
+        assert_eq!(
+            store.get(DEVICE, &index).unwrap()["ranges"]["week"]["pageCount"],
+            2
+        );
+
+        let revoked = titles::Store::open(Some(root.path()), false);
+        let database = root.path().join(FILE);
+        let backup = root.path().join("fixture-backup.json");
+        fs::rename(&database, &backup).unwrap();
+        fs::create_dir(&database).unwrap();
+        assert_eq!(store.revoke_and_flush(DEVICE), Err(Fault::Unavailable));
+        let redacted = store.get(DEVICE, &index).unwrap();
+        assert_eq!(redacted["ranges"]["week"]["pageCount"], 1);
+        let revision = redacted["revision"].as_str().unwrap();
+        assert_ne!(revision, REVISION);
+        assert_eq!(store.retry_flush(), Err(Fault::Unavailable));
+        fs::remove_dir(&database).unwrap();
+        fs::rename(&backup, &database).unwrap();
+        store.retry_flush().unwrap();
+
+        let (restored, devices) = open(&path, &revoked);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(restored.get(DEVICE, &index).unwrap(), redacted);
+        assert_eq!(
+            restored.get(DEVICE, &named_page(revision)),
+            store.get(DEVICE, &named_page(revision))
+        );
+        assert!(!fs::read_to_string(&database).unwrap().contains("界界界"));
+        assert!(restored.retired[DEVICE].1.iter().any(|old| old == REVISION));
     }
 }
