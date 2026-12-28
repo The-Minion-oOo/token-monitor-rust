@@ -2913,8 +2913,9 @@ impl Collector {
                         drop(previous);
                         let rebuild = reset.swap(false, Ordering::Relaxed);
                         #[cfg(windows)]
-                        if now >= watch_cooldown {
-                            if native_error.swap(false, Ordering::Relaxed) {
+                        let restarted = if now >= watch_cooldown {
+                            let broken = native_error.swap(false, Ordering::Relaxed);
+                            if broken {
                                 watcher = None;
                                 watched.clear();
                             }
@@ -2922,7 +2923,10 @@ impl Collector {
                                 watcher = start_watcher();
                             }
                             watch_cooldown = now + Duration::from_secs(2);
-                        }
+                            broken
+                        } else {
+                            false
+                        };
                         let coverage = update_watches(
                             watcher.as_mut(),
                             &roots,
@@ -2942,6 +2946,10 @@ impl Collector {
                             stable_watches |= fallback.update(coverage.missed, rebuild || moved)
                                 && !rebuild
                                 && !moved;
+                            if !collect_today && (rebuild || restarted || moved) {
+                                // Cover writes during replacement of the native subscriptions.
+                                source_changed(&[], true);
+                            }
                         }
                     }
                     if collect_today {
