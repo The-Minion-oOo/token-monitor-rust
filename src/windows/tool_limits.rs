@@ -1,5 +1,6 @@
 mod alibaba_team;
 pub(super) mod cli;
+mod cline;
 mod copilot;
 mod hermes;
 mod kiro;
@@ -614,11 +615,7 @@ impl Source {
                 "MiniMax China API key",
             ),
             Self::Kimi => ("api.kimi.com", "/coding/v1/usages", "Kimi Code API key"),
-            Self::Cline => (
-                "api.cline.bot",
-                "/api/v1/users/me/plan/usage-limits",
-                "ClinePass API key",
-            ),
+            Self::Cline => (cline::HOST, cline::PLAN, "ClinePass API key"),
             Self::MimoBalance => (
                 "api.xiaomimimo.com",
                 "/v1/platform/balance",
@@ -936,6 +933,8 @@ impl Reports {
             (Source::Web(web::Provider::CommandCode), command_code.read())
         } else if let Ok(factory) = serde_json::from_str::<FactoryAccountsFixture>(fixture) {
             (Source::Factory, factory.read())
+        } else if let Ok(cline) = serde_json::from_str::<cline::AccountsFixture>(fixture) {
+            (Source::Cline, cline.read())
         } else if let Ok(workbuddy) = serde_json::from_str::<WorkBuddyAccountsFixture>(fixture) {
             (Source::Web(web::Provider::WorkBuddyCn), workbuddy.read())
         } else if let Ok(sub2api) =
@@ -1103,6 +1102,17 @@ fn check(source: Source, credential: &Credential, cancel: &AtomicBool) -> Result
     }
     check_api_with(source, credential, cancel, |host, route, headers| {
         if route == FACTORY_IDENTITY {
+            return http::request_bounded(
+                host,
+                443,
+                route,
+                http::Method::Get,
+                headers,
+                http::RESPONSE_LIMIT,
+                2_000,
+            );
+        }
+        if source == Source::Cline && route != cline::PLAN {
             return http::request_bounded(
                 host,
                 443,
@@ -1334,6 +1344,14 @@ fn check_api_with(
         }
         request(host, route, &headers)
     };
+    if source == Source::Cline {
+        if !source.accepts_key(key) {
+            return Err(Error::Unauthorized);
+        }
+        return cline::check(Utc::now(), cancel, |route| {
+            request_for(cline::HOST, route, key)
+        });
+    }
     let mut snapshot = check_with(
         source,
         key,

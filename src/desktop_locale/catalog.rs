@@ -1216,6 +1216,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Monospace", "等寬", "等宽", "고정폭", "等幅", "Monoespaçada", "Monoespaciada"],
     ["Month", "個月", "个月", "개월", "か月", "Mês", "Mes"],
     ["Month requests", "本月請求", "本月请求", "이번 달 요청", "今月のリクエスト", "Solicitações deste mês", "Solicitudes de este mes"],
+    ["Month spent", "本月支出", "本月支出", "이번 달 지출", "今月の使用額", "Gasto neste mês", "Gasto este mes"],
     ["Month tokens", "本月權杖", "本月令牌", "이번 달 토큰", "今月のトークン", "Tokens deste mês", "Tokens de este mes"],
     ["Monthly", "每月", "每月", "매월", "毎月", "Mensal", "Mensual"],
     ["Monthly avg", "按月折算", "按月折算", "월 환산", "月額換算", "Média mensal", "Mensual"],

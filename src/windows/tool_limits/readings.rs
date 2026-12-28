@@ -13,6 +13,7 @@ use crate::windows::limit_readings::{
 mod cloud;
 mod coding;
 
+pub(super) use coding::cline as cline_plan;
 pub(super) use coding::kimi;
 
 #[derive(Debug, PartialEq)]
@@ -24,6 +25,7 @@ pub(super) enum Amount {
     /// A plan that ran out, which has nothing left to count.
     Ended,
     QuotaUnits(String),
+    CreditBalance(f64),
     Balance {
         currency: String,
         total: String,
@@ -51,6 +53,7 @@ pub(super) struct Reading {
     pub detail: Option<String>,
     pub local_details: Vec<LocalDetail>,
     pub spend_detail: bool,
+    pub note_only: bool,
     pub credits: Option<Credits>,
     pub spend: Option<Spend>,
     pub account: Option<AccountIdentity>,
@@ -73,6 +76,7 @@ impl Reading {
             ),
             Amount::Ended => (None, Some(ENDED.into())),
             Amount::QuotaUnits(total) => (None, Some(total.clone())),
+            Amount::CreditBalance(credits) => return Window::balance_in_credits(*credits),
             Amount::Balance { currency, total } | Amount::Spent { currency, total } => {
                 (None, Some(written(currency, total)))
             }
@@ -103,6 +107,7 @@ impl Reading {
         }
         window.end = self.end;
         window.spend_detail = self.spend_detail;
+        window.note_only = self.note_only;
         window
     }
 }
@@ -341,6 +346,7 @@ pub(super) fn meter(
         detail: None,
         local_details: Vec::new(),
         spend_detail: false,
+        note_only: false,
         credits: None,
         spend: None,
         account: None,

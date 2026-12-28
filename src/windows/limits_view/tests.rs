@@ -753,6 +753,41 @@ fn the_wallet_details_receive_pointer_clicks_with_quota_history_on_click() {
 }
 
 #[test]
+fn cline_shows_month_spend_beside_the_credit_balance_without_a_meter() {
+    let mut spend = Window::named(
+        "Usage credits".into(),
+        None,
+        None,
+        Some("$1.25".into()),
+        None,
+    );
+    spend.money = Some(("USD".into(), "1.25".into()));
+    spend.note_only = true;
+    spend.spent = true;
+    let own = accounts(
+        vec![state(
+            "cline",
+            Status::Ready,
+            vec![Window::balance_in_credits(0.5), spend.clone()],
+        )],
+        |_, _| (None, None),
+    );
+    let draw = |ui: &mut Ui| _ = page(ui, &own, Beside::default());
+    let mut screen = Screen::new(420.0);
+    screen.frame(vec![], draw);
+    assert!(screen.text.contains("0.5000"));
+    assert!(!screen.text.contains("Usage credits"));
+    assert!(!own[0].windows()[0].shows_meter());
+    screen.click("Provider details", draw);
+    assert!(screen.text.contains("Month spent · $1.25"));
+
+    let mut fallback = vec![spend];
+    cline_month_detail(&mut fallback);
+    assert_eq!(fallback[0].label, "Month spent");
+    assert!(!fallback[0].shows_meter());
+}
+
+#[test]
 fn a_failure_keeps_the_last_reading_and_a_passed_reset_shows_no_percentage() {
     let mut screen = Screen::new(420.0);
     let mut old = state(
