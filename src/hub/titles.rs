@@ -349,6 +349,16 @@ pub(super) async fn put(
             if let Some(owner) = policy.owner {
                 value["owner"] = owner.into();
             }
+            let recovered = match latest.recover_ranges(uploads) {
+                Ok(recovered) => recovered,
+                Err(_) => {
+                    response = reply(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        json!({"error":"fixed_range_storage_unavailable"}),
+                    );
+                    return changed;
+                }
+            };
             response = reply(StatusCode::OK, value);
             let saved = if changed {
                 let saved = uploads.invalidate_titles(&device);
@@ -363,7 +373,7 @@ pub(super) async fn put(
                     json!({"error":"fixed_range_storage_unavailable"}),
                 );
             }
-            changed
+            changed || recovered
         });
         response
     })

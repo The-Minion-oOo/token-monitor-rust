@@ -80,6 +80,7 @@ pub(super) struct Store {
     retained: BTreeMap<String, Arc<Value>>,
     storage: Option<Arc<persistence::Storage>>,
     dirty: bool,
+    unreadable: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -262,6 +263,9 @@ impl Store {
         titled: Option<u64>,
         now: Instant,
     ) -> Result<Admission, Fault> {
+        if self.unreadable {
+            return Err(Fault::Unavailable);
+        }
         page.verify()?;
         if observation.stamp != page.observed_at {
             return Err(Fault::Conflict);
@@ -447,6 +451,9 @@ impl Store {
     }
 
     fn get(&self, id: &str, query: &ReadQuery) -> Result<Value, Fault> {
+        if self.unreadable {
+            return Err(Fault::Unavailable);
+        }
         let snapshot = self.current.get(id).ok_or(Fault::Missing)?;
         let legacy = snapshot
             .legacy
@@ -653,13 +660,20 @@ pub(super) async fn put(
             if !Arc::ptr_eq(&latest.secret, &credential) {
                 return false;
             }
+            let recovered = match latest.recover_ranges(uploads) {
+                Ok(recovered) => recovered,
+                Err(fault) => {
+                    response = fault.response();
+                    return false;
+                }
+            };
             let Some((device, ranges)) = uploads.fixed_producer(&id) else {
                 response = Fault::Conflict.response();
-                return false;
+                return recovered;
             };
             let Some(observation) = device.fixed_observation() else {
                 response = Fault::Conflict.response();
-                return false;
+                return recovered;
             };
             let titled = page
                 .session_title_sync_generation
@@ -669,26 +683,26 @@ pub(super) async fn put(
             match ranges.stage(&id, &observation, page, titled, Instant::now()) {
                 Ok(Admission::Ready(complete)) => {
                     response = reply(StatusCode::OK, json!({"complete":complete}));
-                    complete && latest.take_upload(uploads)
+                    (complete && latest.take_upload(uploads)) || recovered
                 }
                 Ok(Admission::Named(snapshot)) => match ranges.publish(&id, snapshot, Some(device))
                 {
                     Ok(()) => {
                         response = reply(StatusCode::OK, json!({"complete":true}));
-                        latest.take_upload(uploads)
+                        latest.take_upload(uploads) || recovered
                     }
                     Err(error) => {
                         response = error.response();
-                        false
+                        recovered
                     }
                 },
                 Ok(Admission::Daily(snapshot)) => {
                     pending = Some(snapshot);
-                    false
+                    recovered
                 }
                 Err(error) => {
                     response = error.response();
-                    false
+                    recovered
                 }
             }
         });

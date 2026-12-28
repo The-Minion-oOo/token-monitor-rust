@@ -75,26 +75,43 @@ impl Uploads {
         secret: &Arc<[u8]>,
         titles: &titles::Store,
     ) -> Self {
-        let (fixed_ranges, mut devices) = fixed_ranges::Store::open(profile, secret, titles);
+        let (fixed_ranges, devices) = fixed_ranges::Store::open(profile, secret, titles);
         let mut uploads = Self {
             fixed_ranges,
             secret: Some(Arc::clone(secret)),
             ..Self::default()
         };
+        uploads.restore_peers(devices);
+        uploads
+    }
+
+    pub(super) fn recover_ranges(
+        &mut self,
+        titles: &titles::Store,
+    ) -> Result<bool, fixed_ranges::Fault> {
+        let Some((ranges, devices)) = self.fixed_ranges.recover(titles)? else {
+            return Ok(false);
+        };
+        self.fixed_ranges = ranges;
+        self.restore_peers(devices);
+        Ok(true)
+    }
+
+    fn restore_peers(&mut self, mut devices: Vec<Device>) {
         devices.sort_by_key(Device::received_at);
         for device in devices {
             let projected_bytes = device.projection_size();
             if projected_bytes > PROJECTION_LIMIT {
-                uploads.fixed_ranges.forget(device.id());
+                self.fixed_ranges.forget(device.id());
                 continue;
             }
-            while uploads.projected_bytes + projected_bytes > PROJECTION_LIMIT {
-                let evicted = uploads.entries.pop_front().expect("nonempty upload store");
-                uploads.subtract(&evicted);
-                uploads.fixed_ranges.forget(evicted.device.id());
+            while self.projected_bytes + projected_bytes > PROJECTION_LIMIT {
+                let evicted = self.entries.pop_front().expect("nonempty upload store");
+                self.subtract(&evicted);
+                self.fixed_ranges.forget(evicted.device.id());
             }
-            uploads.projected_bytes += projected_bytes;
-            uploads.entries.push_back(Producer {
+            self.projected_bytes += projected_bytes;
+            self.entries.push_back(Producer {
                 device,
                 revision: None,
                 snapshot: Arc::from([]),
@@ -102,7 +119,6 @@ impl Uploads {
                 has_titles: false,
             });
         }
-        uploads
     }
 
     /// Drops what came with an earlier secret. Returns whether the secret was replaced.
@@ -212,6 +228,10 @@ impl Uploads {
 
     pub(super) fn retry_range_flush(&mut self) -> Result<(), fixed_ranges::Fault> {
         self.fixed_ranges.retry_flush()
+    }
+
+    pub(super) fn range_maintenance_needed(&self) -> bool {
+        self.fixed_ranges.maintenance_needed()
     }
 
     pub(super) fn invalidate_titles(&mut self, id: &str) -> Result<(), fixed_ranges::Fault> {
@@ -543,11 +563,18 @@ fn commit_reply(
         if !Arc::ptr_eq(&latest.secret, credential) {
             return false;
         }
+        let recovered = match latest.recover_ranges(uploads) {
+            Ok(recovered) => recovered,
+            Err(_) => {
+                result = Err(Fault::StorageUnavailable);
+                return false;
+            }
+        };
         let (mut ack, refresh) = match commit(uploads, &latest.titles) {
             Ok(committed) => committed,
             Err(error) => {
                 result = Err(error);
-                return false;
+                return recovered;
             }
         };
         if options.fixed_ranges {
@@ -573,7 +600,7 @@ fn commit_reply(
             ack["stats"] = frame.published.stats.clone();
         }
         result = Ok(ack);
-        changed
+        changed || recovered
     });
     // The window can replace the secret while a commit runs.
     if !Arc::ptr_eq(&state.latest.borrow().secret, credential) {

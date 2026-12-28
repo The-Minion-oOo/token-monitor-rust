@@ -166,6 +166,10 @@ impl Storage {
 }
 
 impl Store {
+    pub(in crate::hub) fn maintenance_needed(&self) -> bool {
+        self.unreadable || self.dirty
+    }
+
     pub(in crate::hub) fn open(
         profile: Option<&Path>,
         secret: &Arc<[u8]>,
@@ -174,7 +178,15 @@ impl Store {
         let Some(profile) = profile else {
             return (Self::default(), Vec::new());
         };
-        let path = profile.with_file_name(FILE);
+        Self::load(profile.with_file_name(FILE), secret, titles, true)
+    }
+
+    fn load(
+        path: PathBuf,
+        secret: &Arc<[u8]>,
+        titles: &titles::Store,
+        report: bool,
+    ) -> (Self, Vec<Device>) {
         let mut store = Self::default();
         let mut peers = Vec::new();
         let mut rewrite = false;
@@ -225,10 +237,12 @@ impl Store {
                 rewrite = true;
                 None
             }
-            Ok(_) => None,
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(_) => {
-                crate::output::warn("Could not read the Hub's retained fixed ranges.");
+            _ => {
+                store.unreadable = true;
+                if report {
+                    crate::output::warn("Could not read the Hub's retained fixed ranges.");
+                }
                 None
             }
         };
@@ -241,6 +255,20 @@ impl Store {
             store.flush_on_open_or_rotation();
         }
         (store, peers)
+    }
+
+    pub(in crate::hub) fn recover(
+        &self,
+        titles: &titles::Store,
+    ) -> Result<Option<(Self, Vec<Device>)>, Fault> {
+        let Some(storage) = self.storage.as_ref().filter(|_| self.unreadable) else {
+            return Ok(None);
+        };
+        let (store, devices) = Self::load(storage.path.clone(), &storage.secret, titles, false);
+        if store.unreadable {
+            return Err(Fault::Unavailable);
+        }
+        Ok(Some((store, devices)))
     }
 
     pub(in crate::hub) fn rotate(&mut self, secret: &Arc<[u8]>) {
@@ -263,7 +291,11 @@ impl Store {
     }
 
     pub(in crate::hub) fn remove_durable(&mut self, id: &str) -> Result<(), Fault> {
-        if self.retained.contains_key(id) || self.retired.contains_key(id) || self.dirty {
+        if self.unreadable
+            || self.retained.contains_key(id)
+            || self.retired.contains_key(id)
+            || self.dirty
+        {
             self.edit(|next| next.forget(id))
         } else {
             self.forget(id);
@@ -286,6 +318,9 @@ impl Store {
         without_pages: bool,
         evictions: &[&str],
     ) -> Result<(), Fault> {
+        if self.unreadable {
+            return Err(Fault::Unavailable);
+        }
         let id = device.id();
         let observation = device.fixed_observation();
         let drops_publication = without_pages || self.changes_observation(id, observation.as_ref());
@@ -336,14 +371,14 @@ impl Store {
     }
 
     pub(in crate::hub) fn revoke_and_flush(&mut self, device: &str) -> Result<(), Fault> {
-        if self.revoke_titles(device) || self.dirty {
+        if self.revoke_titles(device) || self.dirty || self.unreadable {
             self.flush()?;
         }
         Ok(())
     }
 
     pub(in crate::hub) fn retry_flush(&mut self) -> Result<(), Fault> {
-        if self.dirty {
+        if self.dirty || self.unreadable {
             self.flush()?;
         }
         Ok(())
@@ -368,6 +403,9 @@ impl Store {
     }
 
     fn flush(&mut self) -> Result<(), Fault> {
+        if self.unreadable {
+            return Err(Fault::Unavailable);
+        }
         let Some(storage) = &self.storage else {
             return Ok(());
         };
@@ -778,5 +816,68 @@ mod tests {
         );
         assert!(!fs::read_to_string(&database).unwrap().contains("界界界"));
         assert!(restored.retired[DEVICE].1.iter().any(|old| old == REVISION));
+    }
+
+    #[test]
+    fn recovers_unreadable_storage_and_scrubs_titles_without_losing_other_devices() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let database = root.path().join(FILE);
+        let backup = root.path().join("fixture-backup.json");
+        profile_json::write(
+            &root.path().join(titles::FILE),
+            &json!({
+                "version":1, "devices": { (DEVICE): {"enabled":true,"generation":1} },
+            }),
+        )
+        .unwrap();
+        let titles = titles::Store::open(Some(root.path()), true);
+        let titled = device(DEVICE);
+        let other = device("other-device");
+        let (mut store, _) = open(&path, &titles);
+        assert_eq!(
+            submit(
+                &mut store,
+                &titled,
+                page(&titled, REVISION, true, true),
+                Some(1)
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            submit(
+                &mut store,
+                &other,
+                page(&other, REVISION, false, true),
+                None
+            ),
+            Ok(true)
+        );
+        let other_page = store.get(other.id(), &named_page(REVISION)).unwrap();
+        drop(store);
+
+        fs::rename(&database, &backup).unwrap();
+        fs::create_dir(&database).unwrap();
+        let revoked = titles::Store::open(Some(root.path()), false);
+        let (mut locked, devices) = open(&path, &revoked);
+        assert!(devices.is_empty());
+        assert_eq!(locked.retry_flush(), Err(Fault::Unavailable));
+        assert!(matches!(locked.recover(&revoked), Err(Fault::Unavailable)));
+        fs::remove_dir(&database).unwrap();
+        fs::rename(&backup, &database).unwrap();
+
+        let (mut store, peers) = locked.recover(&revoked).unwrap().unwrap();
+        assert_eq!(peers.len(), 2);
+        store.retry_flush().unwrap();
+        assert_eq!(
+            store.get(other.id(), &named_page(REVISION)).unwrap(),
+            other_page
+        );
+        assert_ne!(store.revision(DEVICE), Some(REVISION));
+        assert!(
+            !fs::read_to_string(&database)
+                .unwrap()
+                .contains("Generated title")
+        );
     }
 }
