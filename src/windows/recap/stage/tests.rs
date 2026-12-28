@@ -19,7 +19,10 @@ fn camera(eye: Point) -> Camera {
 }
 
 /// The pictures of a year in a window of this size.
-fn pictures(size: [f64; 2], beats: &[Beat]) -> (Field, Vec<(Shape, Particles)>) {
+pub(in crate::windows::recap) fn pictures(
+    size: [f64; 2],
+    beats: &[Beat],
+) -> (Field, Vec<(Shape, Particles)>) {
     let frame = data::year(1);
     let options = Options {
         today: frame.data.key.today,

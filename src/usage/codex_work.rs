@@ -555,6 +555,23 @@ pub(super) mod tests {
         assert_eq!(live.context.unwrap().tokens, 34);
         let turns = read_turns(transcript, || false).unwrap();
         assert_eq!(turns.total, 34);
+        let attempt = crate::transcripts::Operation::AssistantAttempt;
+        assert_eq!(turns.rows[0].operation, Some(attempt));
+        assert_eq!(turns.groups[0].reply_count, 0);
+        assert!(turns.groups[0].title.is_none());
+
+        let mut ledger = Ledger::open(&config);
+        let more = reading([70, 30, 4, 40, 10], [10, 10, 0, 10, 1]);
+        assert!(
+            ledger
+                .observe(&task(), "gpt-generated", &more, false, at(3))
+                .unwrap()
+        );
+        let turns = read_turns(transcript, || false).unwrap();
+        assert_eq!(turns.total, 64);
+        assert_eq!(turns.rows.len(), 2);
+        assert!(turns.rows.iter().all(|row| row.operation == Some(attempt)));
+        assert_eq!(turns.groups[0].reply_count, 0);
     }
 
     #[test]

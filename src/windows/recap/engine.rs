@@ -1,19 +1,25 @@
 //! Draws one field of particles in flight between two pictures, on the graphics card and in the
 //! app's own window.
 
-use super::shaders;
 use super::stage::{Matrix, OUTLINE, Out};
+use super::{flat::Flat, shaders};
 use crate::recap::formations::{Camera, Flow, Particles};
 use eframe::egui::mutex::Mutex;
-use eframe::egui::{PaintCallback, Rect, Shape};
+use eframe::egui::{Context, PaintCallback, Rect, Shape};
 use eframe::egui_glow::{CallbackFn, ShaderVersion};
 use eframe::glow::{self, HasContext, PixelPackData, PixelUnpackData};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const BLOOM_LEVELS: usize = 6;
 const SMEAR_PARTS: i32 = 6;
 /// Labels the picture makes room for, at most.
 const PLATES: usize = 12;
+static BENCHMARK_FLAT: AtomicBool = AtomicBool::new(false);
+
+pub(in crate::windows) fn force_flat_for_benchmark() {
+    BENCHMARK_FLAT.store(true, Ordering::Relaxed);
+}
 
 /// The moment to draw.
 #[derive(Clone, Debug)]
@@ -123,7 +129,9 @@ impl Target {
             ] {
                 gl.tex_parameter_i32(glow::TEXTURE_2D, key, value as i32);
             }
-            let frame = gl.create_framebuffer()?;
+            let frame = gl
+                .create_framebuffer()
+                .inspect_err(|_| gl.delete_texture(texture))?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(frame));
             gl.framebuffer_texture_2d(
                 glow::FRAMEBUFFER,
@@ -232,7 +240,9 @@ pub(in crate::windows) unsafe fn program(
             (glow::FRAGMENT_SHADER, pixel.to_owned()),
         ];
         for (kind, source) in sources {
-            let shader = gl.create_shader(kind)?;
+            let shader = gl
+                .create_shader(kind)
+                .inspect_err(|_| gl.delete_program(program))?;
             gl.shader_source(shader, &format!("{version}{source}"));
             gl.compile_shader(shader);
             gl.attach_shader(program, shader);
@@ -260,31 +270,42 @@ impl Engine {
         }
         // SAFETY: See `program`.
         unsafe {
-            let make = |vertex: &[&str], pixel| program(&gl, vertex, pixel, false);
-            Ok(Self {
-                capture: program(
-                    &gl,
-                    &[shaders::FLIGHT, shaders::CAPTURE_VERTEX],
-                    "void main() {}",
-                    true,
-                )?,
-                draw: make(
-                    &[shaders::FLIGHT, shaders::DRAW_VERTEX],
-                    shaders::DRAW_PIXEL,
-                )?,
-                line: make(&[shaders::LINE_VERTEX], shaders::LINE_PIXEL)?,
-                down: make(&[shaders::QUAD_VERTEX], shaders::DOWN_PIXEL)?,
-                up: make(&[shaders::QUAD_VERTEX], shaders::UP_PIXEL)?,
-                last: make(&[shaders::QUAD_VERTEX], shaders::FINAL_PIXEL)?,
-                empty: gl.create_vertex_array()?,
-                field: None,
-                aimed: false,
-                flow: None,
-                mirror: 0.0,
-                lines: None,
-                targets: Vec::new(),
-                gl,
-            })
+            let mut programs = Vec::new();
+            let mut make = |vertex: &[&str], pixel: &str, captures| {
+                program(&gl, vertex, pixel, captures).inspect(|program| programs.push(*program))
+            };
+            let engine = (|| {
+                Ok(Self {
+                    capture: make(
+                        &[shaders::FLIGHT, shaders::CAPTURE_VERTEX],
+                        "void main() {}",
+                        true,
+                    )?,
+                    draw: make(
+                        &[shaders::FLIGHT, shaders::DRAW_VERTEX],
+                        shaders::DRAW_PIXEL,
+                        false,
+                    )?,
+                    line: make(&[shaders::LINE_VERTEX], shaders::LINE_PIXEL, false)?,
+                    down: make(&[shaders::QUAD_VERTEX], shaders::DOWN_PIXEL, false)?,
+                    up: make(&[shaders::QUAD_VERTEX], shaders::UP_PIXEL, false)?,
+                    last: make(&[shaders::QUAD_VERTEX], shaders::FINAL_PIXEL, false)?,
+                    empty: gl.create_vertex_array()?,
+                    field: None,
+                    aimed: false,
+                    flow: None,
+                    mirror: 0.0,
+                    lines: None,
+                    targets: Vec::new(),
+                    gl: Arc::clone(&gl),
+                })
+            })();
+            if engine.is_err() {
+                for program in programs {
+                    gl.delete_program(program);
+                }
+            }
+            engine
         }
     }
 
@@ -422,9 +443,9 @@ impl Engine {
         self.aimed = true;
     }
 
-    fn follow(&mut self, order: Order) -> Result<(), String> {
+    fn follow(&mut self, order: &Order) -> Result<(), String> {
         match order {
-            Order::Deal(seed) => self.deal(&seed)?,
+            Order::Deal(seed) => self.deal(seed)?,
             Order::Aim {
                 particles,
                 lines,
@@ -432,21 +453,21 @@ impl Engine {
                 mirror,
                 from,
             } => {
-                self.aim(&particles, &from);
-                self.flow = flow;
-                self.mirror = mirror;
+                self.aim(particles, from);
+                self.flow = *flow;
+                self.mirror = *mirror;
                 if let Some((buffer, _)) = self.lines.take() {
                     // SAFETY: See `program`. Nothing else has this buffer.
                     unsafe { self.gl.delete_buffer(buffer) };
                 }
                 if !lines.is_empty() {
-                    let buffer = self.buffer(bytes(&lines), glow::STATIC_DRAW)?;
+                    let buffer = self.buffer(bytes(lines), glow::STATIC_DRAW)?;
                     self.lines = Some((buffer, lines.len() as i32));
                 }
             }
             Order::Tint(colors) => {
                 if let Some(field) = &self.field {
-                    self.fill(field.from[field.side][1], bytes(&colors));
+                    self.fill(field.from[field.side][1], bytes(colors));
                 }
             }
         }
@@ -695,24 +716,35 @@ enum Card {
 #[derive(Default)]
 struct Shared {
     engine: Option<Engine>,
+    flat: Option<Flat>,
     orders: Vec<Order>,
     card: Card,
-    error: Option<String>,
+    redraw_scene: bool,
 }
 
 impl Shared {
     /// Answers whoever waits for a card.
+    #[cfg(test)]
     fn refuse(&mut self, error: String) {
         if matches!(self.card, Card::Asked(_)) {
             self.card = Card::Made(Err(error));
         }
     }
 
-    /// Nothing is drawn after an error, so nothing has to be kept for it either.
-    fn add(&mut self, orders: &mut Vec<Order>) {
-        self.orders.append(orders);
-        if self.error.is_some() {
-            self.orders.clear();
+    fn fallback(&mut self) {
+        // Before initialization fails the original formations are still queued. A later
+        // failure needs the current formation again, without resetting the story.
+        self.redraw_scene = self.engine.take().is_some() || self.orders.is_empty();
+        self.flat = Some(Flat::default());
+    }
+
+    fn requested_card(&mut self) -> Option<Box<Still>> {
+        if !matches!(self.card, Card::Asked(_)) {
+            return None;
+        }
+        match std::mem::take(&mut self.card) {
+            Card::Asked(still) => Some(still),
+            _ => None,
         }
     }
 
@@ -722,7 +754,7 @@ impl Shared {
         }
         if let Some(engine) = &mut self.engine {
             for order in self.orders.drain(..) {
-                engine.follow(order)?;
+                engine.follow(&order)?;
             }
         }
         Ok(())
@@ -730,19 +762,51 @@ impl Shared {
 }
 
 /// The picture in a window. What it keeps on the graphics card goes when this does.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Canvas(Arc<Mutex<Shared>>);
 
+impl Default for Canvas {
+    fn default() -> Self {
+        let flat = BENCHMARK_FLAT.load(Ordering::Relaxed).then(Flat::default);
+        Self(Arc::new(Mutex::new(Shared {
+            flat,
+            ..Shared::default()
+        })))
+    }
+}
+
 impl Canvas {
-    pub(super) fn paint(&self, rect: Rect, orders: &mut Vec<Order>, frame: Frame) -> Shape {
-        self.0.lock().add(orders);
+    pub(super) fn needs_scene(&self) -> bool {
+        std::mem::take(&mut self.0.lock().redraw_scene)
+    }
+
+    pub(super) fn paint(
+        &self,
+        ctx: &Context,
+        rect: Rect,
+        orders: &mut Vec<Order>,
+        frame: Frame,
+    ) -> Shape {
+        {
+            let mut shared = self.0.lock();
+            shared.orders.append(orders);
+            if shared.flat.is_some() {
+                if let Some(still) = shared.requested_card() {
+                    shared.card = Card::Made(still.make_flat());
+                }
+                let Shared { flat, orders, .. } = &mut *shared;
+                let flat = flat.as_mut().unwrap();
+                for order in orders.drain(..) {
+                    flat.follow(order);
+                }
+                return flat.picture(rect, &frame);
+            }
+        }
         let shared = Arc::clone(&self.0);
+        let ctx = ctx.clone();
         let draw = CallbackFn::new(move |info, painter| {
             let mut shared = shared.lock();
-            // Without the picture on the page there is none for the card either.
-            if let Some(error) = &shared.error {
-                let error = error.clone();
-                shared.refuse(error);
+            if shared.flat.is_some() {
                 return;
             }
             let gl = painter.gl();
@@ -754,14 +818,11 @@ impl Canvas {
             if let (Ok(()), Some(engine)) = (&drawn, &mut shared.engine) {
                 drawn = engine.render(&frame, screen, at);
             }
-            if let Card::Asked(still) = std::mem::take(&mut shared.card) {
+            if drawn.is_err() {
+                shared.fallback();
+                ctx.request_repaint();
+            } else if let Some(still) = shared.requested_card() {
                 shared.card = Card::Made(still.make(gl));
-            }
-            if let Err(error) = drawn {
-                shared.refuse(error.clone());
-                shared.error = Some(error);
-                shared.engine = None;
-                shared.orders.clear();
             }
             // SAFETY: As above.
             unsafe { gl.bind_framebuffer(glow::FRAMEBUFFER, screen) };
@@ -796,11 +857,21 @@ impl Canvas {
 }
 
 impl Still {
+    fn make_flat(self) -> Result<Vec<u8>, String> {
+        let mut flat = Flat::default();
+        flat.follow(Order::Deal(self.seed));
+        flat.follow(self.order);
+        flat.still(&self.frame)
+    }
+
     fn make(self, gl: &Arc<glow::Context>) -> Result<Vec<u8>, String> {
-        let mut engine = Engine::new(Arc::clone(gl))?;
-        engine.follow(Order::Deal(self.seed))?;
-        engine.follow(self.order)?;
-        engine.still(&self.frame)
+        let picture = (|| {
+            let mut engine = Engine::new(Arc::clone(gl))?;
+            engine.deal(&self.seed)?;
+            engine.follow(&self.order)?;
+            engine.still(&self.frame)
+        })();
+        picture.or_else(|_| self.make_flat())
     }
 }
 
@@ -809,15 +880,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nothing_piles_up_after_an_error() {
+    fn the_unavailable_renderer_keeps_orders_until_the_flat_view_uses_them() {
+        use super::super::stage::{aim, still, tests::pictures};
+        use crate::recap::formations::Beat;
+
+        let (field, mut formations) = pictures([128.0; 2], &[Beat::Finale]);
+        let (mut figure, particles) = formations.pop().unwrap();
+        let frame = still(&figure, 128, false, [1.0; 3]);
         let mut shared = Shared::default();
-        let deal = || vec![Order::Deal(vec![[0.0; 4]; 3])];
-        shared.add(&mut deal());
-        shared.add(&mut deal());
-        assert_eq!(shared.orders.len(), 2);
-        shared.error = Some("lost".into());
-        let mut orders = deal();
-        shared.add(&mut orders);
-        assert!(shared.orders.is_empty() && orders.is_empty());
+        shared.orders.push(Order::Deal(field.seed.clone()));
+        shared.orders.push(aim(&mut figure, particles, From::Place));
+        shared.fallback();
+        assert!(shared.flat.is_some() && !shared.redraw_scene);
+        let canvas = Canvas(Arc::new(Mutex::new(shared)));
+        let ctx = Context::default();
+        let rect = Rect::from_min_size(Default::default(), eframe::egui::vec2(128.0, 128.0));
+        let Shape::Vec(shapes) = canvas.paint(&ctx, rect, &mut Vec::new(), frame.clone()) else {
+            panic!("Expected the flat particle view.");
+        };
+        let [Shape::Mesh(mesh), ..] = shapes.as_slice() else {
+            panic!("Expected flat particle geometry.");
+        };
+        assert!(!mesh.vertices.is_empty());
+        assert!(canvas.0.lock().orders.is_empty());
+        let (field, mut formations) = pictures([128.0; 2], &[Beat::Finale]);
+        let (mut figure, particles) = formations.pop().unwrap();
+        let notches = figure.lines.clone();
+        let mut line_art = Flat::default();
+        line_art.follow(aim(&mut figure, Default::default(), From::Place));
+        figure.lines = notches;
+        let order = aim(&mut figure, particles, From::Place);
+        let lines = line_art.still(&frame).unwrap();
+        assert!(lines.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
+
+        canvas.ask(Still {
+            seed: field.seed,
+            frame: frame.clone(),
+            order,
+        });
+        let _ = canvas.paint(&ctx, rect, &mut Vec::new(), frame);
+        let result = canvas.take().unwrap().unwrap();
+        assert_eq!(result.len(), 128 * 128 * 4);
+        let pixels = result.as_chunks::<4>().0;
+        assert!(pixels.iter().any(|pixel| pixel[3] > 0));
+        assert!(
+            pixels
+                .iter()
+                .all(|[r, g, b, a]| [r, g, b].into_iter().all(|c| c <= a))
+        );
     }
 }

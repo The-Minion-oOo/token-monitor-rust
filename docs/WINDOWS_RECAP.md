@@ -29,4 +29,6 @@ Nothing is read or worked out before the page is opened. The page reads the hist
 
 The picture only draws while something moves. It comes to rest about half a minute after the last scene or two seconds after a pause, and then it draws nothing. Leaving the page, minimizing the window or closing it frees the particles, the textures and the figures. With Windows animations off, each scene stands still from the start and playback goes from one to the next.
 
+If the graphics driver can't run the particle renderer, Recap uses a lighter 2D view. Playback, chapter changes, and **Save PNG** and **Copy PNG** still work.
+
 [Comparison with Javis](WINDOWS_MATCHED_PARITY.md#yearly-recap)

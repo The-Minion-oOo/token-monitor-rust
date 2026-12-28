@@ -514,6 +514,9 @@ pub fn run() -> eframe::Result {
         )
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)));
     }
+    if options.benchmark && env::var_os("TOKEN_MONITOR_BENCHMARK_RECAP_FLAT").is_some() {
+        recap::engine::force_flat_for_benchmark();
+    }
     let state_dir = options.config.state_root();
     options.new_profile = is_new_profile(&state_dir);
     std::fs::create_dir_all(&state_dir)

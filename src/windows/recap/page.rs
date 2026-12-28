@@ -644,6 +644,12 @@ impl Page {
         };
         ui.scope_builder(egui::UiBuilder::new().max_rect(stage), |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            if film.canvas.needs_scene() {
+                let since = film.since;
+                film.stage.set_field(film.field.seed.clone());
+                self.roll(ui, &mut film, [true, false, false]);
+                film.since = since;
+            }
             self.touch(ui, &mut film, stage);
             self.keys(ui, &mut film);
             let now = ui.input(|input| input.time);
@@ -666,7 +672,7 @@ impl Page {
             let scale = f64::from(ui.pixels_per_point());
             if let Some(shot) = film.stage.frame(scale, plates) {
                 let Film { canvas, stage, .. } = &mut *film;
-                let picture = canvas.paint(window, &mut stage.orders, shot);
+                let picture = canvas.paint(ui.ctx(), window, &mut stage.orders, shot);
                 ui.painter().set(back, picture);
             }
             let mut export = std::mem::take(&mut film.export);
