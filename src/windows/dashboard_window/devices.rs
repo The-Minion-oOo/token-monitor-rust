@@ -909,8 +909,12 @@ impl State {
                             }
                         });
                         if let Some(next) = next.or_else(|| (!was_open).then_some(selected_index)) {
-                            controls[next].request_focus();
-                            controls[next].scroll_to_me(None);
+                            let control = &controls[next];
+                            ui.memory_mut(|memory| {
+                                memory.move_focus(egui::FocusDirection::None);
+                                memory.request_focus(control.id);
+                            });
+                            control.scroll_to_me(None);
                         }
                         if choice.is_some() {
                             ui.close();
@@ -988,6 +992,81 @@ mod tests {
             ]), now()).into(),
             ready,
         }
+    }
+
+    #[test]
+    fn review_a_one_arrow_moves_to_the_adjacent_device() {
+        use egui::{Event, Key, Modifiers, PointerButton, RawInput};
+        let mut state = State::default();
+        state.sync(Some(fixture(Source::Hosted, true)));
+        let ctx = egui::Context::default();
+        let frame = |events| {
+            let mut drawn = None;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    drawn =
+                        Some(state.draw(ui, 240.0, Period::Today, egui::FontId::default(), None))
+                },
+            );
+            output.textures_delta.clear();
+            drawn.unwrap()
+        };
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let pointer = frame(vec![]).0.center();
+        for pressed in [true, false] {
+            let (.., open) = frame(vec![
+                Event::PointerMoved(pointer),
+                Event::PointerButton {
+                    pos: pointer,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            assert_eq!(open, !pressed);
+        }
+        frame(vec![Event::PointerGone]);
+        frame(vec![key(Key::ArrowDown, true)]);
+        let (_, choice, _) = frame(vec![key(Key::ArrowDown, false), key(Key::Enter, true)]);
+        assert_eq!(choice, Some(1));
+        assert!(!frame(vec![key(Key::Enter, false)]).2);
+        assert!(
+            frame(vec![key(Key::Enter, true)]).2,
+            "focus returned to the picker"
+        );
+        frame(vec![key(Key::Enter, false)]);
+        frame(vec![key(Key::End, true)]);
+        frame(vec![key(Key::End, false), key(Key::ArrowUp, true)]);
+        let (_, choice, _) = frame(vec![key(Key::ArrowUp, false), key(Key::Enter, true)]);
+        assert_eq!(choice, Some(2));
+        frame(vec![key(Key::Enter, false)]);
+        assert!(frame(vec![key(Key::Enter, true)]).2);
+        frame(vec![key(Key::Enter, false), key(Key::End, true)]);
+        frame(vec![key(Key::End, false), key(Key::Home, true)]);
+        let (_, choice, _) = frame(vec![key(Key::Home, false), key(Key::Enter, true)]);
+        assert_eq!(choice, Some(0));
+        frame(vec![key(Key::Enter, false)]);
+        assert!(frame(vec![key(Key::Enter, true)]).2);
+        frame(vec![key(Key::Enter, false), key(Key::Escape, true)]);
+        assert!(!frame(vec![key(Key::Escape, false)]).2);
+        assert!(
+            frame(vec![key(Key::Enter, true)]).2,
+            "Escape returned focus"
+        );
     }
 
     #[test]

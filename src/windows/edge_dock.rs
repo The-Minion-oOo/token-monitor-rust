@@ -336,6 +336,7 @@ where
 #[derive(Clone, Debug, PartialEq)]
 struct Readouts {
     cells: Vec<Cell>,
+    scope: Option<&'static str>,
     language: Language,
     palette: Palette,
     text_size: TextSize,
@@ -764,8 +765,14 @@ impl Dock {
         if !self.placed && !self.unavailable {
             self.place(ctx);
         }
+        let scope = items
+            .iter()
+            .any(|item| matches!(item, Item::Usage { .. }))
+            .then(|| facts.all_devices_scope(language))
+            .flatten();
         let readouts = Readouts {
             cells,
+            scope,
             language,
             palette,
             text_size,

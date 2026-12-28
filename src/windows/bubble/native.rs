@@ -3,7 +3,7 @@ use crate::windows::{
     BenchmarkEvent, composition, emit_benchmark,
     surface::{
         Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen, invalidate,
-        paint, popup_message, px, rect, select_display, text,
+        label_window, paint, popup_message, px, rect, select_display, text,
     },
 };
 use std::ptr::null_mut;
@@ -101,6 +101,13 @@ impl Window {
             content_changed || state.layout.position != layout.position || state.data.is_none();
         let changed = content_changed || state.data.as_ref() != Some(&data);
         if changed {
+            if state
+                .data
+                .as_ref()
+                .is_none_or(|old| old.scope != data.scope)
+            {
+                label_window(window, "Token Monitor Floating Bubble", data.scope);
+            }
             let label = data.text(content);
             let redrawn = state
                 .data
@@ -644,6 +651,7 @@ mod tests {
         for dpi in [96, 120, 144, 192, 240, 288] {
             for (index, drawn) in shown.iter().enumerate() {
                 let data = Readout {
+                    scope: None,
                     palette: Palette::for_dark(index % 2 == 0),
                     period: None,
                     tokens: None,

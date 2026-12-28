@@ -248,6 +248,7 @@ fn placement(
 #[derive(PartialEq)]
 struct Readout {
     palette: Palette,
+    scope: Option<&'static str>,
     period: Option<Period>,
     tokens: Option<u128>,
     compact: Compact,
@@ -484,7 +485,7 @@ impl Bubble {
         ctx: &Context,
         currency: currency::Display,
         available: bool,
-        facts: impl Fn() -> Facts<'a>,
+        facts: impl FnOnce() -> Facts<'a>,
     ) {
         if self.typing.due(ctx) {
             self.save(self.saved.clone());
@@ -518,17 +519,23 @@ impl Bubble {
         self.dirty = false;
         self.last_style = Some(style);
         // The preview in Settings shows a drawing even without the bubble.
-        let drawing = self.saved.drawn.map(|drawn| {
+        let facts = (self.saved.drawn.is_some() || available).then(facts);
+        let drawing = self.saved.drawn.zip(facts.as_ref()).map(|(drawn, facts)| {
             let reader = Reader {
-                facts: &facts(),
+                facts,
                 currency,
                 show_used,
                 now: Utc::now(),
             };
-            reader.resolve(drawn, &self.saved.items(), true)
+            let items = self.saved.items();
+            let scope = drawn
+                .shows_usage(&items)
+                .then(|| facts.all_devices_scope(language))
+                .flatten();
+            (reader.resolve(drawn, &items, true), scope)
         });
-        self.expiry = drawing.as_ref().and_then(|drawing| drawing.next);
-        if let Some(drawing) = &drawing {
+        self.expiry = drawing.as_ref().and_then(|(drawing, _)| drawing.next);
+        if let Some((drawing, _)) = &drawing {
             self.parts.clone_from(&drawing.parts);
         }
         if !available {
@@ -550,10 +557,11 @@ impl Bubble {
         }
         if let Some(window) = &mut self.window {
             let content = self.saved.content();
-            if let Some(drawing) = drawing {
+            if let Some((drawing, scope)) = drawing {
                 wake(self.expiry);
                 let data = Readout {
                     palette,
+                    scope,
                     period: None,
                     tokens: None,
                     compact: Compact::default(),
@@ -564,8 +572,8 @@ impl Bubble {
                 return;
             }
             let period = (content != Content::Icon).then_some(self.saved.period.usage_period());
+            let facts = facts.expect("available bubble has readouts");
             let usage = period.map(|period| {
-                let facts = facts();
                 let mut usage = facts.usage;
                 if !facts.fresh.recent {
                     usage.recent = None;
@@ -587,6 +595,7 @@ impl Bubble {
                 &self.saved,
                 Readout {
                     palette,
+                    scope: period.and_then(|_| facts.all_devices_scope(language)),
                     period,
                     tokens: tokens.filter(|_| content.shows_tokens()),
                     compact: detail_tokens::compact(ctx),
@@ -641,6 +650,7 @@ mod tests {
         assert_eq!(layout.content(), Content::Both);
         assert_eq!(layout.period, TokenPeriod::Month);
         let reading = Readout {
+            scope: None,
             palette: Palette::for_dark(false),
             period: Some(Period::Month),
             tokens: Some(660),

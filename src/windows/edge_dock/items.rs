@@ -498,6 +498,9 @@ impl Item {
                     cell.title = language.phrase("Today's usage").into();
                 }
                 let usage = facts.range(period);
+                if let Some(scope) = facts.all_devices_scope(language) {
+                    cell.note = scope.into();
+                }
                 if let Some((totals, total)) = usage.totals.zip(usage.tokens()) {
                     cell.value = facts.compact.tray_count(total);
                     cell.measures[0] = Some(Value(total as f64, Unit::Tokens));

@@ -1068,11 +1068,6 @@ impl Surface {
         self.settings.wants()
     }
 
-    pub(super) fn shows_month(&self) -> bool {
-        let layout = self.settings.saved;
-        layout.period == Period::Month && layout.shows_usage()
-    }
-
     pub(super) fn invalidate(&mut self) {
         self.dirty = true;
     }
@@ -1159,11 +1154,7 @@ impl Surface {
         self.expiry = left.map(|left| now + left);
         self.dirty = false;
         self.last_style = Some(style);
-        let usage = if self.shows_month() {
-            facts.usage.for_period(layout.period)
-        } else {
-            facts.usage.range(layout.period, None)
-        };
+        let usage = facts.usage.for_period(layout.period);
         let mut rows = layout.readouts(language, usage, currency, quota, style.show_used);
         let (parts, next) = resolved.map_or((Vec::new(), None), |resolved| {
             rows.extend(resolved.rows);
@@ -1181,6 +1172,13 @@ impl Surface {
         }
         if let Some(expiry) = self.expiry {
             wake(expiry);
+        }
+        let shows_usage = layout.shows_usage()
+            || layout
+                .drawn
+                .is_some_and(|drawn| drawn.shows_usage(&self.settings.items()));
+        if shows_usage && let Some(scope) = facts.all_devices_scope(language) {
+            rows.insert(0, scope.to_owned());
         }
         self.set_readouts(rows)
     }
@@ -1312,6 +1310,58 @@ mod tests {
     use super::*;
     use crate::usage::{ModelReport, ModelUsage, Tokens};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn review_a_tray_today_includes_the_paired_device() {
+        use crate::windows::all_devices::tests::{laptop, of};
+        use crate::windows::surface_facts::tests::with_facts;
+
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut locales = crate::desktop_locale::Settings::open(root.path(), &ctx, false);
+        assert!(locales.choose(Language::English, &ctx));
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut tray = Surface::new(&ctx, &sender, root.path(), false).unwrap();
+        tray.settings.saved = Layout::combined(Period::Today, true, false);
+        let display = currency::Settings::open(root.path()).display();
+        with_facts(None, |facts| {
+            let day = facts.usage.today;
+            let devices = of(&serde_json::json!([laptop(day)]), day);
+            tray.update(&ctx, display, false, false, || Facts {
+                usage: facts.usage.with(&devices),
+                ..*facts
+            });
+        });
+        assert!(tray.rows.iter().any(|row| row == "Today · 450 tokens"));
+    }
+
+    #[test]
+    fn review_a_tray_marks_usage_from_all_devices_in_the_menu_and_tooltip() {
+        use crate::windows::all_devices::tests::{laptop, of};
+        use crate::windows::surface_facts::tests::with_facts;
+
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut locales = crate::desktop_locale::Settings::open(root.path(), &ctx, false);
+        assert!(locales.choose(Language::English, &ctx));
+        let (sender, _) = std::sync::mpsc::channel();
+        let mut tray = Surface::new(&ctx, &sender, root.path(), false).unwrap();
+        tray.settings.saved = Layout::combined(Period::Today, true, false);
+        let display = currency::Settings::open(root.path()).display();
+        with_facts(None, |facts| {
+            tray.update(&ctx, display, false, false, || *facts);
+            assert!(!tooltip(&tray.rows).contains("All devices"));
+            tray.invalidate();
+            let day = facts.usage.today;
+            let devices = of(&serde_json::json!([laptop(day)]), day);
+            tray.update(&ctx, display, false, false, || Facts {
+                usage: facts.usage.with(&devices),
+                ..*facts
+            });
+        });
+        assert!(tray.rows.iter().any(|row| row.contains("All devices")));
+        assert!(tooltip(&tray.rows).contains("All devices"));
+    }
 
     #[test]
     fn replacing_readout_rows_keeps_the_native_views_and_routes() {

@@ -19,6 +19,8 @@ pub(super) struct Summary {
     peak: Option<u128>,
     model: Option<String>,
     messages: Option<u64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    dates_partial: bool,
 }
 
 impl Summary {
@@ -42,6 +44,7 @@ impl Summary {
                 .as_deref()
                 .map(|model| model_settings::label(aliases, model).to_owned()),
             messages: overview.counts.messages,
+            dates_partial: !overview.dates_complete,
         }
     }
 
@@ -85,6 +88,9 @@ impl Summary {
     pub(super) fn draw(&self, ui: &mut Ui, display: currency::Display) {
         let language = desktop_locale::language(ui);
         let palette = Palette::workspace(ui);
+        if self.dates_partial {
+            ui.small(language.phrase("Dated records only in activity metrics"));
+        }
         let tokens = detail_tokens::Mode::read(ui);
         let compact = |count| tokens.compact_count(count, language);
         let rows = [
@@ -261,6 +267,55 @@ mod tests {
             egui::Shape::Vec(shapes) => shapes.iter().any(|shape| contains_text(shape, value)),
             _ => false,
         }
+    }
+
+    #[test]
+    fn review_a_the_history_summary_identifies_counters_limited_to_dated_records() {
+        use super::super::surface_facts::tests::with_facts;
+        use std::{collections::BTreeMap, sync::Arc};
+
+        with_facts(None, |facts| {
+            let today = facts.usage.today;
+            let mut overview = LifetimeOverview {
+                today: [0; crate::usage::Tool::ALL.len()],
+                counts: crate::usage::OverviewCounts {
+                    active_ms: Some(300_000),
+                    messages: Some(5),
+                },
+                peak_tokens: 400,
+                active_dates: Box::new([today]),
+                dates_complete: false,
+                date_tokens: Arc::new(BTreeMap::from([(today, 400)])),
+                current_streak: 1,
+                favorite_model: None,
+                activity_prices: BTreeMap::new(),
+                year: None,
+                days: None,
+                archive: None,
+                recap_note: None,
+            };
+            let directory = tempfile::tempdir().unwrap();
+            let display = currency::Settings::open(directory.path()).display();
+            let ctx = egui::Context::default();
+            for complete in [false, true] {
+                overview.dates_complete = complete;
+                let summary = Summary::new(
+                    &overview,
+                    facts.usage.lifetime.unwrap(),
+                    &Default::default(),
+                );
+                let mut output =
+                    ctx.run_ui(egui::RawInput::default(), |ui| summary.draw(ui, display));
+                output.textures_delta.clear();
+                assert_eq!(
+                    output.shapes.iter().any(|shape| contains_text(
+                        &shape.shape,
+                        "Dated records only in activity metrics"
+                    )),
+                    !complete,
+                );
+            }
+        });
     }
 
     #[test]

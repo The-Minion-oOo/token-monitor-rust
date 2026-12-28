@@ -55,6 +55,15 @@ impl Drawn {
         (Self::LowestBars, "Limit bars: lowest remaining limit"),
     ];
 
+    pub(super) fn shows_usage(self, items: &[Item]) -> bool {
+        self == Self::Custom
+            && items.iter().any(|item| {
+                item.shown_rows()
+                    .iter()
+                    .any(|row| matches!(row.metric, Metric::Tokens | Metric::Cost))
+            })
+    }
+
     /// The Codex quota, the Claude quota and the live rate, when it shows them.
     pub(super) fn wants(self, items: &[Item]) -> [bool; 3] {
         match self {

@@ -272,7 +272,20 @@ impl Account {
         };
         alike().nth(1)?;
         if let Some(mark) = &self.mark {
-            return Some(mark.clone());
+            let same_mark = || alike().filter(|other| other.mark.as_ref() == Some(mark));
+            if same_mark().nth(1).is_none() {
+                return Some(mark.clone());
+            }
+            let rank_key = |account: &Account| {
+                (
+                    account.binding.account_key.clone(),
+                    account.own.clone(),
+                    account.label(ui),
+                )
+            };
+            let key = rank_key(self);
+            let rank = same_mark().filter(|other| rank_key(other) < key).count();
+            return Some(format!("{mark}.{}", rank + 1));
         }
         let key = if self.binding.account_key.is_empty() {
             &self.own
@@ -436,6 +449,34 @@ mod tests {
         value["bindingMode"] = json!("account");
         value["binding"] = json!({"profileName": name, "accountKey": key, "accountEmail": email});
         record(value)
+    }
+
+    #[test]
+    fn review_a_subscriptions_with_the_same_mask_and_mark_stay_distinct() {
+        let mut accounts = [
+            account("codex", "one", "alice@example.com", ""),
+            account("codex", "two", "annie@example.com", ""),
+        ];
+        for account in &mut accounts {
+            account.mark = Some("#1".to_owned());
+        }
+        let masked = limit_settings::mask_emails(&accounts[0].binding.account_email);
+        assert_eq!(
+            masked,
+            limit_settings::mask_emails(&accounts[1].binding.account_email)
+        );
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let first = accounts[0].masked_mark(ui, &accounts, &masked).unwrap();
+            let second = accounts[1].masked_mark(ui, &accounts, &masked).unwrap();
+            assert_ne!(first, second);
+            let reversed = [accounts[1].clone(), accounts[0].clone()];
+            assert_eq!(
+                accounts[0].masked_mark(ui, &reversed, &masked).as_deref(),
+                Some(first.as_str())
+            );
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

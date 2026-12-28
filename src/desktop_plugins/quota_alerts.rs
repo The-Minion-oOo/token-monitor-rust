@@ -35,6 +35,14 @@ pub(crate) struct Reading {
     pub(crate) codex: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct LegacyCodex<'a> {
+    pub(crate) binding: &'a str,
+    pub(crate) checked: DateTime<Utc>,
+    pub(crate) reset: DateTime<Utc>,
+    pub(crate) started: DateTime<Utc>,
+}
+
 impl Reading {
     fn key(&self) -> String {
         format!("{}/{}", self.window, self.account.as_deref().unwrap_or("-"))
@@ -96,11 +104,19 @@ impl Low {
     }
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+struct LegacyLow {
+    checked: DateTime<Utc>,
+    low: bool,
+}
+
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct Ledger {
     version: u8,
     revision: u64,
     low: BTreeMap<String, Low>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    legacy: BTreeMap<String, LegacyLow>,
 }
 
 impl Ledger {
@@ -109,6 +125,7 @@ impl Ledger {
             version: 2,
             revision,
             low: BTreeMap::new(),
+            legacy: BTreeMap::new(),
         }
     }
 
@@ -123,14 +140,29 @@ impl Ledger {
             }
             version => version?.version,
         };
-        // The first version knew only the active Codex account.
         if version == 1 {
-            return Ok(Self::empty(revision));
+            #[derive(Deserialize)]
+            struct VersionOne {
+                revision: u64,
+                accounts: BTreeMap<String, LegacyLow>,
+            }
+            let old: VersionOne = profile_json::read_limited(path, LEDGER_LIMIT)?;
+            let mut ledger = Self::empty(revision);
+            if old.revision == revision && old.accounts.len() <= WINDOW_LIMIT {
+                ledger.legacy = old
+                    .accounts
+                    .into_iter()
+                    .filter(|(key, entry)| valid_legacy_binding(key) && entry.low)
+                    .collect();
+            }
+            return Ok(ledger);
         }
         let disk: Self = profile_json::read_limited(path, LEDGER_LIMIT)?;
         if disk.version != 2
             || disk.low.len() > WINDOW_LIMIT
             || disk.low.keys().any(|key| key.len() > KEY_LIMIT)
+            || disk.legacy.len() > WINDOW_LIMIT
+            || disk.legacy.keys().any(|key| !valid_legacy_binding(key))
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -139,6 +171,20 @@ impl Ledger {
         } else {
             Self::empty(revision)
         })
+    }
+
+    fn was_low_in_v1(&mut self, reading: &Reading, legacy: Option<LegacyCodex<'_>>) -> bool {
+        if !reading.codex {
+            return false;
+        }
+        let Some(legacy) = legacy.filter(|legacy| {
+            reading.checked == legacy.checked && reading.reset == Some(legacy.reset)
+        }) else {
+            return false;
+        };
+        self.legacy
+            .remove(legacy.binding)
+            .is_some_and(|old| old.low && (legacy.started..=reading.checked).contains(&old.checked))
     }
 
     /// Whether this window was low already under a reading that did or didn't name the account.
@@ -151,6 +197,10 @@ impl Ledger {
                 && low.goes_on(reading)
         })
     }
+}
+
+fn valid_legacy_binding(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub(super) struct Monitor {
@@ -216,6 +266,7 @@ impl Monitor {
         preferences: Preferences,
         mut readings: Vec<Reading>,
         now: DateTime<Utc>,
+        legacy_codex: Option<LegacyCodex<'_>>,
     ) -> Vec<Alert> {
         if self.revision != Some(revision) {
             self.stop();
@@ -224,7 +275,7 @@ impl Monitor {
         readings.retain(|reading| reading.usable(now));
         // The lowest of two windows with one name counts.
         readings.sort_by(|a, b| a.remaining.total_cmp(&b.remaining));
-        let alerts = self.evaluate(revision, preferences, readings, now);
+        let alerts = self.evaluate(revision, preferences, readings, now, legacy_codex);
         self.failed = alerts.is_err();
         alerts.unwrap_or_default()
     }
@@ -235,12 +286,16 @@ impl Monitor {
         preferences: Preferences,
         readings: Vec<Reading>,
         now: DateTime<Utc>,
+        legacy_codex: Option<LegacyCodex<'_>>,
     ) -> io::Result<Vec<Alert>> {
         let saved = Ledger::load(&self.path, revision)?;
         let mut ledger = saved.clone();
         ledger
             .low
             .retain(|_, low| now - low.at < TimeDelta::days(35));
+        ledger
+            .legacy
+            .retain(|_, old| old.checked <= now && now - old.checked < TimeDelta::days(1));
         let mut baseline = self.baseline.clone();
         baseline.retain(|_, (checked, _)| now - *checked < TimeDelta::days(1));
         let threshold = f64::from(preferences.threshold);
@@ -262,10 +317,11 @@ impl Monitor {
             let before = baseline.get(&key).filter(|_| reading.account.is_some());
             let before = before.map(|(_, remaining)| *remaining);
             baseline.insert(key.clone(), (reading.checked, reading.remaining));
+            let legacy_low = ledger.was_low_in_v1(&reading, legacy_codex);
             let known = ledger.low.get(&key).copied();
             let goes_on = known.filter(|low| low.goes_on(&reading));
             let kind = if reading.remaining < threshold {
-                let told = goes_on.is_some() || ledger.knows_unnamed(&reading);
+                let told = legacy_low || goes_on.is_some() || ledger.knows_unnamed(&reading);
                 if goes_on.is_none() {
                     let low = Low {
                         at: reading.checked,
@@ -360,12 +416,86 @@ mod tests {
 
     fn kinds(monitor: &mut Monitor, readings: Vec<Reading>) -> Vec<Kind> {
         let now = readings.iter().map(|reading| reading.checked).max();
-        let alerts = monitor.accept(3, PREFERENCES, readings, now.unwrap());
+        let alerts = monitor.accept(3, PREFERENCES, readings, now.unwrap(), None);
         alerts.iter().map(|alert| alert.kind).collect()
     }
 
     fn monitor(directory: &tempfile::TempDir) -> Monitor {
         Monitor::new(directory.path().join("ledger.json"))
+    }
+
+    #[test]
+    fn review_a_the_matching_v1_codex_window_does_not_alert_twice() {
+        use serde_json::json;
+
+        let now = Utc::now();
+        let old = now - TimeDelta::minutes(8);
+        let new = reading(now, 4.0);
+        let binding = "a".repeat(64);
+        let legacy = LegacyCodex {
+            binding: &binding,
+            checked: now,
+            reset: new.reset.unwrap(),
+            started: now - TimeDelta::hours(4),
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let mut monitor = monitor(&directory);
+        let old_ledger = json!({"version":1,"revision":3,"accounts":{
+            (legacy.binding): {"checked":old,"low":true},
+        }});
+        profile_json::write(&monitor.path, &old_ledger).unwrap();
+        let unrelated = Reading {
+            window: "claude session".into(),
+            codex: false,
+            ..new.clone()
+        };
+        let alerts = monitor.accept(
+            3,
+            PREFERENCES,
+            vec![unrelated, new.clone()],
+            now,
+            Some(legacy),
+        );
+        assert_eq!(alerts.len(), 1);
+        assert!(!alerts[0].codex);
+        let saved: serde_json::Value = profile_json::read(&monitor.path).unwrap();
+        assert_eq!(saved["version"], 2);
+        assert!(saved["low"][new.key()].is_object());
+        assert!(
+            !std::fs::read_to_string(&monitor.path)
+                .unwrap()
+                .contains(&binding)
+        );
+    }
+
+    #[test]
+    fn review_a_an_old_or_other_account_does_not_suppress_a_new_codex_alert() {
+        use serde_json::json;
+
+        let now = Utc::now();
+        let reading = reading(now, 4.0);
+        let binding = "a".repeat(64);
+        let different = "b".repeat(64);
+        let directory = tempfile::tempdir().unwrap();
+        for (account, checked) in [
+            (different.as_str(), now - TimeDelta::minutes(10)),
+            (binding.as_str(), now - TimeDelta::hours(5)),
+        ] {
+            let mut monitor = monitor(&directory);
+            let old_ledger = json!({"version":1,"revision":3,"accounts":{
+                (account): {"checked":checked,"low":true},
+            }});
+            profile_json::write(&monitor.path, &old_ledger).unwrap();
+            let legacy = LegacyCodex {
+                binding: &binding,
+                checked: now,
+                reset: reading.reset.unwrap(),
+                started: now - TimeDelta::hours(4),
+            };
+            let alerts = monitor.accept(3, PREFERENCES, vec![reading.clone()], now, Some(legacy));
+            assert_eq!(alerts.len(), 1);
+            assert_eq!(alerts[0].kind, Kind::Low);
+        }
     }
 
     #[test]
@@ -488,7 +618,7 @@ mod tests {
         assert!(!monitor.wants(&invalid, now));
         assert!(
             monitor
-                .accept(3, PREFERENCES, invalid.into(), now)
+                .accept(3, PREFERENCES, invalid.into(), now, None)
                 .is_empty()
         );
         assert!(monitor.accepted == 0 && !path.exists());

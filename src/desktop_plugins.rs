@@ -7,7 +7,9 @@ mod quota_alerts;
 mod windows_settings;
 
 #[cfg(windows)]
-pub(crate) use quota_alerts::{Alert as QuotaAlert, Kind as QuotaKind, Reading as QuotaReading};
+pub(crate) use quota_alerts::{
+    Alert as QuotaAlert, Kind as QuotaKind, LegacyCodex, Reading as QuotaReading,
+};
 
 use crate::desktop_locale::{Text, fill, phrase, text};
 use crate::plugin_package::{
@@ -882,6 +884,7 @@ impl Plugins {
         mut readings: Vec<QuotaReading>,
         open: bool,
         now: chrono::DateTime<chrono::Utc>,
+        legacy_codex: Option<LegacyCodex<'_>>,
     ) -> Option<Vec<QuotaAlert>> {
         let notifies = self.alerts() && self.notifies;
         if !notifies {
@@ -908,7 +911,7 @@ impl Plugins {
         let revision = current.quota_revision.unwrap_or(current.revision);
         let alerts = self
             .quota
-            .accept(revision, current.preferences, readings, now);
+            .accept(revision, current.preferences, readings, now, legacy_codex);
         if open && self.chosen(self.saved.windows_quota_delivery) {
             let codex = alerts.iter().rfind(|alert| alert.codex).cloned();
             let until = std::time::Instant::now() + ALERT_TIME;
@@ -1347,10 +1350,18 @@ pub(crate) mod tests {
             codex,
         };
         let other = || low("Grok", false, 2.0);
-        assert!(plugins.observe_quota(vec![other()], true, now).is_none());
+        assert!(
+            plugins
+                .observe_quota(vec![other()], true, now, None)
+                .is_none()
+        );
         let both = vec![low("Codex", true, 3.0), other()];
-        assert!(plugins.observe_quota(both.clone(), false, now).is_none());
-        let sent = plugins.observe_quota(both, true, now);
+        assert!(
+            plugins
+                .observe_quota(both.clone(), false, now, None)
+                .is_none()
+        );
+        let sent = plugins.observe_quota(both, true, now, None);
         assert!(sent.is_some_and(|sent| sent.is_empty()));
         let (alert, _) = plugins.page_alert.clone().unwrap();
         assert_eq!(
@@ -1362,7 +1373,9 @@ pub(crate) mod tests {
 
         // With notifications too, the other provider is told once.
         plugins.set_delivery(true, true);
-        let sent = plugins.observe_quota(vec![other()], false, now).unwrap();
+        let sent = plugins
+            .observe_quota(vec![other()], false, now, None)
+            .unwrap();
         assert_eq!((sent.len(), plugins.page_alert.is_some()), (1, false));
         assert!(plugins.saved.quota_notifications);
         plugins.remove(Plugin::QuotaAlerts);

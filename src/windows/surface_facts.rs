@@ -44,6 +44,16 @@ impl<'a> Facts<'a> {
             .detail_for_period(period, self.fresh, self.retained_days)
     }
 
+    pub(super) fn all_devices_scope(
+        &self,
+        language: crate::desktop_locale::Language,
+    ) -> Option<&'static str> {
+        self.usage
+            .others
+            .filter(|others| others.any())
+            .map(|_| language.text(crate::desktop_locale::Text::DashboardAllDevices))
+    }
+
     /// The tool of the session with the latest activity today.
     pub(super) fn recent_tool(&self) -> Option<Tool> {
         let sessions = &self.usage.snapshot?.sessions;

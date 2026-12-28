@@ -27,9 +27,11 @@ struct AccountFixture {
 impl AccountsFixture {
     pub(super) fn read(self) -> Result<Snapshot, Error> {
         let account = self.cline;
+        let mut credential = super::Credential::new("fixture-cline".into(), String::new());
+        credential.extra_requests = true;
         super::check_api_with(
             super::Source::Cline,
-            &super::Credential::new("fixture-cline".into(), String::new()),
+            &credential,
             &AtomicBool::new(false),
             |_, route, _| {
                 let path = route.split_once('?').map_or(route, |(path, _)| path);
@@ -51,6 +53,7 @@ impl AccountsFixture {
 pub(super) fn check(
     now: DateTime<Utc>,
     cancel: &AtomicBool,
+    extra_requests: bool,
     mut request: impl FnMut(&str) -> Result<Vec<u8>, http::Error>,
 ) -> Result<Snapshot, Error> {
     let running = || !cancel.load(Ordering::Relaxed);
@@ -69,13 +72,10 @@ pub(super) fn check(
         Err(Error::NotFound) => (Vec::new(), Error::NotFound),
         Err(error) => return Err(error),
     };
-    let profile = read(PROFILE);
-    let id = profile.ok().and_then(|body| {
-        if body["success"] == false {
-            return None;
-        }
-        web::verified_provider_id(&body["data"]["id"])
-    });
+    let profile = extra_requests.then(|| read(PROFILE).ok()).flatten();
+    let id = profile
+        .filter(|body| body["success"] != false)
+        .and_then(|body| web::verified_provider_id(&body["data"]["id"]));
     let mut account = None;
     if let Some(id) = id {
         let user = format!("/api/v1/users/{id}");
@@ -177,6 +177,32 @@ mod tests {
     }
 
     #[test]
+    fn review_a_cline_only_reads_the_plan_by_default() {
+        let credential = super::super::Credential::new("fixture-cline".into(), String::new());
+        let mut paths = Vec::new();
+        let snapshot = super::super::check_api_with(
+            super::super::Source::Cline,
+            &credential,
+            &AtomicBool::new(false),
+            |host, route, _| {
+                assert_eq!(host, HOST);
+                paths.push(route.to_owned());
+                let response = match route {
+                    PLAN => plan(),
+                    PROFILE => profile("fixture-user"),
+                    "/api/v1/users/fixture-user/balance" => wallet(500_000.0),
+                    _ => usage(),
+                };
+                Ok(response.to_string().into_bytes())
+            },
+        )
+        .unwrap();
+        assert_eq!(paths, [PLAN]);
+        assert_eq!(snapshot.rows.len(), 1);
+        assert_eq!(snapshot.rows[0].amount, Amount::Used(12.5));
+    }
+
+    #[test]
     fn the_same_profile_supplies_credits_and_paid_usage_across_a_local_month_boundary() {
         for (now, start, end) in [
             (local_date(2026, 12, 31), "2026-12-01", "2026-12-31"),
@@ -185,7 +211,7 @@ mod tests {
             let daily =
                 format!("/api/v1/users/fixture-user/usages/daily?startDate={start}&endDate={end}");
             let mut paths = Vec::new();
-            let snapshot = check(now, &AtomicBool::new(false), |route| {
+            let snapshot = check(now, &AtomicBool::new(false), true, |route| {
                 paths.push(route.to_owned());
                 let response = match route {
                     PLAN => plan(),
@@ -224,7 +250,7 @@ mod tests {
 
     #[test]
     fn a_planless_account_can_have_zero_credits_with_no_paid_usage() {
-        let snapshot = check(local_date(2027, 1, 2), &AtomicBool::new(false), |route| {
+        let snapshot = check(local_date(2027, 1, 2), &AtomicBool::new(false), true, |route| {
             let response = match route {
                 PLAN => return Err(http::Error::Status(404)),
                 PROFILE => profile("fixture-user"),
@@ -241,7 +267,7 @@ mod tests {
     fn an_unsafe_profile_does_not_form_a_route_and_a_failed_balance_keeps_spend() {
         for id in ["../other", "fixture%2Fother", "fixture-user"] {
             let mut paths = Vec::new();
-            let snapshot = check(local_date(2027, 1, 2), &AtomicBool::new(false), |route| {
+            let snapshot = check(local_date(2027, 1, 2), &AtomicBool::new(false), true, |route| {
                 paths.push(route.to_owned());
                 let response = match route {
                     PLAN => plan(),
@@ -269,7 +295,7 @@ mod tests {
         for stop in 1..=4 {
             let cancel = AtomicBool::new(false);
             let mut requests = 0;
-            let result = check(local_date(2027, 1, 2), &cancel, |route| {
+            let result = check(local_date(2027, 1, 2), &cancel, true, |route| {
                 requests += 1;
                 if requests == stop {
                     cancel.store(true, Ordering::Relaxed);
@@ -291,9 +317,11 @@ mod tests {
     fn renewed_credentials_keep_the_verified_profile_identity() {
         let read = |token: &str| {
             let bearer = format!("Bearer {token}");
+            let mut credential = super::super::Credential::new(token.into(), String::new());
+            credential.extra_requests = true;
             super::super::check_api_with(
                 super::super::Source::Cline,
-                &super::super::Credential::new(token.into(), String::new()),
+                &credential,
                 &AtomicBool::new(false),
                 |host, route, headers| {
                     assert_eq!(host, HOST);
