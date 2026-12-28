@@ -2217,15 +2217,15 @@ fn read_all(
         config: &config,
         ..*scan
     };
-    let live;
+    let fresh_graph;
     let graph = match only
         .prepared
         .and_then(|prepared| prepared.graph(only.config))
     {
         Some(graph) => graph,
         None => {
-            live = only.graph(None)?;
-            &live
+            fresh_graph = only.graph(None)?;
+            &fresh_graph
         }
     };
     found.read_prices(graph);
