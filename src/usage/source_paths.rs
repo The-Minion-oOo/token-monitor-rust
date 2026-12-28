@@ -181,6 +181,10 @@ fn tracked(
 
 /// The folders of the tracked tools that stay the same while the collector runs.
 pub(super) fn watch_roots(config: &Config) -> Vec<PathBuf> {
+    tracked(config, fixed_watch_roots(config)).collect()
+}
+
+fn fixed_watch_roots(config: &Config) -> impl Iterator<Item = (Tool, PathBuf)> + use<> {
     let antigravity = config
         .antigravity_cache_ready
         .then(|| config.antigravity_cache.clone());
@@ -192,8 +196,52 @@ pub(super) fn watch_roots(config: &Config) -> Vec<PathBuf> {
     let caches = owned(Tool::Amp, [config.amp_exports.clone()])
         .chain(owned(Tool::Antigravity, antigravity))
         .chain(owned(Tool::Cursor, cursor.into_iter().flatten()));
-    let roots = config.roots().chain(tool_roots(&config.scanner_home));
-    tracked(config, roots.chain(caches)).collect()
+    config
+        .roots()
+        .chain(tool_roots(&config.scanner_home))
+        .chain(caches)
+}
+
+#[cfg(windows)]
+pub(super) fn windows_wal_roots(config: &Config) -> Vec<super::watch_fallback::Root> {
+    use super::watch_fallback::{Root, append_wal, database_wal, is_wal};
+
+    let override_wal = config
+        .tracks(Tool::OpenCode)
+        .then(opencode_override)
+        .flatten()
+        .and_then(|path| absolute(path).ok())
+        .map(|path| append_wal(&path));
+    let mut roots: Vec<_> = fixed_watch_roots(config)
+        .chain(extra_cli_tool_roots(&config.scanner_home))
+        .filter(|(tool, _)| config.tracks(*tool))
+        .filter_map(|(tool, path)| {
+            let path = absolute(path).ok()?;
+            if is_wal(&path) || database_wal(&path).is_some() {
+                return Some(Root::direct(path));
+            }
+            match tool {
+                Tool::OpenCode if path.ends_with("opencode") || path.ends_with(ORCA_OPENCODE) => {}
+                Tool::Hermes | Tool::Goose => {}
+                Tool::Antigravity
+                    if path.ends_with("conversations")
+                        || ANTIGRAVITY_HOSTS.iter().any(|name| path.ends_with(name)) => {}
+                Tool::CatPaw => return Some(Root::direct(path)),
+                _ => return None,
+            }
+            Some(Root::tree(path))
+        })
+        .chain(override_wal.map(Root::direct))
+        .collect();
+    if config.tracks(Tool::Codex) {
+        roots.extend(
+            [config.codex_home.clone(), config.codex_home.join("sqlite")]
+                .into_iter()
+                .filter_map(|path| absolute(path).ok())
+                .map(Root::titles),
+        );
+    }
+    roots
 }
 
 /// The folders of the tracked tools that can change while the collector runs.
@@ -657,7 +705,10 @@ fn prime_session_and_artifacts(sessions: PathBuf) -> [PathBuf; 2] {
 
 fn same_folder(a: &Path, b: &Path) -> bool {
     let same = |a: &Path, b: &Path| a.as_os_str().eq_ignore_ascii_case(b.as_os_str());
-    same(a, b) || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if same(&a, &b))
+    same(a, b)
+        || path_is_available(a)
+            && path_is_available(b)
+            && matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if same(&a, &b))
 }
 
 /// The variables that say where a tool keeps its data.
@@ -970,7 +1021,7 @@ fn ide_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
         .filter(|path| !path.as_os_str().is_empty());
     roots.extend(owned(Tool::Copilot, exporter));
     let zed_xdg = xdg.join("zed/threads/threads.db");
-    let zed_native = (!zed_xdg.is_file())
+    let zed_native = (!(path_is_available(&zed_xdg) && zed_xdg.is_file()))
         .then(local_app_data)
         .flatten()
         .map(|root| root.join("Zed/threads/threads.db"));
@@ -997,6 +1048,10 @@ fn ide_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
 
 pub(super) fn relevant_change(root: &Path, path: &Path) -> bool {
     if root.starts_with(path) {
+        return true;
+    }
+    #[cfg(windows)]
+    if super::watch_fallback::database_wal(root).as_deref() == Some(path) {
         return true;
     }
     if root

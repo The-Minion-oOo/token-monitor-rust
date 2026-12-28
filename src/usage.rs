@@ -30,6 +30,8 @@ pub(crate) use live_totals::follow_lifetime;
 pub(crate) mod opencode_claims;
 mod source_paths;
 pub(crate) mod tokscale_inputs;
+#[cfg(windows)]
+mod watch_fallback;
 #[cfg_attr(not(windows), path = "usage/without_wsl.rs")]
 pub(crate) mod wsl;
 
@@ -2600,6 +2602,8 @@ impl Collector {
                 let pending_event = Arc::clone(&pending);
                 let reset = Arc::new(AtomicBool::new(false));
                 let reset_event = Arc::clone(&reset);
+                #[cfg(windows)]
+                let native_error = Arc::new(AtomicBool::new(false));
                 let mut roots = source_paths::watch_roots(&config);
                 let codex_db_dir = config.codex_home.join("sqlite");
                 let codex_sessions = config.codex_home.join("sessions");
@@ -2615,81 +2619,122 @@ impl Collector {
                 let codex_home = config.codex_home.clone();
                 let title_pending = Arc::new(AtomicBool::new(false));
                 let title_event = Arc::clone(&title_pending);
-                let mut watcher = config
-                    .cadence
-                    .watches_sources()
-                    .then(|| {
+                let source_changed = Arc::new(move |paths: &[PathBuf], usage: bool| {
+                    quota_events.note_changes(&quota_root, paths);
+                    if (cfg!(windows) && paths.is_empty())
+                        || paths.iter().any(|path| title_file(&codex_home, path))
+                    {
+                        if smart {
+                            activity_event.store(true, Ordering::Relaxed);
+                        }
+                        if ((!smart && watch_titles.load(Ordering::Relaxed))
+                            || watch_shared_titles.load(Ordering::Relaxed) != 0)
+                            && !title_event.swap(true, Ordering::Relaxed)
+                        {
+                            let _ = forward.send(Request::Titles);
+                        }
+                    }
+                    if usage {
+                        if smart {
+                            activity_event.store(true, Ordering::Relaxed);
+                        } else if !pending_event.swap(true, Ordering::Relaxed) {
+                            let _ = forward.send(Request::Changed);
+                        }
+                    }
+                });
+                let start_watcher = {
+                    #[cfg(windows)]
+                    let native_error = Arc::clone(&native_error);
+                    let source_changed = Arc::clone(&source_changed);
+                    let codex_home = config.codex_home.clone();
+                    move || {
+                        let dynamic = Arc::clone(&dynamic_events);
+                        #[cfg(windows)]
+                        let native_error = Arc::clone(&native_error);
+                        let reset = Arc::clone(&reset_event);
+                        let changed = Arc::clone(&source_changed);
+                        let fixed = event_roots.clone();
+                        let title_dir = title_dir.clone();
+                        let codex_home = codex_home.clone();
+                        #[cfg(windows)]
+                        let mut native_wals = watch_fallback::NativeWals::default();
                         notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                            let relevant = match event {
-                                Ok(event) => {
-                                    if matches!(event.kind, EventKind::Access(_))
-                                        || (!event.paths.is_empty()
-                                            && event.paths.iter().all(|path| {
-                                                path.file_name()
-                                                    .and_then(|name| name.to_str())
-                                                    .is_some_and(|name| name.ends_with(".db-shm"))
-                                            }))
-                                    {
-                                        return;
-                                    }
-                                    quota_events.note_changes(&quota_root, &event.paths);
-                                    if !event.paths.is_empty()
-                                        && event
-                                            .paths
-                                            .iter()
-                                            .all(|path| title_file(&codex_home, path))
-                                    {
-                                        if smart {
-                                            activity_event.store(true, Ordering::Relaxed);
-                                        }
-                                        if ((!smart && watch_titles.load(Ordering::Relaxed))
-                                            || watch_shared_titles.load(Ordering::Relaxed) != 0)
-                                            && !title_event.swap(true, Ordering::Relaxed)
-                                        {
-                                            let _ = forward.send(Request::Titles);
-                                        }
-                                        return;
-                                    }
-                                    let dynamic =
-                                        dynamic_events.lock().expect("Agent watch roots lock");
-                                    let roots = event_roots.iter().chain(dynamic.iter());
-                                    let topology = matches!(
-                                        event.kind,
-                                        EventKind::Create(CreateKind::Folder | CreateKind::Any)
-                                            | EventKind::Remove(
-                                                RemoveKind::Folder | RemoveKind::Any
-                                            )
-                                            | EventKind::Modify(ModifyKind::Name(_))
-                                    ) && event.paths.iter().any(|path| {
-                                        roots.clone().any(|root| root.starts_with(path))
-                                    });
-                                    if topology {
-                                        reset_event.store(true, Ordering::Relaxed);
-                                    }
-                                    event.paths.is_empty()
-                                        || event.paths.iter().any(|path| {
-                                            path == &title_dir
-                                                || roots.clone().any(|root| {
-                                                    source_paths::relevant_change(root, path)
-                                                })
-                                        })
+                            let Ok(mut event) = event else {
+                                reset.store(true, Ordering::Relaxed);
+                                #[cfg(windows)]
+                                if !native_error.swap(true, Ordering::Relaxed) {
+                                    changed(&[], true);
                                 }
-                                Err(_) => {
-                                    reset_event.store(true, Ordering::Relaxed);
-                                    true
-                                }
+                                #[cfg(not(windows))]
+                                changed(&[], true);
+                                return;
                             };
-                            if relevant {
-                                if smart {
-                                    activity_event.store(true, Ordering::Relaxed);
-                                } else if !pending_event.swap(true, Ordering::Relaxed) {
-                                    let _ = forward.send(Request::Changed);
-                                }
+                            #[cfg(windows)]
+                            if request_watch_rescan(&event, &reset) {
+                                changed(&[], true);
+                                return;
                             }
+                            if matches!(event.kind, EventKind::Access(_)) {
+                                return;
+                            }
+                            let empty = event.paths.is_empty();
+                            event.paths.retain(|path| !watch_shm(path));
+                            #[cfg(windows)]
+                            {
+                                let removal = matches!(event.kind, EventKind::Remove(_));
+                                event.paths.retain(|path| native_wals.keep(path, removal));
+                            }
+                            if !empty && event.paths.is_empty() {
+                                return;
+                            }
+                            let dynamic = dynamic.lock().expect("Agent watch roots lock");
+                            let roots = fixed.iter().chain(dynamic.iter());
+                            let topology = matches!(
+                                event.kind,
+                                EventKind::Create(CreateKind::Folder | CreateKind::Any)
+                                    | EventKind::Remove(RemoveKind::Folder | RemoveKind::Any)
+                                    | EventKind::Modify(ModifyKind::Name(_))
+                            ) && event.paths.iter().any(|path| {
+                                roots.clone().any(|root| root.starts_with(path))
+                                    || title_dir.starts_with(path)
+                            });
+                            if topology {
+                                reset.store(true, Ordering::Relaxed);
+                            }
+                            let usage = empty
+                                || event.paths.iter().any(|path| {
+                                    !title_file(&codex_home, path)
+                                        && (path == &title_dir
+                                            || roots.clone().any(|root| {
+                                                source_paths::relevant_change(root, path)
+                                            }))
+                                });
+                            drop(dynamic);
+                            changed(&event.paths, usage);
                         })
                         .ok()
-                    })
-                    .flatten();
+                    }
+                };
+                let watch_sources = config.cadence.watches_sources();
+                let mut watcher = watch_sources.then(&start_watcher).flatten();
+                #[cfg(windows)]
+                let mut fallback = watch_sources.then(|| {
+                    let changed = Arc::clone(&source_changed);
+                    let home = config.codex_home.clone();
+                    watch_fallback::PollWorker::start(
+                        source_paths::windows_wal_roots(&config),
+                        Arc::clone(&stop_worker),
+                        move |paths| {
+                            let usage = paths.is_empty()
+                                || paths.iter().any(|path| !title_file(&home, path));
+                            changed(paths, usage);
+                        },
+                    )
+                });
+                #[cfg(windows)]
+                let mut retry_watch = None;
+                #[cfg(windows)]
+                let mut watch_cooldown = Instant::now();
                 let mut watched = BTreeMap::new();
                 let source_key = config.source_key();
                 let _amp_cleanup = amp_cache::Cleanup::new(&config, left_behind);
@@ -2842,28 +2887,64 @@ impl Collector {
                             send(Update::TrayQuota(reading));
                         }
                     }
-                    if now >= next_today {
+                    let collect_today = now >= next_today;
+                    #[cfg(windows)]
+                    let refresh_watches = collect_today
+                        || retry_watch.is_some_and(|due| now >= due)
+                        || (now >= watch_cooldown
+                            && (reset.load(Ordering::Relaxed)
+                                || native_error.load(Ordering::Relaxed)));
+                    #[cfg(not(windows))]
+                    let refresh_watches = collect_today;
+                    let mut stable_watches = false;
+                    if collect_today || watch_sources && refresh_watches {
                         agents = agent_sources::roots(&config);
-                        let stable_watches = watcher.as_mut().is_some_and(|watcher| {
-                            let next_roots = agents
-                                .watch_paths()
-                                .chain(source_paths::changing_watch_roots(&config))
-                                .collect::<Vec<_>>();
-                            let mut previous =
-                                dynamic_roots.lock().expect("Agent watch roots lock");
-                            let moved = *previous != next_roots;
-                            roots.truncate(fixed_root_count);
-                            roots.extend(next_roots.iter().cloned());
-                            *previous = next_roots;
-                            drop(previous);
-                            update_watches(
-                                watcher,
-                                &roots,
-                                config.tracks(Tool::Codex).then_some(&codex_db_dir),
-                                &mut watched,
-                                reset.swap(false, Ordering::Relaxed),
-                            ) && !moved
-                        });
+                    }
+                    if watch_sources && refresh_watches {
+                        let next_roots = agents
+                            .watch_paths()
+                            .chain(source_paths::changing_watch_roots(&config))
+                            .collect::<Vec<_>>();
+                        let mut previous = dynamic_roots.lock().expect("Agent watch roots lock");
+                        let moved = *previous != next_roots;
+                        roots.truncate(fixed_root_count);
+                        roots.extend(next_roots.iter().cloned());
+                        *previous = next_roots;
+                        drop(previous);
+                        let rebuild = reset.swap(false, Ordering::Relaxed);
+                        #[cfg(windows)]
+                        if now >= watch_cooldown {
+                            if native_error.swap(false, Ordering::Relaxed) {
+                                watcher = None;
+                                watched.clear();
+                            }
+                            if watcher.is_none() {
+                                watcher = start_watcher();
+                            }
+                            watch_cooldown = now + Duration::from_secs(2);
+                        }
+                        let coverage = update_watches(
+                            watcher.as_mut(),
+                            &roots,
+                            config.tracks(Tool::Codex).then_some(&codex_db_dir),
+                            &mut watched,
+                            rebuild,
+                        );
+                        stable_watches = coverage.stable && !moved;
+                        #[cfg(windows)]
+                        if let Some(fallback) = &mut fallback {
+                            retry_watch =
+                                (watcher.is_none() || !coverage.missed.is_empty()).then(|| {
+                                    retry_watch
+                                        .filter(|due| *due > now)
+                                        .unwrap_or(now + CLOCK_CHECK)
+                                });
+                            stable_watches |= fallback.update(coverage.missed, rebuild || moved)
+                                && !rebuild
+                                && !moved;
+                        }
+                    }
+                    if collect_today {
                         let fresh = smart && activity.check(!stable_watches || config.scan_wsl);
                         if smart && !force_today && !fresh {
                             send(Update::SourceIdle);
@@ -3472,6 +3553,15 @@ impl Collector {
                         .flatten()
                         .fold(next_today, Instant::min)
                     };
+                    #[cfg(windows)]
+                    let wake_at = [
+                        retry_watch,
+                        (reset.load(Ordering::Relaxed) || native_error.load(Ordering::Relaxed))
+                            .then_some(watch_cooldown),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .fold(wake_at, Instant::min);
                     let wait = wake_at
                         .saturating_duration_since(Instant::now())
                         .min(CLOCK_CHECK);
@@ -3729,6 +3819,10 @@ fn title_file(home: &std::path::Path, path: &std::path::Path) -> bool {
     {
         return false;
     }
+    title_name(path)
+}
+
+fn title_name(path: &std::path::Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
@@ -3765,50 +3859,140 @@ fn scanner_key(config: &Config) -> Option<String> {
     .ok()
 }
 
+#[cfg(windows)]
+fn request_watch_rescan(event: &notify::Event, reset: &AtomicBool) -> bool {
+    let lost = event.need_rescan();
+    if lost {
+        reset.store(true, Ordering::Relaxed);
+    }
+    lost
+}
+
+fn watch_shm(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            #[cfg(windows)]
+            {
+                name.to_ascii_lowercase().ends_with("-shm")
+            }
+            #[cfg(not(windows))]
+            {
+                name.ends_with(".db-shm")
+            }
+        })
+}
+
+struct WatchCoverage {
+    stable: bool,
+    #[cfg(windows)]
+    missed: Vec<watch_fallback::Root>,
+}
+
 fn update_watches(
-    watcher: &mut notify::RecommendedWatcher,
+    watcher: Option<&mut impl Watcher>,
     roots: &[PathBuf],
     codex_db_dir: Option<&PathBuf>,
     watched: &mut BTreeMap<PathBuf, RecursiveMode>,
     reset: bool,
-) -> bool {
+) -> WatchCoverage {
     let mut desired = BTreeMap::new();
     let mut reachable_roots = true;
+    #[cfg(windows)]
+    let mut required = Vec::with_capacity(roots.len());
     // Watching a folder in a stopped distribution would start it.
     let running = wsl::RunningDistributions::default();
     for root in roots.iter().filter(|root| running.reaches(root)) {
-        if let Some(parent) = root.ancestors().skip(1).find(|parent| parent.is_dir()) {
+        let directory = root.is_dir();
+        let parent = root.ancestors().skip(1).find(|parent| parent.is_dir());
+        if let Some(parent) = parent {
             desired
                 .entry(parent.to_path_buf())
                 .or_insert(RecursiveMode::NonRecursive);
-        } else if !root.is_dir() {
+        } else if !directory {
             reachable_roots = false;
         }
-        if root.is_dir() {
+        if directory {
             desired.insert(root.clone(), RecursiveMode::Recursive);
         }
+        #[cfg(windows)]
+        required.push((
+            watch_fallback::Root::tree(root.clone()),
+            directory.then_some(root.as_path()).or(parent),
+            parent,
+        ));
     }
-    if let Some(dir) = codex_db_dir.filter(|dir| running.reaches(dir) && dir.is_dir()) {
-        desired
-            .entry(dir.clone())
-            .or_insert(RecursiveMode::NonRecursive);
-    }
-    let unchanged = reachable_roots && !reset && !desired.is_empty() && *watched == desired;
-    watched.retain(|path, mode| {
-        if !reset && desired.get(path) == Some(mode) {
-            return true;
+    if let Some(dir) = codex_db_dir.filter(|dir| running.reaches(dir)) {
+        if dir.is_dir() {
+            desired
+                .entry(dir.clone())
+                .or_insert(RecursiveMode::NonRecursive);
         }
-        let _ = watcher.unwatch(path);
-        false
-    });
-    for (path, mode) in desired {
-        if let std::collections::btree_map::Entry::Vacant(entry) = watched.entry(path)
-            && watcher.watch(entry.key(), mode).is_ok()
-        {
-            entry.insert(mode);
+        #[cfg(windows)]
+        if let Some(home) = dir.parent() {
+            let anchor = if home.is_dir() {
+                desired
+                    .entry(home.to_path_buf())
+                    .or_insert(RecursiveMode::NonRecursive);
+                Some(home)
+            } else {
+                home.ancestors()
+                    .skip(1)
+                    .find(|path| desired.contains_key(*path))
+            };
+            required.extend([
+                (
+                    watch_fallback::Root::titles(home.to_path_buf()),
+                    anchor,
+                    None,
+                ),
+                (
+                    watch_fallback::Root::titles(dir.clone()),
+                    desired
+                        .contains_key(dir)
+                        .then_some(dir.as_path())
+                        .or(anchor),
+                    anchor,
+                ),
+            ]);
         }
     }
-    unchanged
+    let stable = watcher.is_some()
+        && reachable_roots
+        && !reset
+        && !desired.is_empty()
+        && *watched == desired;
+    if let Some(watcher) = watcher {
+        watched.retain(|path, mode| {
+            if !reset && desired.get(path) == Some(mode) {
+                return true;
+            }
+            let _ = watcher.unwatch(path);
+            false
+        });
+        for (path, mode) in desired {
+            if let std::collections::btree_map::Entry::Vacant(entry) = watched.entry(path)
+                && watcher.watch(entry.key(), mode).is_ok()
+            {
+                entry.insert(mode);
+            }
+        }
+    } else {
+        watched.clear();
+    }
+
+    WatchCoverage {
+        stable,
+        #[cfg(windows)]
+        missed: required
+            .into_iter()
+            .filter_map(|(root, path, anchor)| {
+                let missing = path.is_none_or(|path| !watched.contains_key(path))
+                    || anchor.is_some_and(|path| !watched.contains_key(path));
+                missing.then_some(root)
+            })
+            .collect(),
+    }
 }
 
 /// Clears the archive when asked. Otherwise returns the result of an earlier clear that the
@@ -3858,6 +4042,15 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::platform::testing::scanner;
+
+    #[cfg(windows)]
+    #[test]
+    fn lost_notifications_rebuild_native_watch_coverage() {
+        let reset = AtomicBool::new(false);
+        let overflow = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert!(request_watch_rescan(&overflow, &reset));
+        assert!(reset.load(Ordering::Relaxed));
+    }
 
     #[cfg(windows)]
     #[test]
