@@ -446,6 +446,13 @@ pub(crate) struct Rows<T> {
     left_out: BTreeSet<Option<Tool>>,
 }
 
+#[cfg(windows)]
+impl<T: Serialize> Serialize for Rows<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.rows.serialize(serializer)
+    }
+}
+
 impl<T> Default for Rows<T> {
     fn default() -> Self {
         Self {
@@ -725,6 +732,13 @@ pub(crate) const SCANNER_ALIASES: [(&str, Tool); 8] = [
 pub(crate) struct ScannerClient {
     pub(crate) tool: Tool,
     pub(crate) id: &'static str,
+}
+
+#[cfg(windows)]
+impl Serialize for ScannerClient {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.id)
+    }
 }
 
 impl<'de> Deserialize<'de> for ScannerClient {
@@ -1036,6 +1050,7 @@ pub(crate) struct ScannerModelReport {
 
 /// The usage of one model, session or workspace, as the report groups it.
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScannerRow {
     pub(crate) client: ScannerClient,
@@ -1114,6 +1129,7 @@ impl Row for ScannerRow {
 
 /// When a session was used, and what its log says about it.
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(Serialize))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionTime {
     pub(crate) client: ScannerClient,
@@ -1122,6 +1138,7 @@ pub(crate) struct SessionTime {
     pub(crate) first_active_ms: Option<i64>,
     pub(crate) last_active_ms: Option<i64>,
     #[cfg(desktop)]
+    #[cfg_attr(windows, serde(skip_serializing))]
     pub(crate) title: Option<String>,
     #[cfg(desktop)]
     pub(crate) parent_session_id: Option<String>,

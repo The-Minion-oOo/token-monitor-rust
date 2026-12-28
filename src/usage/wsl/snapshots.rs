@@ -454,6 +454,10 @@ impl Snapshot {
 
     /// The scanner names of the tools here that are tracked.
     pub(super) fn clients(&self, config: &Config) -> String {
+        #[cfg(windows)]
+        if let Some(scope) = &config.agent_archive {
+            return scope.clients_for(|tool| self.tools.contains(&tool));
+        }
         let clients: Vec<_> = self
             .tools
             .iter()

@@ -50,6 +50,10 @@ impl Logs {
                     && safe_folder(&self.home, path).is_none()
             })
         };
+        #[cfg(windows)]
+        if let Some(scope) = &config.agent_archive {
+            return scope.clients_for(|tool| self.tools.contains(&tool) && !redirected(tool));
+        }
         let tools = self.tools.iter().filter(|tool| config.tracks(**tool));
         let clients: Vec<_> = tools
             .filter(|tool| !redirected(**tool))
@@ -235,6 +239,10 @@ pub(in crate::usage) fn add_homes(
     let mut merged = None;
     for part in parts {
         let Some(copied) = part.report(config, arguments, &prices, limit, cancelled)? else {
+            #[cfg(windows)]
+            if config.agent_archive.is_some() {
+                return Err("The scanner could not finish reading the staged WSL usage.");
+            }
             continue;
         };
         if merged.is_none() {

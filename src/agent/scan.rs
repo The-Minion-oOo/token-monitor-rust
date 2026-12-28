@@ -156,6 +156,7 @@ impl SessionUse {
 #[derive(Deserialize)]
 struct SessionReport {
     entries: Rows<ScannerRow>,
+    #[serde(default)]
     sessions: Rows<SessionTime>,
 }
 
@@ -343,10 +344,21 @@ impl<'a> Scanner<'a> {
                 home,
                 wsl,
                 self.clients.clone(),
-                from,
+                self.environment.clone(),
             )));
         }
         Ok(self)
+    }
+
+    fn allows_report_client(&self, client: ScannerClient) -> bool {
+        #[cfg(windows)]
+        if self.archive.is_some() && client.id == client.tool.id() {
+            return self
+                .clients
+                .iter()
+                .any(|selected| selected.tool == client.tool);
+        }
+        self.clients.contains(&client)
     }
 
     /// The usage with its days, and the latest sessions if someone wants to see them.
@@ -397,10 +409,21 @@ impl<'a> Scanner<'a> {
                 "Tokscale returned incomplete usage ranges.",
             ));
         }
-        let partial = windows
-            .values()
-            .any(|report| !report.entries.left_out().is_empty());
-        let graph = self.read_graph(&zone).await;
+        let partial = windows.values().any(|report| {
+            #[cfg(windows)]
+            if report.retained_partial {
+                return true;
+            }
+            !report.entries.left_out().is_empty()
+        });
+        let graph = self.read_graph(&zone).await.filter(|graph| {
+            !partial
+                && graph
+                    .contributions
+                    .iter()
+                    .flat_map(|row| &row.clients)
+                    .all(|row| self.allows_report_client(row.client))
+        });
         let dates = graph.iter().flat_map(|graph| &graph.contributions);
         let mut report_for = |key, range: Option<std::ops::RangeInclusive<_>>| {
             let report = windows
@@ -409,7 +432,7 @@ impl<'a> Scanner<'a> {
             if report
                 .entries
                 .iter()
-                .any(|row| !self.clients.contains(&row.client))
+                .any(|row| !self.allows_report_client(row.client))
             {
                 return Err(io::Error::other(
                     "Tokscale returned a client outside the selected collection scope.",
@@ -433,14 +456,6 @@ impl<'a> Scanner<'a> {
         let (today, _) = report_for("today", Some(day..=day))?;
         let (month, _) = report_for("month", Some(first..=day))?;
         let (all, matched) = report_for("allTime", None)?;
-        let graph = graph.filter(|graph| {
-            !partial
-                && graph
-                    .contributions
-                    .iter()
-                    .flat_map(|row| &row.clients)
-                    .all(|row| self.clients.contains(&row.client))
-        });
         Ok((
             [today, month, all],
             graph,
@@ -470,7 +485,23 @@ impl<'a> Scanner<'a> {
         let mut batch = read::<WindowBatch<SessionReport>>(command, self)
             .await
             .ok()?;
-        let mut latest = |key| Some(latest_sessions(batch.windows.remove(key)?));
+        let mut latest = |key| {
+            let report = batch.windows.remove(key)?;
+            if !report.entries.left_out().is_empty()
+                || !report.sessions.left_out().is_empty()
+                || report
+                    .entries
+                    .iter()
+                    .any(|row| !self.allows_report_client(row.client))
+                || report
+                    .sessions
+                    .iter()
+                    .any(|row| !self.allows_report_client(row.client))
+            {
+                return None;
+            }
+            Some(latest_sessions(report))
+        };
         Some([latest("today")?, latest("month")?, latest("allTime")?])
     }
 
@@ -490,7 +521,11 @@ impl<'a> Scanner<'a> {
             return None;
         }
         let mut windows = batch.windows;
-        let mut period = |key, index| windows.remove(key)?.projects(&self.clients, &totals[index]);
+        let mut period = |key, index| {
+            windows
+                .remove(key)?
+                .projects(|client| self.allows_report_client(client), &totals[index])
+        };
         Some([
             period("today", 0)?,
             period("month", 1)?,
@@ -697,19 +732,24 @@ async fn read<T: DeserializeOwned>(command: Command, scanner: &Scanner<'_>) -> i
 async fn merge_wsl_copies(
     scanner: &Scanner<'_>,
     arguments: &[OsString],
-    mut bytes: Vec<u8>,
+    bytes: Vec<u8>,
     ended: bool,
 ) -> io::Result<Vec<u8>> {
-    if !ended {
-        return Ok(bytes);
-    }
     let copies = scanner
         .wsl_input
         .borrow()
         .as_ref()
         .map(|input| input.copies.clone())
         .unwrap_or_default();
-    let mut base = None;
+    if copies.is_empty() {
+        return Ok(bytes);
+    }
+    let unreadable =
+        || io::Error::other("Tokscale could not finish reading Windows and staged WSL usage.");
+    if !ended || Outline::read(&bytes).error {
+        return Err(unreadable());
+    }
+    let mut report: Value = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
     for (path, clients) in copies {
         let mut command = scanner.program();
         command.env_remove("TOKSCALE_EXTRA_DIRS");
@@ -723,23 +763,40 @@ async fn merge_wsl_copies(
         }
         command.args(["--client", &clients, "--home"]).arg(path);
         let (found, ended) = read_child(command).await?;
-        let missing =
-            || io::Error::other("Tokscale could not finish reading the staged WSL usage.");
-        if !ended {
-            return Err(missing());
+        if !ended || Outline::read(&found).error {
+            return Err(unreadable());
         }
-        let copied = serde_json::from_slice(&found).map_err(|_| missing())?;
-        if base.is_none() {
-            base = Some(serde_json::from_slice(&bytes).map_err(|_| missing())?);
+        let copied = serde_json::from_slice(&found).map_err(|_| unreadable())?;
+        if !same_wsl_report(&report, &copied) {
+            return Err(unreadable());
         }
-        let report = base.as_mut().expect("base report");
-        crate::usage::AgentWslInput::merge(report, copied);
-        bytes = serde_json::to_vec(report)?;
-        if bytes.len() as u64 > MAX_REPORT_BYTES {
-            return Err(io::Error::other("Tokscale returned an oversized report."));
-        }
+        crate::usage::AgentWslInput::merge(&mut report, copied);
+    }
+    let bytes = serde_json::to_vec(&report)?;
+    if bytes.len() as u64 > MAX_REPORT_BYTES {
+        return Err(io::Error::other("Tokscale returned an oversized report."));
     }
     Ok(bytes)
+}
+
+#[cfg(windows)]
+fn same_wsl_report(base: &Value, copy: &Value) -> bool {
+    if let Some(windows) = base["windows"].as_object() {
+        let Some(other) = copy["windows"].as_object() else {
+            return false;
+        };
+        return base["schemaVersion"] == copy["schemaVersion"]
+            && windows.len() == other.len()
+            && windows.iter().all(|(name, report)| {
+                other
+                    .get(name)
+                    .is_some_and(|part| same_wsl_report(report, part))
+            });
+    }
+    if base["contributions"].is_array() {
+        return copy["contributions"].is_array();
+    }
+    base["entries"].is_array() && copy["entries"].is_array() && base["groupBy"] == copy["groupBy"]
 }
 
 async fn read_child(mut command: Command) -> io::Result<(Vec<u8>, bool)> {
@@ -786,6 +843,24 @@ async fn read_child(mut command: Command) -> io::Result<(Vec<u8>, bool)> {
 mod tests {
     use super::*;
     use crate::scanner_report::ModelUsage;
+
+    #[cfg(windows)]
+    #[test]
+    fn staged_windows_and_wsl_reports_must_have_the_same_windows_and_groups() {
+        let today = json!({"groupBy":"client,model","entries":[]});
+        let batch = json!({"schemaVersion":1,"windows":{"today":today}});
+        assert!(same_wsl_report(&today, &today));
+        assert!(same_wsl_report(&batch, &batch));
+        assert!(!same_wsl_report(&today, &json!({"error":"incomplete"})));
+        assert!(!same_wsl_report(
+            &batch,
+            &json!({"schemaVersion":1,"windows":{}})
+        ));
+        assert!(!same_wsl_report(
+            &today,
+            &json!({"groupBy":"client,session,model","entries":[]})
+        ));
+    }
 
     #[test]
     fn a_tool_that_is_missing_after_midnight_is_noticed() {

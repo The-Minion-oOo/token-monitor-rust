@@ -118,17 +118,11 @@ const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
 fn scanner_clients(config: &Config, cursor_ready: bool) -> String {
     #[cfg(windows)]
     if let Some(scope) = &config.agent_archive {
-        return scope
-            .clients
-            .iter()
-            .filter(|client| {
-                config.tracks(client.tool)
-                    && (cursor_ready || client.tool != Tool::Cursor)
-                    && (config.antigravity_cache_ready || client.tool != Tool::Antigravity)
-            })
-            .map(|client| client.id)
-            .collect::<Vec<_>>()
-            .join(",");
+        return scope.clients_for(|tool| {
+            config.tracks(tool)
+                && (cursor_ready || tool != Tool::Cursor)
+                && (config.antigravity_cache_ready || tool != Tool::Antigravity)
+        });
     }
     let aliases = SCANNER_ALIASES
         .into_iter()
@@ -246,6 +240,7 @@ pub struct Snapshot {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 struct Report {
     group_by: String,
@@ -254,10 +249,12 @@ struct Report {
     sessions: Rows<SessionTime>,
     #[serde(default)]
     workspaces: Vec<Workspace>,
+    #[cfg_attr(windows, serde(skip_serializing))]
     error: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 struct Workspace {
     workspace_key: String,
@@ -1289,7 +1286,20 @@ impl AgentWsl {
 #[cfg(windows)]
 pub(crate) struct AgentArchiveScope {
     clients: Vec<crate::scanner_report::ScannerClient>,
+    environment: Vec<(&'static str, OsString)>,
     state: PathBuf,
+}
+
+#[cfg(windows)]
+impl AgentArchiveScope {
+    fn clients_for(&self, includes: impl Fn(Tool) -> bool) -> String {
+        self.clients
+            .iter()
+            .filter(|client| includes(client.tool))
+            .map(|client| client.id)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
 }
 
 #[cfg(windows)]
@@ -1303,9 +1313,16 @@ impl AgentArchive {
         home: PathBuf,
         scan_wsl: bool,
         clients: Vec<crate::scanner_report::ScannerClient>,
-        source: impl Fn(&str) -> Option<PathBuf>,
+        environment: Vec<(&'static str, OsString)>,
     ) -> Self {
         use sha2::{Digest, Sha256};
+        let source = |key: &str| {
+            environment
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| PathBuf::from(value))
+                .filter(|path| path.is_absolute())
+        };
         let mut config = Config::isolated(scanner, cache, home);
         config.untracked = Tool::ALL
             .into_iter()
@@ -1325,7 +1342,11 @@ impl AgentArchive {
         scope.sort_unstable();
         let key = format!("{:x}", Sha256::digest(scope.join(",").as_bytes()));
         let state = config.cache.with_file_name("session-archive").join(key);
-        config.agent_archive = Some(Arc::new(AgentArchiveScope { clients, state }));
+        config.agent_archive = Some(Arc::new(AgentArchiveScope {
+            clients,
+            environment,
+            state,
+        }));
         config.kept.open(&config);
         Self(config)
     }
@@ -1353,9 +1374,36 @@ impl AgentArchive {
             }
         }
         let started = Instant::now();
-        scan_with_sources(&self.0, scanner, || {
-            started.elapsed() >= Duration::from_secs(60)
-        })
+        let cancelled = || started.elapsed() >= Duration::from_secs(60);
+        let by_session = scanner
+            .get_args()
+            .any(|arg| arg == SESSION_GROUP || arg == SESSION_WORKSPACE_GROUP);
+        if !by_session {
+            return scan_with_sources(&self.0, scanner, cancelled);
+        }
+        let check = |report: &Report| report.error.is_none() && !report.partial();
+        let unfinished = "The scanner could not finish this report.";
+        let encoded = if scanner.get_args().any(|arg| arg == "--window") {
+            let batch: WindowBatch<Report> =
+                read_with_sources(&self.0, scanner, REPORT_LIMIT, read_json, cancelled)?
+                    .map_err(|_| UNREADABLE_OUTPUT)?;
+            if batch.error.is_some() || !batch.windows.values().all(check) {
+                return Err(unfinished);
+            }
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": batch.schema_version,
+                "windows": batch.windows,
+            }))
+        } else {
+            let report: Report =
+                read_with_sources(&self.0, scanner, REPORT_LIMIT, read_json, cancelled)?
+                    .map_err(|_| UNREADABLE_OUTPUT)?;
+            if !check(&report) {
+                return Err(unfinished);
+            }
+            serde_json::to_vec(&report)
+        };
+        encoded.map_err(|_| UNREADABLE_OUTPUT)
     }
 }
 
@@ -2426,6 +2474,13 @@ fn read_scanner<T: Output + Send + 'static>(
         .prepare(&config.cache, &paths, &running)
         .map_err(|_| "Could not prepare Tokscale’s scanner settings.")?;
     let extra = config.scan_path_env(wsl.scan_paths());
+    #[cfg(windows)]
+    if let Some(scope) = &config.agent_archive {
+        command
+            .env_clear()
+            .envs(scope.environment.iter().map(|(key, value)| (*key, value)))
+            .env("TOKSCALE_PRICING_CACHE_ONLY", "1");
+    }
     command
         .env("HOME", &config.scanner_home)
         .env("USERPROFILE", &config.home)
@@ -2438,9 +2493,19 @@ fn read_scanner<T: Output + Send + 'static>(
     {
         command.env_remove("TOKSCALE_HEADLESS_DIR");
     }
+    let inherit = {
+        #[cfg(windows)]
+        {
+            config.agent_archive.is_none()
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    };
     hide_stopped_folders(
         &mut command,
-        std::env::vars_os(),
+        inherit.then(std::env::vars_os).into_iter().flatten(),
         &config.cache.join("stopped-distribution"),
         &running,
     );
@@ -2493,6 +2558,10 @@ fn read_scanner<T: Output + Send + 'static>(
         return Err("The scanner's report is too large to read.");
     }
     let ended = result?;
+    #[cfg(windows)]
+    if config.agent_archive.is_some() && (!ended || value.outline().error) {
+        return Err("The scanner could not finish this report.");
+    }
     if !config
         .whole_reports
         .accept_scan(arguments, value.outline(), ended, &config.left_out)

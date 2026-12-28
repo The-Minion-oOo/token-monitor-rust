@@ -31,7 +31,7 @@ fn label(path: &str) -> Option<&str> {
 impl Report {
     pub(super) fn projects(
         self,
-        clients: &[ScannerClient],
+        allows: impl Fn(ScannerClient) -> bool,
         total: &ModelReport,
     ) -> Option<ProjectReport> {
         if self.group_by != "client,workspace,session,model" || !self.entries.left_out().is_empty()
@@ -51,7 +51,7 @@ impl Report {
         let mut amounts = empty_tool_counts::<u128>();
         let mut projects = ProjectReport::default();
         for entry in self.entries {
-            if !clients.contains(&entry.client) {
+            if !allows(entry.client) {
                 return None;
             }
             let tokens = entry.tokens().ok()?.total();

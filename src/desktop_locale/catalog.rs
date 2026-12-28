@@ -1218,7 +1218,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Medium", "中", "中", "보통", "中", "Médio", "Mediano"],
     ["Menu bar", "選單列", "菜单栏", "메뉴 막대", "メニューバー", "Barra de menus", "Barra de menús"],
     ["Mini PC", "迷你電腦", "迷你电脑", "미니 PC", "ミニ PC", "Mini PC", "Mini PC"],
-    ["MiniMax logs larger than 16 MiB in WSL are skipped.", "略過 WSL 中大於 16 MiB 的 MiniMax 記錄。", "跳过 WSL 中大于 16 MiB 的 MiniMax 日志。", "WSL의 16 MiB를 초과하는 MiniMax 로그는 건너뜁니다.", "WSL 内の 16 MiB を超える MiniMax ログは読み飛ばします。", "Logs do MiniMax maiores que 16 MiB no WSL são ignorados.", "Se omiten los registros de MiniMax en WSL que superan los 16 MiB."],
+    ["MiniMax logs larger than 16 MiB in WSL are skipped.", "略過 WSL 中大於 16 MiB 的 MiniMax 記錄。", "跳过 WSL 中大于 16 MiB 的 MiniMax 日志。", "WSL의 16 MiB를 초과하는 MiniMax 로그는 제외합니다.", "WSL 内の 16 MiB を超える MiniMax ログは除外します。", "Logs do MiniMax maiores que 16 MiB no WSL são ignorados.", "Se omiten los registros de MiniMax en WSL que superan los 16 MiB."],
     ["Mint", "薄荷綠", "薄荷绿", "민트", "ミント", "Menta", "Menta"],
     ["Miss", "未命中", "未命中", "미적중", "ミス", "Falha", "Fallos"],
     ["Model ID", "模型 ID", "模型 ID", "모델 ID", "モデル ID", "ID do modelo", "ID del modelo"],

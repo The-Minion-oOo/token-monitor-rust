@@ -156,7 +156,7 @@ struct Profile {
     currency: String,
     overrides: BTreeMap<String, f64>,
     cache: Option<RateCache>,
-    refresh_while_usd: bool,
+    refresh_while_usd: Option<bool>,
 }
 
 impl Default for Profile {
@@ -165,7 +165,7 @@ impl Default for Profile {
             currency: "USD".into(),
             overrides: BTreeMap::new(),
             cache: None,
-            refresh_while_usd: false,
+            refresh_while_usd: None,
         }
     }
 }
@@ -611,9 +611,14 @@ impl Settings {
         };
     }
 
-    /// Whether rates are of use: for the shown currency, one that was shown before or a record.
+    fn refresh_while_usd(&self) -> bool {
+        self.saved
+            .refresh_while_usd
+            .unwrap_or(self.saved.cache.is_some())
+    }
+
     fn wanted(&self, billed: bool) -> bool {
-        self.automatic() || billed || self.saved.cache.is_some() || self.saved.refresh_while_usd
+        self.automatic() || billed || self.refresh_while_usd()
     }
 
     /// `billed`: a subscription or a top-up is recorded in another currency than dollars.
@@ -657,7 +662,7 @@ impl Settings {
         }
         let code = self.draft.code;
         if code == "USD" {
-            let current = self.saved.refresh_while_usd;
+            let current = self.refresh_while_usd();
             let mut refresh = current;
             undo_switch(
                 ui,
@@ -666,9 +671,9 @@ impl Settings {
                 false,
             );
             if current != refresh {
-                self.saved.refresh_while_usd = refresh;
+                let previous = self.saved.refresh_while_usd.replace(refresh);
                 if self.unreadable || profile_json::write(&self.path, &self.saved).is_err() {
-                    self.saved.refresh_while_usd = current;
+                    self.saved.refresh_while_usd = previous;
                     self.message = Some("Could not save the currency settings.");
                 } else {
                     self.message = None;
@@ -745,11 +750,24 @@ mod tests {
         let mut settings = Settings::open(root.path());
         assert!(!settings.wanted(false));
         assert!(settings.wanted(true));
-        settings.saved.refresh_while_usd = true;
+        settings.saved.refresh_while_usd = Some(true);
         profile_json::write(&settings.path, &settings.saved).unwrap();
         let reopened = Settings::open(root.path());
         assert!(reopened.wanted(false));
         assert_eq!(reopened.display().currency.code, "USD");
+
+        settings.saved.cache = Some(RateCache {
+            date: Utc::now().date_naive(),
+            fetched_at: Utc::now(),
+            rates: BTreeMap::new(),
+        });
+        settings.saved.refresh_while_usd = None;
+        assert!(settings.wanted(false));
+        settings.saved.refresh_while_usd = Some(false);
+        profile_json::write(&settings.path, &settings.saved).unwrap();
+        let reopened = Settings::open(root.path());
+        assert!(!reopened.wanted(false));
+        assert!(reopened.wanted(true));
     }
 
     fn view(code: &str, rate: f64) -> Display {
