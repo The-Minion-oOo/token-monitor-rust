@@ -1256,6 +1256,10 @@ pub(crate) struct AgentWslInput {
 
 #[cfg(windows)]
 impl AgentWslInput {
+    pub(crate) fn same_report(base: &serde_json::Value, copy: &serde_json::Value) -> bool {
+        wsl::same_report(base, copy)
+    }
+
     pub(crate) fn merge(report: &mut serde_json::Value, copied: serde_json::Value) {
         wsl::merge_scanner_reports(report, copied);
     }
@@ -2415,6 +2419,7 @@ impl Output for serde_json::Result<Report> {
             ..Outline::default()
         };
         outline.add(&report.entries, |row| row.client);
+        outline.add(&report.sessions, |row| row.client);
         outline
     }
 }
@@ -2430,8 +2435,9 @@ impl Output for serde_json::Result<WindowBatch<Report>> {
             left_out: BTreeSet::new(),
         };
         for report in batch.windows.values() {
+            outline.error |= report.error.is_some();
             outline.add(&report.entries, |row| row.client);
-            outline.left_out.extend(report.sessions.left_out());
+            outline.add(&report.sessions, |row| row.client);
         }
         outline
     }
@@ -2456,6 +2462,15 @@ fn limit_threads(
 }
 
 /// Runs the scanner while `read` takes its output on another thread.
+#[cfg(windows)]
+fn agent_report_in_scope(outline: &Outline, clients: &str) -> bool {
+    outline.tools.as_ref().is_none_or(|tools| {
+        tools
+            .iter()
+            .all(|reported| clients.split(',').any(|selected| selected == *reported))
+    })
+}
+
 fn read_scanner<T: Output + Send + 'static>(
     config: &Config,
     mut command: Command,
@@ -2558,13 +2573,24 @@ fn read_scanner<T: Output + Send + 'static>(
         return Err("The scanner's report is too large to read.");
     }
     let ended = result?;
+    let outline = value.outline();
     #[cfg(windows)]
-    if config.agent_archive.is_some() && (!ended || value.outline().error) {
-        return Err("The scanner could not finish this report.");
+    if config.agent_archive.is_some() {
+        if !ended || outline.error {
+            return Err("The scanner could not finish this report.");
+        }
+        let clients = arguments
+            .windows(2)
+            .find(|pair| pair[0] == "--client")
+            .and_then(|pair| pair[1].to_str())
+            .unwrap_or_default();
+        if !agent_report_in_scope(&outline, clients) {
+            return Err("The scanner reported a client outside the selected collection scope.");
+        }
     }
     if !config
         .whole_reports
-        .accept_scan(arguments, value.outline(), ended, &config.left_out)
+        .accept_scan(arguments, outline, ended, &config.left_out)
     {
         return Err("The scanner could not finish this report.");
     }

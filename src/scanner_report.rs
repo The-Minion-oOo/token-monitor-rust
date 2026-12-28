@@ -615,7 +615,9 @@ impl Outline {
             }
             let days = parts.contributions.unwrap_or_default();
             outline.left_out.extend(&days.left_out);
-            outline.left_out.extend(&parts.sessions.left_out);
+            if !parts.sessions.is_empty() || !parts.sessions.left_out.is_empty() {
+                outline.add(&parts.sessions, |row| row.client);
+            }
             for day in days {
                 outline.add(&day.clients, |row| row.client);
             }

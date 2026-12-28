@@ -456,7 +456,7 @@ impl Snapshot {
     pub(super) fn clients(&self, config: &Config) -> String {
         #[cfg(windows)]
         if let Some(scope) = &config.agent_archive {
-            return scope.clients_for(|tool| self.tools.contains(&tool));
+            return scope.clients_for(|tool| config.tracks(tool) && self.tools.contains(&tool));
         }
         let clients: Vec<_> = self
             .tools

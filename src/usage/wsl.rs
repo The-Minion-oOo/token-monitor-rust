@@ -28,6 +28,8 @@ mod sources;
 #[cfg(test)]
 pub(super) mod tests;
 pub(super) use merge::merge as merge_scanner_reports;
+#[cfg(windows)]
+pub(super) use merge::same_report;
 pub(super) use reports::add_homes;
 pub(super) use sources::folder_client;
 

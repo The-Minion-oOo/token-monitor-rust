@@ -5,6 +5,26 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, hash_map::Entry};
 
+#[cfg(windows)]
+pub(in crate::usage) fn same_report(base: &Value, copy: &Value) -> bool {
+    if let Some(windows) = base["windows"].as_object() {
+        let Some(other) = copy["windows"].as_object() else {
+            return false;
+        };
+        return base["schemaVersion"] == copy["schemaVersion"]
+            && windows.len() == other.len()
+            && windows.iter().all(|(name, report)| {
+                other
+                    .get(name)
+                    .is_some_and(|part| same_report(report, part))
+            });
+    }
+    if base["contributions"].is_array() {
+        return copy["contributions"].is_array();
+    }
+    base["entries"].is_array() && copy["entries"].is_array() && base["groupBy"] == copy["groupBy"]
+}
+
 fn row_key(row: &Value) -> [Option<String>; 4] {
     ["client", "sessionId", "model", "workspaceKey"]
         .map(|name| row[name].as_str().map(ToOwned::to_owned))

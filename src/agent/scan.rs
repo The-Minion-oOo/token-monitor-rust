@@ -767,7 +767,7 @@ async fn merge_wsl_copies(
             return Err(unreadable());
         }
         let copied = serde_json::from_slice(&found).map_err(|_| unreadable())?;
-        if !same_wsl_report(&report, &copied) {
+        if !crate::usage::AgentWslInput::same_report(&report, &copied) {
             return Err(unreadable());
         }
         crate::usage::AgentWslInput::merge(&mut report, copied);
@@ -777,26 +777,6 @@ async fn merge_wsl_copies(
         return Err(io::Error::other("Tokscale returned an oversized report."));
     }
     Ok(bytes)
-}
-
-#[cfg(windows)]
-fn same_wsl_report(base: &Value, copy: &Value) -> bool {
-    if let Some(windows) = base["windows"].as_object() {
-        let Some(other) = copy["windows"].as_object() else {
-            return false;
-        };
-        return base["schemaVersion"] == copy["schemaVersion"]
-            && windows.len() == other.len()
-            && windows.iter().all(|(name, report)| {
-                other
-                    .get(name)
-                    .is_some_and(|part| same_wsl_report(report, part))
-            });
-    }
-    if base["contributions"].is_array() {
-        return copy["contributions"].is_array();
-    }
-    base["entries"].is_array() && copy["entries"].is_array() && base["groupBy"] == copy["groupBy"]
 }
 
 async fn read_child(mut command: Command) -> io::Result<(Vec<u8>, bool)> {
@@ -849,14 +829,17 @@ mod tests {
     fn staged_windows_and_wsl_reports_must_have_the_same_windows_and_groups() {
         let today = json!({"groupBy":"client,model","entries":[]});
         let batch = json!({"schemaVersion":1,"windows":{"today":today}});
-        assert!(same_wsl_report(&today, &today));
-        assert!(same_wsl_report(&batch, &batch));
-        assert!(!same_wsl_report(&today, &json!({"error":"incomplete"})));
-        assert!(!same_wsl_report(
+        assert!(crate::usage::AgentWslInput::same_report(&today, &today));
+        assert!(crate::usage::AgentWslInput::same_report(&batch, &batch));
+        assert!(!crate::usage::AgentWslInput::same_report(
+            &today,
+            &json!({"error":"incomplete"})
+        ));
+        assert!(!crate::usage::AgentWslInput::same_report(
             &batch,
             &json!({"schemaVersion":1,"windows":{}})
         ));
-        assert!(!same_wsl_report(
+        assert!(!crate::usage::AgentWslInput::same_report(
             &today,
             &json!({"groupBy":"client,session,model","entries":[]})
         ));

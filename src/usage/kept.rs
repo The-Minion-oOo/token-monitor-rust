@@ -644,9 +644,12 @@ impl super::Output for serde_json::Result<SessionReports> {
         if let Some(rows) = &report.entries {
             outline.add(rows, |row| row.client);
         }
+        if !report.sessions.is_empty() {
+            outline.add(&report.sessions, |row| row.client);
+        }
         for window in report.windows.values() {
             outline.error |= window.error.is_some();
-            outline.left_out.extend(window.sessions.left_out());
+            outline.add(&window.sessions, |row| row.client);
             outline.add(&window.entries, |row| row.client);
         }
         outline
@@ -2978,6 +2981,20 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn raw_terminal_reports_cannot_pass_off_a_canonical_alias_as_the_selected_id() {
+        let report = br#"{"groupBy":"client,session,model","entries":[],"sessions":[
+            {"client":"devin","sessionId":"generated","lastActiveMs":12}
+        ]}"#;
+        let outline = Outline::read(report);
+        assert!(!super::super::agent_report_in_scope(
+            &outline,
+            "devin-cli,codex"
+        ));
+        assert!(super::super::agent_report_in_scope(&outline, "devin,codex"));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn the_terminal_archive_reads_saved_usage_after_a_session_log_disappears() {
         use crate::usage::AgentArchive;
 
@@ -3013,6 +3030,43 @@ mod tests {
             .snapshot;
         assert_eq!(snapshot.tools[&Tool::Codex].total(), 7);
         assert_eq!(snapshot.tools[&Tool::Claude].total(), 40);
+
+        let today = format!("today:{day}:{day}");
+        for group in ["client,session,model", "client,workspace,session,model"] {
+            let windows = archive
+                .read(
+                    [
+                        "--offline",
+                        "--json",
+                        "--group-by",
+                        group,
+                        "--bucket-timezone",
+                        &fixture.calendar.zone,
+                        "--window",
+                        &today,
+                        "--window",
+                        "allTime::",
+                    ]
+                    .into_iter()
+                    .map(OsString::from)
+                    .collect(),
+                )
+                .unwrap();
+            let windows: WindowBatch<Report> = serde_json::from_slice(&windows).unwrap();
+            let today = &windows.windows["today"];
+            assert!(
+                today
+                    .entries
+                    .iter()
+                    .any(|row| row.session_id.as_deref() == Some("today"))
+            );
+            assert!(
+                today
+                    .sessions
+                    .iter()
+                    .any(|session| session.session_id == "today")
+            );
+        }
     }
 
     #[cfg(windows)]
