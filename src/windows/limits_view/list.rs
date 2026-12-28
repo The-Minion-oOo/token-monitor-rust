@@ -32,6 +32,8 @@ pub(in crate::windows) struct List {
     removing: Option<u64>,
     /// What was confirmed is done once the keyring has answered.
     waiting: bool,
+    /// An already saved account and whether to scroll to it on the next frame.
+    existing: Option<(u64, bool)>,
     /// What went wrong, and for which provider.
     message: Option<(&'static str, &'static str)>,
 }
@@ -113,6 +115,7 @@ impl List {
         self.editor = None;
         self.removing = None;
         self.waiting = false;
+        self.existing = None;
         self.message = None;
     }
 
@@ -593,7 +596,17 @@ impl List {
             },
         };
         let mut changed = false;
-        ui.label(crate::desktop_look::bold(ui, name));
+        let title = ui.label(crate::desktop_look::bold(ui, name));
+        if let Some((_, scroll)) = self.existing.as_mut().filter(|(id, _)| *id == slot) {
+            if std::mem::take(scroll) {
+                title.scroll_to_me(Some(Align::Center));
+            }
+            ui.label(
+                RichText::new(phrase(ui, "Already saved"))
+                    .small()
+                    .color(look.muted),
+            );
+        }
         if named && let Some((_, label)) = tool_limits::provider(check) {
             ui.label(RichText::new(label).small().color(look.muted));
         }
@@ -745,6 +758,16 @@ impl List {
         });
         if cancel {
             self.close();
+            return false;
+        }
+        if (save || passed || self.waiting)
+            && let Some(credential) = &editor.credential
+            && let Some(existing) = parts.credentials.matching_saved(editor.check, credential)
+        {
+            self.close();
+            self.existing = Some((existing, true));
+            self.message = Some((entry.id, "This credential is already saved."));
+            ui.ctx().request_repaint();
             return false;
         }
         if save

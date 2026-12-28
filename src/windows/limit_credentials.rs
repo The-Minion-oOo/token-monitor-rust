@@ -317,6 +317,17 @@ impl Credentials {
         accounts.filter(move |account| account.check == check)
     }
 
+    pub(super) fn matching_saved(&self, check: &str, credential: &Credential) -> Option<u64> {
+        self.accounts(check)
+            .find(|record| {
+                record
+                    .unseal()
+                    .as_ref()
+                    .is_ok_and(|saved| saved == credential)
+            })
+            .map(|record| record.id)
+    }
+
     /// Saves a credential the user chose to keep, in place of `replace` or as another
     /// account, and returns its id. A credential that is already saved stays as it is.
     pub(super) fn save(
