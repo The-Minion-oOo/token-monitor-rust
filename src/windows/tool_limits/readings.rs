@@ -7,7 +7,7 @@ use crate::windows::currency::written;
 use crate::windows::hub_receiver::AccountIdentity;
 use crate::windows::limit_readings::{
     ANTIGRAVITY_WEEKLY_BLOCK, Account, AntigravityLane, Counter, Credits, ENDED, End, Kind,
-    Provider, Quota, Spend, Window, lasting,
+    LocalDetail, Provider, Quota, Spend, Window, lasting,
 };
 
 mod cloud;
@@ -49,6 +49,7 @@ pub(super) struct Reading {
     pub end: End,
     pub minutes: Option<f64>,
     pub detail: Option<String>,
+    pub local_details: Vec<LocalDetail>,
     pub spend_detail: bool,
     pub credits: Option<Credits>,
     pub spend: Option<Spend>,
@@ -136,6 +137,8 @@ impl Snapshot {
                 window.length = window.length.or(usual_length(id, &row.label));
                 window.owner = owner;
                 window.detail.clone_from(&row.detail);
+                window.local_details =
+                    (!row.local_details.is_empty()).then(|| row.local_details.as_slice().into());
                 window.credits = row.credits;
                 window.spend.clone_from(&row.spend);
                 window
@@ -336,6 +339,7 @@ pub(super) fn meter(
         end: End::Reset,
         minutes: None,
         detail: None,
+        local_details: Vec::new(),
         spend_detail: false,
         credits: None,
         spend: None,

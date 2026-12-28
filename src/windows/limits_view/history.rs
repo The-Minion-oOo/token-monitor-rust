@@ -112,6 +112,11 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
     if let Some(detail) = &window.detail {
         muted(ui, &language.refill(&DETAILS, detail));
     }
+    if let Some(details) = &window.local_details {
+        for detail in details.as_ref() {
+            muted(ui, &detail.text(language));
+        }
+    }
     ui.add_space(8.0);
     let trend = if chart.cycle {
         phrase(ui, "Remaining over time").to_owned()

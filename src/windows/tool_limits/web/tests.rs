@@ -1626,7 +1626,38 @@ fn mimo_console_shows_the_plan_and_balance_of_one_session() {
     let (result, _) = read(&[(balance, wallet()), (detail, ended), (usage, month())]);
     assert_eq!(shown(&result), ["Token Plan Expired", "Balance ¥1012.50"]);
     let (result, _) = read(&[(balance, wallet())]);
-    assert_eq!(result.unwrap().plan.as_deref(), Some("Pay-as-you-go"));
+    let result = result.unwrap();
+    assert_eq!(result.plan.as_deref(), Some("Pay-as-you-go"));
+    assert!(result.rows[0].local_details.is_empty());
+
+    for (gift, cash, expected) in [
+        (
+            json!("0.00"),
+            json!("1,012.50"),
+            vec![("Gift", "¥0.00"), ("Cash", "¥1012.50")],
+        ),
+        (json!({"amount": 12}), json!(0), vec![("Cash", "¥0.00")]),
+    ] {
+        let mut fields = wallet().unwrap();
+        fields["data"]["gift_balance"] = gift;
+        fields["data"]["cashBalance"] = cash;
+        let (result, _) = read(&[(balance, Ok(fields))]);
+        let row = result.unwrap().rows.remove(0);
+        assert_eq!(
+            row.amount,
+            Amount::Balance {
+                currency: "CNY".into(),
+                total: "1012.50".into()
+            }
+        );
+        let expected = expected
+            .into_iter()
+            .map(|(label, value)| {
+                crate::windows::limit_readings::LocalDetail::Text(label, value.into())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(row.local_details, expected);
+    }
     for refused in [Err(302), Err(401), Err(403), Ok(json!({"code": 401}))] {
         let (result, asked) = read(&[(balance, refused)]);
         assert_eq!((result, asked.len()), (Err(Error::Unauthorized), 1));
