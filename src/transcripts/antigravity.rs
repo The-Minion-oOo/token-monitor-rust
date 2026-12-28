@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 
 const USER_INPUT: i64 = 14;
 const PLANNER_RESPONSE: i64 = 15;
+const REPLY_PREVIEW_UNITS: usize = 8192;
+/// Free room for the conversation and its usage after retaining one record's worth of text.
+const REPLY_PREVIEW_BYTES: usize = LINE_LIMIT as usize;
 
 /// Finds the database of each Antigravity conversation in the folders of the app, then below the
 /// other folders of `roots`.
@@ -233,12 +236,35 @@ fn without_task_line(request: &str) -> &str {
 }
 
 /// How the reply starts. The rest of a long one is left out.
-fn reply_text(response: &Fields) -> Option<String> {
-    let text = [8, 1].map(|field| response.text(field));
-    let text = text.iter().find(|text| !text.is_empty())?;
-    let start = &text[..text.floor_char_boundary(1024)];
-    let more = if start.len() < text.len() { "…" } else { "" };
-    Some(format!("{start}{more}"))
+fn reply_words<'a>(response: &Fields<'a>) -> Option<std::borrow::Cow<'a, str>> {
+    [8, 1]
+        .into_iter()
+        .filter_map(|field| response.bytes(field))
+        .map(String::from_utf8_lossy)
+        .find(|text| !text.trim().is_empty())
+}
+
+fn reply_preview(text: &str, budget: &mut usize) -> Option<String> {
+    let text = text.trim();
+    let limit = text.floor_char_boundary(*budget);
+    let mut units = 0;
+    let end = text[..limit]
+        .char_indices()
+        .find_map(|(position, character)| {
+            units += character.len_utf16();
+            (units > REPLY_PREVIEW_UNITS).then_some(position)
+        })
+        .unwrap_or(limit);
+    if end == 0 {
+        return None;
+    }
+    let suffix = if end < text.len() && *budget - end >= "…".len() {
+        "…"
+    } else {
+        ""
+    };
+    *budget -= end + suffix.len();
+    Some(format!("{}{suffix}", &text[..end]))
 }
 
 /// One answer of a model, as the scanner counts it.
@@ -423,6 +449,7 @@ fn events(
     // Where the usage of a generation is, and whether that is a reply with words.
     let mut assigned = HashMap::<usize, (usize, bool)>::new();
     let mut oversized = false;
+    let mut preview_budget = REPLY_PREVIEW_BYTES;
     complete &= steps.rows(|row| {
         // Without a prompt, its replies would belong to the one before it.
         oversized = [2, 3].iter().any(|column| row.size(*column) > LINE_LIMIT);
@@ -444,8 +471,11 @@ fn events(
         }
         debug_assert_eq!(row.integer(1), Some(PLANNER_RESPONSE));
         let response = payload.message(20);
-        let text = reply_text(&response);
-        let said = text.is_some();
+        let words = reply_words(&response);
+        let said = words.is_some();
+        let text = words
+            .as_deref()
+            .and_then(|text| reply_preview(text, &mut preview_budget));
         let time = details.message(1).time();
         let step = row.integer(0).and_then(|step| step.try_into().ok());
         let place = generations.of(
@@ -658,9 +688,26 @@ mod tests {
 
     #[test]
     fn a_long_antigravity_reply_keeps_its_start() {
-        let turns = read(&[asked(0, "Hello"), answer(1, &"é".repeat(2_000), "")]).unwrap();
+        let turns = read(&[asked(0, "Hello"), answer(1, &"é".repeat(8_200), "")]).unwrap();
         let text = turns.rows[0].text.as_deref().unwrap();
-        assert_eq!(text, "é".repeat(512) + "…");
+        assert_eq!(text, "é".repeat(8192) + "…");
+    }
+
+    #[test]
+    fn a_reply_preview_keeps_whole_characters_in_both_limits() {
+        let mut budget = REPLY_PREVIEW_BYTES;
+        let cases = [
+            ("a".repeat(8193), "a".repeat(8192)),
+            ("🙂".repeat(4097), "🙂".repeat(4096)),
+            ("a".repeat(8191) + "🙂", "a".repeat(8191)),
+        ];
+        for (input, head) in cases {
+            assert_eq!(reply_preview(&input, &mut budget), Some(head + "…"));
+        }
+        let mut budget = 3;
+        assert_eq!(reply_preview("a🙂", &mut budget).as_deref(), Some("a"));
+        assert_eq!(budget, 2);
+        assert!(reply_preview("🙂", &mut budget).is_none());
     }
 
     #[test]

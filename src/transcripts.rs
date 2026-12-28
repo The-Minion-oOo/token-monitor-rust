@@ -1557,9 +1557,9 @@ impl Operation {
             Self::ToolUsage => "Tool usage",
             Self::CompactionSummary => "Compaction summary",
             Self::BranchSummary => "Branch summary",
-            Self::CacheWarm => "Cache warm",
+            Self::CacheWarm => "Cache warming",
             Self::Usage => "Usage",
-            Self::AssistantAttempt => "Assistant attempt",
+            Self::AssistantAttempt => "Model attempt",
         }
     }
 }
@@ -2089,6 +2089,12 @@ pub fn read_turns(
     let mut records_valid = true;
     let mut saw_session_meta = false;
     let mut canonical_session_id = None;
+    let work_thread = source
+        .path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .and_then(crate::usage::codex_work::thread);
+    let mut observed_work = false;
     let scan = for_lines(
         file,
         0,
@@ -2104,8 +2110,11 @@ pub fn read_turns(
             };
             if source.tool == Tool::Codex && !saw_session_meta && value["type"] == "session_meta" {
                 saw_session_meta = true;
-                canonical_session_id = value["payload"]["id"]
-                    .as_str()
+                let payload = &value["payload"];
+                let id = payload["id"].as_str();
+                observed_work = payload["source"] == "chatgpt"
+                    && work_thread.is_some_and(|thread| id == Some(thread));
+                canonical_session_id = id
                     .map(str::trim)
                     .filter(|id| is_conversation_uuid(id))
                     .map(str::to_owned);
@@ -2121,6 +2130,11 @@ pub fn read_turns(
         );
     }
     room.check()?;
+    if observed_work {
+        for row in &mut rows {
+            row.operation.get_or_insert(Operation::AssistantAttempt);
+        }
+    }
     let mut turns = finish_turns(
         rows,
         parser.prompts,

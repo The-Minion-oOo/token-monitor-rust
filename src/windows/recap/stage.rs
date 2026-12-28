@@ -718,4 +718,4 @@ pub(super) fn still(shape: &Shape, size: i32, light: bool, ink: [f64; 3]) -> Fra
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

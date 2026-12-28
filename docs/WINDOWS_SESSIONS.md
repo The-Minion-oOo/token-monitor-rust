@@ -14,6 +14,8 @@ Subagents share a row with the session that started them. Codex’s automatic re
 
 Session history loads when you open the view. It uses the raw and archived logs that Tokscale can still read. It also lists deleted sessions the app has saved, marked **Archived**. The index stays in memory on Windows, and the Android Hub continues to share aggregate usage. One scan covers every date range. It stops after 30 seconds, or when the report passes 280 MiB. When a refresh fails, the last successful results stay visible with an error.
 
+For Codex Work tasks with no Codex transcript, Sessions shows the recorded usage updates as **Model attempt**. Antigravity reply previews keep up to 8,192 UTF-16 units per reply. Long sessions shorten the previews when they reach the shared text budget.
+
 ![Sessions list with token totals and recorded activity for two generated sessions.](assets/windows-matched/sessions-rows-rust-light-wide.jpg)
 
 [Earlier window captures](assets/windows-sessions.jpg) · [Previous Sessions overview](assets/windows-final-sessions.jpg) · [Search controls comparison](WINDOWS_MATCHED_PARITY.md#windows-sessions-search-and-sort-controls)
