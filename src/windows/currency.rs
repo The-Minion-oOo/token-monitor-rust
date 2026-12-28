@@ -16,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const RETRY_DELAY: Duration = Duration::from_secs(15 * 60);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 // Display symbols and approximate initial rates for the pinned reference release.
 const CURRENCIES: [Currency; 15] = [
@@ -139,11 +140,13 @@ impl RateCache {
         codes().all(|code| self.rates.contains_key(code))
     }
 
-    fn fresh(&self, now: DateTime<Utc>) -> bool {
-        let age = now - self.fetched_at;
-        self.complete()
-            && (self.date == now.date_naive()
-                || (age >= chrono::TimeDelta::zero() && age < chrono::TimeDelta::days(1)))
+    fn refresh_after(&self, now: DateTime<Utc>) -> Duration {
+        if !self.complete() {
+            return Duration::ZERO;
+        }
+        (now - self.fetched_at)
+            .to_std()
+            .map_or(Duration::ZERO, |age| REFRESH_INTERVAL.saturating_sub(age))
     }
 }
 
@@ -620,16 +623,22 @@ impl Settings {
                 Err(TryRecvError::Empty) => (),
             }
         }
-        if self.pending.is_none()
-            && self.wanted(billed)
-            && self.retry_at.is_none_or(|next| Instant::now() >= next)
-            && self
-                .saved
-                .cache
-                .as_ref()
-                .is_none_or(|cache| !cache.fresh(Utc::now()))
-        {
+        if self.pending.is_some() || !self.wanted(billed) {
+            return;
+        }
+        let retry = self.retry_at.map_or(Duration::ZERO, |at| {
+            at.saturating_duration_since(Instant::now())
+        });
+        let fresh = self
+            .saved
+            .cache
+            .as_ref()
+            .map_or(Duration::ZERO, |cache| cache.refresh_after(Utc::now()));
+        let wait = retry.max(fresh);
+        if wait.is_zero() {
             self.refresh(ctx);
+        } else {
+            ctx.request_repaint_after(wait);
         }
     }
 
@@ -865,7 +874,15 @@ mod tests {
             fetched_at: yesterday,
             rates,
         }));
-        assert!(!settings.saved.cache.as_ref().unwrap().fresh(Utc::now()));
+        assert!(
+            settings
+                .saved
+                .cache
+                .as_ref()
+                .unwrap()
+                .refresh_after(Utc::now())
+                .is_zero()
+        );
         settings.draft = Currency::find("EUR");
         settings.input = "0.9".into();
         settings.save().unwrap();
@@ -897,9 +914,20 @@ mod tests {
         let cache = settings.saved.cache.as_mut().unwrap();
         let complete = cache.rates.clone();
         (cache.date, cache.fetched_at) = (now.date_naive(), now);
-        assert!(cache.fresh(now));
+        assert_eq!(cache.refresh_after(now), REFRESH_INTERVAL);
+        let cutoff = now + chrono::TimeDelta::hours(6);
+        assert_eq!(
+            cache.refresh_after(cutoff - chrono::TimeDelta::seconds(1)),
+            Duration::from_secs(1)
+        );
+        assert!(cache.refresh_after(cutoff).is_zero());
+        assert!(
+            cache
+                .refresh_after(now - chrono::TimeDelta::seconds(1))
+                .is_zero()
+        );
         cache.rates.remove("TRY");
-        assert!(!cache.fresh(now));
+        assert!(cache.refresh_after(now).is_zero());
         profile_json::write(&settings.path, &settings.saved).unwrap();
         let mut older = Settings::open(&root);
         assert_eq!(older.display().cost(3.0, 400, 0), "€2.25");

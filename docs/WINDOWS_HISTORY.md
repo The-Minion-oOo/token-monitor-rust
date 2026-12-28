@@ -4,7 +4,7 @@ I added Yesterday, This Month, and Last 30 Days to the Windows tray app. Each ra
 
 ## All Time and estimated cost
 
-Open **All Time** for lifetime Codex and Claude Code totals and the estimated USD subtotal. The app scans the available local logs without a date limit, including records older than the daily archive. Today refreshes first. All Time and its cost then move with Today. [Updates during activity](#updates-during-activity)
+Open **All Time** for lifetime Codex and Claude Code totals and the estimated USD subtotal. The app scans the available local logs without a date limit, including supported records from before January 2024 and older than the daily archive. Javis v0.114.0 starts All Time on January 1, 2024 by default. Today refreshes first. All Time and its cost then move with Today. [Updates during activity](#updates-during-activity)
 
 Use **Refresh prices** in **Settings → Collection → Models and pricing** to download current pricing catalogs into the Rust profile. Usage scans stay offline. The report counts rows with missing, uncertain, or unmatched pricing as unpriced and leaves their USD amounts out of the subtotal. The scanner can return a partial estimate without identifying every uncovered token bucket, so the unpriced count covers the gaps the report can detect. [Windows comparison](WINDOWS_ALL_TIME.md)
 
