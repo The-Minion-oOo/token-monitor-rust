@@ -496,6 +496,7 @@ impl Bubble {
         ctx: &Context,
         currency: currency::Display,
         available: bool,
+        keep_above_taskbar: bool,
         facts: impl FnOnce() -> Facts<'a>,
     ) {
         if self.typing.due(ctx) {
@@ -523,6 +524,7 @@ impl Bubble {
         {
             wake(self.expiry);
             if let Some(window) = &mut self.window {
+                window.keep_above_taskbar(keep_above_taskbar);
                 window.settle();
             }
             return;
@@ -567,6 +569,7 @@ impl Bubble {
             self.unavailable = self.window.is_none();
         }
         if let Some(window) = &mut self.window {
+            window.keep_above_taskbar(keep_above_taskbar);
             let content = self.saved.content();
             if let Some((drawing, scope)) = drawing {
                 wake(self.expiry);

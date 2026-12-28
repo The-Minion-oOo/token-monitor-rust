@@ -1239,6 +1239,7 @@ enum BenchmarkEvent {
         bounds: [i32; 4],
         work_area: [i32; 4],
         display_area: [i32; 4],
+        placement_area: [i32; 4],
         displays: usize,
         primary: bool,
         dpi: u32,
@@ -5849,7 +5850,13 @@ impl eframe::App for TrayApp {
                 accounts: &self.limit_accounts,
             },
         };
-        self.bubble.update(ctx, currency, collapsible, facts);
+        self.bubble.update(
+            ctx,
+            currency,
+            collapsible,
+            self.chrome.keeps_above_taskbar(),
+            facts,
+        );
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), facts);
         if due {

@@ -4,6 +4,7 @@ pub(super) use super::dashboard_display_mode::Mode as WindowMode;
 use super::dashboard_display_mode::is_pinned_command;
 use super::display_options::Options;
 use super::motion;
+use super::surface::taskbar;
 use super::token_rate::{self, Boost};
 use super::tray::Presence;
 use crate::desktop_locale::{self, Text, fill, phrase, text};
@@ -89,6 +90,10 @@ pub(super) struct Chrome {
     window_mode: WindowMode,
     window_path: PathBuf,
     window_error: Option<&'static str>,
+    keep_above_taskbar: bool,
+    keep_above_path: PathBuf,
+    keep_above_error: Option<&'static str>,
+    above_taskbar: Option<taskbar::Above>,
     tray: Presence,
     hide_taskbar: bool,
     taskbar_path: PathBuf,
@@ -124,6 +129,13 @@ impl Chrome {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (false, None),
             Err(_) => (false, Some("Could not read the taskbar setting.")),
         };
+        let keep_above_path = root.join("keep-above-taskbar.json");
+        let (keep_above_taskbar, keep_above_error) =
+            match profile_json::read_limited(&keep_above_path, 4096) {
+                Ok(enabled) => (enabled, None),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (false, None),
+                Err(_) => (false, Some("Could not read the taskbar setting.")),
+            };
         if window_mode == WindowMode::Floating {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(window_mode.level()));
         }
@@ -134,6 +146,9 @@ impl Chrome {
             window_mode,
             window_path,
             window_error,
+            keep_above_taskbar,
+            keep_above_path,
+            keep_above_error,
             hide_taskbar,
             taskbar_path,
             taskbar_error,
@@ -164,7 +179,20 @@ impl Chrome {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
         ctx.send_viewport_cmd(ViewportCommand::Resizable(mode.can_maximize()));
+        self.sync_above_taskbar();
         true
+    }
+
+    pub(super) fn keeps_above_taskbar(&self) -> bool {
+        self.keep_above_taskbar && self.window_mode == WindowMode::Floating
+    }
+
+    fn sync_above_taskbar(&mut self) {
+        let target = self.window.filter(|_| self.keeps_above_taskbar());
+        if self.above_taskbar.as_ref().map(taskbar::Above::window) != target {
+            self.above_taskbar = None;
+            self.above_taskbar = target.and_then(taskbar::Above::open);
+        }
     }
 
     pub(super) fn window_settings(&mut self, ui: &mut Ui) {
@@ -184,6 +212,21 @@ impl Chrome {
                 ui,
                 "Desktop pinned keeps the widget below other apps and locks drag/resize while staying clickable.",
             );
+        }
+        if self.window_mode == WindowMode::Floating {
+            let mut keep_above = self.keep_above_taskbar;
+            if switch_row(ui, "Keep above taskbar (Experimental)", &mut keep_above) {
+                if profile_json::write(&self.keep_above_path, &keep_above).is_ok() {
+                    self.keep_above_taskbar = keep_above;
+                    self.keep_above_error = None;
+                    self.sync_above_taskbar();
+                } else {
+                    self.keep_above_error = Some("Could not save the taskbar setting.");
+                }
+            }
+            if let Some(error) = self.keep_above_error {
+                ui.small(phrase(ui, error));
+            }
         }
         if let Some(error) = self.window_error {
             ui.small(phrase(ui, error));
@@ -269,6 +312,7 @@ impl Chrome {
             install_frame(window);
             set_icon(window);
             attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+            self.sync_above_taskbar();
         }
         self.apply_presence(ctx, tray.presence(), new_window);
         self.sync_taskbar(ctx, frame, window, tray);

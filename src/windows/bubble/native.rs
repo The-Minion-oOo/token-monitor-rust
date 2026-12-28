@@ -3,7 +3,7 @@ use crate::windows::{
     BenchmarkEvent, composition, emit_benchmark,
     surface::{
         Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen, invalidate,
-        label_window, paint, popup_message, px, rect, select_display, text,
+        label_window, paint, popup_message, px, rect, select_display, taskbar, text,
     },
 };
 use std::ptr::null_mut;
@@ -50,6 +50,7 @@ struct State {
     bounds: Option<Rect>,
     dpi: u32,
     fullscreen: HWND,
+    keep_above_taskbar: bool,
     press: Option<Press>,
     hovered: bool,
     action: Box<dyn Fn(Event)>,
@@ -78,6 +79,7 @@ impl Window {
                 bounds: None,
                 dpi: 96,
                 fullscreen: null_mut(),
+                keep_above_taskbar: false,
                 press: None,
                 hovered: false,
                 action: Box::new(action),
@@ -135,6 +137,18 @@ impl Window {
                 cost: data.cost_text(),
                 label: state.label.clone(),
             });
+        }
+    }
+
+    pub(super) fn keep_above_taskbar(&mut self, enabled: bool) {
+        let mut state = self.popup.state.borrow_mut();
+        if state.keep_above_taskbar != enabled {
+            state.keep_above_taskbar = enabled;
+            if enabled {
+                taskbar::nudge(self.popup.window);
+            } else {
+                unsafe { KillTimer(self.popup.window, taskbar::TIMER) };
+            }
         }
     }
 
@@ -277,6 +291,9 @@ impl State {
         let suppressed = !self.fullscreen.is_null();
         let visible = self.bounds.is_some() && !suppressed;
         let changed = fullscreen::show(window, visible);
+        if self.keep_above_taskbar && visible && changed.is_some() {
+            taskbar::nudge(window);
+        }
         if self.benchmark
             && let Some(focus_preserved) = changed
         {
@@ -425,6 +442,15 @@ impl State {
                 bounds: bounds.values(),
                 work_area: display.work.values(),
                 display_area: display.bounds.values(),
+                placement_area: Position::area(
+                    self.layout
+                        .position
+                        .as_ref()
+                        .filter(|position| display.matches(&position.display)),
+                    display.work,
+                    display.bounds,
+                )
+                .values(),
                 displays: self.displays.len(),
                 primary: display.primary,
                 dpi: self.dpi,
@@ -458,10 +484,19 @@ unsafe extern "system" fn window_proc(
                         state.reflow(window);
                     }
                 }
-                fullscreen::VISIBILITY_CHANGED => state.sync_visibility(window, false),
-                WM_TIMER if wparam == fullscreen::PAUSE_CHECK_TIMER => {
-                    state.sync_visibility(window, false)
+                fullscreen::VISIBILITY_CHANGED => {
+                    state.sync_visibility(window, false);
+                    if state.keep_above_taskbar {
+                        taskbar::nudge(window);
+                    }
                 }
+                WM_TIMER if wparam == fullscreen::PAUSE_CHECK_TIMER => {
+                    state.sync_visibility(window, false);
+                    if state.keep_above_taskbar {
+                        taskbar::nudge(window);
+                    }
+                }
+                WM_TIMER if wparam == taskbar::TIMER => taskbar::settled(window),
                 WM_TIMER if wparam == DRAG_TIMER => {
                     let button = if GetSystemMetrics(SM_SWAPBUTTON) == 0 {
                         VK_LBUTTON
