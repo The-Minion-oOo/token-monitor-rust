@@ -417,12 +417,11 @@ impl<'a> Scanner<'a> {
             !report.entries.left_out().is_empty()
         });
         let graph = self.read_graph(&zone).await.filter(|graph| {
-            !partial
-                && graph
-                    .contributions
-                    .iter()
-                    .flat_map(|row| &row.clients)
-                    .all(|row| self.allows_report_client(row.client))
+            graph
+                .contributions
+                .iter()
+                .flat_map(|row| &row.clients)
+                .all(|row| self.allows_report_client(row.client))
         });
         let dates = graph.iter().flat_map(|graph| &graph.contributions);
         let mut report_for = |key, range: Option<std::ops::RangeInclusive<_>>| {
@@ -458,7 +457,7 @@ impl<'a> Scanner<'a> {
         let (all, matched) = report_for("allTime", None)?;
         Ok((
             [today, month, all],
-            graph,
+            graph.filter(|_| !partial),
             partial,
             matched == GraphCoverage::Matched,
         ))
@@ -487,12 +486,10 @@ impl<'a> Scanner<'a> {
             .ok()?;
         let mut latest = |key| {
             let report = batch.windows.remove(key)?;
-            if !report.entries.left_out().is_empty()
-                || !report.sessions.left_out().is_empty()
-                || report
-                    .entries
-                    .iter()
-                    .any(|row| !self.allows_report_client(row.client))
+            if report
+                .entries
+                .iter()
+                .any(|row| !self.allows_report_client(row.client))
                 || report
                     .sessions
                     .iter()

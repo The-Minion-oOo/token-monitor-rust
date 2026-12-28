@@ -3074,12 +3074,16 @@ mod tests {
     fn one_tool_rescan_keeps_only_the_target_and_does_not_disable_other_retained_logs() {
         let fixture = fixture();
         fixture.add(fixture.log("removed", 0, 25, 0.0));
+        let mut logs = fixture.logs();
+        logs.iter_mut().find(|log| log.id == "today").unwrap().at = Some(60);
+        fixture.set(logs);
         fixture.save();
         fixture.without("removed");
         fixture.without("today");
         fixture.add(Log {
             tool: Tool::Codex,
             model: "gpt-test",
+            at: Some(120),
             ..fixture.log("live-codex", 0, 11, 0.0)
         });
         let scan = || {

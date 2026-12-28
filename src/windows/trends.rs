@@ -511,14 +511,14 @@ mod tests {
         let used = [("2026-12-20", 1_200), ("2026-12-23", 40)];
         let mut window = Window::new(340.0, 1.0, Period::Today, &used);
         window.frame(vec![]);
-        let name = "Open dashboard · 2026-12-23 · 40 tokens";
+        let name = "Open dashboard · 2026-12-23 · 40 tokens · No pricing available";
         assert_eq!(window.name.as_deref(), Some(name));
         window.key(Key::Tab);
         for _ in 0..3 {
             window.key(Key::ArrowLeft);
         }
         window.frame(vec![]);
-        let name = "Open dashboard · 2026-12-20 · 1,200 tokens";
+        let name = "Open dashboard · 2026-12-20 · 1,200 tokens · No pricing available";
         assert_eq!(window.name.as_deref(), Some(name));
         assert!(window.texts.iter().any(|(text, _)| text == "2026-12-20"));
         window.key(Key::Home);
