@@ -181,7 +181,7 @@ impl State {
         self.size_pending = false;
         let position = saved.filter(|position| display.matches(&position.display));
         let bounds = placement(
-            display.work,
+            Position::area(position, display.work, display.bounds),
             self.dpi,
             content,
             self.width_at_dpi(),
@@ -361,15 +361,15 @@ impl State {
             .position(|display| display.bounds.contains(at.x, at.y))
             .or(self.target);
         if let Some(target) = target {
-            let work = self.displays[target].work;
+            let area = self.displays[target].bounds;
             self.dpi = self.displays[target].dpi;
             let (width, height) =
-                dimensions(work, self.dpi, self.layout.content(), self.width_at_dpi());
+                dimensions(area, self.dpi, self.layout.content(), self.width_at_dpi());
             let bounds = Rect {
                 x: (at.x - press.offset.x.min(width - 1))
-                    .clamp(work.x, work.x + work.width - width),
+                    .clamp(area.x, area.x + area.width - width),
                 y: (at.y - press.offset.y.min(height - 1))
-                    .clamp(work.y, work.y + work.height - height),
+                    .clamp(area.y, area.y + area.height - height),
                 width,
                 height,
             };
@@ -396,8 +396,12 @@ impl State {
         };
         if press.moving {
             let display = &self.displays[target];
-            let position =
-                Position::from_bounds(display.preferred_id().to_owned(), display.work, bounds);
+            let position = Position::from_bounds(
+                display.preferred_id().to_owned(),
+                display.bounds,
+                bounds,
+                true,
+            );
             self.layout.position = Some(position.clone());
             self.record_placement();
             (self.action)(Event::Move(position));
@@ -420,6 +424,7 @@ impl State {
             emit_benchmark(BenchmarkEvent::BubblePlacement {
                 bounds: bounds.values(),
                 work_area: display.work.values(),
+                display_area: display.bounds.values(),
                 displays: self.displays.len(),
                 primary: display.primary,
                 dpi: self.dpi,
@@ -618,7 +623,7 @@ mod tests {
             };
             let name = format!("DISPLAY{}", index + 1);
             let layout = Layout {
-                position: Some(Position::from_bounds(name, work, at)),
+                position: Some(Position::from_bounds(name, work, at, false)),
                 ..Layout::default()
             };
             bubble.restore(&layout);

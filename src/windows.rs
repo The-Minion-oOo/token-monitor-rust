@@ -1238,6 +1238,7 @@ enum BenchmarkEvent {
     BubblePlacement {
         bounds: [i32; 4],
         work_area: [i32; 4],
+        display_area: [i32; 4],
         displays: usize,
         primary: bool,
         dpi: u32,
