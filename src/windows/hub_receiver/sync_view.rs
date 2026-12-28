@@ -12,7 +12,8 @@ use crate::desktop_look::rows::{
 use crate::desktop_look::{Look, icons};
 use crate::device_kind;
 use crate::hub::{DeviceSummary, Hub, LOCAL_DEVICE_ID};
-use crate::hub_client::{Connection, Status, UploadStatus};
+use crate::hub_build::{Build, Condition, Runtime};
+use crate::hub_client::{Connection, State, Status, UploadStatus};
 use crate::hub_endpoint::is_short_secret;
 use chrono::{DateTime, Local, Utc};
 use eframe::egui::{
@@ -46,6 +47,99 @@ pub(in crate::windows) fn online(devices: &[DeviceSummary], language: Language) 
     let online = devices.iter().filter(|device| !device.stale).count();
     let gaps: [(&str, &dyn Display); 2] = [("online", &online), ("total", &devices.len())];
     language.fill("{online}/{total} online", &gaps)
+}
+
+#[derive(Default)]
+pub(super) enum BuildCheck {
+    #[default]
+    Idle,
+    Checking(u64),
+    Ready(u64, Build),
+}
+
+impl BuildCheck {
+    fn epoch(state: &State) -> Option<u64> {
+        state
+            .snapshot
+            .as_ref()
+            .filter(|_| state.status == Status::Connected)
+            .map(|snapshot| snapshot.connection_epoch)
+    }
+
+    fn accept(&mut self, epoch: Option<u64>, reply: Option<(u64, Build)>) {
+        let current = match self {
+            Self::Idle => None,
+            Self::Checking(epoch) | Self::Ready(epoch, _) => Some(*epoch),
+        };
+        if current != epoch {
+            *self = Self::Idle;
+        }
+        if let (Some((reply_epoch, build)), Self::Checking(asked)) = (reply, &*self)
+            && reply_epoch == *asked
+        {
+            *self = Self::Ready(reply_epoch, build);
+        }
+    }
+
+    pub(super) fn poll(&mut self, connection: &Connection, state: &State) {
+        self.accept(Self::epoch(state), connection.build_reply());
+    }
+
+    fn ui(&mut self, ui: &mut Ui, connection: &Connection, state: &State) {
+        let Some(epoch) = Self::epoch(state) else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            let checking = matches!(self, Self::Checking(asking) if *asking == epoch);
+            let label = if checking {
+                "Checking…"
+            } else {
+                "Check Hub build"
+            };
+            if ui
+                .add_enabled(!checking, Button::new(phrase(ui, label)))
+                .clicked()
+                && connection.check_build(epoch)
+            {
+                *self = Self::Checking(epoch);
+            }
+            if let Self::Ready(checked, build) = self
+                && *checked == epoch
+            {
+                let kind = match build.runtime {
+                    Runtime::Rust => "Rust Hub",
+                    Runtime::App => "Built-in Hub",
+                    Runtime::Standalone => "Standalone Hub",
+                    Runtime::Node => "Node Hub",
+                    Runtime::Worker => "Cloudflare Worker",
+                    Runtime::Unknown => "Hub",
+                };
+                let text = build.description();
+                let result = if let Some(version) = &build.version {
+                    format!("{} {version}", phrase(ui, kind))
+                } else if build.runtime == Runtime::Unknown {
+                    phrase(ui, text).to_owned()
+                } else {
+                    format!("{} · {}", phrase(ui, kind), phrase(ui, text))
+                };
+                note(ui, result);
+            }
+        });
+    }
+}
+
+impl Build {
+    fn description(&self) -> &'static str {
+        match self.condition {
+            Condition::Unavailable => "Hub build unavailable",
+            Condition::Legacy => "Build not reported",
+            Condition::Unknown => "Unknown Hub build",
+            Condition::Current => "Current build",
+            Condition::Older => "Hub update available",
+            Condition::Newer => "Newer Hub build",
+            Condition::Version => "",
+        }
+    }
 }
 
 impl Receiver {
@@ -109,6 +203,11 @@ impl Receiver {
                         );
                     }
                 });
+                if !self.sending_to_own_hub()
+                    && let Some(connection) = &self.connection
+                {
+                    self.build.ui(ui, connection, &self.state);
+                }
                 if let Some(id) = self.active
                     && !self.sending_to_own_hub()
                 {
@@ -897,6 +996,21 @@ mod tests {
     use std::path::Path;
 
     const SECRET: &str = "generated-loopback-secret";
+
+    #[test]
+    fn the_build_check_drops_a_reply_after_the_connection_changes() {
+        let mut check = BuildCheck::Checking(7);
+        check.accept(Some(8), Some((7, Build::unavailable())));
+        assert!(matches!(check, BuildCheck::Idle));
+
+        check = BuildCheck::Checking(8);
+        check.accept(Some(8), Some((7, Build::unavailable())));
+        assert!(matches!(check, BuildCheck::Checking(8)));
+        check.accept(Some(8), Some((8, Build::unavailable())));
+        assert!(matches!(check, BuildCheck::Ready(8, _)));
+        check.accept(None, None);
+        assert!(matches!(check, BuildCheck::Idle));
+    }
 
     fn hub() -> Hub {
         start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap())

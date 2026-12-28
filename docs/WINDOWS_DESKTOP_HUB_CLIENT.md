@@ -8,6 +8,10 @@ HTTPS uses the Windows certificate store. For HTTP, use a loopback address, a tr
 
 The receiver reads the authenticated stats stream. Each connection starts with a complete snapshot. The Rust Hub and Javis v0.108.0 both provide subsequent complete updates when the client uses the default stream. The panel shows the last reading while retrying a dropped connection. A rejected secret clears the remote reading and stops retries until the next connection. [Javis Hub API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md) · [Server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html)
 
+## Hub build
+
+Choose **Check Hub build** while connected to see the Hub type and build status. A Rust Hub reports its package version. Node and Cloudflare Worker builds are compared with the Javis v0.114.0 registry. The check uses the Hub's public health response, without its secret. The result clears when the connection changes.
+
 ## Shared sessions
 
 Open **Sessions** and choose a Hub device under **Session source**. Yesterday, This Week, Last 7 Days and Last 30 Days show the selected device’s dates and token total. Choose **This computer** to return to local history.

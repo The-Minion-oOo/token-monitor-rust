@@ -188,6 +188,7 @@ pub(crate) type ProjectReply = (ProjectRequest, Result<ProjectReport, &'static s
 type Worker<Q, R> = (mpsc::Receiver<Q>, results::Sender<R>);
 
 struct ReadWorkers {
+    build: Worker<u64, (u64, crate::hub_build::Build)>,
     refresh: Arc<Notify>,
     history: Worker<Arc<str>, HistoryReply>,
     dashboard_history: Worker<DeviceHistoryKey, DeviceHistoryReply>,
@@ -203,6 +204,8 @@ struct SendWorker {
 }
 
 pub struct Connection {
+    build_requests: mpsc::Sender<u64>,
+    build_replies: results::Receiver<(u64, crate::hub_build::Build)>,
     updates: watch::Receiver<State>,
     refresh: Arc<Notify>,
     removals: mpsc::Sender<String>,
@@ -235,6 +238,8 @@ impl Connection {
         let refresh = Arc::new(Notify::new());
         let refreshed = Arc::clone(&refresh);
         let (cancel, cancelled) = oneshot::channel();
+        let (build_requests, build_commands) = mpsc::channel(1);
+        let (build_respond, build_replies) = results::channel();
         let (removals, commands) = mpsc::channel(1);
         let (reply, results) = results::channel();
         let (history_requests, requested) = mpsc::channel(1);
@@ -262,6 +267,7 @@ impl Connection {
                 };
                 runtime.block_on(async {
                     let reads = ReadWorkers {
+                        build: (build_commands, build_respond),
                         refresh: refreshed,
                         history: (requested, respond),
                         dashboard_history: (dashboard_history_commands, dashboard_history_respond),
@@ -277,6 +283,8 @@ impl Connection {
                 });
             })?;
         Ok(Self {
+            build_requests,
+            build_replies,
             updates,
             refresh,
             removals,
@@ -307,6 +315,14 @@ impl Connection {
     /// Asks for all the numbers again now, also while waiting to reconnect.
     pub fn refresh(&self) {
         self.refresh.notify_one();
+    }
+
+    pub(crate) fn check_build(&self, epoch: u64) -> bool {
+        self.build_requests.try_send(epoch).is_ok()
+    }
+
+    pub(crate) fn build_reply(&self) -> Option<(u64, crate::hub_build::Build)> {
+        self.build_replies.try_recv().ok()
     }
 
     pub fn remove(&self, id: String) -> bool {
@@ -488,6 +504,9 @@ async fn run(
     tokio::select! {
         _ = connect(&client, &settings, &send, &reads.refresh, &wake) => (),
         _ = remove_devices(&client, &settings, removal.0, removal.1, &wake) => (),
+        _ = receive_reports(reads.build, &wake, async |epoch| {
+            (epoch, check_build(&client, &settings).await.unwrap_or_else(crate::hub_build::Build::unavailable))
+        }) => (),
         _ = receive_reports(reads.history, &wake, async |revision| {
             let result = get_json(&client, &settings, settings.resource(&["history"]), MAX_HISTORY).await;
             (revision, result)
@@ -547,6 +566,21 @@ async fn receive_reports<Q, R>(
         }
         wake();
     }
+}
+
+async fn check_build(client: &Client, endpoint: &Endpoint) -> Option<crate::hub_build::Build> {
+    let mut response = client
+        .get(endpoint.resource(&["health"]))
+        .header(ACCEPT, "application/json")
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let payload: serde_json::Value = read_json(&mut response, 8 * 1024).await.ok()?;
+    Some(crate::hub_build::read(&payload))
 }
 
 async fn get_json<T: DeserializeOwned>(
@@ -1086,6 +1120,94 @@ mod tests {
         connection.refresh();
         wait(&mut connection, 2);
         drop(worker.join().unwrap());
+    }
+
+    #[test]
+    fn a_requested_build_check_keeps_the_connection_and_does_not_send_credentials() {
+        use crate::hub_build::{Condition, Runtime};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let next = || {
+                let (mut socket, _) = server.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    socket.read_exact(&mut byte).unwrap();
+                    request.extend(byte);
+                    assert!(request.len() < 4096);
+                }
+                (
+                    socket,
+                    String::from_utf8(request).unwrap().to_ascii_lowercase(),
+                )
+            };
+
+            let (mut stream, request) = next();
+            assert!(request.starts_with("get /monitor/api/stats/stream http/1.1\r\n"));
+            assert!(request.contains("\r\nauthorization: bearer test-secret\r\n"));
+            stream.write_all(concat!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n",
+                "event: snapshot\ndata: {\"type\":\"stats\",\"stats\":{\"devices\":[]}}\n\n",
+            ).as_bytes()).unwrap();
+
+            let legacy = r#"{"role":"hub","runtime":"node","deployment":"standalone"}"#.to_owned();
+            for (status, body) in [
+                ("200 OK", legacy),
+                ("200 OK", " ".repeat(8193)),
+                ("200 OK", "{".to_owned()),
+                ("302 Found", String::new()),
+            ] {
+                let (mut socket, request) = next();
+                assert!(request.starts_with("get /monitor/api/health http/1.1\r\n"));
+                assert!(!request.contains("\r\nauthorization:"));
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nLocation: /unexpected\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ).unwrap();
+            }
+            stream
+        });
+        let endpoint = Endpoint::new(&format!("http://{address}/monitor"), "test-secret").unwrap();
+        let mut connection = Connection::start(endpoint, || ()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        let epoch = loop {
+            let state = connection.state();
+            if state.status == Status::Connected {
+                break state.snapshot.unwrap().connection_epoch;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        };
+
+        assert!(connection.build_reply().is_none());
+        for (runtime, condition) in [
+            (Runtime::Standalone, Condition::Legacy),
+            (Runtime::Unknown, Condition::Unavailable),
+            (Runtime::Unknown, Condition::Unavailable),
+            (Runtime::Unknown, Condition::Unavailable),
+        ] {
+            assert!(connection.check_build(epoch));
+            loop {
+                if let Some((received, result)) = connection.build_reply() {
+                    assert_eq!(
+                        (received, result.runtime, result.condition),
+                        (epoch, runtime, condition)
+                    );
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let stream = worker.join().unwrap();
+        assert_eq!(connection.state().status, Status::Connected);
+        drop(stream);
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod calendar;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod device_kind;
 mod hub;
+mod hub_build;
 mod hub_endpoint;
 mod hub_stream;
 mod hub_wire;
