@@ -315,15 +315,25 @@ pub(super) fn expiry<'a>(rows: impl IntoIterator<Item = &'a Shown>) -> Option<In
     Instant::now().checked_add(changes)
 }
 
-pub(super) fn running_count<'a>(
+pub(super) fn activity_counts<'a>(
     language: Language,
     rows: impl IntoIterator<Item = &'a Shown>,
 ) -> String {
-    let rows = rows.into_iter();
-    match rows.filter(|row| row.state == State::Running).count() {
-        0 => String::new(),
-        count => language.fill("{count} running", &[("count", &count)]),
+    let mut running = 0;
+    let mut waiting = 0;
+    for row in rows {
+        running += usize::from(row.state == State::Running);
+        waiting += usize::from(row.state == State::Waiting);
     }
+    let counts = [("{count} running", running), ("{count} waiting", waiting)];
+    let counts = counts.map(|(label, count)| {
+        if count == 0 {
+            String::new()
+        } else {
+            language.fill(label, &[("count", &count)])
+        }
+    });
+    joined(&counts)
 }
 
 /// Two rows for each session, and those of its subagents, which only show once it is open.
@@ -389,7 +399,7 @@ pub(super) fn sessions_by_tool(rows: &[&Shown], compact: Compact, style: &Style)
         let own = || rows.iter().copied().filter(|row| row.tool == tool);
         lines.push(Line {
             mark: Some(Mark::Tool(tool)),
-            ..Line::caption(tool.name().into(), running_count(compact.language, own()))
+            ..Line::caption(tool.name().into(), activity_counts(compact.language, own()))
         });
         lines.extend(session_rows(own(), compact, style));
     }
@@ -636,7 +646,7 @@ mod tests {
         let quiet = session(Tool::Codex, "quiet", 90, Live::default());
         let rows = [waiting, quiet];
         let cell = read(Item::RECENT, &rows);
-        assert_eq!(cell.note, "");
+        assert_eq!(cell.note, "1 waiting");
         let [name, about, other, age] = cell.rows.as_slice() else {
             panic!("{:?}", cell.rows);
         };
@@ -790,6 +800,26 @@ mod tests {
         };
         assert_eq!(marks(Provider::CLAUDE), (true, false));
         assert_eq!(marks(Provider::CODEX), (false, true));
+    }
+
+    #[test]
+    fn the_provider_counts_waiting_sessions_after_folding_subagents() {
+        let waiting = |id| session(Tool::Claude, id, 3, at_work(State::Waiting));
+        let mut child = waiting("child");
+        child.parent = Some("first".into());
+        let rows = [
+            waiting("first"),
+            waiting("second"),
+            child,
+            session(Tool::Claude, "running", 3, at_work(State::Running)),
+            session(Tool::Codex, "other", 3, at_work(State::Waiting)),
+        ];
+        let cell = read(Item::limits(Provider::CLAUDE), &rows);
+        assert!(
+            cell.rows
+                .iter()
+                .any(|row| row.whole() == "Sessions · 1 running · 2 waiting")
+        );
     }
 
     #[test]

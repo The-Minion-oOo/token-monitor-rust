@@ -645,6 +645,18 @@ impl Window {
         !self.note_only && (self.antigravity_lane.is_none() || self.used.is_some())
     }
 
+    /// A custom readout can select a quota or a monetary balance.
+    pub(super) fn custom_remaining(&self) -> Option<f64> {
+        if self.spent || !self.shows_meter() {
+            return None;
+        }
+        self.left().or_else(|| {
+            self.money
+                .as_ref()
+                .map(|_| f64::from(self.meter_share(false)) * 100.0)
+        })
+    }
+
     /// A top-up meter uses the remaining funds and this month's spend for display.
     pub(super) fn meter_share(&self, show_used: bool) -> f32 {
         if let Some(used) = self.used {
@@ -1034,12 +1046,7 @@ impl Quota {
             .iter()
             .filter(|window| !window.extra && window.shows_meter())
             .collect();
-        let used = |window: &Window| window.used.filter(|_| window.kind != Kind::Other);
-        windows.sort_by(|a, b| {
-            let rank = |window: &Window| (window.kind, !window.account);
-            let tightest = used(b).partial_cmp(&used(a)).unwrap_or(Ordering::Equal);
-            rank(a).cmp(&rank(b)).then(tightest)
-        });
+        windows.sort_by(|a, b| window_order(a, b));
         windows.dedup_by(|next, kept| next.kind == kept.kind && next.kind != Kind::Other);
         windows.sort_by_key(|window| window.used.is_none());
         windows
@@ -1075,13 +1082,33 @@ impl Quota {
 
     /// The window for an item the user put together. The second one is the next of any kind.
     fn chosen(&self, choice: Choice) -> Option<&Window> {
-        if choice != Choice::Secondary {
-            return self.window(choice);
+        let left = |window: &Window| window.custom_remaining().unwrap_or(f64::INFINITY);
+        let mut metered = self
+            .windows
+            .iter()
+            .filter(|window| !window.extra && window.custom_remaining().is_some());
+        if choice == Choice::Lowest {
+            return metered.min_by(|a, b| left(a).total_cmp(&left(b)));
         }
-        let first = self.window(Choice::Primary)?;
-        let mut metered = self.windows.iter().filter(|window| !window.extra);
-        metered.find(|window| window.used.is_some() && !std::ptr::eq(*window, first))
+        if !matches!(choice, Choice::Primary | Choice::Secondary) {
+            return self
+                .window(choice)
+                .filter(|window| window.custom_remaining().is_some());
+        }
+        let first = metered.clone().min_by(|a, b| window_order(a, b))?;
+        match choice {
+            Choice::Primary => Some(first),
+            _ => metered.find(|window| !std::ptr::eq(*window, first)),
+        }
     }
+}
+
+fn window_order(a: &Window, b: &Window) -> Ordering {
+    let rank = |window: &Window| (window.kind, !window.account);
+    let used = |window: &Window| window.used.filter(|_| window.kind != Kind::Other);
+    rank(a)
+        .cmp(&rank(b))
+        .then_with(|| used(b).partial_cmp(&used(a)).unwrap_or(Ordering::Equal))
 }
 
 fn lowest<'a>(windows: impl Iterator<Item = &'a Window>) -> Option<&'a Window> {
@@ -1160,7 +1187,12 @@ pub(super) fn lowest_account<'a>(
     provider: Option<Provider>,
     choice: Choice,
 ) -> Option<(&'a Quota, &'a Window)> {
-    lowest_of(quotas, provider, |quota| quota.headline(choice))
+    lowest_of(
+        quotas,
+        provider,
+        |quota| quota.headline(choice),
+        Window::left,
+    )
 }
 
 /// The same for an item the user put together. It shows the chosen window even while another
@@ -1171,15 +1203,21 @@ pub(super) fn lowest_chosen<'a>(
     choice: Choice,
 ) -> Option<(&'a Quota, &'a Window)> {
     let quotas = quotas.into_iter().filter(|quota| !quota.stale);
-    lowest_of(quotas, provider, |quota| quota.chosen(choice))
+    lowest_of(
+        quotas,
+        provider,
+        |quota| quota.chosen(choice),
+        Window::custom_remaining,
+    )
 }
 
 fn lowest_of<'a>(
     quotas: impl IntoIterator<Item = &'a Quota>,
     provider: Option<Provider>,
     window: impl Fn(&'a Quota) -> Option<&'a Window>,
+    remaining: impl Fn(&Window) -> Option<f64>,
 ) -> Option<(&'a Quota, &'a Window)> {
-    let left = |window: &Window| window.left().unwrap_or(f64::INFINITY);
+    let left = |window: &Window| remaining(window).unwrap_or(f64::INFINITY);
     quotas
         .into_iter()
         .filter(|quota| provider.is_none_or(|provider| quota.provider == provider))

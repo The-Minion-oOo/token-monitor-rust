@@ -4,6 +4,8 @@ From the tray menu, choose **Tray Display** to show Today, This Month, or Total 
 
 In **Settings → Window → Tray**, **System Tray** shows or hides the icon and **Tray text** offers the same choices as the menu. With the icon off, the taskbar icon always shows and closing the main window quits the app, even with the Edge Dock on. An open Dashboard keeps it running until that closes too. [Tray-only mode](#window-presentation)
 
+Quota presets and custom quota items use **Sample quota readings** in the editor until a current reading arrives. The taskbar icon, tooltip, and menu keep showing current readings when available.
+
 Click the icon to bring the main window to the front with the page it last showed. In tray-only mode a second click hides it again. Hover over the tray icon for a quick view. Right-click for the readouts, **Refresh Now**, and **Open View**. A failed collection shows usage as unavailable until it recovers. Partly priced usage identifies the cost as a subtotal.
 
 ![Current tray controls under Settings Window.](assets/windows-settings-tray.jpg)

@@ -497,6 +497,31 @@ impl Face {
 pub(super) struct Font(HFONT);
 
 impl Font {
+    pub(super) fn glyph_widths(&self, dc: HDC, label: &str) -> Option<Vec<(char, i32)>> {
+        if self.0.is_null() {
+            return None;
+        }
+        unsafe {
+            let previous = SelectObject(dc, self.0);
+            if previous.is_null() {
+                return None;
+            }
+            let widths = label
+                .chars()
+                .map(|glyph| {
+                    let mut utf16 = [0; 2];
+                    let wide = glyph.encode_utf16(&mut utf16);
+                    let mut size = SIZE::default();
+                    let measured =
+                        GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32, &mut size);
+                    (measured != 0).then_some((glyph, size.cx))
+                })
+                .collect();
+            SelectObject(dc, previous);
+            widths
+        }
+    }
+
     pub fn new(height: i32, weight: i32) -> Self {
         Self::create(height, 0, weight, CLEARTYPE_QUALITY, Face::plain(1.0))
     }

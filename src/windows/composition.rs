@@ -17,7 +17,7 @@ use super::{
     surface_facts::{self, Facts, period_name},
 };
 use crate::usage::Tool;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{self, Ui};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -618,6 +618,7 @@ fn normalized(mut items: Vec<Item>) -> Vec<Item> {
 pub(super) fn editor(
     ui: &mut Ui,
     salt: &str,
+    title: &str,
     items: &[Item],
     parts: &[Part],
     quotas: &[Quota],
@@ -631,7 +632,7 @@ pub(super) fn editor(
     });
     let composer = ordered_rows::Composer {
         salt,
-        title: "Live preview",
+        title,
         hint: "Drag to reorder · Click to configure",
         empty: "Add your first item",
         add: "Add display item",
@@ -709,11 +710,12 @@ pub(super) fn provider_mark(ui: &Ui, provider: Provider) -> Option<ordered_rows:
 pub(super) fn preview(
     ui: &mut Ui,
     salt: &str,
+    title: &str,
     parts: &[Part],
     draw: Draw,
     look: fn(Palette) -> Look,
 ) {
-    ui.label(phrase(ui, "Live preview"));
+    ui.label(phrase(ui, title));
     if let Some((texture, size)) = texture(ui, (salt, "preview"), parts, 24.0, draw, look) {
         ordered_rows::strip(ui, |ui| {
             let image = ui.add(egui::Image::new((texture, size)).shrink_to_fit());
@@ -804,6 +806,48 @@ pub(super) struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    /// Only the Settings preview may substitute an example for missing live quota.
+    pub(super) fn quota_preview(
+        &self,
+        drawn: Drawn,
+        items: &[Item],
+        current: &[Part],
+    ) -> Option<Vec<Part>> {
+        if drawn == Drawn::LiveRate
+            || self.facts.quotas.iter().any(|quota| !quota.stale)
+            || (drawn == Drawn::Custom
+                && !items.iter().any(|item| {
+                    !item.follows_usage()
+                        && item.shown_rows().iter().any(|row| row.metric.is_limit())
+                }))
+        {
+            return None;
+        }
+        let quotas = [
+            (Provider::CODEX, [36.0, 58.0]),
+            (Provider::CLAUDE, [22.0, 43.0]),
+        ]
+        .map(|(provider, [session, week])| {
+            let soon = self.now + TimeDelta::minutes(90);
+            let later = self.now + TimeDelta::days(3);
+            let windows = [
+                Window::timed(300, session, Some(soon)),
+                Window::timed(10080, week, Some(later)),
+            ];
+            Quota::read(provider, self.now, TimeDelta::minutes(5), windows)
+        });
+        let facts = Facts {
+            quotas: &quotas,
+            ..*self.facts
+        };
+        let example = Reader {
+            facts: &facts,
+            ..*self
+        }
+        .resolve(drawn, items, false);
+        (example.parts != current).then_some(example.parts)
+    }
+
     /// `wide` leaves room for icons. A square one has the readings only.
     pub(super) fn resolve(&self, drawn: Drawn, items: &[Item], wide: bool) -> Resolved {
         let mut waits = Vec::new();
@@ -1048,7 +1092,14 @@ impl Reader<'_> {
                 icon: icon(),
                 rows: rows
                     .iter()
-                    .map(|row| self.bar(reading(row).map(|(_, window)| window), row.value))
+                    .map(|row| {
+                        let left = reading(row)?.1.custom_remaining()?;
+                        Some(if self.used(row.value) {
+                            100.0 - left
+                        } else {
+                            left
+                        })
+                    })
                     .collect(),
             },
             style if style.is_double() => Part::Stack {

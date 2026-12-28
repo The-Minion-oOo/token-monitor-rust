@@ -1,8 +1,9 @@
 use super::cards::{CURVE_LINES, Kind, Line, Meter};
 use super::geometry::{Edge, Geometry, HISTORY_LINES, Place};
-use super::hover::{Change, Hover, Pointer, View};
+use super::hover::{Change, Handle, Hover, Pointer, View};
 use super::items::{Cell, Item, MAX_CARD_ROWS};
 use super::places::{Home, Spot, nearest};
+use super::rail_motion::{self, Motion};
 use super::{Event, Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
 use crate::desktop_locale::Language;
 use crate::desktop_look::marks::Mark;
@@ -46,6 +47,7 @@ const HOVER_TIMER: usize = 1;
 const RETRY_TIMER: usize = 2;
 const TURN_TIMER: usize = 3;
 const MINUTE_TIMER: usize = 4;
+const ROLL_TIMER: usize = 5;
 /// The arc of a running tool turns in this many steps, so often.
 const TURN_STEPS: u8 = 14;
 const TURN_MS: u32 = 100;
@@ -57,6 +59,7 @@ const TURNS: u8 = 168;
 const MINUTE_MS: u32 = 30_000;
 const PEEK_POLL_MS: u32 = 90;
 const OPEN_POLL_MS: u32 = 40;
+const MOTION_MS: u32 = 16;
 /// The wait before a dock that could not be drawn is tried again.
 const RETRY_MS: u32 = 2_000;
 /// The left button in the keys that come with a pointer move.
@@ -138,6 +141,7 @@ struct State {
     geometry: Option<Geometry>,
     displays: Vec<Display>,
     hover: Hover,
+    handle: Handle,
     /// The row of the open card that shows its history.
     history: Option<usize>,
     /// The usage cards show the models in place of the tools.
@@ -158,6 +162,8 @@ struct State {
     /// The step of the arcs, and whether they turn now.
     turn: u8,
     turning: bool,
+    numbers: Motion,
+    rolling: bool,
     /// Whether the open card follows the minutes.
     counting: bool,
     /// Whether the app knows that someone can see the rail.
@@ -191,7 +197,7 @@ impl Window {
         })
     }
 
-    pub(super) fn update(&mut self, layout: &Layout, data: Readouts) {
+    pub(super) fn update(&mut self, layout: &Layout, data: Readouts, motion: rail_motion::Style) {
         let window = self.popup.window;
         let watches = layout.hides_on_fullscreen() || layout.collapses_on_fullscreen();
         if watches && self.watch.is_none() {
@@ -199,14 +205,17 @@ impl Window {
         } else if !watches {
             self.watch = None;
         }
-        let mut state = self.popup.state.borrow_mut();
+        let state = &mut *self.popup.state.borrow_mut();
         let changed = state.layout != *layout;
+        let motion_changed = state.numbers.use_style(motion);
         if changed {
             state.pressed = None;
             state.release(window);
             state.layout = layout.clone();
             state.displays = displays();
             state.hover = Hover::new(state.folds());
+            state.handle = Handle::default();
+            state.numbers.clear();
             state.items = layout.items();
             state.first = 0;
         }
@@ -226,6 +235,22 @@ impl Window {
             });
         }
         if changed_data {
+            if !changed
+                && !motion_changed
+                && state.seen
+                && client_animations_enabled()
+                && let (Some(before), Some(geometry)) = (&state.data, state.geometry)
+            {
+                let shown = |data: &Readouts| {
+                    let first = state.first.min(data.cells.len());
+                    first..(first + geometry.rows).min(data.cells.len())
+                };
+                state.numbers.record(
+                    &before.cells[shown(before)],
+                    &data.cells[shown(&data)],
+                    Instant::now(),
+                );
+            }
             state.data = Some(data);
         }
         if changed || state.geometry.is_none() {
@@ -233,7 +258,7 @@ impl Window {
                 state.displays = displays();
             }
             state.reflow(window, true);
-        } else if changed_data {
+        } else if changed_data || motion_changed {
             state.reflow(window, false);
         }
     }
@@ -263,6 +288,7 @@ impl State {
             geometry: None,
             displays: Vec::new(),
             hover: Hover::new(true),
+            handle: Handle::default(),
             history: None,
             models: false,
             scrolled: 0,
@@ -276,6 +302,8 @@ impl State {
             unseen: Default::default(),
             turn: 0,
             turning: false,
+            numbers: Motion::default(),
+            rolling: false,
             counting: false,
             seen: false,
             fullscreen: null_mut(),
@@ -336,9 +364,14 @@ impl State {
             &self.layout.rings(),
             card.map(|_| most),
         );
-        self.first = self
+        geometry = geometry.grown(work, self.handle.value(Instant::now()));
+        let first = self
             .first
             .min(self.items.len().saturating_sub(geometry.rows));
+        if first != self.first {
+            self.numbers.clear();
+            self.first = first;
+        }
         if let Some(card) = card {
             let row = card.saturating_sub(self.first).min(geometry.rows - 1);
             geometry = geometry.beside(row, lines);
@@ -459,6 +492,7 @@ impl State {
         let first = self.first.saturating_add_signed(rows).min(last);
         if first != self.first {
             self.first = first;
+            self.numbers.clear();
             self.pressed = None;
             self.reflow(window, false);
             self.update_hover(window);
@@ -504,6 +538,7 @@ impl State {
         if suppressed && previous.is_null() {
             let previous_view = self.hover.view;
             self.hover.reset();
+            self.handle = Handle::default();
             self.pressed = None;
             self.release(window);
             if self.hover.view != previous_view {
@@ -561,6 +596,20 @@ impl State {
                 }
             }
         }
+        let rolling = seen && self.numbers.active(Instant::now()) && client_animations_enabled();
+        if !rolling {
+            self.numbers.clear();
+        }
+        if rolling != self.rolling {
+            self.rolling = rolling;
+            unsafe {
+                if rolling {
+                    SetTimer(window, ROLL_TIMER, MOTION_MS, None);
+                } else {
+                    KillTimer(window, ROLL_TIMER);
+                }
+            }
+        }
     }
 
     fn suppressed(&self) -> bool {
@@ -570,6 +619,8 @@ impl State {
     fn schedule_hover(&self, window: HWND, now: Instant) {
         let wait = if self.geometry.is_none() || self.suppressed() || self.dragging() {
             None
+        } else if self.hover.view == View::Peek && self.handle.growing() {
+            Some(MOTION_MS)
         } else {
             self.hover
                 .wait(now)
@@ -585,41 +636,46 @@ impl State {
     }
 
     fn pointer(&self) -> Pointer {
+        self.pointer_and_approach(true).0
+    }
+
+    fn pointer_and_approach(&self, painted_handle: bool) -> (Pointer, bool) {
         let Some(geometry) = self.geometry.filter(|_| !self.suppressed()) else {
-            return Pointer::Away;
+            return (Pointer::Away, false);
         };
         let Some(at) = cursor() else {
-            return Pointer::Away;
+            return (Pointer::Away, false);
         };
         if self.hover.view == View::Peek {
-            if geometry.window.contains(at.x, at.y) {
-                return Pointer::Handle;
-            }
             let left_held = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
             let whole_rail = self.layout.trigger_range == TriggerRange::Rail;
-            if (whole_rail && geometry.edge_wake.contains(at.x, at.y))
-                || (!left_held && geometry.near_wake.contains(at.x, at.y))
-            {
-                return Pointer::WakeZone;
-            }
-            return Pointer::Away;
+            let own_press = self.pressed == Some((View::Peek, Pointer::Handle));
+            return peek_pointer(
+                geometry,
+                at,
+                painted_handle,
+                whole_rail,
+                left_held,
+                own_press,
+            );
         }
         if let Some(row) = geometry.rail_item(at.x, at.y)
             && self.first + row < self.items.len()
         {
-            return Pointer::Cell(self.first + row);
+            return (Pointer::Cell(self.first + row), false);
         }
         if !geometry.window.contains(at.x, at.y) {
-            return Pointer::Away;
+            return (Pointer::Away, false);
         }
         let (x, y) = (at.x - geometry.window.x, at.y - geometry.window.y);
-        if geometry.card.is_some_and(|card| card.contains(x, y)) {
+        let pointer = if geometry.card.is_some_and(|card| card.contains(x, y)) {
             Pointer::Card
         } else if geometry.beside_card(y) || geometry.rail.contains(x, y) {
             Pointer::Rail
         } else {
             Pointer::Away
-        }
+        };
+        (pointer, false)
     }
 
     fn update_hover(&mut self, window: HWND) {
@@ -630,11 +686,15 @@ impl State {
         if self.layout.quota_history == QuotaHistory::Hover {
             self.open_history(window, self.history_row());
         }
-        if let Some(change) = self.hover.update(self.pointer(), now) {
+        let (pointer, near) = self.pointer_and_approach(false);
+        let grows = self.hover.view == View::Peek
+            && self.handle.update(near, now, client_animations_enabled);
+        if let Some(change) = self.hover.update(pointer, now) {
             self.history = None;
             self.scrolled = 0;
             match change {
                 Change::Reveal(start) => {
+                    self.handle = Handle::default();
                     self.reflow(window, false);
                     self.record_transition("reveal", start);
                     self.hover.update(self.pointer(), now);
@@ -656,6 +716,14 @@ impl State {
                     self.record_transition("hide", start);
                 }
             }
+        } else if grows
+            && let (Some(geometry), Some(spot)) = (self.geometry, self.spot())
+            && geometry
+                .grown(spot.display.work, self.handle.value(now))
+                .window
+                != geometry.window
+        {
+            self.reflow(window, false);
         }
         self.schedule_hover(window, now);
     }
@@ -871,6 +939,7 @@ impl State {
                 (self.on_open)(*item);
             }
         } else if self.hover.view != before {
+            self.handle = Handle::default();
             self.reflow(window, false);
         }
     }
@@ -883,6 +952,33 @@ impl State {
             });
         }
     }
+}
+
+fn peek_pointer(
+    geometry: Geometry,
+    at: POINT,
+    painted_handle: bool,
+    whole_rail: bool,
+    left_held: bool,
+    own_press: bool,
+) -> (Pointer, bool) {
+    let keeps_handle = own_press && geometry.window.contains(at.x, at.y);
+    let near = (!left_held || keeps_handle) && geometry.approach.contains(at.x, at.y);
+    let handle = if painted_handle {
+        geometry.window
+    } else {
+        geometry.resting_handle
+    };
+    let pointer = if handle.contains(at.x, at.y) {
+        Pointer::Handle
+    } else if (whole_rail && geometry.edge_wake.contains(at.x, at.y))
+        || (!left_held && geometry.near_wake.contains(at.x, at.y))
+    {
+        Pointer::WakeZone
+    } else {
+        Pointer::Away
+    };
+    (pointer, near)
 }
 
 /// A touchpad sends parts of a step. They add up until the direction changes.
@@ -910,8 +1006,10 @@ unsafe extern "system" fn window_proc(
                     // A drag to a display with another scale also ends up here.
                     if !state.dragging() {
                         state.hover.reset();
+                        state.handle = Handle::default();
                         state.pressed = None;
                     }
+                    state.numbers.clear();
                     state.displays = displays();
                     state.reflow(window, true);
                     if state.home.is_some() {
@@ -944,6 +1042,12 @@ unsafe extern "system" fn window_proc(
                     }
                     // A dock that can't be drawn waits for its next try.
                     state.sync_turning(window);
+                }
+                WM_TIMER if wparam == ROLL_TIMER => {
+                    state.sync_turning(window);
+                    if let Some(geometry) = state.geometry.filter(|_| state.seen) {
+                        state.drawn(window, geometry);
+                    }
                 }
                 WM_TIMER if wparam == MINUTE_TIMER => {
                     if let Some(geometry) = state.geometry {
@@ -1248,16 +1352,30 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     };
     fill(dc, rect(whole), palette.panel);
     // The height of each line and the text in it. Letters may reach past their line.
-    let lines = |bounds: std::ops::Range<i32>, gap: i32, lines: &[(i32, &Font, &str, Color32)]| {
+    let lines = |row,
+                 bounds: std::ops::Range<i32>,
+                 gap,
+                 lines: &[(i32, &Font, &str, Color32, Option<usize>)]| {
         let mut top = bounds.start;
-        for &(height, font, content, color) in lines {
+        for &(height, font, content, color, field) in lines {
             let line = RECT {
                 left: rail.x + scale(4),
                 top: top - height / 2,
                 right: rail.x + rail.width - scale(4),
                 bottom: top + height + height / 2,
             };
-            text(dc, font, line, content, color, true);
+            if let Some(field) = field {
+                state.numbers.draw(
+                    dc,
+                    (row, field),
+                    line,
+                    font,
+                    content,
+                    [color, palette.panel],
+                );
+            } else {
+                text(dc, font, line, content, color, true);
+            }
             top += height + gap;
         }
     };
@@ -1273,7 +1391,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             (true, true) => palette.accent,
             (true, false) => palette.text,
         });
-        let reading = (value.0, &value.1, cell.value.as_str(), ink);
+        let reading = (value.0, &value.1, cell.value.as_str(), ink, Some(0));
         let gap = scale(if compact { 2 } else { 3 });
         if let Some(provider) = cell.provider {
             let side = scale(if compact { 34 } else { 42 });
@@ -1288,7 +1406,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             let turn = moves.then_some(state.turn);
             let ring = ring(side, cell.left, cell.waiting, turn, provider, palette);
             ring.paint(dc, rail.x + (rail.width - side) / 2, top, palette.panel);
-            lines(top + side + gap..row.end, 0, &[reading]);
+            lines(row_index, top + side + gap..row.end, 0, &[reading]);
         } else {
             if cell.button {
                 let size = scale(if compact { 14 } else { 16 });
@@ -1303,17 +1421,17 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 continue;
             }
             let mut texts = vec![
-                (label.0, &label.1, cell.caption, palette.secondary),
+                (label.0, &label.1, cell.caption, palette.secondary, None),
                 reading,
             ];
             if let Some(content) = &cell.detail {
-                texts.push((detail.0, &detail.1, content, palette.secondary));
+                texts.push((detail.0, &detail.1, content, palette.secondary, Some(1)));
             }
             let working = cell.working.as_deref().filter(|tools| !tools.is_empty());
             let below = working.map_or(0, |_| scale(if compact { 11 } else { 13 }) + gap);
             let height: i32 = texts.iter().map(|line| line.0 + gap).sum();
             let top = (row.start + row.end - height - below + gap) / 2;
-            lines(top..row.end, gap, &texts);
+            lines(row_index, top..row.end, gap, &texts);
             if let Some(tools) = working {
                 let middle = top + height + (below - gap) / 2;
                 let size = scale(if compact { 9 } else { 11 });
@@ -1538,6 +1656,71 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_painted_edge_takes_clicks_but_does_not_speed_up_dwell() {
+        let work = Rect {
+            x: -1200,
+            y: 0,
+            width: 1200,
+            height: 900,
+        };
+        for edge in [Edge::Left, Edge::Right] {
+            let grown = Geometry::new(work, edge, 96, true, &[true, true], None).grown(work, 1.0);
+            let center = grown.window.y + grown.window.height / 2;
+            let added = POINT {
+                x: if edge == Edge::Left {
+                    grown.window.x + grown.window.width - 1
+                } else {
+                    grown.window.x
+                },
+                y: center,
+            };
+            assert_eq!(
+                peek_pointer(grown, added, true, false, true, false).0,
+                Pointer::Handle
+            );
+            assert_eq!(
+                peek_pointer(grown, added, true, false, false, true).0,
+                Pointer::Handle
+            );
+            assert_eq!(
+                peek_pointer(grown, added, false, false, false, false).0,
+                Pointer::WakeZone
+            );
+            let mut handle = Handle::default();
+            let start = Instant::now();
+            handle.update(true, start, || false);
+            let (dwell, keeps_handle) = peek_pointer(grown, added, false, false, true, true);
+            assert_eq!(dwell, Pointer::Away);
+            assert!(keeps_handle);
+            let while_holding = start + std::time::Duration::from_millis(300);
+            handle.update(keeps_handle, while_holding, || true);
+            let release = while_holding + std::time::Duration::from_millis(200);
+            let after_hold = grown.grown(work, handle.value(release));
+            assert_eq!(after_hold.window, grown.window);
+            assert_eq!(
+                peek_pointer(after_hold, added, true, false, false, true).0,
+                Pointer::Handle
+            );
+            let approaches = POINT {
+                x: if edge == Edge::Left {
+                    work.x + 40
+                } else {
+                    work.x + work.width - 40
+                },
+                y: center + 64,
+            };
+            assert_eq!(
+                peek_pointer(grown, approaches, false, false, false, false),
+                (Pointer::Away, true)
+            );
+            assert_eq!(
+                peek_pointer(grown, approaches, false, false, true, false),
+                (Pointer::Away, false)
+            );
+        }
+    }
     use windows_sys::Win32::Graphics::Gdi::{BitBlt, SRCCOPY};
 
     #[test]
@@ -1694,7 +1877,14 @@ mod tests {
             palette: Palette::for_dark(true),
             text_size: Default::default(),
         };
-        dock.update(&layout, readouts);
+        let root = tempfile::tempdir().unwrap();
+        let motion = rail_motion::Style {
+            numbers: Default::default(),
+            compact: Default::default(),
+            currency: crate::windows::currency::Settings::open(root.path()).display(),
+            show_used: false,
+        };
+        dock.update(&layout, readouts, motion);
         assert!(dock.popup.state.borrow().drag.is_none() && !held());
     }
 

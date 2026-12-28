@@ -9,10 +9,10 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 /// How long one digit moves, in seconds.
-const GLYPH: f64 = 0.65;
+pub(super) const GLYPH: f64 = 0.65;
 
 /// How long the change takes to cross new usage from left to right.
-const WAVE: f64 = 0.15;
+pub(super) const WAVE: f64 = 0.15;
 
 /// The same for another date range, for each em and at most.
 const SWEEP: [f64; 2] = [0.032, 0.25];
@@ -94,6 +94,12 @@ fn frame(seconds: f64, leaves: bool, digit: bool, rising: bool, ink: f64) -> Fra
         opacity,
         blur,
     }
+}
+
+/// Position and opacity for glyphs on a native readout.
+pub(super) fn native_frame(seconds: f64, leaves: bool, digit: bool, rising: bool) -> (f32, f32) {
+    let frame = frame(seconds, leaves, digit, rising, 0.72);
+    (frame.drop, frame.opacity)
 }
 
 /// Whether new numbers roll here. In a window behind others they show at once.

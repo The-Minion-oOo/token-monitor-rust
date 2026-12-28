@@ -4,12 +4,14 @@ mod hover;
 mod items;
 mod native;
 mod places;
+mod rail_motion;
 mod shape;
 
 use super::{
     Action,
     appearance::{Palette, TextSize},
     currency, dispatch,
+    display_options::Options,
     limit_readings::{self, Provider, Quota},
     limit_settings::{self, QuotaHistory},
     profile_json, session_settings,
@@ -354,7 +356,7 @@ pub(super) struct Dock {
     sender: Sender<Action>,
     /// The providers that are on, in the order of the limits.
     providers: Vec<Provider>,
-    last_style: Option<(Palette, Language, TextSize, currency::Display, [bool; 3])>,
+    last_style: Option<(Palette, Language, TextSize, rail_motion::Style, [bool; 2])>,
     last_forecast: Option<String>,
     expiry: Option<Instant>,
     dirty: bool,
@@ -716,8 +718,13 @@ impl Dock {
         let language = language_of(ctx);
         let masked = limit_settings::masks_emails(ctx);
         let context_left = session_settings::context_left(ctx);
-        let choices = [show_used, masked, context_left];
-        let style = (palette, language, text_size, currency, choices);
+        let motion = rail_motion::Style {
+            numbers: Options::of(ctx).numbers,
+            compact: super::detail_tokens::compact(ctx),
+            currency,
+            show_used,
+        };
+        let style = (palette, language, text_size, motion, [masked, context_left]);
         let forecast = super::reset_forecast::line(ctx);
         if !self.dirty
             && self.last_style == Some(style)
@@ -745,7 +752,8 @@ impl Dock {
             mask_emails: masked,
             hidden: self.saved.hidden_accounts.clone(),
         };
-        let items::Cells { cells, next } = items::cells(&items, &facts(), &style);
+        let facts = facts();
+        let items::Cells { cells, next } = items::cells(&items, &facts, &style);
         // Nobody sees what changes by itself. The rail asks for it when it opens.
         let next = next.filter(|_| self.is_seen());
         self.expiry = next;
@@ -763,7 +771,7 @@ impl Dock {
             text_size,
         };
         for window in self.windows.values_mut() {
-            window.update(&self.saved, readouts.clone());
+            window.update(&self.saved, readouts.clone(), motion);
         }
     }
 
