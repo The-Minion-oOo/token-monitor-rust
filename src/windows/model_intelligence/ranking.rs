@@ -7,6 +7,7 @@ use super::{
 use crate::desktop_locale::Language;
 use crate::desktop_look::{Look, bold_font, font, rows, scaled};
 use crate::desktop_plugins::model_intelligence::{Metric, Ranked};
+use crate::windows::search_field::clear_on_escape;
 use eframe::egui::{
     self, Color32, Galley, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
@@ -272,12 +273,18 @@ fn head(ui: &mut Ui, page: &Page<'_>, view: &mut View, count: usize) {
         if let Some(chosen) = select(ui, words.providers, &provider, menu, options) {
             view.provider = chosen;
         }
+        let search_id = ui.make_persistent_id("ranking-search");
+        let cleared = clear_on_escape(ui, search_id, &mut view.search);
         let field = rows::text_edit(&mut view.search)
+            .id(search_id)
             .font(font(ui, 12.0))
             .hint_text(words.search)
             .desired_width(search)
             .char_limit(256);
         let field = ui.add(field);
+        if cleared {
+            field.request_focus();
+        }
         ui.ctx()
             .accesskit_node_builder(field.id, |node| node.set_label(words.search));
     });

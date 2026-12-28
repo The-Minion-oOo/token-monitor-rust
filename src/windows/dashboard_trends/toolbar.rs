@@ -1,4 +1,4 @@
-use super::super::{dashboard_drawer as drawer, model_label};
+use super::super::{dashboard_drawer as drawer, model_label, search_field::clear_on_escape};
 use super::{Aliases, Controls, ExtendedRange, Graph, Period, TrendBreakdown};
 use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::{Look, font, icons, rows};
@@ -138,6 +138,8 @@ fn filter(
     let chevron = Rect::from_center_size(chevron, vec2(12.0, 12.0));
     icons::paint(ui.painter(), icons::CHEVRON_DOWN, chevron, look.text);
     let opened = trigger.clicked();
+    let search_id = trigger.id.with("search");
+    let cleared = clear_on_escape(ui, search_id, query);
     let title = phrase(ui, "Filter trends");
     let popup = egui::Popup::menu(&trigger)
         .width(280.0)
@@ -149,6 +151,7 @@ fn filter(
             let line = egui::Stroke::new(1.0, look.line(0.18));
             let search = ui.add(
                 rows::text_edit(query)
+                    .id(search_id)
                     .hint_text(phrase(ui, "Search options"))
                     .desired_width(f32::INFINITY),
             );
@@ -156,7 +159,7 @@ fn filter(
                 let inside = egui::StrokeKind::Inside;
                 ui.painter().rect_stroke(search.rect, 7, line, inside);
             }
-            if opened {
+            if opened || cleared {
                 search.request_focus();
             }
             let needle = query.trim().to_lowercase();

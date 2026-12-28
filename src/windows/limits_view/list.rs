@@ -10,10 +10,10 @@ use crate::windows::limit_credentials::Credentials;
 use crate::windows::limit_providers::{CATALOG, CLAUDE, CODEX, Entry, Place, Providers};
 use crate::windows::limit_readings::Status;
 use crate::windows::limit_settings;
-use crate::windows::ordered_rows;
 use crate::windows::shared_limits::Shared;
 use crate::windows::tool_limits::{self, Credential, Reports};
 use crate::windows::tool_list::logo;
+use crate::windows::{ordered_rows, search_field::clear_on_escape};
 use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, vec2};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,8 +128,10 @@ impl List {
         }
         note(ui, "Drag a provider to reorder the list.");
         let hint = phrase(ui, "Search providers");
+        let field = ui.make_persistent_id("provider-search");
+        let cleared = clear_on_escape(ui, field, &mut self.query);
         let search = rows::text_edit(&mut self.query)
-            .id_salt("provider-search")
+            .id(field)
             .desired_width(f32::INFINITY)
             .char_limit(64)
             .margin(egui::Margin {
@@ -138,6 +140,9 @@ impl List {
             })
             .hint_text(hint);
         let search = ui.add(search);
+        if cleared {
+            search.request_focus();
+        }
         let icon = search.rect.left_center() + vec2(14.0, 0.0);
         let icon = Rect::from_center_size(icon, vec2(12.0, 12.0));
         paint(ui.painter(), icons::SEARCH, icon, Look::of(ui).muted);
