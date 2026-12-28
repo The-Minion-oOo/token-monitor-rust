@@ -1431,7 +1431,7 @@ fn kept_usage_stands_for_a_stopped_distribution_and_never_counts_twice() {
     };
     fixture.config.kept.open(&fixture.config);
     let kept = &fixture.config.kept;
-    kept.update(&fixture.config, &calendar.zone, || false, || false)
+    kept.update(&fixture.config, &calendar.zone, || false, || false, None)
         .unwrap();
     assert_eq!(scan(&fixture), (630, 630));
     fixture.run(&[]);
@@ -1932,7 +1932,7 @@ fn the_shared_days_are_the_history_with_prices_and_projects() {
     let config = &fixture.config;
     let first = calendar.day - chrono::Days::new(30);
     let earlier = vec![calendar.day - chrono::Days::new(40)];
-    let plain = scan_history(config, &calendar, earlier.clone(), first, || false).unwrap();
+    let plain = scan_history(config, &calendar, earlier.clone(), first, None, || false).unwrap();
     let mut titles = TitleCache::default();
     let mut roots = ProjectRoots::new(config);
     let reader = ProjectReader {
@@ -2085,7 +2085,7 @@ fn an_archive_of_the_earlier_scanner_counts_each_session_once() {
         let stop = std::sync::atomic::AtomicBool::new(false);
         let today = scan_today(config, &calendar, &stop, false, false).unwrap();
         store.record(&today.snapshot).unwrap();
-        let report = crate::usage::scan_activity(config, &calendar, store, || false).unwrap();
+        let report = crate::usage::scan_activity(config, &calendar, store, None, || false).unwrap();
         assert_eq!(report.warning, None);
         let days = store.history(calendar.day).days;
         [Tool::Zed, Tool::Amp].map(|tool| {
