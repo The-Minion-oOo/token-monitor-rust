@@ -1206,6 +1206,56 @@ mod tests {
     }
 
     #[test]
+    fn provider_details_do_not_go_to_the_hub_with_or_without_spending() {
+        use super::super::limit_readings::LocalDetail;
+        let reading = |label: &str, detail| {
+            let mut window = Window::named(label.into(), None, None, Some("$4.00".into()), None);
+            window.money = Some(("USD".into(), "4.00".into()));
+            window.spend = Some(Spend {
+                currency: "USD".into(),
+                month: Some(2.50),
+                ..Spend::default()
+            });
+            window.local_details = Some([detail].as_slice().into());
+            window
+        };
+        let rows = [
+            state(
+                "newapi-account",
+                Status::Ready,
+                vec![reading(
+                    "Account balance",
+                    LocalDetail::Text("Quota group", "local-group-fixture".into()),
+                )],
+                0,
+            ),
+            state(
+                "sub2api",
+                Status::Ready,
+                vec![reading(
+                    "Account balance",
+                    LocalDetail::Text("Standard cost", "$18.51".into()),
+                )],
+                0,
+            ),
+        ];
+        let mut shared = Shared::default();
+        shared.update(&rows, PC, Duration::from_secs(300));
+        for spend in [false, true] {
+            let upload = shared.upload(spend).unwrap();
+            assert_eq!(
+                !upload["providers"][0]["balance"]["monthSpend"].is_null(),
+                spend
+            );
+            let payload = upload.to_string();
+            assert!(!payload.contains("local-group-fixture") && !payload.contains("18.51"));
+        }
+        for own in received(&rows, false) {
+            assert!(own.quota.unwrap().windows[0].local_details.is_none());
+        }
+    }
+
+    #[test]
     fn a_reading_looks_the_same_on_another_computer() {
         let reset = instant(&"2026-12-24T15:00:00.000Z".into());
         let mut balance = Window::named("Balance".into(), None, None, Some("¥12.50".into()), None);

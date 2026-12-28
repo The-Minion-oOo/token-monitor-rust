@@ -2,8 +2,9 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::Value;
 
 use super::{Amount, Error, Reading, field, meter, plan_name, time};
-use crate::windows::limit_readings::{Counter, Spend};
-use crate::windows::tool_limits::readings::{balance, shown};
+use crate::windows::currency::written;
+use crate::windows::limit_readings::{Counter, LocalDetail, Spend};
+use crate::windows::tool_limits::readings::{balance, money, shown};
 
 /// The console's answer without its envelope.
 pub(in crate::windows::tool_limits::web) fn mimo_body(mut body: Value) -> Result<Value, Error> {
@@ -120,6 +121,20 @@ pub(in crate::windows::tool_limits::web) fn mimo_console(
         rows.push(meter("Token Plan", Amount::Ended, None));
     }
     let mut row = balance("Balance", &currency, total);
+    for (label, names) in [
+        ("Gift", ["giftBalance", "gift_balance"]),
+        ("Cash", ["cashBalance", "cash_balance"]),
+    ] {
+        if let Some(amount) = amount(field(wallet, &names)) {
+            let amount = money(amount);
+            let value = if currency.is_empty() {
+                amount
+            } else {
+                written(&currency, &amount)
+            };
+            row.local_details.push(LocalDetail::Text(label, value));
+        }
+    }
     let cost = field(spend, &["costUsage", "cost_usage"]);
     let total = amount(field(cost, &["totalCost", "total_cost"]));
     let spend = Spend {

@@ -338,12 +338,30 @@ pub(super) fn antigravity_group(label: &str, kind: Kind) -> Option<&str> {
     (!group.is_empty()).then_some(group)
 }
 
+/// Provider details shown on the reading computer. They are not totals or Hub fields.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum LocalDetail {
+    Text(&'static str, String),
+    Count(&'static str, u64),
+}
+
+impl LocalDetail {
+    pub(super) fn text(&self, language: Language) -> String {
+        let (label, value) = match self {
+            Self::Text(label, value) => (*label, std::borrow::Cow::Borrowed(value.as_str())),
+            Self::Count(label, value) => (*label, language.count(value).into()),
+        };
+        format!("{} · {value}", language.phrase(label))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Window {
     /// Its account's place in `Quota::accounts`.
     pub(super) owner: usize,
     /// What the provider adds, such as `$5.00 used of $20.00`.
     pub(super) detail: Option<String>,
+    pub(super) local_details: Option<Arc<[LocalDetail]>>,
     /// The detail gives an exact amount spent or enough amounts to calculate it.
     pub(super) spend_detail: bool,
     pub(super) label: String,
@@ -462,6 +480,7 @@ impl Window {
         Self {
             owner: 0,
             detail: None,
+            local_details: None,
             label: duration_label(minutes),
             minutes,
             length: lasting(minutes.into()),
@@ -528,6 +547,7 @@ impl Window {
         Self {
             owner: 0,
             detail: None,
+            local_details: None,
             kind: minutes.map_or(named, Kind::from_minutes),
             // Factory calls the account's own pool Standard.
             account: named != Kind::Other && matches!(pool, "" | "Standard"),

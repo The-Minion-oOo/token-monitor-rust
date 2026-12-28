@@ -643,6 +643,116 @@ fn accounts_show_the_logo_of_the_service_behind_them() {
 }
 
 #[test]
+fn the_second_providers_detail_button_opens_its_local_values_by_keyboard() {
+    use limit_readings::LocalDetail;
+    let account = |slot, amount: &str| {
+        let mut window = Window::named(
+            "Account balance".into(),
+            None,
+            None,
+            Some("$4.00".into()),
+            None,
+        );
+        window.local_details = Some(
+            [
+                LocalDetail::Count("Month requests", 1234),
+                LocalDetail::Text("Standard cost", amount.into()),
+            ]
+            .as_slice()
+            .into(),
+        );
+        State {
+            account: Some(slot),
+            ..state("sub2api", Status::Ready, vec![window])
+        }
+    };
+    let own = accounts(vec![account(1, "$1.25"), account(2, "$2.50")], |_, _| {
+        (None, None)
+    });
+    let mut screen = Screen::new(420.0);
+    let draw = |ui: &mut Ui| _ = page(ui, &own, Beside::default());
+    screen.frame(vec![], draw);
+    assert!(screen.text.contains("Sub2API · Account"));
+    assert!(!screen.text.contains("Standard cost"));
+    let buttons: Vec<_> = screen
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.label() == Some("Provider details"))
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(buttons.len(), 2);
+    assert_ne!(buttons[0], buttons[1]);
+    let focus = ActionRequest {
+        action: Action::Focus,
+        target_tree: TreeId::ROOT,
+        target_node: buttons[1],
+        data: None,
+    };
+    screen.frame(vec![egui::Event::AccessKitActionRequest(focus)], draw);
+    screen.frame(
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        draw,
+    );
+    screen.frame(vec![], draw);
+    assert!(
+        screen.text.contains("Standard cost · $2.50"),
+        "{}",
+        screen.text
+    );
+    assert!(!screen.text.contains("Standard cost · $1.25"));
+    assert!(
+        screen.text.contains("Month requests · 1,234"),
+        "{}",
+        screen.text
+    );
+}
+
+#[test]
+fn the_wallet_details_receive_pointer_clicks_with_quota_history_on_click() {
+    let plan = Window::timed(300, 25.0, None);
+    let mut wallet = Window::named("Balance".into(), None, None, Some("¥5.00".into()), None);
+    wallet.local_details = Some(
+        [limit_readings::LocalDetail::Text("Gift", "¥0.00".into())]
+            .as_slice()
+            .into(),
+    );
+    let own = accounts(
+        vec![state("mimo-console", Status::Ready, vec![plan, wallet])],
+        |_, _| (None, None),
+    );
+    let mut screen = Screen::new(420.0);
+    limit_settings::tests::open_history(&screen.ctx, QuotaHistory::Click);
+    let draw = |ui: &mut Ui| _ = page(ui, &own, Beside::default());
+    screen.frame(vec![], draw);
+    let bounds = screen.find("Provider details").unwrap().1.bounds().unwrap();
+    let at = egui::pos2(
+        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    screen.frame(vec![egui::Event::PointerMoved(at)], draw);
+    screen.frame(vec![button(true)], draw);
+    screen.frame(vec![button(false)], draw);
+    screen.frame(
+        vec![egui::Event::PointerMoved(egui::pos2(12.0, 400.0))],
+        draw,
+    );
+    assert!(screen.text.contains("Gift · ¥0.00"), "{}", screen.text);
+    assert!(!screen.text.contains("Daily quota usage"));
+}
+
+#[test]
 fn a_failure_keeps_the_last_reading_and_a_passed_reset_shows_no_percentage() {
     let mut screen = Screen::new(420.0);
     let mut old = state(

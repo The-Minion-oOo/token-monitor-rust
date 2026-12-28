@@ -785,7 +785,9 @@ fn provider(ui: &mut Ui, own: &[Account], beside: Beside<'_>) -> Option<usize> {
         if let Some(quota) = &account.quota {
             place = Some(updated(ui, account, quota, &meta));
             ui.add_space(8.5);
-            windows(ui, account, if several { 8.0 } else { 10.0 });
+            ui.push_id(("meters", account.place), |ui| {
+                windows(ui, account, if several { 8.0 } else { 10.0 });
+            });
         }
         let now = Utc::now();
         if let Some((count, expiry)) = resets(language(ui), account.details(), now) {
@@ -876,7 +878,29 @@ fn note_of(ui: &Ui, account: &Account) -> String {
     match account.plan() {
         Some(plan) => plan.into(),
         None if account.quota.is_none() => phrase(ui, account_status_text(account)).into(),
+        None if account.status == Status::Ready => {
+            phrase(ui, adapter_label(account.provider)).into()
+        }
         None => String::new(),
+    }
+}
+
+fn adapter_label(provider: Provider) -> &'static str {
+    match provider.id() {
+        "newapi-account" => "New API · Account",
+        "newapi-key" => "New API · API key",
+        "sub2api" => "Sub2API · Account",
+        "custom-balance" => "Custom",
+        _ => "",
+    }
+}
+
+fn limit_color(ui: &Ui, provider: Provider) -> Color32 {
+    match provider.id() {
+        "newapi-account" | "newapi-key" => super::theme::hex(0xc738fb),
+        "sub2api" => super::theme::hex(0x39d9e7),
+        "custom-balance" => super::theme::hex(0x8a96a8),
+        _ => provider.color(Palette::workspace(ui)),
     }
 }
 
@@ -978,15 +1002,13 @@ fn window_title(
 
 /// The meters, two on a line. A balance and the odd one at the end take the whole width.
 fn windows(ui: &mut Ui, account: &Account, gap: f32) {
-    let colors = [
-        account.provider.color(Palette::workspace(ui)),
-        name_color(ui, account),
-    ];
+    let colors = [limit_color(ui, account.provider), name_color(ui, account)];
     let windows = account.windows();
     let top = ui.cursor().min;
     let area = Rect::from_min_size(top, vec2(ui.available_width(), 0.0));
-    if account.provider.id() == "antigravity" {
+    let info = if account.provider.id() == "antigravity" {
         if let Some(groups) = antigravity::headings(&windows) {
+            let mut info = Vec::new();
             for (index, group) in groups.iter().enumerate() {
                 if index != 0 {
                     ui.add_space(10.0);
@@ -1000,7 +1022,7 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
                     0.0,
                     [(group.name, &style, look.text), ("", &style, look.muted)],
                 );
-                window_rows(
+                info.extend(window_rows(
                     ui,
                     group.windows.iter().copied(),
                     gap,
@@ -1008,8 +1030,9 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
                     true,
                     true,
                     None,
-                );
+                ));
             }
+            info
         } else {
             window_rows(
                 ui,
@@ -1019,15 +1042,21 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
                 false,
                 false,
                 None,
-            );
+            )
         }
     } else {
         let codex = (account.provider == Provider::CODEX).then_some(windows.as_slice());
-        window_rows(ui, &windows, gap, colors, false, true, codex);
-    }
+        window_rows(ui, &windows, gap, colors, false, true, codex)
+    };
     let area = area.with_max_y(ui.min_rect().bottom());
     history::attach(ui, area, account, &windows, colors[0]);
+    // The detail buttons sit above the history click target for the account.
+    for (rect, window, details) in info {
+        detail_button(ui, rect, window, details);
+    }
 }
+
+type DetailTarget<'a> = (Rect, &'a Window, &'a [limit_readings::LocalDetail]);
 
 fn window_rows<'a>(
     ui: &mut Ui,
@@ -1037,9 +1066,10 @@ fn window_rows<'a>(
     grouped: bool,
     pair_rows: bool,
     codex: Option<&[Window]>,
-) {
+) -> Vec<DetailTarget<'a>> {
     let mut windows = windows.into_iter().peekable();
     let mut first = true;
+    let mut info = Vec::new();
     while let Some(window) = windows.next() {
         let fits = |window: &Window| {
             (grouped || window.used.is_some()) && !(codex.is_some() && window.extra)
@@ -1069,7 +1099,10 @@ fn window_rows<'a>(
             } else {
                 codex.and_then(|siblings| codex::additional_title(language(ui), window, siblings))
             };
-            meter(ui, rect, window, colors, title.as_deref());
+            let top = meter(ui, rect, window, colors, title.as_deref());
+            if let Some(details) = &window.local_details {
+                info.push((top, window, details.as_ref()));
+            }
             // The history of the account says it too.
             let card = limit_settings::history_card(ui.ctx()) == QuotaHistory::Hover;
             let detail = window.detail.as_ref();
@@ -1077,7 +1110,12 @@ fn window_rows<'a>(
             let spend = window.spend.as_ref().and_then(Spend::text);
             if detail.is_some() || spend.is_some() {
                 let id = ui.scope_id().with(("window", &window.label, window.owner));
-                let response = ui.interact(rect, id, Sense::hover());
+                let hit = if window.local_details.is_some() {
+                    rect.with_max_x(rect.right() - 16.0)
+                } else {
+                    rect
+                };
+                let response = ui.interact(hit, id, Sense::hover());
                 response.on_hover_ui(|ui| {
                     for text in spend.iter().chain(detail) {
                         ui.label(language(ui).refill(&DETAILS, text));
@@ -1086,6 +1124,7 @@ fn window_rows<'a>(
             }
         }
     }
+    info
 }
 
 fn meter(
@@ -1094,7 +1133,7 @@ fn meter(
     window: &Window,
     [color, value_color]: [Color32; 2],
     title: Option<&str>,
-) {
+) -> Rect {
     let look = Look::of(ui);
     let now = Utc::now();
     let show_used = limit_settings::show_used(ui.ctx());
@@ -1110,12 +1149,12 @@ fn meter(
     };
     let value = value_now(language(ui), window, show_used, now);
     let small = font(ui, 10.0);
-    ends(
-        ui,
-        top,
-        0.0,
-        [(title, &small, look.muted), (&value, &small, value_color)],
-    );
+    let lines = [(title, &small, look.muted), (&value, &small, value_color)];
+    if window.local_details.is_some() {
+        ends(ui, top.with_max_x(top.right() - 16.0), 0.0, lines);
+    } else {
+        ends(ui, top, 0.0, lines);
+    }
     let bar = Rect::from_min_size(top.left_bottom() + vec2(0.0, 4.0), vec2(rect.width(), 6.0));
     let painter = ui.painter();
     if window.shows_meter() {
@@ -1145,6 +1184,33 @@ fn meter(
             [(&text, &font, look.muted), ("", &font, look.muted)],
         );
     }
+    top
+}
+
+fn detail_button(ui: &mut Ui, row: Rect, window: &Window, details: &[limit_readings::LocalDetail]) {
+    let rect = Align::Max.align_size_within_range(14.0, row.x_range());
+    let rect = Rect::from_x_y_ranges(rect, row.y_range());
+    let id = ui
+        .scope_id()
+        .with(("provider-details", &window.label, window.owner));
+    let response = ui.interact(rect, id, Sense::click());
+    let label = phrase(ui, "Provider details");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let look = Look::of(ui);
+    let color = if response.hovered() || response.has_focus() {
+        look.accent
+    } else {
+        look.muted
+    };
+    let icon = Rect::from_center_size(rect.center(), vec2(11.0, 11.0));
+    icons::paint(ui.painter(), icons::INFO, icon, color);
+    let content = |ui: &mut Ui| {
+        for detail in details {
+            ui.label(detail.text(language(ui)));
+        }
+    };
+    let response = response.on_hover_ui(content);
+    egui::Popup::menu(&response).show(content);
 }
 
 /// What a window had left before its reset says nothing about it now.

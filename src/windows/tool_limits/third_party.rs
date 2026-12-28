@@ -1,4 +1,5 @@
 use crate::desktop_look::rows;
+use crate::hub::shared_settings::has_address;
 use ::http::Uri;
 use chrono::{DateTime, Datelike, Local, NaiveTime, TimeDelta, Utc};
 use eframe::egui::Ui;
@@ -13,10 +14,13 @@ mod tests;
 
 use super::{
     AccountIdentity, AccountProvider, Error, Token, http, private_field,
-    readings::{Amount, Reading, Snapshot, balance, identify, meter, number, shown, usd},
+    readings::{
+        Amount, Reading, Snapshot, balance, identify, label, meter, money, number, shown, usd,
+    },
     valid_key,
 };
-use crate::windows::limit_readings::Spend;
+use crate::windows::currency::written;
+use crate::windows::limit_readings::{LocalDetail, Spend};
 
 #[derive(Clone, Copy)]
 enum Period {
@@ -328,6 +332,8 @@ pub(super) struct Sub2ApiAccountsFixture {
 struct Sub2ApiAccountFixture {
     server: String,
     quota: Value,
+    #[serde(default)]
+    month: Option<Value>,
 }
 
 impl Sub2ApiAccountsFixture {
@@ -340,12 +346,20 @@ impl Sub2ApiAccountsFixture {
             }
             .request(Mode::Sub2Api)
             .ok_or(Error::Invalid)?;
-            let payload = serde_json::to_vec(&fixture.quota).map_err(|_| Error::Invalid)?;
             request.check_with(
                 "fixture-key",
-                false,
+                fixture.month.is_some(),
                 &AtomicBool::new(false),
-                |_, _, _, _| Ok(payload.clone()),
+                |_, _, route, _| {
+                    let value = if route == request.route {
+                        &fixture.quota
+                    } else if route.ends_with("/api/v1/usage/stats?period=month") {
+                        fixture.month.as_ref().ok_or(http::Error::Status(404))?
+                    } else {
+                        return Err(http::Error::Status(404));
+                    };
+                    Ok(value.to_string().into_bytes())
+                },
             )
         };
         let mut snapshot = check(first)?;
@@ -413,7 +427,10 @@ impl Request {
         };
         let data = read(&self.route, Some(auth))?;
         let mut rows = self.parse(&data, unit)?;
-        if spend && let Some(spend) = rows.first_mut().and_then(|row| row.spend.as_mut()) {
+        if spend
+            && let Some(row) = rows.first_mut()
+            && let Some(spend) = &mut row.spend
+        {
             // The balance stands without them.
             let deadline = Instant::now() + Duration::from_secs(10);
             for (route, period) in self.spend_routes(exports, Local::now()) {
@@ -421,6 +438,12 @@ impl Request {
                     && let Ok(answer) = read(&route, Some(auth))
                 {
                     self.add_spend(spend, period, &answer, unit);
+                    if self.mode == Mode::Sub2Api
+                        && matches!(period, Period::Month)
+                        && number(&answer["code"]) == Some(0.0)
+                    {
+                        row.local_details.extend(sub2api_details(&answer["data"]));
+                    }
                 }
             }
         }
@@ -591,16 +614,30 @@ impl Request {
         let result = match self.mode {
             Mode::NewApiAccount => {
                 let remaining = number(&data["quota"]);
-                if data["unlimited_quota"] == true || remaining == Some(-1.0) {
-                    vec![meter("Account quota", Amount::Unlimited, None)]
+                let mut row = if data["unlimited_quota"] == true || remaining == Some(-1.0) {
+                    meter("Account quota", Amount::Unlimited, None)
                 } else {
-                    vec![quota_row(
+                    quota_row(
                         "Account balance",
                         remaining,
                         number(&data["used_quota"]),
                         unit,
-                    )?]
+                    )?
+                };
+                if let Some(requests) = count(&data["request_count"]) {
+                    row.local_details
+                        .push(LocalDetail::Count("Requests", requests));
                 }
+                if let Some(group) = label(&data["group"])
+                    .map(str::trim)
+                    .filter(|group| !has_address(group))
+                {
+                    row.local_details.push(LocalDetail::Text(
+                        "Quota group",
+                        group.chars().take(64).collect(),
+                    ));
+                }
+                vec![row]
             }
             Mode::NewApiKey => {
                 let mut row = if data["unlimited_quota"] == true {
@@ -725,8 +762,62 @@ fn quota_row(
         let unit_label = if unit.is_some() { "USD" } else { "quota units" };
         row.detail = Some(format!("{} {unit_label} used", shown(used)));
         row.spend_detail = unit.is_some();
+        let limit = total + used;
+        if limit.is_finite() {
+            let value = if unit.is_some() {
+                written("USD", &money(limit))
+            } else {
+                shown(limit).to_string()
+            };
+            let label = if unit.is_some() {
+                "Total quota"
+            } else {
+                "Total quota units"
+            };
+            row.local_details.push(LocalDetail::Text(label, value));
+        }
     }
     Ok(row)
+}
+
+fn count(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .or_else(|| {
+            number(value)
+                .filter(|n| (0.0..u64::MAX as f64).contains(n))
+                .map(|n| n as u64)
+        })
+}
+
+fn sub2api_details(data: &Value) -> impl Iterator<Item = LocalDetail> {
+    let counters = [
+        ("Month requests", "total_requests"),
+        ("Month tokens", "total_tokens"),
+        ("Input tokens", "total_input_tokens"),
+        ("Output tokens", "total_output_tokens"),
+    ];
+    let counts = counters.into_iter().filter_map(move |(label, field)| {
+        count(&data[field]).map(|number| LocalDetail::Count(label, number))
+    });
+    let cache = count(&data["total_cache_read_tokens"])
+        .unwrap_or_default()
+        .checked_add(count(&data["total_cache_creation_tokens"]).unwrap_or_default())
+        .filter(|total| *total > 0)
+        .map(|total| LocalDetail::Count("Cache tokens", total));
+    let nonnegative = |field: &str| number(&data[field]).filter(|amount| *amount >= 0.0);
+    let duration = nonnegative("average_duration_ms").map(|ms| {
+        let value = match ms {
+            ms if ms < 1_000.0 => format!("{ms:.0} ms"),
+            ms if ms < 10_000.0 => format!("{:.1} s", ms / 1_000.0),
+            ms => format!("{:.0} s", ms / 1_000.0),
+        };
+        LocalDetail::Text("Average response time", value)
+    });
+    let standard = nonnegative("total_cost")
+        .map(|amount| LocalDetail::Text("Standard cost", written("USD", &money(amount))));
+    counts.chain(cache).chain(duration).chain(standard)
 }
 
 fn scaled(value: f64, divisor: f64) -> Option<f64> {

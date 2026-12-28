@@ -229,6 +229,96 @@ fn the_server_says_what_was_spent() {
 }
 
 #[test]
+fn new_api_details_keep_native_units_and_private_groups() {
+    let request = Draft {
+        server: "https://deployment.example".into(),
+        ..Draft::default()
+    }
+    .request(Mode::NewApiAccount)
+    .unwrap();
+    let mut account = json!({"data": {"quota": 1000, "used_quota": 900, "request_count": 0, "group": "local-fixture-group"}});
+    let read = |account: &Value, unit| request.parse(account, unit).unwrap().remove(0);
+    let native = read(&account, None);
+    assert_eq!(native.amount, Amount::QuotaUnits("1000".into()));
+    assert_eq!(
+        native.local_details,
+        [
+            LocalDetail::Text("Total quota units", "1900".into()),
+            LocalDetail::Count("Requests", 0),
+            LocalDetail::Text("Quota group", "local-fixture-group".into()),
+        ]
+    );
+    let converted = read(&account, Some(100.0));
+    assert_eq!(
+        converted.local_details[0],
+        LocalDetail::Text("Total quota", "$19.00".into())
+    );
+    assert_eq!(converted.spend.unwrap().total, Some(9.0));
+    account["data"]["quota"] = (-1).into();
+    account["data"]["group"] = "fixture@example.test".into();
+    let unlimited = read(&account, Some(100.0));
+    assert_eq!(unlimited.amount, Amount::Unlimited);
+    assert_eq!(unlimited.local_details, [LocalDetail::Count("Requests", 0)]);
+}
+
+#[test]
+fn sub2api_month_details_keep_actual_and_standard_cost_separate() {
+    let request = Draft {
+        server: "https://deployment.example".into(),
+        ..Draft::default()
+    }
+    .request(Mode::Sub2Api)
+    .unwrap();
+    let read = |enabled| {
+        let mut paths = Vec::new();
+        let snapshot = request
+            .check_with(
+                "fixture-key",
+                enabled,
+                &AtomicBool::new(false),
+                |_, _, route, _| {
+                    paths.push(route.to_owned());
+                    let sample = match route {
+                        "/api/v1/auth/me" => json!({"code": 0, "data": {"id": 7, "balance": 4}}),
+                        "/api/v1/usage/stats?period=month" => json!({"code": 0, "data": {
+                            "total_requests": 0, "total_tokens": 1234, "total_input_tokens": 1000,
+                            "total_output_tokens": 234, "total_cache_read_tokens": "30",
+                            "total_cache_creation_tokens": 10, "average_duration_ms": 2200,
+                            "total_actual_cost": 1.25, "total_cost": 2.50
+                        }}),
+                        "/api/v1/usage/dashboard/stats" => json!({"code": 0, "data": {
+                            "total_requests": 9000, "total_actual_cost": 7.25, "total_cost": 100.0
+                        }}),
+                        _ => panic!("unexpected route {route}"),
+                    };
+                    Ok(to_vec(&sample).unwrap())
+                },
+            )
+            .unwrap();
+        (snapshot.rows.into_iter().next().unwrap(), paths)
+    };
+    let (own, paths) = read(false);
+    assert_eq!(paths, ["/api/v1/auth/me"]);
+    assert!(own.local_details.is_empty());
+    let (own, paths) = read(true);
+    assert_eq!(paths.len(), 3);
+    let spend = own.spend.unwrap();
+    assert_eq!((spend.month, spend.total), (Some(1.25), Some(7.25)));
+    assert_eq!(
+        own.local_details,
+        [
+            LocalDetail::Count("Month requests", 0),
+            LocalDetail::Count("Month tokens", 1234),
+            LocalDetail::Count("Input tokens", 1000),
+            LocalDetail::Count("Output tokens", 234),
+            LocalDetail::Count("Cache tokens", 40),
+            LocalDetail::Text("Average response time", "2.2 s".into()),
+            LocalDetail::Text("Standard cost", "$2.50".into()),
+        ]
+    );
+}
+
+#[test]
 fn sub2api_trades_its_refresh_token_for_the_next_pair() {
     let draft = Draft {
         server: "https://deployment.example:8443/proxy/v1".into(),
