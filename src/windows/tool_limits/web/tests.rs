@@ -101,7 +101,10 @@ fn trae_shows_structured_credits_for_an_exhausted_balance() {
     ]});
     let rows = parsers::trae(&input).unwrap();
     let credits = rows[0].credits.unwrap();
-    assert_eq!((credits.used, credits.limit, credits.left), (285.0, 260.0, 0.0));
+    assert_eq!(
+        (credits.used, credits.limit, credits.left),
+        (285.0, 260.0, 0.0)
+    );
     assert!(matches!(rows[0].amount, Amount::Used(100.0)));
 }
 
