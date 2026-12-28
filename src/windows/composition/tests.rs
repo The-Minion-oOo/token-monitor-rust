@@ -463,6 +463,130 @@ fn an_item_shows_the_chosen_window_of_a_fresh_reading() {
 }
 
 #[test]
+fn a_custom_pair_skips_missing_and_non_metered_windows() {
+    let mut hidden = Window::timed(300, 99.0, None);
+    hidden.note_only = true;
+    let unavailable = Window::named("5h".into(), Some(300.0), None, None, None);
+    let pool = Window::timed(300, 98.0, None).pool(Some("Spark"));
+    let windows = vec![
+        hidden,
+        unavailable,
+        pool,
+        Window::timed(300, 28.0, None),
+        Window::timed(300, 25.0, None),
+        Window::timed(10080, 100.0, None),
+    ];
+    let quotas = [quota(Provider::CODEX, windows)];
+    let mut item = Item::new(Style::DoublePercent);
+    item.rows[1].window = Choice::Secondary;
+    let custom = resolved(Drawn::Custom, &[item], false, false, Some(&quotas));
+    assert_eq!(texts(&custom.parts), ["72%/75%"]);
+}
+
+#[test]
+fn custom_bars_count_a_zero_balance_and_ignore_reported_spend() {
+    let provider = Provider::find("typesafe").unwrap();
+    let amount = |name: &str, number: &str, spent| {
+        let mut window = Window::named(name.into(), None, None, Some(format!("${number}")), None);
+        window.money = Some(("USD".into(), number.into()));
+        window.spent = spent;
+        window
+    };
+    let balance = amount("Credit balance", "0.00", false);
+    let spent = amount("Reported spend", "0.01", true);
+    let api = quota(provider, vec![balance, spent]);
+    let codex = quota(Provider::CODEX, vec![Window::timed(300, 20.0, None)]);
+    let quotas = [api, codex];
+    let mut bars = Item::new(Style::DoubleBar);
+    bars.rows[0].provider = None;
+    bars.rows[1].provider = Some(provider);
+    bars.rows[1].window = Choice::Secondary;
+    for (used, first) in [(false, 0.0), (true, 100.0)] {
+        let parts = resolved(Drawn::Custom, &[bars.clone()], used, false, Some(&quotas)).parts;
+        assert!(matches!(&parts[..], [Part::Bars { rows, .. }] if rows == &[Some(first), None]));
+    }
+    let mut text = Item::new(Style::DoublePercent);
+    text.rows[0].provider = Some(provider);
+    text.rows[1].provider = Some(provider);
+    text.rows[1].window = Choice::Secondary;
+    let parts = resolved(Drawn::Custom, &[text], false, false, Some(&quotas)).parts;
+    assert!(texts(&parts)[0].ends_with("$0.00/--"));
+}
+
+#[test]
+fn only_the_tray_editor_can_substitute_quota_samples() {
+    let root = tempfile::tempdir().unwrap();
+    let currency = currency::Settings::open(root.path()).display();
+    with_facts(None, |facts| {
+        for stale in [false, true] {
+            let mut old = facts.quotas[0].clone();
+            old.stale = stale;
+            let old = [old];
+            let quotas = if stale { old.as_slice() } else { &[] };
+            let facts = Facts { quotas, ..*facts };
+            let reader = Reader {
+                facts: &facts,
+                currency,
+                show_used: false,
+                now: Utc::now(),
+            };
+            let mut quota = Item::new(Style::Percent);
+            quota.rows[0].provider = Some(Provider::CODEX);
+            let items = [quota.clone(), Item::new(Style::Tokens)];
+            let live = reader.resolve(Drawn::Custom, &items, false);
+            let sample = reader
+                .quota_preview(Drawn::Custom, &items, &live.parts)
+                .unwrap();
+            assert_eq!(texts(&sample)[0], "64%");
+            assert_eq!(texts(&live.parts)[0], "--");
+            assert_eq!(live.parts[1], sample[1]);
+            let preset = reader.resolve(Drawn::Limits, &[], false);
+            if !stale {
+                assert_eq!(preset.rows, ["No recent limit reading"]);
+            }
+            assert!(
+                reader
+                    .quota_preview(Drawn::Limits, &[], &preset.parts)
+                    .is_some()
+            );
+            quota.rows[0].account = AccountChoice::One(831);
+            let live = reader.resolve(Drawn::Custom, &[quota.clone()], false);
+            assert!(
+                reader
+                    .quota_preview(Drawn::Custom, &[quota], &live.parts)
+                    .is_none()
+            );
+        }
+        let live = Reader {
+            facts,
+            currency,
+            show_used: true,
+            now: Utc::now(),
+        };
+        let preset = live.resolve(Drawn::Limits, &[], false);
+        assert!(
+            live.quota_preview(Drawn::Limits, &[], &preset.parts)
+                .is_none()
+        );
+        let facts = Facts {
+            quotas: &[],
+            ..*facts
+        };
+        let used = Reader {
+            facts: &facts,
+            ..live
+        };
+        let mut quota = Item::new(Style::Percent);
+        quota.rows[0].provider = Some(Provider::CODEX);
+        let current = used.resolve(Drawn::Custom, &[quota.clone()], false);
+        let sample = used
+            .quota_preview(Drawn::Custom, &[quota], &current.parts)
+            .unwrap();
+        assert_eq!(texts(&sample), ["36%"]);
+    });
+}
+
+#[test]
 fn an_item_reads_the_chosen_account() {
     let account = |id, left: f64, away| {
         let mut quota = quota(
@@ -524,7 +648,12 @@ fn the_editor_lists_the_options_of_each_style() {
         assert_eq!(shows("Decimal places"), item.style == Style::Cost);
     }
     let full = vec![Item::new(Style::Dot); MAX_ITEMS];
-    let labels = drawn(|ui| assert_eq!(editor(ui, "test", &full, &[], &[], Look::on_card), None));
+    let labels = drawn(|ui| {
+        assert_eq!(
+            editor(ui, "test", "Live preview", &full, &[], &[], Look::on_card),
+            None
+        )
+    });
     assert!(!labels["Add display item"]);
 }
 
@@ -550,6 +679,7 @@ fn every_option_fits_a_narrow_window_in_every_language() {
                     editor(
                         ui,
                         "fit",
+                        "Sample quota readings",
                         std::slice::from_ref(&item),
                         &[],
                         &[],
@@ -595,7 +725,15 @@ impl Typed {
             ..Default::default()
         };
         let mut output = self.ctx.run_ui(input, |ui| {
-            if let Some(edited) = editor(ui, "typed", &self.items, &[], &[], Look::on_card) {
+            if let Some(edited) = editor(
+                ui,
+                "typed",
+                "Live preview",
+                &self.items,
+                &[],
+                &[],
+                Look::on_card,
+            ) {
                 self.items = edited;
             }
         });

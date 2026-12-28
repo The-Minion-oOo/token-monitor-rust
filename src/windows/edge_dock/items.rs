@@ -1,9 +1,9 @@
 //! The items on the rail, their settings and what each card shows.
 
 use super::cards::{self, Line, Meter, Moment, breakdown};
+use super::rail_motion::{Unit, Value};
 use crate::desktop_locale::{Language, Text, language};
 use crate::desktop_look::rows::{choices, menu, note, switch_row};
-use crate::desktop_ui::Compact;
 use crate::hub::shared_settings::has_address;
 use crate::live_rate::RateUnit;
 use crate::session_activity::State;
@@ -379,6 +379,8 @@ pub(super) struct Cell {
     pub(super) caption: &'static str,
     pub(super) value: String,
     pub(super) detail: Option<String>,
+    pub(super) measures: [Option<Value>; 2],
+    pub(super) quota_key: Option<(u64, u32)>,
     /// The tools at work, whose logos are below the value. The first one was used last.
     pub(super) working: Option<Vec<Tool>>,
     /// Whose quota it is. Its mark sits in a ring in place of the label.
@@ -473,6 +475,8 @@ impl Item {
             },
             value: "—".into(),
             detail: None,
+            measures: [None; 2],
+            quota_key: None,
             working: None,
             provider: None,
             left: None,
@@ -496,6 +500,7 @@ impl Item {
                 let usage = facts.range(period);
                 if let Some((totals, total)) = usage.totals.zip(usage.tokens()) {
                     cell.value = facts.compact.tray_count(total);
+                    cell.measures[0] = Some(Value(total as f64, Unit::Tokens));
                     cell.rows.push(cards::total(facts.compact, total));
                     cell.rows
                         .extend(cost_row(language, &usage, style).map(Line::from));
@@ -519,11 +524,24 @@ impl Item {
                     cell.rows.push(text.to_owned().into());
                 }
                 if show_cost {
-                    cell.detail = Some(rail_cost(&usage, style, facts.compact));
+                    let cost = rail_cost(&usage);
+                    cell.detail = Some(cost.map_or_else(
+                        || "—".into(),
+                        |cost| cost.label(facts.compact, style.currency),
+                    ));
+                    cell.measures[1] = cost;
                 }
             }
             Self::LiveRate { per_minute } => {
                 cell.value = facts.rate_text(per_minute).0;
+                cell.measures[0] = facts.rate.map(|rate| {
+                    let value = if per_minute {
+                        rate.tokens_per_minute
+                    } else {
+                        rate.tokens_per_second
+                    };
+                    Value(value, Unit::Rate)
+                });
                 let unit = match per_minute {
                     true => RateUnit::TokensPerMinute,
                     false => RateUnit::TokensPerSecond,
@@ -561,6 +579,7 @@ impl Item {
                     running().count()
                 };
                 cell.value = counted.to_string();
+                cell.measures[0] = Some(Value(counted as f64, Unit::Count));
                 match detail {
                     Detail::None => (),
                     Detail::Tools => cell.working = Some(cards::tools_of(running())),
@@ -569,12 +588,15 @@ impl Item {
                         expiry = [expiry, rate].into_iter().flatten().min();
                         let (value, unit) = facts.rate_text(false);
                         cell.detail = Some(format!("{value} {unit}"));
+                        cell.measures[1] = facts
+                            .rate
+                            .map(|rate| Value(rate.tokens_per_second, Unit::LabelledRate));
                     }
                 }
                 if by_tool {
                     cell.rows = cards::sessions_by_tool(&shown, facts.compact, style);
                 } else {
-                    cell.note = cards::running_count(language, &rows);
+                    cell.note = cards::activity_counts(language, &rows);
                     cell.rows = cards::session_rows(shown, facts.compact, style);
                 }
                 if cell.rows.is_empty() {
@@ -595,6 +617,13 @@ impl Item {
                 if let Some(rate) = cache_hit_label(read).filter(|_| summed) {
                     cell.rows = cards::cache(facts, read, &rate);
                     cell.value = rate;
+                    let total = u128::from(read.input)
+                        + u128::from(read.cache_read)
+                        + u128::from(read.cache_write);
+                    cell.measures[0] = Some(Value(
+                        100.0 * read.cache_read as f64 / total as f64,
+                        Unit::CachePercent,
+                    ));
                 } else {
                     let text = language.phrase("No cache data today");
                     cell.rows.push(text.to_owned().into());
@@ -642,6 +671,13 @@ impl Item {
                     if let Some(window) = quota.headline(window) {
                         cell.value = window.value(language, style.show_used);
                         cell.left = window.left();
+                        cell.measures[0] = window.used.map(|used| {
+                            Value(
+                                limit_settings::shown(used, style.show_used).0,
+                                Unit::Percent,
+                            )
+                        });
+                        cell.quota_key = Some((quota.owner.id, window.id()));
                     }
                     cell.stale = quota.stale;
                     if accounts == 1 {
@@ -727,8 +763,8 @@ impl Item {
                 };
                 if !shown.is_empty() {
                     let title = language.text(Text::Sessions).to_owned();
-                    let running = cards::running_count(language, &sessions);
-                    cell.rows.push(Line::caption(title, running));
+                    let activity = cards::activity_counts(language, &sessions);
+                    cell.rows.push(Line::caption(title, activity));
                 }
                 let active = sessions.iter().filter(|row| row.state != State::Idle);
                 let changes = cards::expiry(active.chain(shown.iter().copied()));
@@ -814,25 +850,15 @@ fn cost_row(language: Language, usage: &RangeUsage<'_>, style: &Style) -> Option
     )
 }
 
-fn rail_cost(usage: &RangeUsage<'_>, style: &Style, compact: Compact) -> String {
-    let known = usage
-        .pricing
-        .zip(usage.tokens())
-        .and_then(|(report, total)| {
-            let (cost, unpriced) = report.pricing_totals();
-            crate::scanner_report::known_cost(cost, total, unpriced).then_some((cost, unpriced))
-        });
-    known.map_or_else(
-        || "—".into(),
-        |(cost, unpriced)| {
-            let amount = style.currency.short_cost(cost, compact);
-            if unpriced == 0 {
-                amount
-            } else {
-                format!("{amount} + ?")
-            }
+fn rail_cost(usage: &RangeUsage<'_>) -> Option<Value> {
+    let (report, total) = usage.pricing.zip(usage.tokens())?;
+    let (cost, unpriced) = report.pricing_totals();
+    crate::scanner_report::known_cost(cost, total, unpriced).then_some(Value(
+        cost,
+        Unit::Cost {
+            partial: unpriced != 0,
         },
-    )
+    ))
 }
 
 fn tool_usage(facts: &Facts<'_>, period: Period, tool: Tool, style: &Style) -> Option<String> {

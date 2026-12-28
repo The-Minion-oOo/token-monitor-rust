@@ -4,6 +4,46 @@ const HANDLE_DELAY: Duration = Duration::from_millis(60);
 const EDGE_DELAY: Duration = Duration::from_millis(140);
 const CARD_DELAY: Duration = Duration::from_millis(70);
 const HIDE_DELAY: Duration = Duration::from_millis(320);
+const GROW_TIME: Duration = Duration::from_millis(150);
+
+#[derive(Default)]
+pub(super) struct Handle {
+    near: bool,
+    from: Option<(f64, Instant)>,
+}
+
+impl Handle {
+    pub(super) fn value(&self, now: Instant) -> f64 {
+        let to = f64::from(u8::from(self.near));
+        self.from.map_or(to, |(from, start)| {
+            let time = ((now - start).as_secs_f64() / GROW_TIME.as_secs_f64()).min(1.0);
+            from + (to - from) * (1.0 - (1.0 - time).powi(3))
+        })
+    }
+
+    pub(super) fn update(
+        &mut self,
+        near: bool,
+        now: Instant,
+        animate: impl FnOnce() -> bool,
+    ) -> bool {
+        if near != self.near {
+            self.from = Some((self.value(now), now));
+            self.near = near;
+        }
+        let Some((_, start)) = self.from else {
+            return false;
+        };
+        if now - start >= GROW_TIME || !animate() {
+            self.from = None;
+        }
+        true
+    }
+
+    pub(super) fn growing(&self) -> bool {
+        self.from.is_some()
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum View {
@@ -279,4 +319,23 @@ mod tests {
             assert!(hover.wait(t).is_none());
         }
     }
+}
+#[test]
+fn the_handle_reverses_from_its_current_size_and_settles_without_a_timer() {
+    let mut handle = Handle::default();
+    let begin = Instant::now();
+    assert!(handle.update(true, begin, || true));
+    assert_eq!(handle.value(begin), 0.0);
+    let turn = begin + GROW_TIME / 2;
+    let drawn = handle.value(turn);
+    assert!((0.0..1.0).contains(&drawn));
+    assert!(handle.update(false, turn, || true));
+    assert_eq!(handle.value(turn), drawn);
+    assert!(handle.update(false, turn + GROW_TIME, || true));
+    assert_eq!(handle.value(turn + GROW_TIME), 0.0);
+    assert!(!handle.growing());
+    assert!(!handle.update(false, turn + GROW_TIME, || panic!("The handle is at rest")));
+    assert!(handle.update(true, turn + GROW_TIME, || false));
+    assert_eq!(handle.value(turn + GROW_TIME), 1.0);
+    assert!(!handle.growing());
 }

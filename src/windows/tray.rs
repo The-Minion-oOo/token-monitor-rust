@@ -406,7 +406,14 @@ impl Settings {
         self.items.clone().unwrap_or_else(composition::first_items)
     }
 
-    fn ui(&mut self, ui: &mut Ui, lines: &[String], parts: &[Part], quotas: &[Quota]) -> bool {
+    fn ui(
+        &mut self,
+        ui: &mut Ui,
+        lines: &[String],
+        parts: &[Part],
+        quotas: &[Quota],
+        sampled: bool,
+    ) -> bool {
         let previous = (self.saved, self.items.clone());
         let (mut next, mut items) = previous.clone();
         let mut chosen = false;
@@ -428,10 +435,21 @@ impl Settings {
             true => Look::badged_card,
             false => Look::on_card,
         };
+        let preview_title = if sampled {
+            "Sample quota readings"
+        } else {
+            "Live preview"
+        };
         if next.display_preset().is_none() {
-            if let Some(edited) =
-                composition::editor(ui, "tray-items", &self.items(), parts, quotas, look)
-            {
+            if let Some(edited) = composition::editor(
+                ui,
+                "tray-items",
+                preview_title,
+                &self.items(),
+                parts,
+                quotas,
+                look,
+            ) {
                 items = Some(edited);
             }
             note(
@@ -473,7 +491,9 @@ impl Settings {
         }
         match self.saved.drawn {
             Some(Drawn::Custom) => (),
-            Some(_) => composition::preview(ui, "tray", parts, composition::fit, look),
+            Some(_) => {
+                composition::preview(ui, "tray", preview_title, parts, composition::fit, look)
+            }
             None => {
                 ui.label(phrase(ui, "Live preview"));
             }
@@ -777,6 +797,7 @@ struct Style {
     refreshing: bool,
     currency: currency::Display,
     show_used: bool,
+    preview: bool,
     /// The colours and the icon's size.
     drawing: (Look, i32),
 }
@@ -838,8 +859,10 @@ pub(super) struct Surface {
     pub(super) refreshing: Option<u64>,
     settings: Settings,
     image: Image,
-    /// What the preview in Settings shows.
+    /// The tray drawing and the default source for its preview.
     parts: Vec<Part>,
+    /// Sample quota drawing while the tray editor is on screen.
+    preview: Option<Vec<Part>>,
     last_style: Option<Style>,
     /// The colours and size of the icon, as Windows had them the last time.
     drawing: Option<(Palette, (Look, i32))>,
@@ -902,6 +925,7 @@ impl Surface {
             settings,
             image: Image::default(),
             parts: Vec::new(),
+            preview: None,
             last_style: None,
             drawing: None,
             expiry: None,
@@ -994,7 +1018,11 @@ impl Surface {
         );
         surface(ui, presence.show_icon, |ui| {
             card(ui, "Content", |ui| {
-                if self.settings.ui(ui, &self.rows, &self.parts, quotas) {
+                let parts = self.preview.as_deref().unwrap_or(&self.parts);
+                if self
+                    .settings
+                    .ui(ui, &self.rows, parts, quotas, self.preview.is_some())
+                {
                     self.commands.sync_display(self.settings.saved);
                     self.invalidate();
                     ui.ctx().request_repaint();
@@ -1069,6 +1097,7 @@ impl Surface {
         ctx: &Context,
         currency: currency::Display,
         due: bool,
+        preview: bool,
         facts: impl FnOnce() -> Facts<'a>,
     ) -> bool {
         if self.settings.typing.due(ctx) {
@@ -1092,6 +1121,7 @@ impl Surface {
             refreshing: self.refreshing.is_some(),
             currency,
             show_used: limit_settings::show_used(ctx),
+            preview,
             drawing: self.drawing(ctx, due),
         };
         if !self.dirty
@@ -1109,6 +1139,7 @@ impl Surface {
             self.commands.translate(language, style.refreshing);
         }
         let facts = facts();
+        self.preview = None;
         let resolved = layout.drawn.map(|drawn| {
             let reader = Reader {
                 facts: &facts,
@@ -1116,7 +1147,12 @@ impl Surface {
                 show_used: style.show_used,
                 now: Utc::now(),
             };
-            reader.resolve(drawn, &self.settings.items(), false)
+            let items = self.settings.items();
+            let live = reader.resolve(drawn, &items, false);
+            if preview && shown {
+                self.preview = reader.quota_preview(drawn, &items, &live.parts);
+            }
+            live
         });
         let quota = limit_readings::find(facts.quotas, Provider::CODEX).filter(|_| layout.quota);
         let left = quota.and_then(|quota| (quota.until - Utc::now()).to_std().ok());
@@ -1406,7 +1442,7 @@ mod tests {
         let mut entry = |tray: &mut Surface, choice| {
             assert!(language.choose(choice, &ctx));
             crate::windows::surface_facts::tests::with_facts(None, |facts| {
-                tray.update(&ctx, display, false, || Facts {
+                tray.update(&ctx, display, false, false, || Facts {
                     compact: crate::windows::detail_tokens::compact(&ctx),
                     ..*facts
                 });
@@ -1465,7 +1501,7 @@ mod tests {
         let mut update = |choice, due| {
             assert!(language.choose(choice, &ctx));
             crate::windows::surface_facts::tests::with_facts(None, |facts| {
-                tray.update(&ctx, display, due, || Facts {
+                tray.update(&ctx, display, due, false, || Facts {
                     compact: crate::windows::detail_tokens::compact(&ctx),
                     ..*facts
                 });
@@ -1844,7 +1880,7 @@ mod tests {
         let currency = currency::Settings::open(root.path()).display();
         let update = |tray: &mut Surface, due| {
             with_facts(None, |facts| {
-                tray.update(&ctx, currency, due, || Facts { ..*facts });
+                tray.update(&ctx, currency, due, false, || Facts { ..*facts });
             });
             tray.drawing.unwrap().1.1
         };
@@ -1901,7 +1937,7 @@ mod tests {
         let mut settings = Settings::open(root.path(), false);
         assert_eq!(settings.label(), "Custom…");
         assert_eq!(settings.items(), composition::first_items());
-        let labels = drawn(|ui| assert!(!settings.ui(ui, &[], &[], &[])));
+        let labels = drawn(|ui| assert!(!settings.ui(ui, &[], &[], &[], false)));
         for label in ["Token Monitor icon", "Add display item", "Usage range"] {
             assert!(labels.contains_key(label), "{label}");
         }

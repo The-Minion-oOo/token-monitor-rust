@@ -90,6 +90,10 @@ impl Navigation {
         self.section == Some(Section::Main)
     }
 
+    pub(super) fn shows_tray(&self) -> bool {
+        self.section == Some(Section::Window) && self.window == WindowSection::Tray
+    }
+
     pub(super) fn open_general(&mut self) {
         self.section = Some(Section::General);
         self.scroll_to = self.section;

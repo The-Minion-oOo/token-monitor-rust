@@ -128,6 +128,9 @@ pub(super) struct Geometry {
     pub card: Option<Rect>,
     pub edge_wake: Rect,
     pub near_wake: Rect,
+    pub approach: Rect,
+    /// Where the collapsed handle takes the pointer, even as it grows.
+    pub resting_handle: Rect,
     hit_margin: i32,
     pub scales: Scales,
     /// Rows on the screen. The rest of the items need scrolling.
@@ -254,14 +257,16 @@ impl Geometry {
             .max(work.y);
         let wake = |width: i32, height: i32| {
             let width = width.min(work.width);
+            let top = top + (rail_height - height + 1) / 2;
+            let y = top.max(work.y);
             Rect {
                 x: match edge {
                     Edge::Left => work.x,
                     Edge::Right => work.x + work.width - width,
                 },
-                y: top + (rail_height - height + 1) / 2,
+                y,
                 width,
-                height,
+                height: ((top + height).min(work.y + work.height) - y).max(0),
             }
         };
         Self {
@@ -286,7 +291,14 @@ impl Geometry {
                 height: window_height,
             }),
             edge_wake: wake(px(2, dpi), rail_height),
-            near_wake: wake(px(24, dpi), px(88, dpi).min(rail_height)),
+            near_wake: wake(px(24, dpi), px(88, rail)),
+            approach: wake(px(48, dpi), px(88, rail) + px(48, dpi)),
+            resting_handle: Rect {
+                x,
+                y: window_top,
+                width,
+                height: window_height,
+            },
             hit_margin: px(4, rail).min(rail_width / 4),
             scales,
             rows,
@@ -298,6 +310,40 @@ impl Geometry {
             most,
             line: px(CARD_LINE, card).min((window_height - padding) / lines),
         }
+    }
+
+    /// The handle stays centred on the rail and against the same physical edge.
+    pub fn grown(mut self, work: Rect, growth: f64) -> Self {
+        if !self.collapsed {
+            return self;
+        }
+        let scaled = |rest: i32, change: i32| {
+            let dips = f64::from(rest) + f64::from(change) * growth;
+            let quarter = (dips * 4.0).round() / 4.0;
+            (quarter * f64::from(self.scales.rail) / 96.0).round() as i32
+        };
+        let width = scaled(6, 2).max(px(5, self.scales.dpi)).min(work.width);
+        let height = scaled(72, 8).min(self.edge_wake.height);
+        let x = match self.edge {
+            Edge::Left => work.x,
+            Edge::Right => work.x + work.width - width,
+        };
+        let y = (self.edge_wake.y + (self.edge_wake.height - height + 1) / 2)
+            .min(work.y + work.height - height)
+            .max(work.y);
+        self.window = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        self.rail = Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        self
     }
 
     /// The place of this open rail after a drop. `grab` is how far from its corner the pointer
@@ -608,6 +654,50 @@ mod tests {
             for y in [row.start, row.end - 1] {
                 assert_eq!(dock.rail_item(center, dock.window.y + y), Some(index));
             }
+        }
+    }
+}
+#[test]
+fn only_the_collapsed_handle_grows_and_its_wake_area_stays_still() {
+    let work = Rect {
+        x: -1200,
+        y: 10,
+        width: 1200,
+        height: 900,
+    };
+    for dpi in [96, 120, 192] {
+        for edge in [Edge::Left, Edge::Right] {
+            let closed = Geometry::new(work, edge, dpi, true, &[true, true], None);
+            let grown = closed.grown(work, 1.0);
+            assert_eq!(
+                (closed.window.width, closed.window.height),
+                (px(6, dpi), px(72, dpi))
+            );
+            assert_eq!(
+                (grown.window.width, grown.window.height),
+                (px(8, dpi), px(80, dpi))
+            );
+            assert_eq!(grown.resting_handle, closed.window);
+            assert_eq!(grown.near_wake, closed.near_wake);
+            assert_eq!(grown.approach, closed.approach);
+            let far = if edge == Edge::Left {
+                work.x + px(40, dpi)
+            } else {
+                work.x + work.width - px(40, dpi)
+            };
+            assert!(
+                grown
+                    .approach
+                    .contains(far, grown.window.y + grown.window.height / 2)
+            );
+            assert!(
+                !grown
+                    .near_wake
+                    .contains(far, grown.window.y + grown.window.height / 2)
+            );
+            assert_eq!(grown.grown(work, 0.0), closed);
+            let open = Geometry::new(work, edge, dpi, false, &[true, true], None);
+            assert_eq!(open.grown(work, 1.0), open);
         }
     }
 }

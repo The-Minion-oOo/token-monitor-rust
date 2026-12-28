@@ -5684,7 +5684,8 @@ impl eframe::App for TrayApp {
             self.limit_settings.saved().claude,
             self.surface_wants()[1] || self.home_settings.show_limits(),
         );
-        let open = self.page == Page::Limits && !self.quitting && self.view_visible(ctx);
+        let visible = !self.quitting && self.view_visible(ctx);
+        let open = self.page == Page::Limits && visible;
         let benchmark = self.benchmark;
         let (received, checked) =
             codex_limits::refresh_due(open, self.limit_readers(), ctx, benchmark);
@@ -5842,7 +5843,8 @@ impl eframe::App for TrayApp {
             self.tray
                 .sync_recap(recap::season(Local::now().date_naive()));
         }
-        if self.tray.update(ctx, currency, due, facts) && self.benchmark {
+        let tray_preview = visible && self.page == Page::Settings && self.settings.shows_tray();
+        if self.tray.update(ctx, currency, due, tray_preview, facts) && self.benchmark {
             emit_benchmark(BenchmarkEvent::TrayReadouts {
                 rows: self.tray.rows.clone(),
             });

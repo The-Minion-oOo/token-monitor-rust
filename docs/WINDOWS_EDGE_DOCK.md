@@ -4,11 +4,13 @@ Open **Settings → Window → Edge Dock**, enable the dock, and pick a screen e
 
 | Visibility | What the dock does |
 | --- | --- |
-| Auto-hide | A small handle stays at the edge. Hover over it to reveal the rail and a card. |
+| Auto-hide | The handle grows as the pointer approaches. Hover over it to reveal the rail and a card. |
 | Always visible | The rail stays open and the cards close after you leave. |
 | Fullscreen auto-hide | The rail stays open, then folds to its handle while an app is fullscreen on that display. |
 
 The dock uses the same usage and pricing reports as Home. Limits items show readings the app already has from Home, the limits pages, or local Codex and Claude Code files, and drop them once they expire. The dock works with the main window hidden and keeps your saved display choice if it needs to use the primary display temporarily.
+
+Visible rail numbers follow **Token number animation** in Appearance. **Reduce motion** updates them at once. Session details show how many sessions are running or waiting.
 
 **Show on all displays** is off by default. It puts a dock with the same items on every display. I can drag each one within its display, and it goes back to that place when the display is connected again, also as the main display or with another scaling. **Screen edge** moves the docks I never dragged. Turning the setting off brings the single dock back to its own place. [Javis displays](https://github.com/Javis603/token-monitor/blob/v0.113.0/docs/architecture.md)
 

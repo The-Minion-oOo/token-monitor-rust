@@ -428,6 +428,7 @@ impl Bubble {
                     && let Some(items) = composition::editor(
                         ui,
                         "bubble-items",
+                        "Live preview",
                         &next.items(),
                         &self.parts,
                         quotas,
@@ -440,6 +441,7 @@ impl Bubble {
                     composition::preview(
                         ui,
                         "bubble",
+                        "Live preview",
                         &self.parts,
                         composition::picture,
                         composition::Look::on_bubble,
