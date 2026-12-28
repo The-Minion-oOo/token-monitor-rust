@@ -980,14 +980,14 @@ fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32, value_color: 
     let bar = Rect::from_min_size(top.left_bottom() + vec2(0.0, 4.0), vec2(rect.width(), 6.0));
     let painter = ui.painter();
     painter.rect_filled(bar, 3, look.tint(color, 0.16));
-    let share = match window.used {
-        _ if ended => 0.0,
-        Some(used) => limit_settings::shown(used, show_used).0 / 100.0,
-        None => 1.0,
+    let share = if ended {
+        0.0
+    } else {
+        window.meter_share(show_used)
     };
     let strong = window.kind == Kind::Session || window.used.is_none();
     if share > 0.0 {
-        let fill = Rect::from_min_size(bar.min, vec2(bar.width() * share as f32, 6.0));
+        let fill = Rect::from_min_size(bar.min, vec2(bar.width() * share, 6.0));
         painter.rect_filled(fill, 3, look.tint(color, if strong { 0.95 } else { 0.68 }));
     }
     let foot = bar.bottom() + 2.0;

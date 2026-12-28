@@ -506,6 +506,34 @@ impl Window {
         self.used.map(|used| 100.0 - used)
     }
 
+    /// A top-up meter uses the remaining funds and this month's spend for display.
+    pub(super) fn meter_share(&self, show_used: bool) -> f32 {
+        if let Some(used) = self.used {
+            return (limit_settings::shown(used, show_used).0 / 100.0) as f32;
+        }
+        let Some((currency, amount)) = self.money.as_ref().filter(|_| !self.spent) else {
+            return 1.0;
+        };
+        let Ok(funds) = amount.parse::<f64>() else {
+            return 1.0;
+        };
+        if !funds.is_finite() {
+            return 1.0;
+        }
+        if funds <= 0.0 {
+            return 0.0;
+        }
+        let month = self
+            .spend
+            .as_ref()
+            .filter(|spend| currency.eq_ignore_ascii_case(&spend.currency))
+            .and_then(|spend| spend.month)
+            .filter(|month| month.is_finite())
+            .unwrap_or_default()
+            .max(0.0);
+        (1.0 / (1.0 + month / funds)) as f32
+    }
+
     /// The name in the limits views. `short` names every window by its period, as Home does.
     pub(super) fn title(&self, language: Language, short: bool) -> String {
         let period = match self.kind {
@@ -1336,6 +1364,45 @@ pub(super) mod tests {
                 (Some(5), false)
             ]
         );
+    }
+
+    #[test]
+    fn balance_meters_use_remaining_funds_and_matching_month_spend() {
+        let samples = [
+            ("4", Some(("USD", 6.0)), 0.4),
+            ("4", Some(("CNY", 6.0)), 1.0),
+            ("4", Some(("USD", 0.0)), 1.0),
+            ("4", Some(("USD", -5.0)), 1.0),
+            ("4", Some(("USD", f64::INFINITY)), 1.0),
+            ("4", None, 1.0),
+            ("0", Some(("USD", 12.0)), 0.0),
+            ("0", None, 0.0),
+            ("-5", Some(("USD", 0.0)), 0.0),
+        ];
+        for (amount, spend, expected) in samples {
+            let mut window = Window::named("Balance".into(), None, None, None, None);
+            window.money = Some(("USD".into(), amount.into()));
+            window.spend = spend.map(|(currency, month)| Spend {
+                currency: currency.into(),
+                month: Some(month),
+                ..Spend::default()
+            });
+            assert_eq!(window.meter_share(false), expected, "{amount} {spend:?}");
+            assert_eq!(window.meter_share(true), expected);
+            assert_eq!(window.left(), None);
+        }
+
+        let mut window = Window::named("Balance".into(), None, Some(77.0), None, None);
+        window.money = Some(("USD".into(), "0".into()));
+        assert_eq!(window.meter_share(false), 0.23);
+        assert_eq!(window.meter_share(true), 0.77);
+
+        window.used = None;
+        window.spent = true;
+        assert_eq!(window.meter_share(false), 1.0);
+        window.money = None;
+        window.amount = Some("∞".into());
+        assert_eq!(window.meter_share(false), 1.0);
     }
 
     #[test]

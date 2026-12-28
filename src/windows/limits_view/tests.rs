@@ -101,6 +101,36 @@ impl Screen {
     }
 }
 
+#[test]
+fn the_limits_meter_draws_only_the_funds_that_remain() {
+    let measure = |amount: &str, ended: bool| {
+        let reset = ended.then(|| Utc::now() - TimeDelta::seconds(10));
+        let mut balance = Window::named("Balance".into(), None, None, None, reset);
+        balance.money = Some(("USD".into(), amount.into()));
+        balance.spend = Some(Spend {
+            currency: "USD".into(),
+            month: Some(6.0),
+            ..Default::default()
+        });
+        let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+            let rect = Rect::from_min_size(egui::pos2(8.0, 8.0), vec2(200.0, 25.0));
+            meter(ui, rect, &balance, Color32::GREEN, Color32::WHITE);
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.rect.height() == 6.0 => Some(rect.rect.width()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(measure("4", false), [200.0, 80.0]);
+    assert_eq!(measure("0", false), [200.0]);
+    assert_eq!(measure("4", true), [200.0]);
+}
+
 /// The settings of a generated profile.
 struct Profile {
     root: tempfile::TempDir,
