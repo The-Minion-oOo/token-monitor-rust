@@ -4489,6 +4489,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest",
  "resvg",
+ "ring",
  "rustix 1.1.6",
  "ryu-js",
  "secret-service",

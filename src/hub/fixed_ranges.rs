@@ -1,4 +1,4 @@
-use super::{ServerState, authorized, reply, titles, unauthorized};
+use super::{ServerState, authorized, devices::Device, reply, titles, unauthorized};
 use axum::body::to_bytes;
 use axum::extract::{Query, Request, State};
 use axum::response::Response;
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 mod daily;
 #[cfg(desktop)]
 pub(crate) mod outbound;
+mod persistence;
 #[cfg(desktop)]
 pub(crate) mod read;
 mod schema;
@@ -24,6 +25,7 @@ const MAX_STAGED: usize = 4;
 const MAX_RETIRED: usize = 32;
 const PAGE_BYTES: usize = 512 * 1024;
 const STORE_BYTES: usize = 32 * 1024 * 1024;
+const PUBLISHED_BYTES: usize = 2 * STORE_BYTES;
 const REQUEST_BYTES: usize = 2 * 1024 * 1024;
 const LEASE: Duration = Duration::from_secs(300);
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
@@ -58,6 +60,7 @@ struct View {
 
 enum Admission {
     Ready(bool),
+    Named(Snapshot),
     Daily(Snapshot),
 }
 
@@ -71,6 +74,8 @@ pub(super) struct Store {
     stages: BTreeMap<String, Staged>,
     current: BTreeMap<String, Snapshot>,
     retired: BTreeMap<String, (DateTime<Utc>, Vec<String>)>,
+    retained: BTreeMap<String, Value>,
+    storage: Option<persistence::Storage>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -80,6 +85,7 @@ pub(super) enum Fault {
     Missing,
     TooLarge,
     Busy,
+    Unavailable,
 }
 
 impl Fault {
@@ -90,6 +96,10 @@ impl Fault {
             Self::Missing => (StatusCode::NOT_FOUND, "not_found"),
             Self::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
             Self::Busy => (StatusCode::TOO_MANY_REQUESTS, "fixed_range_busy"),
+            Self::Unavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "fixed_range_storage_unavailable",
+            ),
         };
         reply(status, json!({"error":code}))
     }
@@ -100,6 +110,13 @@ impl Store {
         self.stages.remove(id);
         self.current.remove(id);
         self.retired.remove(id);
+        self.retained.remove(id);
+    }
+
+    pub(super) fn changes_observation(&self, id: &str, observation: Option<&Observation>) -> bool {
+        self.current
+            .get(id)
+            .is_some_and(|published| Some(&published.observed) != observation)
     }
 
     pub(super) fn retain_observation(&mut self, id: &str, observation: Option<&Observation>) {
@@ -110,12 +127,10 @@ impl Store {
         {
             self.stages.remove(id);
         }
-        if self
-            .current
-            .get(id)
-            .is_some_and(|published| Some(&published.observed) != observation)
+        if self.changes_observation(id, observation)
             && let Some(snapshot) = self.current.remove(id)
         {
+            self.retained.remove(id);
             self.retire(id, snapshot);
         }
         if let Some(observation) = observation
@@ -128,7 +143,7 @@ impl Store {
         }
     }
 
-    pub(super) fn revoke_titles(&mut self, id: &str) {
+    pub(super) fn revoke_titles(&mut self, id: &str) -> bool {
         if let Some(stage) = self.stages.remove(id)
             && stage.snapshot.title_generation.is_some()
         {
@@ -149,9 +164,12 @@ impl Store {
                 self.retire_revision(id, snapshot.observed.instant, old);
                 self.current.insert(id.to_owned(), snapshot);
             } else {
+                self.retained.remove(id);
                 self.retire(id, snapshot);
             }
+            return true;
         }
+        false
     }
 
     fn retire(&mut self, id: &str, snapshot: Snapshot) {
@@ -301,19 +319,13 @@ impl Store {
         }
         let complete = candidate.pages.len() == candidate.total_pages;
         let daily = schema::is_daily(&candidate.index);
-        let used = self.storage_bytes() - existing.map_or(0, |stage| stage.snapshot.bytes);
-        let replacing = if complete && !daily {
-            self.current.get(id).map_or(0, Snapshot::storage_bytes)
-        } else {
-            0
-        };
-        if used + candidate.bytes - replacing > STORE_BYTES {
-            return Err(Fault::Busy);
-        }
         if complete && !daily {
             candidate.check_details()?;
-            self.publish(id, candidate);
-            return Ok(Admission::Ready(true));
+            return Ok(Admission::Named(candidate));
+        }
+        let used = self.staged_bytes() - existing.map_or(0, |stage| stage.snapshot.bytes);
+        if used + candidate.bytes > STORE_BYTES {
+            return Err(Fault::Busy);
         }
         let pending = complete.then(|| candidate.clone());
         self.stages.insert(
@@ -326,23 +338,42 @@ impl Store {
         Ok(pending.map_or(Admission::Ready(false), Admission::Daily))
     }
 
-    fn publish(&mut self, id: &str, snapshot: Snapshot) {
+    fn publish(
+        &mut self,
+        id: &str,
+        snapshot: Snapshot,
+        device: Option<&Device>,
+    ) -> Result<(), Fault> {
+        let size = snapshot.storage_bytes();
+        if size > STORE_BYTES {
+            return Err(Fault::TooLarge);
+        }
+        let other =
+            self.published_bytes() - self.current.get(id).map_or(0, Snapshot::storage_bytes);
+        if other + size > PUBLISHED_BYTES {
+            return Err(Fault::Busy);
+        }
+        if self.storage.is_some() {
+            let record = device.ok_or(Fault::Unavailable)?.retained_record();
+            self.save(|previous| previous == id, Some((&snapshot, &record)))?;
+            self.retained.insert(id.to_owned(), record);
+        }
         self.stages.remove(id);
         if let Some(previous) = self.current.insert(id.to_owned(), snapshot) {
             self.retire(id, previous);
         }
+        Ok(())
     }
 
-    fn storage_bytes(&self) -> usize {
+    fn staged_bytes(&self) -> usize {
         self.stages
             .values()
             .map(|stage| stage.snapshot.storage_bytes())
-            .sum::<usize>()
-            + self
-                .current
-                .values()
-                .map(Snapshot::storage_bytes)
-                .sum::<usize>()
+            .sum()
+    }
+
+    fn published_bytes(&self) -> usize {
+        self.current.values().map(Snapshot::storage_bytes).sum()
     }
 
     fn publish_daily(
@@ -351,23 +382,16 @@ impl Store {
         mut snapshot: Snapshot,
         legacy: Result<View, Fault>,
         now: Instant,
+        device: Option<&Device>,
     ) -> Result<(), Fault> {
         if !self.stages.get(id).is_some_and(|stage| {
             stage.expires > now && Arc::ptr_eq(&stage.snapshot.index, &snapshot.index)
         }) {
             return Err(Fault::Conflict);
         }
-        let used = self.storage_bytes()
-            - snapshot.bytes
-            - self.current.get(id).map_or(0, Snapshot::storage_bytes);
         self.stages.remove(id);
-        let legacy = legacy?;
-        if used + snapshot.bytes + legacy.bytes > STORE_BYTES {
-            return Err(Fault::Busy);
-        }
-        snapshot.legacy = Some(legacy);
-        self.publish(id, snapshot);
-        Ok(())
+        snapshot.legacy = Some(legacy?);
+        self.publish(id, snapshot, device)
     }
 
     #[cfg(test)]
@@ -381,9 +405,13 @@ impl Store {
     ) -> Result<bool, Fault> {
         match self.stage(id, observation, page, titled, now)? {
             Admission::Ready(done) => Ok(done),
+            Admission::Named(snapshot) => {
+                self.publish(id, snapshot, None)?;
+                Ok(true)
+            }
             Admission::Daily(snapshot) => {
                 let legacy = daily::prepare(&snapshot);
-                self.publish_daily(id, snapshot, legacy, now)?;
+                self.publish_daily(id, snapshot, legacy, now, None)?;
                 Ok(true)
             }
         }
@@ -596,7 +624,11 @@ pub(super) async fn put(
             if !Arc::ptr_eq(&latest.secret, &credential) {
                 return false;
             }
-            let Some(observation) = uploads.fixed_observation(&id) else {
+            let Some((device, ranges)) = uploads.fixed_producer(&id) else {
+                response = Fault::Conflict.response();
+                return false;
+            };
+            let Some(observation) = device.fixed_observation() else {
                 response = Fault::Conflict.response();
                 return false;
             };
@@ -605,14 +637,22 @@ pub(super) async fn put(
                 .as_ref()
                 .and_then(titles::claimed_generation)
                 .filter(|generation| latest.titles.permits(&id, Some(*generation)));
-            match uploads
-                .fixed_ranges_mut()
-                .stage(&id, &observation, page, titled, Instant::now())
-            {
+            match ranges.stage(&id, &observation, page, titled, Instant::now()) {
                 Ok(Admission::Ready(complete)) => {
                     response = reply(StatusCode::OK, json!({"complete":complete}));
                     complete && latest.take_upload(uploads)
                 }
+                Ok(Admission::Named(snapshot)) => match ranges.publish(&id, snapshot, Some(device))
+                {
+                    Ok(()) => {
+                        response = reply(StatusCode::OK, json!({"complete":true}));
+                        latest.take_upload(uploads)
+                    }
+                    Err(error) => {
+                        response = error.response();
+                        false
+                    }
+                },
                 Ok(Admission::Daily(snapshot)) => {
                     pending = Some(snapshot);
                     false
@@ -629,7 +669,11 @@ pub(super) async fn put(
                 if !Arc::ptr_eq(&latest.secret, &credential) {
                     return false;
                 }
-                if uploads.fixed_observation(&id).as_ref() != Some(&snapshot.observed)
+                let Some((device, ranges)) = uploads.fixed_producer(&id) else {
+                    response = Fault::Conflict.response();
+                    return false;
+                };
+                if device.fixed_observation().as_ref() != Some(&snapshot.observed)
                     || snapshot
                         .title_generation
                         .is_some_and(|generation| !latest.titles.permits(&id, Some(generation)))
@@ -637,12 +681,8 @@ pub(super) async fn put(
                     response = Fault::Conflict.response();
                     return false;
                 }
-                match uploads.fixed_ranges_mut().publish_daily(
-                    &id,
-                    snapshot,
-                    projection,
-                    Instant::now(),
-                ) {
+                match ranges.publish_daily(&id, snapshot, projection, Instant::now(), Some(device))
+                {
                     Ok(()) => {
                         response = reply(StatusCode::OK, json!({"complete":true}));
                         latest.take_upload(uploads)

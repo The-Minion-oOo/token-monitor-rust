@@ -22,7 +22,7 @@ const BODY_LIMIT: usize = 2 * 1024 * 1024;
 const STORE_LIMIT: usize = 16 * BODY_LIMIT;
 // The stream includes each producer's projection and one aggregate.
 const PROJECTION_LIMIT: usize = 6 * BODY_LIMIT;
-const MAX_DEVICES: usize = 32;
+pub(in crate::hub) const MAX_DEVICES: usize = 32;
 const MAX_OPS: usize = 20_000;
 const MAX_DEPTH: usize = 64;
 const MAX_ARRAY_SHIFT: usize = 2_000_000;
@@ -70,12 +70,50 @@ pub(super) fn slots() -> Arc<Semaphore> {
 }
 
 impl Uploads {
+    pub(super) fn open(
+        profile: Option<&std::path::Path>,
+        secret: &Arc<[u8]>,
+        titles: &titles::Store,
+    ) -> Self {
+        let (fixed_ranges, mut devices) = fixed_ranges::Store::open(profile, secret, titles);
+        let mut uploads = Self {
+            fixed_ranges,
+            secret: Some(Arc::clone(secret)),
+            ..Self::default()
+        };
+        devices.sort_by_key(Device::received_at);
+        for device in devices {
+            let projected_bytes = device.projection_size();
+            if projected_bytes > PROJECTION_LIMIT {
+                uploads.fixed_ranges.forget(device.id());
+                continue;
+            }
+            while uploads.projected_bytes + projected_bytes > PROJECTION_LIMIT {
+                let evicted = uploads.entries.pop_front().expect("nonempty upload store");
+                uploads.subtract(&evicted);
+                uploads.fixed_ranges.forget(evicted.device.id());
+            }
+            uploads.projected_bytes += projected_bytes;
+            uploads.entries.push_back(Producer {
+                device,
+                revision: None,
+                snapshot: Arc::from([]),
+                projected_bytes,
+                has_titles: false,
+            });
+        }
+        uploads
+    }
+
     /// Drops what came with an earlier secret. Returns whether the secret was replaced.
     pub(super) fn follow(&mut self, secret: &Arc<[u8]>) -> bool {
         let earlier = self.secret.replace(Arc::clone(secret));
         let replaced = earlier.is_some_and(|earlier| !Arc::ptr_eq(&earlier, secret));
         if replaced {
+            let mut fixed_ranges = std::mem::take(&mut self.fixed_ranges);
+            fixed_ranges.rotate(secret);
             *self = Self {
+                fixed_ranges,
                 secret: self.secret.take(),
                 ..Self::default()
             };
@@ -91,6 +129,10 @@ impl Uploads {
         self.project_pages.discard(id);
         self.fixed_ranges.forget(id);
         self.take(id).is_some()
+    }
+
+    pub(super) fn persist_removal(&self, id: &str) -> Result<(), fixed_ranges::Fault> {
+        self.fixed_ranges.save_without(|device| device == id)
     }
 
     pub(super) fn project_revisions(&self) -> Value {
@@ -160,20 +202,18 @@ impl Uploads {
         &self.fixed_ranges
     }
 
-    pub(super) fn fixed_ranges_mut(&mut self) -> &mut fixed_ranges::Store {
-        &mut self.fixed_ranges
-    }
-
-    pub(super) fn fixed_observation(&self, id: &str) -> Option<fixed_ranges::Observation> {
-        self.entries
-            .iter()
-            .find(|entry| entry.device.id() == id)?
-            .device
-            .fixed_observation()
+    pub(super) fn fixed_producer(
+        &mut self,
+        id: &str,
+    ) -> Option<(&Device, &mut fixed_ranges::Store)> {
+        let producer = self.entries.iter().find(|entry| entry.device.id() == id)?;
+        Some((&producer.device, &mut self.fixed_ranges))
     }
 
     pub(super) fn invalidate_titles(&mut self, id: &str) {
-        self.fixed_ranges.revoke_titles(id);
+        if self.fixed_ranges.revoke_titles(id) {
+            self.fixed_ranges.persist_changes();
+        }
         let Some(entry) = self
             .entries
             .iter_mut()
@@ -226,11 +266,32 @@ impl Uploads {
         if projected_bytes > PROJECTION_LIMIT {
             return Err(Fault::BodyTooLarge);
         }
-        self.take(prepared.device.id());
-        while self.entries.len() >= MAX_DEVICES
-            || self.bytes + prepared.snapshot.len() > STORE_LIMIT
-            || self.projected_bytes + projected_bytes > PROJECTION_LIMIT
-        {
+        let id = prepared.device.id();
+        let observation = prepared.device.fixed_observation();
+        let mut count = self.entries.len() + usize::from(prior.is_none());
+        let mut bytes =
+            self.bytes - prior.map_or(0, |entry| entry.snapshot.len()) + prepared.snapshot.len();
+        let mut projected =
+            self.projected_bytes - prior.map_or(0, |entry| entry.projected_bytes) + projected_bytes;
+        let mut entries = self.entries.iter().filter(|entry| entry.device.id() != id);
+        let mut evictions = Vec::new();
+        while count > MAX_DEVICES || bytes > STORE_LIMIT || projected > PROJECTION_LIMIT {
+            let entry = entries.next().expect("nonempty upload store");
+            evictions.push(entry.device.id());
+            count -= 1;
+            bytes -= entry.snapshot.len();
+            projected -= entry.projected_bytes;
+        }
+        let replaces_ranges = prepared.without_pages
+            || self
+                .fixed_ranges
+                .changes_observation(id, observation.as_ref());
+        self.fixed_ranges
+            .save_without(|device| (replaces_ranges && device == id) || evictions.contains(&device))
+            .map_err(|_| Fault::StorageUnavailable)?;
+        let evicted_count = evictions.len();
+        self.take(id);
+        for _ in 0..evicted_count {
             let evicted = self.entries.pop_front().expect("nonempty upload store");
             self.subtract(&evicted);
             self.project_pages.discard(evicted.device.id());
@@ -250,7 +311,7 @@ impl Uploads {
             self.fixed_ranges.forget(id);
         } else {
             self.fixed_ranges
-                .retain_observation(id, prepared.device.fixed_observation().as_ref());
+                .retain_observation(id, observation.as_ref());
         }
         acknowledge_projects(&mut ack, &self.project_pages, id, claim);
         if let Some(revision) = revision {
@@ -300,7 +361,14 @@ impl Uploads {
         if bytes > PROJECTION_LIMIT {
             return Err(Fault::BodyTooLarge);
         }
-        let changed = entry.device.restore_history(history);
+        let mut updated = entry.device.clone();
+        let changed = updated.restore_history(history);
+        if changed {
+            self.fixed_ranges
+                .refresh_device(&updated)
+                .map_err(|_| Fault::StorageUnavailable)?;
+            entry.device = updated;
+        }
         entry.projected_bytes = projected;
         self.projected_bytes = bytes;
         Ok((ack, changed))
@@ -337,6 +405,7 @@ enum Fault {
     BadDelta,
     Baseline,
     FixedRangeConflict,
+    StorageUnavailable,
 }
 
 impl Fault {
@@ -351,6 +420,10 @@ impl Fault {
             Self::BadDelta => (StatusCode::BAD_REQUEST, "invalid_upload_delta"),
             Self::Baseline => (StatusCode::CONFLICT, "upload_baseline_mismatch"),
             Self::FixedRangeConflict => (StatusCode::CONFLICT, "fixed_range_revision_mismatch"),
+            Self::StorageUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "fixed_range_storage_unavailable",
+            ),
         };
         reply(status, json!({"error": error}))
     }

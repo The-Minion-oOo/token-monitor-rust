@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection, IncompleteRead
 import json
 import os
@@ -81,7 +81,7 @@ def available_port():
 
 
 @contextmanager
-def service(exe, state, secret, port=None):
+def service(exe, state, secret, port=None, expected_devices=0):
     port = port if port is not None else available_port()
     env = dict(os.environ, TOKEN_MONITOR_RUST_HUB_SECRET=secret)
     argv = [str(exe), '--bind', f'{HOST}:{port}', '--state-dir', str(state), '--session-titles']
@@ -100,7 +100,7 @@ def service(exe, state, secret, port=None):
                         raise
                     time.sleep(.05)
                     continue
-                assert status == 200 and health['deviceCount'] == 0
+                assert status == 200 and health['deviceCount'] == expected_devices
                 assert health['deployment'] == 'standalone' and health['secretRequired']
                 break
             yield process, port, argv, env
@@ -119,6 +119,29 @@ def stop(process, active_stream):
         assert not error.partial
     except ConnectionError:
         pass
+
+
+def publish_range(port, secret, payload):
+    now = datetime.now(timezone.utc)
+    day = now.date()
+    start = (day - timedelta(days=6)).isoformat()
+    end = day.isoformat()
+    end_at = (now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat()
+    payload['updatedAt'] = now.isoformat()
+    payload['periodWindows'] = {'timeZone': 'UTC', 'today': {'key': end, 'endsAt': end_at}}
+    assert request(port, '/api/ingest', secret, 'POST', payload)[0] == 200
+    revision = str(uuid.uuid4())
+    route = f"/api/fixed-ranges?deviceId={payload['deviceId']}"
+    assert request(port, route, secret, 'PUT', {
+        'observedAt': payload['updatedAt'], 'revision': revision, 'page': 0, 'totalPages': 1,
+        'ranges': {'last7': {'start': start, 'end': end, 'totals': {'totalTokens': 350},
+                             'sessions': 1, 'projects': 0, 'firstPage': 0, 'pageCount': 1}},
+        'rows': [['last7', 'sessions', 'codex:fixture',
+                  {'client': 'codex', 'sessionId': 'fixture', 'totalTokens': 350}]],
+    }) == (200, {'complete': True})
+    status, index = request(port, route, secret)
+    assert status == 200 and index['revision'] == revision
+    return route, index
 
 
 def test(exe, directory):
@@ -171,18 +194,22 @@ def test(exe, directory):
         assert status == 200 and settings['revision'] == 1 and settings['value'] == VALUE
         status, permit = request(port, policy, secret, 'PUT', {'enabled': True, 'owner': owner, 'claim': True})
         assert status == 200 and permit['generation'] == 1
-        # Keep a producer live at shutdown to check that the service starts empty again.
-        assert request(port, '/api/ingest', secret, 'POST', payload)[0] == 200
+        route, index = publish_range(port, secret, payload)
+        ephemeral = dict(payload, deviceId='fixture-without-ranges')
+        assert request(port, '/api/ingest', secret, 'POST', ephemeral)[0] == 200
         with stream(port, secret) as active:
-            assert event(active)[1]['stats']['devices']
+            assert len(event(active)[1]['stats']['devices']) == 2
             stop(process, active)
 
-    with service(exe, directory, secret) as (process, port, _, _):
-        assert request(port, '/api/stats', secret)[1]['devices'] == []
+    with service(exe, directory, secret, expected_devices=1) as (process, port, _, _):
+        assert request(port, route, secret) == (200, index)
+        status, page = request(port, route + f"&revision={index['revision']}&page=0", secret)
+        assert status == 200 and page['rows'][0][3]['totalTokens'] == 350
+        assert [device['deviceId'] for device in request(port, '/api/stats', secret)[1]['devices']] == [DEVICE]
         assert request(port, STATE_ROUTE, secret)[1] == settings
         assert request(port, policy, secret, 'PUT', {'enabled': True, 'owner': owner})[1] == permit
         with stream(port, secret, v4=True) as active:
-            assert event(active)[1]['stats']['devices'] == []
+            assert event(active)[1]['stats']['fixedRangeRevisions'] == {DEVICE: index['revision']}
             stop(process, active)
 
 
