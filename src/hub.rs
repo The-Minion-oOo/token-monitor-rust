@@ -1072,6 +1072,7 @@ async fn health(State(state): State<ServerState>) -> Response {
             "ok": true,
             "role": "hub",
             "runtime": "rust-hub",
+            "hubBuild": crate::hub_build::identity(),
             "deployment": if latest.standalone { "standalone" } else { "desktop" },
             "version": 1,
             "license": env!("CARGO_PKG_LICENSE"),
@@ -1356,6 +1357,24 @@ mod tests {
         assert!(HubSettings::new("1.1.1.1:17324", SECRET.into()).is_err());
         assert!(HubSettings::new(DEFAULT_BIND, "a b".into()).is_err());
         assert!(HubSettings::new("100.64.1.5:17324", SECRET.into()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn hub_health_reports_native_build_without_changing_the_protocol_version() {
+        for (standalone, deployment) in [(false, "desktop"), (true, "standalone")] {
+            let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
+            let server = Server::open(settings, standalone).unwrap();
+            let reply = health(State(server.state)).await;
+            assert_eq!(reply.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(reply.into_body(), 8192).await.unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["role"], "hub");
+            assert_eq!(body["runtime"], "rust-hub");
+            assert_eq!(body["deployment"], deployment);
+            assert_eq!(body["version"], 1);
+            assert_eq!(body["secretRequired"], true);
+            assert_eq!(body["hubBuild"], crate::hub_build::identity());
+        }
     }
 
     #[test]

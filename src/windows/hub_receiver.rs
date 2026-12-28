@@ -108,6 +108,7 @@ pub(super) struct Receiver {
     connection: Option<Connection>,
     endpoint: Option<Endpoint>,
     state: State,
+    build: sync_view::BuildCheck,
     route: [&'static str; 2],
     reported: (State, Option<u64>),
     remote_removal: Option<(String, Instant)>,
@@ -190,6 +191,7 @@ impl Receiver {
             connection: None,
             endpoint: None,
             state: State::default(),
+            build: sync_view::BuildCheck::default(),
             route: ["none"; 2],
             reported: (State::default(), None),
             remote_removal: None,
@@ -713,6 +715,7 @@ impl Receiver {
         let mut lost_title_owner = None;
         if let Some(connection) = &mut self.connection {
             let was = std::mem::replace(&mut self.state, connection.state()).status;
+            self.build.poll(connection, &self.state);
             if self.state.status == Status::Connected && was != Status::Connected {
                 self.name_removal.retry();
             }
@@ -1011,6 +1014,7 @@ impl Receiver {
         self.endpoint = None;
         self.active = None;
         self.state = State::default();
+        self.build = sync_view::BuildCheck::default();
         self.error = None;
         self.remote_removal = None;
         self.history = HistoryView::default();
