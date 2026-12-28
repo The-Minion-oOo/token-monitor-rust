@@ -196,7 +196,7 @@ impl Drawer {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let top = ui.cursor().top();
                 if head.below {
-                    self.margin = [10, 0, 14];
+                    self.margin = [14, 0, 0];
                     self.grip(ui);
                 } else {
                     let (side, above, under) = if head.sheet {

@@ -1320,6 +1320,10 @@ impl Editor {
         if remove {
             self.remove_plan();
         }
+        if self.beside > 0.0 {
+            // The two plan actions sit close to the plan on the bottom sheet.
+            ui.add_space(-9.0);
+        }
         ui.horizontal_wrapped(|ui| {
             ui.add_space(5.0);
             if link(ui, icons::SWITCH, "Switch plan").clicked() {
