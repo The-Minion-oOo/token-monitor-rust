@@ -6,7 +6,8 @@ use super::{Error, Source};
 use crate::windows::currency::written;
 use crate::windows::hub_receiver::AccountIdentity;
 use crate::windows::limit_readings::{
-    Account, Counter, Credits, ENDED, End, Kind, Provider, Quota, Spend, Window, lasting,
+    ANTIGRAVITY_WEEKLY_BLOCK, Account, AntigravityLane, Counter, Credits, ENDED, End, Kind,
+    Provider, Quota, Spend, Window, lasting,
 };
 
 mod cloud;
@@ -19,6 +20,7 @@ pub(super) enum Amount {
     Used(f64),
     Unlimited,
     NoKeyCap,
+    AntigravityLane(AntigravityLane),
     /// A plan that ran out, which has nothing left to count.
     Ended,
     QuotaUnits(String),
@@ -64,6 +66,10 @@ impl Reading {
             Amount::Used(used) => (Some(*used), None),
             Amount::Unlimited => (None, Some("∞".into())),
             Amount::NoKeyCap => (None, None),
+            Amount::AntigravityLane(lane) => (
+                (*lane == AntigravityLane::BlockedByWeekly).then_some(100.0),
+                None,
+            ),
             Amount::Ended => (None, Some(ENDED.into())),
             Amount::QuotaUnits(total) => (None, Some(total.clone())),
             Amount::Balance { currency, total } | Amount::Spent { currency, total } => {
@@ -90,6 +96,9 @@ impl Reading {
         {
             window.money = Some((currency.clone(), total.clone()));
             window.spent = matches!(self.amount, Amount::Spent { .. });
+        }
+        if let Amount::AntigravityLane(lane) = self.amount {
+            window.antigravity_lane = Some(lane);
         }
         window.end = self.end;
         window.spend_detail = self.spend_detail;
@@ -691,14 +700,34 @@ pub(super) fn label(value: &Value) -> Option<&str> {
     })
 }
 
-const WEEKLY_BLOCK: &str =
-    "You have hit your weekly limit, the 5-hour limit does not currently apply.";
-
 fn bucket_kind(bucket: &Value) -> Kind {
-    let names = ["window", "id"].map(|key| bucket[key].as_str().unwrap_or_default());
-    let kinds = names.map(|name| Kind::from_name(&name.replace('_', "-")));
-    let known = kinds.into_iter().find(|kind| *kind != Kind::Other);
-    known.unwrap_or(Kind::Other)
+    ["window", "id"]
+        .into_iter()
+        .filter_map(|key| bucket[key].as_str())
+        .map(|name| {
+            let name = name.trim().to_ascii_lowercase().replace('_', "-");
+            let name = name.strip_suffix(" limit").unwrap_or(&name);
+            let kind = Kind::from_name(name);
+            if kind != Kind::Other {
+                kind
+            } else if name.ends_with("-weekly") {
+                Kind::Weekly
+            } else if ["session", "5h", "5-hour", "five hour", "five-hour"]
+                .into_iter()
+                .any(|alias| {
+                    name == alias
+                        || name
+                            .strip_suffix(alias)
+                            .is_some_and(|base| base.ends_with('-'))
+                })
+            {
+                Kind::Session
+            } else {
+                Kind::Other
+            }
+        })
+        .find(|kind| *kind != Kind::Other)
+        .unwrap_or(Kind::Other)
 }
 
 fn antigravity(body: &Value) -> Result<Vec<Reading>, Error> {
@@ -726,21 +755,23 @@ fn antigravity(body: &Value) -> Result<Vec<Reading>, Error> {
                 && bucket["remaining_fraction"].as_f64() == Some(0.0)
         });
         for bucket in buckets {
+            let kind = bucket_kind(bucket);
             let blocked = spent
                 && disabled(bucket)
-                && bucket_kind(bucket) == Kind::Session
+                && kind == Kind::Session
                 && bucket["description"]
                     .as_str()
-                    .is_some_and(|note| note.starts_with(WEEKLY_BLOCK));
-            let remaining = if blocked {
-                Some(0.0)
-            } else {
-                bucket["remaining_fraction"]
-                    .as_f64()
-                    .filter(|_| !disabled(bucket))
-            };
-            let Some(remaining) = remaining else {
-                continue;
+                    .is_some_and(|note| note.starts_with(ANTIGRAVITY_WEEKLY_BLOCK));
+            let amount = match bucket["remaining_fraction"]
+                .as_f64()
+                .filter(|_| !disabled(bucket))
+            {
+                Some(remaining) => Amount::Used(100.0 - percentage(Some(remaining * 100.0))?),
+                None if blocked => Amount::AntigravityLane(AntigravityLane::BlockedByWeekly),
+                None if matches!(kind, Kind::Session | Kind::Weekly) => {
+                    Amount::AntigravityLane(AntigravityLane::Unavailable)
+                }
+                None => continue,
             };
             if rows.len() == 64 {
                 return Err(Error::Invalid);
@@ -748,13 +779,18 @@ fn antigravity(body: &Value) -> Result<Vec<Reading>, Error> {
             let window = label(&bucket["window"])
                 .or_else(|| label(&bucket["id"]))
                 .ok_or(Error::Invalid)?;
-            let used = 100.0 - percentage(Some(remaining * 100.0))?;
-            rows.push(meter(
-                format!("{name} · {window}"),
-                Amount::Used(used),
-                iso(&bucket["reset_time"])?,
-            ));
+            let window = match kind {
+                Kind::Session if Kind::from_name(window) != kind => "5-hour",
+                Kind::Weekly if Kind::from_name(window) != kind => "Weekly",
+                _ => window,
+            };
+            // A bad timestamp leaves this reading without a reset date.
+            let reset = iso(&bucket["reset_time"]).ok().flatten();
+            rows.push(meter(format!("{name} · {window}"), amount, reset));
         }
+    }
+    if !rows.iter().any(|row| matches!(row.amount, Amount::Used(_))) {
+        rows.clear();
     }
     Ok(rows)
 }

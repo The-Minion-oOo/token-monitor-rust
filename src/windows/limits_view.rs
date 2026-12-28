@@ -1,6 +1,7 @@
 //! The limits of every enabled provider: the Limits page, and the rows Home and the
 //! Dashboard share. Nothing here starts a request.
 
+mod antigravity;
 pub(super) mod compact;
 mod history;
 pub(super) mod list;
@@ -914,33 +915,81 @@ fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect
 
 /// The meters, two on a line. A balance and the odd one at the end take the whole width.
 fn windows(ui: &mut Ui, account: &Account, gap: f32) {
-    let color = account.provider.color(Palette::workspace(ui));
-    let value_color = name_color(ui, account);
+    let colors = [
+        account.provider.color(Palette::workspace(ui)),
+        name_color(ui, account),
+    ];
     let windows = account.windows();
     let top = ui.cursor().min;
     let area = Rect::from_min_size(top, vec2(ui.available_width(), 0.0));
-    let mut rest = windows.as_slice();
-    let mut first = true;
-    while let [window, after @ ..] = rest {
-        let wide = |window: &Window| window.used.is_none();
-        let pair = after.first().filter(|next| !wide(window) && !wide(next));
-        let row: &[Window] = if pair.is_some() {
-            &rest[..2]
+    if account.provider.id() == "antigravity" {
+        if let Some(groups) = antigravity::headings(&windows) {
+            for (index, group) in groups.iter().enumerate() {
+                if index != 0 {
+                    ui.add_space(10.0);
+                }
+                let heading = line(ui, 16.0);
+                let style = font(ui, 11.0);
+                let look = Look::of(ui);
+                ends(
+                    ui,
+                    heading,
+                    0.0,
+                    [(group.name, &style, look.text), ("", &style, look.muted)],
+                );
+                window_rows(ui, group.windows.iter().copied(), gap, colors, true, true);
+            }
         } else {
-            &rest[..1]
+            window_rows(
+                ui,
+                antigravity::legacy_weekly(&windows),
+                gap,
+                colors,
+                false,
+                false,
+            );
+        }
+    } else {
+        window_rows(ui, &windows, gap, colors, false, true);
+    }
+    let area = area.with_max_y(ui.min_rect().bottom());
+    history::attach(ui, area, account, &windows, colors[0]);
+}
+
+fn window_rows<'a>(
+    ui: &mut Ui,
+    windows: impl IntoIterator<Item = &'a Window>,
+    gap: f32,
+    colors: [Color32; 2],
+    grouped: bool,
+    pair_rows: bool,
+) {
+    let mut windows = windows.into_iter().peekable();
+    let mut first = true;
+    while let Some(window) = windows.next() {
+        let fits = |window: &Window| grouped || window.used.is_some();
+        let next = if pair_rows && fits(window) {
+            windows.next_if(|next| fits(next))
+        } else {
+            None
         };
-        rest = &rest[row.len()..];
+        let row = std::iter::once(window).chain(next);
         if !std::mem::take(&mut first) {
             ui.add_space(10.0);
         }
-        let resets = row.iter().any(|window| window.reset.is_some());
+        let resets = window.reset.is_some() || next.is_some_and(|next| next.reset.is_some());
         let rect = line(ui, if resets { 41.0 } else { 25.0 });
-        let width = (rect.width() - gap * (row.len() - 1) as f32) / row.len() as f32;
-        for (index, window) in row.iter().enumerate() {
+        let width = if next.is_some() {
+            (rect.width() - gap) / 2.0
+        } else {
+            rect.width()
+        };
+        for (index, window) in row.enumerate() {
             let left = rect.left() + (width + gap) * index as f32;
             let min = egui::pos2(left, rect.top());
             let rect = Rect::from_min_size(min, vec2(width, rect.height()));
-            meter(ui, rect, window, color, value_color);
+            let period = grouped.then(|| antigravity::period(window));
+            meter(ui, rect, window, colors, period);
             // The history of the account says it too.
             let card = limit_settings::history_card(ui.ctx()) == QuotaHistory::Hover;
             let detail = window.detail.as_ref();
@@ -957,18 +1006,25 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
             }
         }
     }
-    let area = area.with_max_y(ui.min_rect().bottom());
-    history::attach(ui, area, account, &windows, color);
 }
 
-fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32, value_color: Color32) {
+fn meter(
+    ui: &mut Ui,
+    rect: Rect,
+    window: &Window,
+    [color, value_color]: [Color32; 2],
+    period: Option<&str>,
+) {
     let look = Look::of(ui);
     let now = Utc::now();
     let show_used = limit_settings::show_used(ui.ctx());
     let ended = window.reset.is_some_and(|reset| reset <= now);
     let scale = (egui::TextStyle::Small.resolve(ui.style()).size / 9.75).max(1.0);
     let top = Rect::from_min_size(rect.min, vec2(rect.width(), 14.0 * scale));
-    let title = window.title(language(ui), false);
+    let title = match period {
+        Some(period) => phrase(ui, period).into(),
+        None => window.title(language(ui), false),
+    };
     let value = value_now(language(ui), window, show_used, now);
     let small = font(ui, 10.0);
     ends(
@@ -979,16 +1035,18 @@ fn meter(ui: &mut Ui, rect: Rect, window: &Window, color: Color32, value_color: 
     );
     let bar = Rect::from_min_size(top.left_bottom() + vec2(0.0, 4.0), vec2(rect.width(), 6.0));
     let painter = ui.painter();
-    painter.rect_filled(bar, 3, look.tint(color, 0.16));
-    let share = if ended {
-        0.0
-    } else {
-        window.meter_share(show_used)
-    };
-    let strong = window.kind == Kind::Session || window.used.is_none();
-    if share > 0.0 {
-        let fill = Rect::from_min_size(bar.min, vec2(bar.width() * share, 6.0));
-        painter.rect_filled(fill, 3, look.tint(color, if strong { 0.95 } else { 0.68 }));
+    if window.shows_meter() {
+        painter.rect_filled(bar, 3, look.tint(color, 0.16));
+        let share = if ended {
+            0.0
+        } else {
+            window.meter_share(show_used)
+        };
+        let strong = window.kind == Kind::Session || window.used.is_none();
+        if share > 0.0 {
+            let fill = Rect::from_min_size(bar.min, vec2(bar.width() * share, 6.0));
+            painter.rect_filled(fill, 3, look.tint(color, if strong { 0.95 } else { 0.68 }));
+        }
     }
     let foot = bar.bottom() + 2.0;
     if foot + 9.0 <= rect.bottom() {

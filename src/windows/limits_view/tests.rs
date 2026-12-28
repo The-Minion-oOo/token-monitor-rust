@@ -114,7 +114,7 @@ fn the_limits_meter_draws_only_the_funds_that_remain() {
         });
         let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
             let rect = Rect::from_min_size(egui::pos2(8.0, 8.0), vec2(200.0, 25.0));
-            meter(ui, rect, &balance, Color32::GREEN, Color32::WHITE);
+            meter(ui, rect, &balance, [Color32::GREEN, Color32::WHITE], None);
         });
         output.textures_delta.clear();
         output

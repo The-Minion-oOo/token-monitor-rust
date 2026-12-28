@@ -314,6 +314,26 @@ impl Spend {
     }
 }
 
+pub(super) const ANTIGRAVITY_WEEKLY_BLOCK: &str =
+    "You have hit your weekly limit, the 5-hour limit does not currently apply.";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AntigravityLane {
+    Unreported,
+    Unavailable,
+    BlockedByWeekly,
+}
+
+/// Grouped Antigravity labels use a period suffix. Legacy labels name only a model.
+pub(super) fn antigravity_group(label: &str, kind: Kind) -> Option<&str> {
+    let (group, period) = label.trim().rsplit_once(char::is_whitespace)?;
+    if !matches!(kind, Kind::Session | Kind::Weekly) || Kind::from_name(period) != kind {
+        return None;
+    }
+    let group = group.trim_end().trim_end_matches('·').trim_end();
+    (!group.is_empty()).then_some(group)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Window {
     /// Its account's place in `Quota::accounts`.
@@ -334,6 +354,7 @@ pub(super) struct Window {
     /// A pool a provider reports beside the account's own windows.
     pub(super) extra: bool,
     pub(super) used: Option<f64>,
+    pub(super) antigravity_lane: Option<AntigravityLane>,
     /// A balance or another reading without a percentage.
     pub(super) amount: Option<String>,
     /// The currency and the number of a balance, or of what was `spent`.
@@ -444,6 +465,7 @@ impl Window {
             account: true,
             extra: false,
             used: Some(used.clamp(0.0, 100.0)),
+            antigravity_lane: None,
             amount: None,
             money: None,
             spent: false,
@@ -491,6 +513,7 @@ impl Window {
             minutes: 0,
             length: lasting(minutes.unwrap_or(usual)),
             used: used.map(|used| used.clamp(0.0, 100.0)),
+            antigravity_lane: None,
             amount,
             money: None,
             spent: false,
@@ -504,6 +527,10 @@ impl Window {
 
     pub(super) fn left(&self) -> Option<f64> {
         self.used.map(|used| 100.0 - used)
+    }
+
+    pub(super) fn shows_meter(&self) -> bool {
+        self.antigravity_lane.is_none() || self.used.is_some()
     }
 
     /// A top-up meter uses the remaining funds and this month's spend for display.
@@ -885,7 +912,11 @@ impl Quota {
     /// One window of each kind, shortest first and those without a percentage
     /// last. The account's own window stands for its kind, then the tightest pool.
     fn ranked(&self) -> Vec<&Window> {
-        let mut windows: Vec<_> = self.windows.iter().filter(|window| !window.extra).collect();
+        let mut windows: Vec<_> = self
+            .windows
+            .iter()
+            .filter(|window| !window.extra && window.shows_meter())
+            .collect();
         let used = |window: &Window| window.used.filter(|_| window.kind != Kind::Other);
         windows.sort_by(|a, b| {
             let rank = |window: &Window| (window.kind, !window.account);
