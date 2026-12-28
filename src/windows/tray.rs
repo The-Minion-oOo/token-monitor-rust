@@ -578,6 +578,7 @@ struct MenuCommands {
     dock_checks: Vec<(CheckMenuItem, edge_dock::Shortcut)>,
     version: MenuItem,
     settings: MenuItem,
+    restart_plugins: MenuItem,
     quit: MenuItem,
     /// The menu that the icon has now.
     root: RefCell<Option<Menu>>,
@@ -617,6 +618,9 @@ impl MenuCommands {
         };
         let refresh = item(Phrase("Refresh Now"), || Action::RefreshTray);
         let settings = item(Phrase("Settings…"), || Action::Settings);
+        let restart_plugins = item(Phrase("Restart without plugins"), || {
+            Action::RestartWithoutPlugins
+        });
         let quit = item(Phrase("Quit Token Monitor"), || Action::Quit);
         let recap = item(Phrase("{year} Recap"), || Action::Recap);
         let dashboard = item(Page(Text::Dashboard), || Action::Dashboard);
@@ -653,6 +657,7 @@ impl MenuCommands {
             dock: submenu(Page(Text::EdgeDock)),
             dock_checks: Vec::new(),
             settings,
+            restart_plugins,
             quit,
             labels: Vec::new(),
         };
@@ -784,6 +789,7 @@ impl MenuCommands {
         }
         menu.append(&self.version)?;
         menu.append(&self.settings)?;
+        menu.append(&self.restart_plugins)?;
         menu.append(&self.quit)?;
         self.root.replace(Some(menu.clone()));
         Ok(menu)

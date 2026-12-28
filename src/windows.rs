@@ -260,12 +260,14 @@ enum Action {
     Hide,
     Refresh,
     RefreshTray,
+    RestartWithoutPlugins,
     Quit,
 }
 
 struct Options {
     config: Config,
     benchmark: bool,
+    plugins_safe_mode: bool,
     claude_statusline: bool,
     claude_history_profile: Option<String>,
     tray_start: bool,
@@ -286,6 +288,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
     let mut scanner = None;
     let mut profile = None;
     let mut benchmark = false;
+    let mut plugins_safe_mode = false;
     let mut claude_statusline = false;
     let mut claude_history_profile = None;
     let mut start_in_tray = false;
@@ -312,6 +315,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
                 profile = Some(std::path::absolute(folder)?);
             }
             Some("--benchmark") => benchmark = true,
+            Some("--plugins-safe-mode") => plugins_safe_mode = true,
             Some("--claude-statusline") => claude_statusline = true,
             Some("--claude-history-profile") => {
                 claude_history_profile = Some(args.next()
@@ -493,6 +497,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             preserve_deleted: true,
         },
         benchmark,
+        plugins_safe_mode,
         claude_statusline,
         claude_history_profile,
         tray_start: start_in_tray,
@@ -572,15 +577,34 @@ pub fn run() -> eframe::Result {
         viewport,
         ..Default::default()
     };
+    let restart = Arc::new(AtomicBool::new(false));
+    let request = (!options.benchmark).then(|| Arc::clone(&restart));
     eframe::run_native(
         TITLE,
         native,
         Box::new(move |cc| {
             let mut app = TrayApp::new(cc.egui_ctx.clone(), options, launches)?;
             app.placement = placement;
+            app.restart_without_plugins = request;
             Ok(Box::new(app))
         }),
-    )
+    )?;
+    drop(instance);
+    if restart.load(Ordering::Relaxed) {
+        restart_plugins_safe().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    }
+    Ok(())
+}
+
+fn restart_plugins_safe() -> io::Result<()> {
+    let args = env::args_os()
+        .skip(1)
+        .filter(|argument| argument != "--plugins-safe-mode");
+    std::process::Command::new(env::current_exe()?)
+        .args(args)
+        .arg("--plugins-safe-mode")
+        .spawn()
+        .map(|_| ())
 }
 
 fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
@@ -2403,6 +2427,7 @@ struct TrayApp {
     provider_status: crate::desktop_status::Status,
     discord: crate::discord_presence::Presence,
     plugins: desktop_plugins::Plugins,
+    restart_without_plugins: Option<Arc<AtomicBool>>,
     language: desktop_locale::Settings,
     import: desktop_import::Wizard,
     import_scanner: Option<PathBuf>,
@@ -2689,7 +2714,12 @@ impl TrayApp {
             reported_accounts: Vec::new(),
             provider_status: crate::desktop_status::Status::open(&state_root, options.benchmark),
             discord: crate::discord_presence::Presence::open(&state_root, options.benchmark),
-            plugins: desktop_plugins::Plugins::open(&state_root, options.benchmark),
+            plugins: desktop_plugins::Plugins::open_windows(
+                &state_root,
+                options.benchmark,
+                options.plugins_safe_mode,
+            ),
+            restart_without_plugins: None,
             language: desktop_locale::Settings::open(&state_root, &ctx, options.benchmark),
             import: desktop_import::Wizard::open(&state_root),
             import_scanner: options.scanner_override,
@@ -5622,6 +5652,12 @@ impl eframe::App for TrayApp {
                     self.refresh();
                     self.tray.refreshing = Some(self.refresh_button.usage);
                 }
+                Action::RestartWithoutPlugins => {
+                    if let Some(request) = &self.restart_without_plugins {
+                        request.store(true, Ordering::Relaxed);
+                        self.quit(ctx);
+                    }
+                }
                 Action::Quit => self.quit(ctx),
             }
         }
@@ -6158,6 +6194,7 @@ mod tests {
             let options = Options {
                 config: Config::fixture(root.path()),
                 benchmark: true,
+                plugins_safe_mode: false,
                 claude_statusline: false,
                 claude_history_profile: None,
                 tray_start,
@@ -6189,6 +6226,7 @@ mod tests {
         let options = Options {
             config: Config::fixture(root.path()),
             benchmark: true,
+            plugins_safe_mode: false,
             claude_statusline: false,
             claude_history_profile: None,
             tray_start: false,
@@ -6271,6 +6309,7 @@ mod tests {
         let options = Options {
             config: Config::fixture(root.path()),
             benchmark: true,
+            plugins_safe_mode: false,
             claude_statusline: false,
             claude_history_profile: None,
             tray_start: false,

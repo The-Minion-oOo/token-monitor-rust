@@ -6,7 +6,7 @@ use crate::desktop_look::rows;
 use crate::desktop_ui::Compact;
 use crate::profile_json;
 use crate::scanner_report::Tool;
-use chrono::{Local, NaiveDate};
+use chrono::{Local, NaiveDate, Utc};
 use eframe::egui::{Context, Ui};
 use ipc::Endpoint;
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,32 @@ pub(super) struct Activity {
     details: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timestamps: Option<Timestamps>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buttons: Option<[Button; 1]>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct Timestamps {
+    start: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct Button {
+    label: &'static str,
+    url: &'static str,
+}
+
+impl Activity {
+    fn running_since(mut self, start: i64) -> Self {
+        self.timestamps = Some(Timestamps { start });
+        self.buttons = Some([Button {
+            label: "View on GitHub",
+            url: "https://github.com/The-Minion-oOo/token-monitor-rust",
+        }]);
+        self
+    }
 }
 
 pub(crate) struct Today {
@@ -86,6 +112,8 @@ impl Today {
             kind: 0,
             details,
             state,
+            timestamps: None,
+            buttons: None,
         }
     }
 }
@@ -122,6 +150,7 @@ pub(crate) struct Presence {
     worker_failed: bool,
     state: State,
     activation: u64,
+    started_at: Option<i64>,
     published_request: Option<Request>,
 }
 
@@ -155,6 +184,7 @@ impl Presence {
             worker_failed: false,
             state: State::Idle,
             activation: 0,
+            started_at: None,
             published_request: None,
         }
     }
@@ -216,6 +246,7 @@ impl Presence {
         let opting_out = self.saved.enabled && !next.enabled;
         if opting_out {
             self.saved = next;
+            self.started_at = None;
             self.change(None);
         }
         self.preferences_error = profile_json::write(&self.path, &next).is_err();
@@ -223,6 +254,9 @@ impl Presence {
             self.unsaved_opt_out |= opting_out;
         } else {
             self.unsaved_opt_out = false;
+            if next.enabled && !previous.enabled {
+                self.started_at = Some(Utc::now().timestamp_millis());
+            }
             self.saved = next;
             self.activation = self.activation.wrapping_add(1);
             self.worker_failed = false;
@@ -252,7 +286,13 @@ impl Presence {
                 application,
                 day: today.day,
                 expires: crate::hub_wire::usage_window_ends(today.day)[0],
-                activity: today.activity(self.saved.include_tool, self.saved.include_estimate),
+                activity: today
+                    .activity(self.saved.include_tool, self.saved.include_estimate)
+                    .running_since(
+                        *self
+                            .started_at
+                            .get_or_insert_with(|| Utc::now().timestamp_millis()),
+                    ),
             }),
             _ => None,
         };

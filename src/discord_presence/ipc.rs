@@ -292,7 +292,12 @@ mod tests {
                 let nonce = value["nonce"].as_str().unwrap();
                 nonces.push(nonce.to_owned());
                 let expected = if should_publish {
-                    json!({"pid":std::process::id(),"activity":{"type":0,"details":"350 tokens today"}})
+                    json!({"pid":std::process::id(),"activity":{
+                        "type":0,
+                        "details":"350 tokens today",
+                        "timestamps":{"start":1735689600000_i64},
+                        "buttons":[{"label":"View on GitHub","url":"https://github.com/The-Minion-oOo/token-monitor-rust"}],
+                    }})
                 } else {
                     json!({"pid":std::process::id()})
                 };
@@ -313,7 +318,10 @@ mod tests {
                 kind: 0,
                 details: "350 tokens today".into(),
                 state: None,
-            };
+                timestamps: None,
+                buttons: None,
+            }
+            .running_since(1735689600000);
             rpc.activity(Some(&activity)).await.unwrap();
             rpc.activity(None).await.unwrap();
             service.await.unwrap();

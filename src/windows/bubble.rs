@@ -803,7 +803,7 @@ mod tests {
         let currency = currency::Settings::open(root.path()).display();
         let update = |bubble: &mut Bubble| {
             with_facts(None, |facts| {
-                bubble.update(&ctx, currency, false, || Facts { ..*facts });
+                bubble.update(&ctx, currency, false, false, || Facts { ..*facts });
             });
         };
         update(&mut bubble);
