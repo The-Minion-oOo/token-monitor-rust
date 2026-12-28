@@ -1,8 +1,7 @@
 use super::appearance::Palette;
 use super::{
     BenchmarkEvent, Page, Period, PluginPageAction, TrayApp, UsageView,
-    collection_settings::Change, emit_benchmark, frame_window, limits_view, model_settings,
-    tool_details,
+    collection_settings::Change, emit_benchmark, frame_window, limits_view, tool_details,
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
@@ -434,6 +433,12 @@ impl TrayApp {
             Section::Collection => {
                 self.collection_ui(ui, frame);
                 fold_card(ui, "Models and pricing", "", None, |ui| {
+                    let mut automatic = self.collection_settings.auto_prices();
+                    if rows::switch(ui, "Refresh prices automatically", &mut automatic) {
+                        self.collection_settings.set_auto_prices(automatic);
+                        self.collector
+                            .schedule_prices(self.collection_settings.auto_prices());
+                    }
                     let idle = !self.refreshing_prices;
                     if rows::button_row(ui, "Pricing catalogs", "Refresh prices", idle).clicked() {
                         self.refreshing_prices = true;
@@ -447,16 +452,8 @@ impl TrayApp {
                         .lifetime
                         .iter()
                         .chain(self.recent_models.iter().map(|r| &r.today));
-                    match self.model_settings.ui(ui, reports) {
-                        model_settings::Change::None => {}
-                        model_settings::Change::Alias => {
-                            self.session_view.filtered_day = None;
-                            self.edge_dock.invalidate();
-                            // Its day details hold the names.
-                            self.dashboard_window.invalidate_activity_frame();
-                        }
-                        model_settings::Change::Price => self.refresh_model_costs(),
-                    }
+                    let change = self.model_settings.ui(ui, reports);
+                    self.apply_model_settings_change(change);
                 });
             }
             Section::Limits => {
@@ -596,6 +593,27 @@ impl TrayApp {
             Change::None => {}
             Change::Restart => self.restart_collection(ctx, false),
             Change::FullScan => self.collector.full_scan(),
+            Change::ToolScan(tool) => {
+                self.collection_settings.tool_scan_started(tool);
+                let sent = self
+                    .snapshot_sequence
+                    .zip(self.snapshot.as_ref())
+                    .is_some_and(|(sequence, snapshot)| {
+                        self.collector.scan_tool(crate::usage::ToolScan {
+                            tool,
+                            sequence,
+                            prices: self.collector.price_revision(),
+                            snapshot: snapshot.clone(),
+                            models: self.live_models.clone(),
+                        })
+                    });
+                if !sent {
+                    self.collection_settings.tool_scan_finished(
+                        tool,
+                        Err("Refresh today's usage before scanning one tool."),
+                    );
+                }
+            }
             Change::ClearArchive => self.restart_collection(ctx, true),
             Change::SeparateQoder(separate) => self.display.separate_qoder(ctx, separate),
         }

@@ -5,7 +5,7 @@ use crate::windows::profile_json;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -102,12 +102,22 @@ impl Identity {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-struct Edit {
+#[serde(untagged)]
+enum Edit {
+    Label(Label),
+    Order {
+        provider: String,
+        order: Vec<String>,
+    },
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Label {
     key: String,
     label: String,
 }
 
-impl Edit {
+impl Label {
     fn account(&self) -> Option<(Provider, &str)> {
         let (provider, key) = match self.key.split_once('/') {
             Some(("codex", _)) => return None,
@@ -115,6 +125,20 @@ impl Edit {
             None => (Provider::Codex, self.key.as_str()),
         };
         digest_key(key).then_some((provider, key))
+    }
+}
+
+impl Edit {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Label(label) => label.account().is_some_and(|(provider, key)| {
+                normalized_edit(provider, key, &label.label)
+                    .is_ok_and(|normalized| normalized.label == label.label)
+            }),
+            Self::Order { provider, order } => {
+                Provider::find(provider).is_some() && valid_order(order)
+            }
+        }
     }
 }
 
@@ -159,14 +183,7 @@ impl AccountSync {
         let journal = profile_json::read::<Journal>(&path).ok().filter(|journal| {
             journal.0.values().map(Vec::len).sum::<usize>() <= MAX_EDITS
                 && journal.0.iter().all(|(destination, edits)| {
-                    digest_key(destination)
-                        && !edits.is_empty()
-                        && edits.iter().all(|edit| {
-                            edit.account().is_some_and(|(provider, key)| {
-                                normalized_edit(provider, key, &edit.label)
-                                    .is_ok_and(|normalized| normalized.label == edit.label)
-                            })
-                        })
+                    digest_key(destination) && !edits.is_empty() && edits.iter().all(Edit::valid)
                 })
         });
         Self {
@@ -204,8 +221,12 @@ impl AccountSync {
         self.pending()
             .iter()
             .rev()
-            .find(|edit| edit.account() == Some((provider, key)))
-            .map(|edit| edit.label.as_str())
+            .find_map(|edit| match edit {
+                Edit::Label(label) if label.account() == Some((provider, key)) => {
+                    Some(label.label.as_str())
+                }
+                _ => None,
+            })
             .or_else(|| self.sync.document.as_ref()?.value[provider.name()]["labels"][key].as_str())
             .filter(|value| !value.is_empty())
     }
@@ -214,10 +235,27 @@ impl AccountSync {
         if self.sync.denied || self.sync.unsupported {
             return None;
         }
-        self.sync.document.as_ref()?.value[provider.name()]["order"]
-            .as_array()?
+        let name = provider.name();
+        let document = self.sync.document.as_ref();
+        let order = document
+            .and_then(|doc| doc.value[name]["order"].as_array())
+            .map_or(&[][..], Vec::as_slice);
+        let mut pending = self.pending().iter().rev().filter_map(|edit| match edit {
+            Edit::Order { provider, order } if provider == name => Some(order),
+            _ => None,
+        });
+        let Some(latest) = pending.next() else {
+            return order.iter().position(|item| item.as_str() == Some(key));
+        };
+        let mut seen = BTreeSet::new();
+        latest
             .iter()
-            .position(|item| item.as_str() == Some(key))
+            .chain(pending.flatten())
+            .map(String::as_str)
+            .chain(order.iter().filter_map(Value::as_str))
+            .filter(|item| seen.insert(*item))
+            .take(MAX_LABELS)
+            .position(|item| item == key)
     }
 
     pub(super) fn queue(
@@ -226,7 +264,31 @@ impl AccountSync {
         key: &str,
         label: &str,
     ) -> Result<(), &'static str> {
-        let edit = normalized_edit(provider, key, label)?;
+        let edit = Edit::Label(normalized_edit(provider, key, label)?);
+        self.queue_edit(edit)?;
+        self.note = Some("Account label queued.");
+        Ok(())
+    }
+
+    pub(super) fn queue_order(&mut self, provider: Provider, order: Vec<String>, status: Status) {
+        if !valid_order(&order)
+            || self.destination.is_none()
+            || self.sync.denied
+            || self.sync.unsupported
+            || !matches!(status, Status::Connected | Status::Reconnecting)
+        {
+            return;
+        }
+        let edit = Edit::Order {
+            provider: provider.name().into(),
+            order,
+        };
+        if let Err(error) = self.queue_edit(edit) {
+            self.note = Some(error);
+        }
+    }
+
+    fn queue_edit(&mut self, edit: Edit) -> Result<(), &'static str> {
         let destination = self
             .destination
             .as_ref()
@@ -247,7 +309,6 @@ impl AccountSync {
         self.store(next)?;
         self.sync.retry_at = None;
         self.sync.waiting_for_room = false;
-        self.note = Some("Account label queued.");
         Ok(())
     }
 
@@ -476,13 +537,19 @@ fn digest_key(value: &str) -> bool {
     })
 }
 
-fn normalized_edit(provider: Provider, key: &str, label: &str) -> Result<Edit, &'static str> {
+fn valid_order(order: &[String]) -> bool {
+    let mut seen = BTreeSet::new();
+    (2..=MAX_LABELS).contains(&order.len())
+        && order.iter().all(|key| digest_key(key) && seen.insert(key))
+}
+
+fn normalized_edit(provider: Provider, key: &str, label: &str) -> Result<Label, &'static str> {
     if !digest_key(key) {
         return Err("This account could not be matched to the Hub.");
     }
     let namespace = provider.name();
     let normalized = KIND.normalize(&json!({(namespace):{"labels":{(key):label},"order":[]}}))?;
-    Ok(Edit {
+    Ok(Label {
         // An older build rejects a provider-scoped entry before it can replay it as Codex.
         key: if provider == Provider::Codex {
             key.to_owned()
@@ -512,16 +579,38 @@ fn replay(base: &Value, edits: &[Edit]) -> Result<Batch, &'static str> {
         .ok_or("Invalid account settings on this Hub.")?;
     let mut accepted = Vec::new();
     for (i, edit) in edits.iter().enumerate() {
-        let (provider, key) = edit.account().ok_or("Invalid pending account label.")?;
-        let group = groups
-            .entry(provider.name())
-            .or_insert_with(|| json!({"labels":{},"order":[]}));
-        let labels = group["labels"]
-            .as_object_mut()
-            .ok_or("Invalid account labels on this Hub.")?;
-        if labels.contains_key(key) || labels.len() < MAX_LABELS {
-            labels.insert(key.to_owned(), edit.label.clone().into());
-            accepted.push(i);
+        match edit {
+            Edit::Label(label) => {
+                let (provider, key) = label.account().ok_or("Invalid pending account label.")?;
+                let group = groups
+                    .entry(provider.name())
+                    .or_insert_with(|| json!({"labels":{},"order":[]}));
+                let labels = group["labels"]
+                    .as_object_mut()
+                    .ok_or("Invalid account labels on this Hub.")?;
+                if labels.contains_key(key) || labels.len() < MAX_LABELS {
+                    labels.insert(key.to_owned(), label.label.clone().into());
+                    accepted.push(i);
+                }
+            }
+            Edit::Order { provider, order } => {
+                let group = groups
+                    .entry(provider.as_str())
+                    .or_insert_with(|| json!({"labels":{},"order":[]}));
+                let previous = group["order"]
+                    .as_array()
+                    .ok_or("Invalid account order on this Hub.")?;
+                let mut seen = BTreeSet::new();
+                group["order"] = order
+                    .iter()
+                    .map(String::as_str)
+                    .chain(previous.iter().filter_map(Value::as_str))
+                    .filter(|key| seen.insert(*key))
+                    .take(MAX_LABELS)
+                    .map(Value::from)
+                    .collect();
+                accepted.push(i);
+            }
         }
     }
     Ok(Batch {
@@ -565,7 +654,7 @@ mod tests {
             "codex": {"labels": {(PERSONAL): "Personal", (WORK): "Before"}, "order": [PERSONAL, WORK]},
             "claude": {"labels": {"fixture": "Other provider"}, "order": []}
         });
-        let edit = normalized_edit(Provider::Codex, WORK, "").unwrap();
+        let edit = Edit::Label(normalized_edit(Provider::Codex, WORK, "").unwrap());
         let changed = replay(&current, &[edit]).unwrap().value;
         assert_eq!(changed["codex"]["labels"][PERSONAL], "Personal");
         assert_eq!(changed["codex"]["labels"][WORK], "");
@@ -597,7 +686,10 @@ mod tests {
             accounts.edit_draft(Provider::Volcengine, WORK).text,
             "Ark draft"
         );
-        assert!(!digest_key(&accounts.pending()[1].key));
+        let Edit::Label(label) = &accounts.pending()[1] else {
+            panic!("label edit")
+        };
+        assert!(!digest_key(&label.key));
 
         let mut reopened = AccountSync::open(root.path());
         reopened.select(Some(PERSONAL.to_owned()));
@@ -622,6 +714,54 @@ mod tests {
         assert_eq!(reopened.rank(Provider::Volcengine, WORK), Some(0));
         assert_eq!(reopened.rank(Provider::Volcengine, PERSONAL), Some(1));
         assert_eq!(reopened.rank(Provider::Codex, WORK), None);
+    }
+
+    #[test]
+    fn queued_order_replays_with_remote_names_and_accounts_at_the_same_hub() {
+        let root = tempfile::tempdir().unwrap();
+        let mut accounts = AccountSync::open(root.path());
+        accounts.select(Some(PERSONAL.to_owned()));
+        accounts.queue_order(
+            Provider::Codex,
+            vec![WORK.to_owned(), "unverified".to_owned()],
+            Status::Connected,
+        );
+        assert!(accounts.pending().is_empty());
+        accounts.queue_order(
+            Provider::Codex,
+            vec![WORK.to_owned(), PERSONAL.to_owned()],
+            Status::Disconnected,
+        );
+        assert!(accounts.pending().is_empty());
+        accounts.queue_order(
+            Provider::Codex,
+            vec![WORK.to_owned(), PERSONAL.to_owned()],
+            Status::Connected,
+        );
+        accounts.queue(Provider::Codex, WORK, "Second").unwrap();
+        assert_eq!(accounts.rank(Provider::Codex, WORK), Some(0));
+
+        let mut reopened = AccountSync::open(root.path());
+        reopened.select(Some(WORK.to_owned()));
+        assert!(reopened.pending().is_empty());
+        assert_eq!(reopened.rank(Provider::Codex, WORK), None);
+        reopened.select(Some(PERSONAL.to_owned()));
+        assert_eq!(reopened.pending().len(), 2);
+        let remote = Identity::from_verified_parts(Provider::Codex, &["fixture third"]).key;
+        let base = json!({
+            "codex": {"labels": {(PERSONAL): "Same name", (&remote): "Same name"},
+                      "order": [PERSONAL, &remote, WORK]},
+            "workbuddy": {"labels": {}, "order": [PERSONAL, WORK]}
+        });
+        let batch = replay(&base, reopened.pending()).unwrap();
+        assert_eq!(batch.accepted, [0, 1]);
+        assert_eq!(
+            batch.value["codex"]["order"],
+            json!([WORK, PERSONAL, remote])
+        );
+        assert_eq!(batch.value["codex"]["labels"][&remote], "Same name");
+        assert_eq!(batch.value["codex"]["labels"][WORK], "Second");
+        assert_eq!(batch.value["workbuddy"], base["workbuddy"]);
     }
 
     #[test]
@@ -700,7 +840,10 @@ mod tests {
         let mut reopened = AccountSync::open(root.path());
         reopened.select(Some(PERSONAL.to_owned()));
         assert_eq!(reopened.pending().len(), 1);
-        assert_eq!(reopened.pending()[0].key, WORK);
+        let Edit::Label(label) = &reopened.pending()[0] else {
+            panic!("label edit")
+        };
+        assert_eq!(label.key, WORK);
     }
 
     #[test]

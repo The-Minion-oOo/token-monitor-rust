@@ -12,7 +12,7 @@ use crate::projects::Project;
 use crate::session_activity::{Setup, State};
 use crate::session_history::GroupKind;
 use crate::usage::{ByTool, HomeSession, SessionCost, Tool, WorkEntry, WorkReport};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{self, Align2, FontId, RichText, Ui, pos2, vec2};
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -88,7 +88,12 @@ impl Data<'_> {
 }
 
 /// What the rows came from, with each live item's state and whether it finished.
-type Source = (Arc<WorkReport>, Arc<[HomeSession]>, Vec<(State, bool)>);
+struct Source {
+    report: Arc<WorkReport>,
+    live: Arc<[HomeSession]>,
+    local_states: Vec<(State, bool)>,
+    remote_states: BTreeMap<usize, (State, bool)>,
+}
 
 /// The first rows of the list and of Live Flow, matched with live activity.
 /// Worked out again only when a report or an activity state changes.
@@ -115,7 +120,7 @@ pub(super) struct Row {
 }
 
 impl Rows {
-    pub(super) fn update(&mut self, data: &Data<'_>) {
+    pub(super) fn update(&mut self, data: &Data<'_>, ctx: &egui::Context) {
         let Some(report) = data.report else {
             *self = Self {
                 version: self.version,
@@ -127,13 +132,40 @@ impl Rows {
         let states: Vec<_> = live
             .map(|item| (item.state(data.now), item.finished(data.now)))
             .collect();
-        let known = self.source.as_ref().is_some_and(|(old, live, seen)| {
-            Arc::ptr_eq(old, report) && Arc::ptr_eq(live, data.live) && *seen == states
+        let mut remote = BTreeMap::new();
+        let mut next = None;
+        if data.current {
+            for (&index, activity) in &report.remote_activity {
+                let device = data.device(report.sessions[index].owner.as_deref());
+                let observed = device
+                    .filter(|device| !device.stale)
+                    .and_then(|device| device.observed_at);
+                let Some(observed) = observed else { continue };
+                let expiry =
+                    (activity.at + TimeDelta::minutes(10)).min(observed + TimeDelta::minutes(2));
+                if activity.at > data.now + TimeDelta::seconds(30)
+                    || observed > data.now + TimeDelta::seconds(30)
+                    || expiry <= data.now
+                {
+                    continue;
+                }
+                remote.insert(index, (activity.state, activity.finished));
+                next = Some(next.map_or(expiry, |current: DateTime<Utc>| current.min(expiry)));
+            }
+        }
+        if let Some(wait) = next.and_then(|expiry| (expiry - data.now).to_std().ok()) {
+            ctx.request_repaint_after(wait);
+        }
+        let known = self.source.as_ref().is_some_and(|old| {
+            Arc::ptr_eq(&old.report, report)
+                && Arc::ptr_eq(&old.live, data.live)
+                && old.local_states == states
+                && old.remote_states == remote
         });
         if !known {
             *self = Self {
                 version: self.version + 1,
-                ..Self::new(report, data.live, states)
+                ..Self::new(report, data.live, states, remote)
             };
         }
     }
@@ -142,6 +174,7 @@ impl Rows {
         report: &Arc<WorkReport>,
         items: &Arc<[HomeSession]>,
         states: Vec<(State, bool)>,
+        remote: BTreeMap<usize, (State, bool)>,
     ) -> Self {
         let positions: BTreeMap<_, _> = items
             .iter()
@@ -161,7 +194,9 @@ impl Rows {
             .collect();
         let state = |row: &usize| {
             live.get(row)
-                .map_or((State::Idle, false), |&item| states[item])
+                .map(|&item| states[item])
+                .or_else(|| remote.get(row).copied())
+                .unwrap_or((State::Idle, false))
         };
         let mut top: Vec<_> = report
             .entries
@@ -204,6 +239,7 @@ impl Rows {
         // Every active row counts towards its workspace, also one below the limit.
         let running: BTreeSet<_> = live
             .keys()
+            .chain(remote.keys())
             .filter(|row| state(row).0 != State::Idle)
             .map(|&row| {
                 let session = &report.sessions[row].session;
@@ -243,15 +279,26 @@ impl Rows {
             active_in,
             active_workspace,
             live,
-            source: Some((Arc::clone(report), Arc::clone(items), states)),
+            source: Some(Source {
+                report: Arc::clone(report),
+                live: Arc::clone(items),
+                local_states: states,
+                remote_states: remote,
+            }),
             version: 0,
         }
     }
 
     /// What a session, by its position in the report, does now.
     pub(super) fn state(&self, session: usize) -> State {
-        let item = self.live.get(&session).zip(self.source.as_ref());
-        item.map_or(State::Idle, |(&item, (.., states))| states[item].0)
+        let Some(source) = &self.source else {
+            return State::Idle;
+        };
+        self.live
+            .get(&session)
+            .map(|&item| source.local_states[item].0)
+            .or_else(|| source.remote_states.get(&session).map(|(state, _)| *state))
+            .unwrap_or(State::Idle)
     }
 
     /// The live item of a row that is one conversation, and the row's model with its effort.
@@ -595,13 +642,24 @@ impl View {
         let largest = rows.iter().map(|project| project.tokens.total()).max();
         let largest = largest.unwrap_or(1).max(1);
         let mut open = None;
-        for (index, project) in rows.iter().take(ROW_LIMIT).enumerate() {
+        let visible: Vec<_> = rows
+            .iter()
+            .take(ROW_LIMIT)
+            .map(|project| (project, workspace_devices(data, project)))
+            .collect();
+        let names: BTreeSet<_> = visible
+            .iter()
+            .flat_map(|(_, devices)| devices.iter().map(|(name, _)| *name))
+            .collect();
+        let show_devices = names.len() > 1;
+        for (index, (project, devices)) in visible.into_iter().enumerate() {
             if index > 0 {
                 divider(ui);
             }
             let active = self.rows.active_in.get(&index).copied().unwrap_or(0);
             let click = motion::reorder(ui, &project.key, index, |ui| {
-                workspace_row(ui, data, project, active, largest)
+                let devices = if show_devices { &devices[..] } else { &[] };
+                workspace_row(ui, data, project, active, largest, devices)
             });
             if click.clicked() {
                 open = Some((Item::Workspace(project.key.clone()), click.id));
@@ -740,12 +798,41 @@ pub(super) fn paint_figures(ui: &Ui, rect: egui::Rect, tokens: &str, cost: &str)
     tokens.left().min(cost.left())
 }
 
+type WorkspaceDevice<'a> = (&'a str, Option<&'a device_work::Device>);
+
+fn workspace_devices<'a>(data: &'a Data<'_>, project: &Project) -> Vec<WorkspaceDevice<'a>> {
+    let remote: u128 = project
+        .devices
+        .values()
+        .map(|&tokens| u128::from(tokens))
+        .sum();
+    let here = u128::from(project.tokens.total()).saturating_sub(remote);
+    let mut devices: Vec<_> = project
+        .devices
+        .iter()
+        .filter_map(|(id, &tokens)| {
+            if tokens == 0 {
+                return None;
+            }
+            let peer = data.device(Some(id))?;
+            let (_, name) = peer.name.as_ref()?;
+            Some((u128::from(tokens), (name.as_str(), Some(peer))))
+        })
+        .collect();
+    if here > 0 {
+        devices.push((here, (super::devices::computer_name(), None)));
+    }
+    devices.sort_by_key(|&(tokens, (name, _))| (Reverse(tokens), name));
+    devices.into_iter().map(|(_, device)| device).collect()
+}
+
 fn workspace_row(
     ui: &mut Ui,
     data: &Data<'_>,
     project: &Project,
     active: usize,
     largest: u64,
+    devices: &[WorkspaceDevice<'_>],
 ) -> egui::Response {
     let language = desktop_locale::language(ui);
     let palette = Palette::workspace(ui);
@@ -770,6 +857,7 @@ fn workspace_row(
     let mix = tools.iter();
     let mix = mix.map(|&(tool, tokens)| format!("{} {}", tool.name(), percent(tokens)));
     let name = std::iter::once(project.name.clone())
+        .chain(devices.iter().map(|(name, _)| (*name).to_owned()))
         .chain(active.clone())
         .chain([mix.collect::<Vec<_>>().join(", ")])
         .chain([tokens.clone(), cost.clone()])
@@ -787,6 +875,23 @@ fn workspace_row(
             .layout_no_wrap(text.clone(), font, palette.text);
         galley.size().x + 26.0
     });
+    let title_room = (right - rect.left() - chip).max(0.0);
+    let device_font = desktop_look::font(ui, 10.5);
+    let extra = devices.len().saturating_sub(2);
+    let count = (extra > 0).then(|| format!("+{extra}"));
+    let count_space = if count.is_some() { 25.0 } else { 0.0 };
+    let device_space: f32 = devices
+        .iter()
+        .take(2)
+        .map(|(name, _)| {
+            ui.painter()
+                .layout_no_wrap((*name).into(), device_font.clone(), palette.secondary)
+                .size()
+                .x
+                + 23.0
+        })
+        .sum();
+    let device_room = (device_space + count_space).min(title_room * 0.45);
     let title = drawer::text(
         ui,
         rect.left_top(),
@@ -794,12 +899,41 @@ fn workspace_row(
         &project.name,
         bold_font(ui, 12.0),
         palette.text,
-        right - rect.left() - chip,
+        title_room - device_room,
     );
+    let mut x = title.right();
+    let y = title.center().y;
+    let per_device = (device_room - count_space) / devices.len().clamp(1, 2) as f32;
+    if per_device >= 23.0 {
+        for &(name, device) in devices.iter().take(2) {
+            let mark = device.map_or(Mark::Device, |device| device_work::device_mark(ui, device));
+            mark.paint(ui, pos2(x + 12.0, y), 10.0, false);
+            let label = drawer::text(
+                ui,
+                pos2(x + 20.0, y),
+                Align2::LEFT_CENTER,
+                name,
+                device_font.clone(),
+                palette.secondary,
+                per_device - 23.0,
+            );
+            x = label.right() + 3.0;
+        }
+        if let Some(count) = count {
+            x = drawer::text(
+                ui,
+                pos2(x + 6.0, y),
+                Align2::LEFT_CENTER,
+                &count,
+                device_font,
+                palette.secondary,
+                count_space - 6.0,
+            )
+            .right();
+        }
+    }
     if let Some(active) = active {
-        let color = palette.success();
-        let at = pos2(title.right() + 6.0, title.center().y);
-        drawer::live_chip(ui, at, &active, color);
+        drawer::live_chip(ui, pos2(x + 6.0, y), &active, palette.success());
     }
     let line = rect.top() + scaled(ui, 25.0);
     let small = desktop_look::font(ui, 10.5);

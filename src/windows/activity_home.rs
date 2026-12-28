@@ -27,13 +27,16 @@ pub(super) enum CalendarMetric<'a> {
 
 impl CalendarMetric<'_> {
     fn cost(self, day: &ChartDay) -> f64 {
-        match self {
-            Self::Cost(Some(prices)) => prices
-                .get(&day.date)
-                .filter(|price| day.tokens == Some(price.tokens))
-                .map_or(0.0, |price| price.usd),
-            _ => 0.0,
-        }
+        self.known_cost(day).map_or(0.0, |(cost, _)| cost)
+    }
+
+    pub(super) fn known_cost(self, day: &ChartDay) -> Option<(f64, u128)> {
+        let Self::Cost(Some(prices)) = self else {
+            return None;
+        };
+        let price = prices.get(&day.date)?;
+        (day.tokens == Some(price.tokens) && day.other_tokens == 0)
+            .then_some((price.usd, price.unpriced))
     }
 }
 
@@ -174,8 +177,11 @@ impl HomeActivity {
         let language = desktop_locale::language(ui);
         let cost = |date| {
             let day = self.days.iter().rev().find(|day| day.date == date)?;
-            let usd = CalendarMetric::Cost(prices).cost(day);
-            (usd > 0.0).then(|| display.whole_cost(language, usd))
+            let total = day.total()?;
+            let (usd, unpriced) = CalendarMetric::Cost(prices)
+                .known_cost(day)
+                .unwrap_or((0.0, total));
+            Some(display.localized_cost(language, usd, total, unpriced))
         };
         draw_trend(ui, &points, &cost, palette, exact)
     }
@@ -846,6 +852,7 @@ mod tests {
             ActivityDayPrice {
                 tokens: priced_tokens,
                 usd: 1.0,
+                unpriced: 0,
             },
         )]);
         let cost = CalendarMetric::Cost(Some(&prices));

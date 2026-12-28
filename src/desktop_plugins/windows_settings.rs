@@ -120,6 +120,10 @@ impl Plugins {
     }
 
     pub(crate) fn windows_settings(&mut self, ui: &mut Ui) -> Option<PageAction> {
+        if self.safe_mode {
+            note(ui, "Plugins are off for this launch.");
+            return None;
+        }
         if std::mem::take(&mut self.focus_settings) {
             self.view.detail = Some(Plugin::QuotaAlerts);
         }

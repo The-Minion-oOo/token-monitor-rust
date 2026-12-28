@@ -28,6 +28,7 @@ pub(crate) use dashboard_work::{Entry as WorkEntry, Row as WorkSessionRow};
 pub(crate) use device_work::DevicesWork;
 pub(crate) use live_totals::follow_lifetime;
 pub(crate) mod opencode_claims;
+mod prices;
 mod source_paths;
 pub(crate) mod tokscale_inputs;
 #[cfg(windows)]
@@ -66,7 +67,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(windows)]
 pub(crate) use crate::platform::known_folder;
@@ -115,6 +116,14 @@ const SESSION_GROUP: &str = "client,session,model";
 const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
 
 fn scanner_clients(config: &Config, cursor_ready: bool) -> String {
+    #[cfg(windows)]
+    if let Some(scope) = &config.agent_archive {
+        return scope.clients_for(|tool| {
+            config.tracks(tool)
+                && (cursor_ready || tool != Tool::Cursor)
+                && (config.antigravity_cache_ready || tool != Tool::Antigravity)
+        });
+    }
     let aliases = SCANNER_ALIASES
         .into_iter()
         .filter(|(id, tool)| *id != tool.scanner_id() && config.tracks(*tool))
@@ -222,7 +231,7 @@ impl SessionCost {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Snapshot {
     pub day: NaiveDate,
     pub total: u64,
@@ -231,6 +240,7 @@ pub struct Snapshot {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 struct Report {
     group_by: String,
@@ -239,10 +249,12 @@ struct Report {
     sessions: Rows<SessionTime>,
     #[serde(default)]
     workspaces: Vec<Workspace>,
+    #[cfg_attr(windows, serde(skip_serializing))]
     error: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(windows, derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 struct Workspace {
     workspace_key: String,
@@ -556,6 +568,7 @@ impl YearUsage {
 pub(crate) struct ActivityDayPrice {
     pub tokens: ByTool<u64>,
     pub usd: f64,
+    pub unpriced: u128,
 }
 
 fn lifetime_overview(
@@ -610,21 +623,27 @@ fn lifetime_overview(
         }
         let price_calendar_day = graph_prices_match && row.date >= calendar_start;
         let mut known_usd = 0.0;
+        let mut unpriced = 0;
         let day = OverviewDay::from_graph(row, omitted, |client, total| {
             if row.date >= rolling_start && total > 0 {
                 let label = client.client.tool.shared_model(&client.model_id);
                 *rolling_models.entry(label).or_default() += u128::from(total);
             }
             if price_calendar_day {
-                known_usd += client.known_cost().unwrap_or(0.0);
+                if let Some(usd) = client.known_cost() {
+                    known_usd += usd;
+                } else {
+                    unpriced += u128::from(total);
+                }
             }
         })?;
-        if known_usd.is_finite() && known_usd > 0.0 {
+        if price_calendar_day && known_usd.is_finite() {
             activity_prices.insert(
                 row.date,
                 ActivityDayPrice {
                     tokens: day.tokens,
                     usd: known_usd,
+                    unpriced,
                 },
             );
         }
@@ -920,6 +939,8 @@ fn recent_from_graph(
 pub struct Config {
     pub scanner: PathBuf,
     pub cache: PathBuf,
+    #[cfg(windows)]
+    pub(crate) agent_archive: Option<Arc<AgentArchiveScope>>,
     pub(crate) tokscale_inputs: Arc<tokscale_inputs::Inputs>,
     pub home: PathBuf,
     pub scanner_home: PathBuf,
@@ -948,6 +969,7 @@ pub struct Config {
     /// The sessions of Home are read only after new usage and while a state can change.
     pub(crate) calm_sessions: Arc<AtomicBool>,
     pub cadence: Cadence,
+    pub auto_prices: bool,
     pub trend_interval: Duration,
     pub preserve_deleted: bool,
 }
@@ -993,6 +1015,10 @@ impl Config {
         source_paths::has_cursor_exports(private)
     }
     pub fn state_root(&self) -> PathBuf {
+        #[cfg(windows)]
+        if let Some(scope) = &self.agent_archive {
+            return scope.state.clone();
+        }
         self.cache.with_file_name("usage")
     }
 
@@ -1067,31 +1093,11 @@ impl Config {
 
     /// The app’s recorded tasks and a separate WSL scan use environment roots.
     fn scan_path_env(&self, wsl_paths: impl IntoIterator<Item = (Tool, PathBuf)>) -> String {
-        let mut value = self
+        let value = self
             .codex_work_logs()
             .filter(|path| path.to_str().is_some_and(|text| !text.contains(',')))
             .map_or_else(String::new, |path| format!("codex:{}", path.display()));
-        // Win32 environment variable values have a 32,767-character limit.
-        if value.encode_utf16().count() >= 32_767 {
-            value.clear();
-        }
-        let mut units = value.encode_utf16().count();
-        for (tool, path) in wsl_paths {
-            if path.to_str().is_none_or(|text| text.contains(',')) {
-                continue;
-            }
-            let entry = format!("{}:{}", wsl::folder_client(tool), path.display());
-            let added = entry.encode_utf16().count() + usize::from(!value.is_empty());
-            if units + added >= 32_767 {
-                break;
-            }
-            if !value.is_empty() {
-                value.push(',');
-            }
-            value.push_str(&entry);
-            units += added;
-        }
-        value
+        scan_path_env(value, wsl_paths)
     }
 
     /// The folders that can come to hold the usage of another account.
@@ -1148,21 +1154,31 @@ impl Config {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, windows))]
 impl Config {
-    pub(crate) fn fixture(root: &std::path::Path) -> Self {
-        let home = root.join("home");
+    #[cfg(test)]
+    pub(crate) fn fixture(root: &Path) -> Self {
+        Self::isolated(
+            root.join("scanner"),
+            root.join("tokscale"),
+            root.join("home"),
+        )
+    }
+
+    fn isolated(scanner: PathBuf, cache: PathBuf, home: PathBuf) -> Self {
         Self {
-            scanner: root.join("scanner"),
-            cache: root.join("tokscale"),
-            scanner_home: home.clone(),
+            scanner,
             codex_home: home.join(".codex"),
             claude_home: home.join(".claude"),
-            cursor_cache: root.join("cursor-cache"),
+            cursor_cache: cache.with_file_name("cursor-cache"),
+            antigravity_cache: cache.with_file_name("antigravity-cache"),
+            amp_exports: cache.with_file_name("amp-cache"),
+            cache,
+            #[cfg(windows)]
+            agent_archive: None,
+            scanner_home: home.clone(),
             cursor_error: None,
-            antigravity_cache: root.join("antigravity-cache"),
             antigravity_cache_ready: false,
-            amp_exports: root.join("amp-cache"),
             amp_mirror: Default::default(),
             home,
             untracked: [Tool::CatPaw].into(),
@@ -1178,6 +1194,7 @@ impl Config {
             hide_titles: Default::default(),
             calm_sessions: Default::default(),
             cadence: Default::default(),
+            auto_prices: false,
             trend_interval: Duration::from_secs(900),
             preserve_deleted: true,
         }
@@ -1201,6 +1218,199 @@ impl Calendar {
     }
 }
 
+fn scan_path_env(mut value: String, paths: impl IntoIterator<Item = (Tool, PathBuf)>) -> String {
+    // Win32 environment variable values have a 32,767-character limit.
+    if value.encode_utf16().count() >= 32_767 {
+        value.clear();
+    }
+    let mut units = value.encode_utf16().count();
+    for (tool, path) in paths {
+        if path.to_str().is_none_or(|text| text.contains(',')) {
+            continue;
+        }
+        let entry = format!("{}:{}", wsl::folder_client(tool), path.display());
+        let added = entry.encode_utf16().count() + usize::from(!value.is_empty());
+        if units + added >= 32_767 {
+            break;
+        }
+        if !value.is_empty() {
+            value.push(',');
+        }
+        value.push_str(&entry);
+        units += added;
+    }
+    value
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+pub(crate) struct AgentWsl(wsl::Sources);
+
+#[cfg(windows)]
+pub(crate) struct AgentWslInput {
+    pub(crate) folders: String,
+    pub(crate) copies: Vec<(PathBuf, String)>,
+    // Keeps the staged usage alive for the entire set of scanner calls.
+    _roots: wsl::Roots,
+}
+
+#[cfg(windows)]
+impl AgentWslInput {
+    pub(crate) fn same_report(base: &serde_json::Value, copy: &serde_json::Value) -> bool {
+        wsl::same_report(base, copy)
+    }
+
+    pub(crate) fn merge(report: &mut serde_json::Value, copied: serde_json::Value) {
+        wsl::merge_scanner_reports(report, copied);
+    }
+}
+
+#[cfg(windows)]
+impl AgentWsl {
+    pub(crate) fn inputs(
+        &self,
+        cache: &Path,
+        clients: &[crate::scanner_report::ScannerClient],
+    ) -> AgentWslInput {
+        let now = Instant::now();
+        let roots = self
+            .0
+            .read(cache, &|| now.elapsed() >= Duration::from_secs(12));
+        let paths = roots
+            .scan_paths()
+            .filter(|(tool, _)| clients.iter().any(|client| client.tool == *tool));
+        AgentWslInput {
+            folders: scan_path_env(String::new(), paths),
+            copies: roots.agent_copies(clients),
+            _roots: roots,
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct AgentArchiveScope {
+    clients: Vec<crate::scanner_report::ScannerClient>,
+    environment: Vec<(&'static str, OsString)>,
+    state: PathBuf,
+}
+
+#[cfg(windows)]
+impl AgentArchiveScope {
+    fn clients_for(&self, includes: impl Fn(Tool) -> bool) -> String {
+        self.clients
+            .iter()
+            .filter(|client| includes(client.tool))
+            .map(|client| client.id)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct AgentArchive(Config);
+
+#[cfg(windows)]
+impl AgentArchive {
+    pub(crate) fn open(
+        scanner: PathBuf,
+        cache: PathBuf,
+        home: PathBuf,
+        scan_wsl: bool,
+        clients: Vec<crate::scanner_report::ScannerClient>,
+        environment: Vec<(&'static str, OsString)>,
+    ) -> Self {
+        use sha2::{Digest, Sha256};
+        let source = |key: &str| {
+            environment
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| PathBuf::from(value))
+                .filter(|path| path.is_absolute())
+        };
+        let mut config = Config::isolated(scanner, cache, home);
+        config.untracked = Tool::ALL
+            .into_iter()
+            .filter(|tool| !clients.iter().any(|client| client.tool == *tool))
+            .collect();
+        config.scan_wsl = scan_wsl;
+        config.cursor_cache = config.cache.join("cursor-cache");
+        config.antigravity_cache_ready = config.tracks(Tool::Antigravity);
+        config.hide_titles.store(true, Ordering::Relaxed);
+        if let Some(home) = source("CODEX_HOME") {
+            config.codex_home = home;
+        }
+        if let Some(home) = source("CLAUDE_CONFIG_DIR") {
+            config.claude_home = home;
+        }
+        let mut scope: Vec<_> = clients.iter().map(|client| client.id).collect();
+        scope.sort_unstable();
+        let key = format!("{:x}", Sha256::digest(scope.join(",").as_bytes()));
+        let state = config.cache.with_file_name("session-archive").join(key);
+        config.agent_archive = Some(Arc::new(AgentArchiveScope {
+            clients,
+            environment,
+            state,
+        }));
+        config.kept.open(&config);
+        Self(config)
+    }
+
+    pub(crate) fn refresh(&self) -> Result<(), &'static str> {
+        let calendar = Calendar::read()?;
+        let before = Instant::now();
+        self.0.kept.update(
+            &self.0,
+            &calendar.zone,
+            || before.elapsed() >= Duration::from_secs(60),
+            || false,
+            None,
+        )
+    }
+
+    pub(crate) fn read(&self, arguments: Vec<OsString>) -> Result<Vec<u8>, &'static str> {
+        let mut scanner = Command::new(&self.0.scanner);
+        let mut arguments = arguments.into_iter();
+        while let Some(arg) = arguments.next() {
+            if arg == "--client" {
+                let _ = arguments.next();
+            } else {
+                scanner.arg(arg);
+            }
+        }
+        let started = Instant::now();
+        let cancelled = || started.elapsed() >= Duration::from_secs(60);
+        let by_session = scanner
+            .get_args()
+            .any(|arg| arg == SESSION_GROUP || arg == SESSION_WORKSPACE_GROUP);
+        if !by_session {
+            return scan_with_sources(&self.0, scanner, cancelled);
+        }
+        let check = |report: &Report| report.error.is_none() && !report.partial();
+        let unfinished = "The scanner could not finish this report.";
+        let encoded = if scanner.get_args().any(|arg| arg == "--window") {
+            let batch: WindowBatch<Report> =
+                read_with_sources(&self.0, scanner, REPORT_LIMIT, read_json, cancelled)?
+                    .map_err(|_| UNREADABLE_OUTPUT)?;
+            if batch.error.is_some() || !batch.windows.values().all(check) {
+                return Err(unfinished);
+            }
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": batch.schema_version,
+                "windows": batch.windows,
+            }))
+        } else {
+            let report: Report =
+                read_with_sources(&self.0, scanner, REPORT_LIMIT, read_json, cancelled)?
+                    .map_err(|_| UNREADABLE_OUTPUT)?;
+            if !check(&report) {
+                return Err(unfinished);
+            }
+            serde_json::to_vec(&report)
+        };
+        encoded.map_err(|_| UNREADABLE_OUTPUT)
+    }
+}
+
 fn scan_today(
     config: &Config,
     calendar: &Calendar,
@@ -1219,6 +1429,35 @@ fn scan_today(
     let report = read_with_sources(config, command, REPORT_LIMIT, read_json, stopped)?
         .map_err(|_| "The scanner returned an unreadable report.")?;
     read_today(report, calendar.day, live_rate)
+}
+
+#[cfg(windows)]
+fn scan_tool_today(
+    config: &Config,
+    calendar: &Calendar,
+    tool: Tool,
+    stopping: &AtomicBool,
+) -> Result<TodayScan, &'static str> {
+    let mut scope = config.clone();
+    scope
+        .untracked
+        .extend(Tool::ALL.into_iter().filter(|&other| other != tool));
+    scope.left_out = Default::default();
+    if scanner_clients(&scope, scope.cursor_ready()).is_empty() {
+        return Err("The scan could not verify this tool's usage.");
+    }
+    let day = calendar.day.to_string();
+    let command = report_command(
+        &scope,
+        &calendar.zone,
+        SESSION_GROUP,
+        ["--since", &day, "--until", &day],
+    );
+    let stopped = || stopping.load(Ordering::Relaxed);
+    let mut report: Report = read_live(&scope, command, REPORT_LIMIT, read_json, stopped)?
+        .map_err(|_| "The scanner returned an unreadable report.")?;
+    kept::complete_today_tool(config, calendar, tool, &mut report, &stopped)?;
+    read_today(report, calendar.day, false)
 }
 
 fn scan_sessions(
@@ -2180,6 +2419,7 @@ impl Output for serde_json::Result<Report> {
             ..Outline::default()
         };
         outline.add(&report.entries, |row| row.client);
+        outline.add(&report.sessions, |row| row.client);
         outline
     }
 }
@@ -2195,8 +2435,9 @@ impl Output for serde_json::Result<WindowBatch<Report>> {
             left_out: BTreeSet::new(),
         };
         for report in batch.windows.values() {
+            outline.error |= report.error.is_some();
             outline.add(&report.entries, |row| row.client);
-            outline.left_out.extend(report.sessions.left_out());
+            outline.add(&report.sessions, |row| row.client);
         }
         outline
     }
@@ -2221,6 +2462,15 @@ fn limit_threads(
 }
 
 /// Runs the scanner while `read` takes its output on another thread.
+#[cfg(windows)]
+fn agent_report_in_scope(outline: &Outline, clients: &str) -> bool {
+    outline.tools.as_ref().is_none_or(|tools| {
+        tools
+            .iter()
+            .all(|reported| clients.split(',').any(|selected| selected == *reported))
+    })
+}
+
 fn read_scanner<T: Output + Send + 'static>(
     config: &Config,
     mut command: Command,
@@ -2239,6 +2489,13 @@ fn read_scanner<T: Output + Send + 'static>(
         .prepare(&config.cache, &paths, &running)
         .map_err(|_| "Could not prepare Tokscale’s scanner settings.")?;
     let extra = config.scan_path_env(wsl.scan_paths());
+    #[cfg(windows)]
+    if let Some(scope) = &config.agent_archive {
+        command
+            .env_clear()
+            .envs(scope.environment.iter().map(|(key, value)| (*key, value)))
+            .env("TOKSCALE_PRICING_CACHE_ONLY", "1");
+    }
     command
         .env("HOME", &config.scanner_home)
         .env("USERPROFILE", &config.home)
@@ -2251,9 +2508,19 @@ fn read_scanner<T: Output + Send + 'static>(
     {
         command.env_remove("TOKSCALE_HEADLESS_DIR");
     }
+    let inherit = {
+        #[cfg(windows)]
+        {
+            config.agent_archive.is_none()
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    };
     hide_stopped_folders(
         &mut command,
-        std::env::vars_os(),
+        inherit.then(std::env::vars_os).into_iter().flatten(),
         &config.cache.join("stopped-distribution"),
         &running,
     );
@@ -2306,9 +2573,24 @@ fn read_scanner<T: Output + Send + 'static>(
         return Err("The scanner's report is too large to read.");
     }
     let ended = result?;
+    let outline = value.outline();
+    #[cfg(windows)]
+    if config.agent_archive.is_some() {
+        if !ended || outline.error {
+            return Err("The scanner could not finish this report.");
+        }
+        let clients = arguments
+            .windows(2)
+            .find(|pair| pair[0] == "--client")
+            .and_then(|pair| pair[1].to_str())
+            .unwrap_or_default();
+        if !agent_report_in_scope(&outline, clients) {
+            return Err("The scanner reported a client outside the selected collection scope.");
+        }
+    }
     if !config
         .whole_reports
-        .accept_scan(arguments, value.outline(), ended, &config.left_out)
+        .accept_scan(arguments, outline, ended, &config.left_out)
     {
         return Err("The scanner could not finish this report.");
     }
@@ -2499,8 +2781,130 @@ fn scan_recap(
     })
 }
 
+#[cfg(windows)]
+pub(crate) struct ToolScan {
+    pub tool: Tool,
+    pub sequence: u64,
+    pub prices: u64,
+    pub snapshot: Snapshot,
+    pub models: Option<Box<ModelReport>>,
+}
+
+#[cfg(windows)]
+impl ToolScan {
+    fn merge(self, fresh: TodayScan) -> Result<TodayScan, &'static str> {
+        let mut snapshot = self.snapshot;
+        if fresh.partial
+            || fresh.snapshot.day != snapshot.day
+            || fresh.snapshot.tools.keys().any(|&tool| tool != self.tool)
+            || fresh
+                .snapshot
+                .sessions
+                .iter()
+                .any(|session| session.tool != self.tool)
+        {
+            return Err("The scan could not verify this tool's usage.");
+        }
+        snapshot.tools.remove(&self.tool);
+        snapshot.tools.extend(fresh.snapshot.tools);
+        snapshot.total = snapshot
+            .tools
+            .values()
+            .try_fold(0u64, |total, tokens| total.checked_add(tokens.total()))
+            .ok_or("The scanner returned a token total beyond the supported range.")?;
+        snapshot.sessions.retain(|row| row.tool != self.tool);
+        snapshot.sessions.extend(fresh.snapshot.sessions);
+        snapshot
+            .sessions
+            .sort_by_key(|row| std::cmp::Reverse(row.last_active_ms));
+
+        let models = self
+            .models
+            .zip(fresh.models)
+            .and_then(|(mut previous, mut current)| {
+                if previous.day != snapshot.day || current.day != snapshot.day {
+                    return None;
+                }
+                previous.tools.remove(&self.tool);
+                previous.models.remove(&self.tool);
+                if let Some(amount) = current.tools.remove(&self.tool) {
+                    previous.tools.insert(self.tool, amount);
+                }
+                if let Some(amount) = current.models.remove(&self.tool) {
+                    previous.models.insert(self.tool, amount);
+                }
+                // Only one tool was timed in this scan. The fleet samples resume on the next full read.
+                previous.timing = None;
+                Some(previous)
+            });
+        Ok(TodayScan {
+            snapshot,
+            models,
+            partial: false,
+            counters: ModelCounters::new(),
+        })
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn tool_scan_replaces_one_complete_report_even_at_zero() {
+    let day = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+    let tokens = |input| Tokens {
+        input,
+        ..Default::default()
+    };
+    let scan = || ToolScan {
+        tool: Tool::Claude,
+        sequence: 1,
+        prices: 0,
+        snapshot: Snapshot {
+            day,
+            total: 900,
+            tools: BTreeMap::from([(Tool::Codex, tokens(600)), (Tool::Claude, tokens(300))]),
+            sessions: vec![],
+        },
+        models: None,
+    };
+    let fresh = |day, partial, tools| TodayScan {
+        snapshot: Snapshot {
+            day,
+            total: 0,
+            tools,
+            sessions: vec![],
+        },
+        partial,
+        models: None,
+        counters: ModelCounters::new(),
+    };
+    let updated = scan().merge(fresh(day, false, BTreeMap::new())).unwrap();
+    assert_eq!(
+        updated.snapshot.tools,
+        BTreeMap::from([(Tool::Codex, tokens(600))])
+    );
+    assert_eq!(updated.snapshot.total, 600);
+    assert!(scan().merge(fresh(day, true, BTreeMap::new())).is_err());
+    assert!(
+        scan()
+            .merge(fresh(day.succ_opt().unwrap(), false, BTreeMap::new()))
+            .is_err()
+    );
+    assert!(
+        scan()
+            .merge(fresh(
+                day,
+                false,
+                BTreeMap::from([(Tool::Codex, tokens(1))])
+            ))
+            .is_err()
+    );
+}
+
 enum Request {
+    #[cfg(windows)]
+    ToolScan(Box<ToolScan>),
     RefreshPrices,
+    PriceSchedule,
     PricingChanged,
     TrayQuota(bool),
     HomeSessions,
@@ -2647,6 +3051,8 @@ impl FullScanProgress {
 
 pub enum Update {
     FullScan(FullScan),
+    #[cfg(windows)]
+    ToolScan(Tool, Result<(), &'static str>),
     ArchiveCleared(bool),
     Lifetime(u64, Result<LifetimeReport, &'static str>),
     RecentModels(u64, Result<RecentModelReports, &'static str>),
@@ -2660,6 +3066,8 @@ pub enum Update {
         partial: bool,
         /// The last [`Collector::refresh`] asked for before the scan started.
         refresh: u64,
+        #[cfg(windows)]
+        sequence: u64,
         /// Today by model with the scanner's unverified costs, and the price
         /// revision they were read at.
         models: Option<(u64, Box<ModelReport>)>,
@@ -2712,6 +3120,7 @@ pub struct Collector {
     hub_title_epoch: Arc<AtomicU64>,
     rate_revision: Arc<AtomicU64>,
     price_revision: Arc<AtomicU64>,
+    auto_prices: Arc<AtomicBool>,
     worker: Option<Worker>,
     _codex_work: Option<codex_work::Observer>,
 }
@@ -2773,6 +3182,8 @@ impl Collector {
         let rate_requested = Arc::clone(&rate_revision);
         let price_revision = Arc::new(AtomicU64::new(0));
         let price_requested = Arc::clone(&price_revision);
+        let auto_prices = Arc::new(AtomicBool::new(config.auto_prices));
+        let background_prices = Arc::clone(&auto_prices);
         let forward = requests.clone();
         let left_behind = Arc::new(AtomicBool::new(false));
         let observer = codex_work::Observer::start(&config);
@@ -2970,6 +3381,8 @@ impl Collector {
                 let mut unmatched_scans = [0_u32; 2];
                 let mut model_failures = [0_u32; 2];
                 let mut today_failures = 0;
+                #[cfg(windows)]
+                let mut today_sequence = 0u64;
                 let mut history_failures = 0;
                 let mut details = [DetailDemand::default(); DetailSurface::ALL.len()];
                 let mut next_kept = config.preserve_deleted.then_some(next_today);
@@ -2981,6 +3394,8 @@ impl Collector {
                 let mut home = HomeSessions::default();
                 let mut next_home = None;
                 let mut refresh_prices = false;
+                let mut scheduled_prices = false;
+                let mut next_prices = None;
                 let mut first_today = true;
                 let mut force_today = true;
                 let mut event_limit = None;
@@ -3008,6 +3423,11 @@ impl Collector {
                     }
                     let refresh = refreshes.load(Ordering::Relaxed);
                     let now = Instant::now();
+                    let automatic = background_prices.load(Ordering::Relaxed);
+                    if scheduled_prices != automatic {
+                        scheduled_prices = automatic;
+                        next_prices = automatic.then_some(now);
+                    }
                     if reuse
                         .archive
                         .as_ref()
@@ -3033,6 +3453,10 @@ impl Collector {
                                 }
                                 Ok(Request::FullScan) => {
                                     send(Update::FullScan(FullScan::Failed));
+                                }
+                                #[cfg(windows)]
+                                Ok(Request::ToolScan(scan)) => {
+                                    send(Update::ToolScan(scan.tool, Err(message)))
                                 }
                                 Ok(Request::HomeSessions) => next_home = Some(now),
                                 Ok(Request::HubSessionDays) => next_history = Some(now),
@@ -3213,10 +3637,16 @@ impl Collector {
                                 });
                                 home.today(&snapshot);
                                 next_home = Some(Instant::now());
+                                #[cfg(windows)]
+                                {
+                                    today_sequence = today_sequence.wrapping_add(1);
+                                }
                                 send(Update::Data {
                                     snapshot,
                                     partial,
                                     refresh,
+                                    #[cfg(windows)]
+                                    sequence: today_sequence,
                                     models: models.map(|models| (prices, models)),
                                     archived: archived.map(Box::new),
                                     rate,
@@ -3363,18 +3793,45 @@ impl Collector {
                             }
                         }
                     }
-                    if refresh_prices && event_limit.is_none() && !interrupted() {
+                    let price_due = !first_today && next_prices.is_some_and(|at| now >= at);
+                    if (refresh_prices || price_due) && event_limit.is_none() && !interrupted() {
+                        let manual = std::mem::take(&mut refresh_prices);
+                        if !manual {
+                            let fresh = prices::fresh_for(&config.cache, SystemTime::now());
+                            if !fresh.is_zero() {
+                                next_prices = Some(Instant::now() + fresh);
+                                continue;
+                            }
+                        }
                         reuse = ScanReuse::default();
+                        let before = prices::revision(&config.cache);
                         let mut command = Command::new(&config.scanner);
                         command.args(["pricing", "refresh", "--json", "--no-spinner"]);
                         let no_wsl = wsl::Roots::default();
-                        let result = run_scanner(&config, command, &no_wsl, interrupted);
+                        let cancelled = || {
+                            interrupted() || (!manual && !background_prices.load(Ordering::Relaxed))
+                        };
+                        let result = run_scanner(&config, command, &no_wsl, cancelled);
+                        let finished = Instant::now();
+                        let delay = if result.is_ok() {
+                            prices::INTERVAL
+                        } else {
+                            prices::RETRY
+                        };
+                        next_prices = scheduled_prices.then_some(finished + delay);
+                        if before != prices::revision(&config.cache) {
+                            next_today = finished;
+                            force_today = true;
+                            next_history = Some(finished);
+                            for detail in &mut details {
+                                detail.schedule(finished);
+                            }
+                        }
+                        next_lifetime = Some(finished);
+                        next_recent = next_lifetime;
                         send(Update::PriceRefresh(result.map(|_| ()).map_err(
                             |_| "Could not finish refreshing pricing catalogs. Try again.",
                         )));
-                        refresh_prices = false;
-                        next_lifetime = Some(Instant::now());
-                        next_recent = next_lifetime;
                         continue;
                     }
                     // Reuse one report only while native watches cover its source scope. Unwatched
@@ -3895,6 +4352,7 @@ impl Collector {
                             }),
                             next_shared_titles,
                             next_kept,
+                            next_prices.filter(|_| !interrupted()),
                         ]
                         .into_iter()
                         .flatten()
@@ -3937,6 +4395,56 @@ impl Collector {
                         Ok(Request::HubTitles) => next_shared_titles = Some(Instant::now()),
                         Ok(Request::RefreshPrices) => {
                             refresh_prices = true;
+                        }
+                        Ok(Request::PriceSchedule) => (),
+                        #[cfg(windows)]
+                        Ok(Request::ToolScan(scan)) => {
+                            let tool = scan.tool;
+                            let prices = price_requested.load(Ordering::Relaxed);
+                            let result = (|| {
+                                let stale = "Today's usage changed. Try scanning this tool again.";
+                                if scan.sequence != today_sequence
+                                    || scan.prices != prices
+                                    || scan.snapshot.day != calendar.day
+                                {
+                                    return Err(stale);
+                                }
+                                if !config.tracks(tool) {
+                                    return Err("This tool is not tracked.");
+                                }
+                                let fresh = scan_tool_today(&config, calendar, tool, &stop_worker)?;
+                                if stop_worker.load(Ordering::Relaxed)
+                                    || Calendar::read().as_ref().ok() != Some(&*calendar)
+                                    || prices != price_requested.load(Ordering::Relaxed)
+                                {
+                                    return Err(stale);
+                                }
+                                let combined = scan.merge(fresh)?;
+                                let key = scanner_key(&config);
+                                let (archived, save_failed) =
+                                    combined.save(&config, store, key.as_deref());
+                                reuse = ScanReuse::default();
+                                models_current = ModelWatch::Off as u8;
+                                home.today(&combined.snapshot);
+                                next_home = Some(Instant::now());
+                                today_sequence = today_sequence.wrapping_add(1);
+                                send(Update::Data {
+                                    snapshot: combined.snapshot,
+                                    partial: false,
+                                    refresh,
+                                    sequence: today_sequence,
+                                    models: combined.models.map(|models| (prices, models)),
+                                    archived: archived.map(Box::new),
+                                    rate: None,
+                                });
+                                if save_failed {
+                                    send(Update::HistoryError(
+                                        "Could not save usage to the local history.",
+                                    ));
+                                }
+                                Ok(())
+                            })();
+                            send(Update::ToolScan(tool, result));
                         }
                         Ok(Request::PricingChanged) => {
                             next_lifetime = Some(Instant::now());
@@ -4017,6 +4525,7 @@ impl Collector {
             hub_title_epoch,
             rate_revision,
             price_revision,
+            auto_prices,
             worker: Some(Worker {
                 thread: worker,
                 left_behind,
@@ -4035,6 +4544,12 @@ impl Collector {
         let _ = self.requests.send(Request::RefreshPrices);
     }
 
+    pub fn schedule_prices(&self, enabled: bool) {
+        if self.auto_prices.swap(enabled, Ordering::Relaxed) != enabled {
+            let _ = self.requests.send(Request::PriceSchedule);
+        }
+    }
+
     pub fn reprice(&self) {
         self.price_revision.fetch_add(1, Ordering::Relaxed);
         let _ = self.requests.send(Request::PricingChanged);
@@ -4049,6 +4564,18 @@ impl Collector {
         let refresh = self.refresh_revision.fetch_add(1, Ordering::Relaxed) + 1;
         self.request_refresh(false);
         refresh
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn scan_tool(&self, scan: ToolScan) -> bool {
+        self.requests
+            .send(Request::ToolScan(Box::new(scan)))
+            .is_ok()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn price_revision(&self) -> u64 {
+        self.price_revision.load(Ordering::Relaxed)
     }
 
     /// Refreshes every report and answers with `Update::FullScan` once they are all in.

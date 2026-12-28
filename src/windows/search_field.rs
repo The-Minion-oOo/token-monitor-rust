@@ -3,6 +3,20 @@ use crate::desktop_locale::{Text, text};
 use crate::desktop_look::{Look, icons};
 use eframe::egui::{self, Id, Key, Modifiers, Rect, Sense, TextEdit, Ui, Vec2, vec2};
 
+fn escape_in(ui: &Ui, field: Id) -> bool {
+    ui.memory(|memory| memory.has_focus(field) || memory.had_focus_last_frame(field))
+        && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+}
+
+/// Clear a focused search. An already empty field lets Escape reach the containing view.
+pub(super) fn clear_on_escape(ui: &Ui, field: Id, query: &mut String) -> bool {
+    if query.is_empty() || !escape_in(ui, field) {
+        return false;
+    }
+    query.clear();
+    true
+}
+
 #[derive(Default)]
 pub(super) struct SearchField {
     pub(super) query: String,
@@ -62,9 +76,7 @@ impl SearchField {
             let has_query = !self.query.is_empty();
             ui.spacing_mut().item_spacing.x = 0.0;
             let width = ui.available_width() - if has_query { 22.0 } else { 0.0 };
-            let escape = ui
-                .memory(|memory| memory.has_focus(id) || memory.had_focus_last_frame(id))
-                && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+            let escape = escape_in(ui, id);
             let input = ui
                 .add(
                     TextEdit::singleline(&mut self.query)

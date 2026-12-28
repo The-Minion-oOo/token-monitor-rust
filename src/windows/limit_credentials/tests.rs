@@ -32,6 +32,26 @@ fn edit(root: &Path, change: impl FnOnce(&mut Value)) {
 }
 
 #[test]
+fn the_saved_key_is_found_only_for_its_own_provider() {
+    let root = tempfile::tempdir().unwrap();
+    let mut credentials = Credentials::open(root.path());
+    let entered = key("generated-key");
+    let saved = credentials.save(None, "deepseek", &entered).unwrap();
+    let path = root.path().join("limit-credentials.json");
+    let before = fs::read(&path).unwrap();
+    assert_eq!(
+        credentials.matching_saved("deepseek", &entered),
+        Some(saved)
+    );
+    assert_eq!(credentials.matching_saved("kimi", &entered), None);
+    assert_eq!(
+        credentials.matching_saved("deepseek", &key("other-generated-key")),
+        None
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
 fn a_saved_credential_comes_back_whole_and_leaves_nothing_readable() {
     let root = tempfile::tempdir().unwrap();
     let team: Credential = serde_json::from_value(json!({

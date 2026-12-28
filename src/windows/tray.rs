@@ -578,6 +578,7 @@ struct MenuCommands {
     dock_checks: Vec<(CheckMenuItem, edge_dock::Shortcut)>,
     version: MenuItem,
     settings: MenuItem,
+    restart_plugins: MenuItem,
     quit: MenuItem,
     /// The menu that the icon has now.
     root: RefCell<Option<Menu>>,
@@ -617,6 +618,9 @@ impl MenuCommands {
         };
         let refresh = item(Phrase("Refresh Now"), || Action::RefreshTray);
         let settings = item(Phrase("Settings…"), || Action::Settings);
+        let restart_plugins = item(Phrase("Restart without plugins"), || {
+            Action::RestartWithoutPlugins
+        });
         let quit = item(Phrase("Quit Token Monitor"), || Action::Quit);
         let recap = item(Phrase("{year} Recap"), || Action::Recap);
         let dashboard = item(Page(Text::Dashboard), || Action::Dashboard);
@@ -653,6 +657,7 @@ impl MenuCommands {
             dock: submenu(Page(Text::EdgeDock)),
             dock_checks: Vec::new(),
             settings,
+            restart_plugins,
             quit,
             labels: Vec::new(),
         };
@@ -784,6 +789,7 @@ impl MenuCommands {
         }
         menu.append(&self.version)?;
         menu.append(&self.settings)?;
+        menu.append(&self.restart_plugins)?;
         menu.append(&self.quit)?;
         self.root.replace(Some(menu.clone()));
         Ok(menu)
@@ -1382,7 +1388,7 @@ mod tests {
         };
         let (mut commands, callbacks) = MenuCommands::new().unwrap();
         let initial = commands.menu(&[]).unwrap();
-        let original_ids = view_ids(&initial, 11);
+        let original_ids = view_ids(&initial, 12);
         assert!(original_ids.iter().all(|id| *id != 0 && *id != u32::MAX));
         assert_eq!(
             original_ids
@@ -1396,10 +1402,10 @@ mod tests {
             .collect::<Vec<_>>();
         let expanded = commands.menu(&rows).unwrap();
         drop(initial);
-        assert_eq!(view_ids(&expanded, 17), original_ids);
+        assert_eq!(view_ids(&expanded, 18), original_ids);
         let collapsed = commands.menu(&[]).unwrap();
         drop(expanded);
-        assert_eq!(view_ids(&collapsed, 11), original_ids);
+        assert_eq!(view_ids(&collapsed, 12), original_ids);
 
         assert!(commands.sync_recap(Some(2025)));
         assert!(commands.sync_recap(Some(2026)));
@@ -1412,7 +1418,7 @@ mod tests {
         let (_, action) = callbacks.iter().find(|(id, _)| id == item.id()).unwrap();
         assert!(matches!(action.action(), Action::Recap));
         assert!(commands.sync_recap(None));
-        assert_eq!(collapsed.items().len(), 11);
+        assert_eq!(collapsed.items().len(), 12);
         let version = collapsed.items()[8].as_menuitem().unwrap().text();
         assert_eq!(version, format!("Version {}", env!("CARGO_PKG_VERSION")));
 

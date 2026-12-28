@@ -3,7 +3,7 @@ use crate::windows::{
     BenchmarkEvent, composition, emit_benchmark,
     surface::{
         Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen, invalidate,
-        label_window, paint, popup_message, px, rect, select_display, text,
+        label_window, paint, popup_message, px, rect, select_display, taskbar, text,
     },
 };
 use std::ptr::null_mut;
@@ -50,6 +50,7 @@ struct State {
     bounds: Option<Rect>,
     dpi: u32,
     fullscreen: HWND,
+    keep_above_taskbar: bool,
     press: Option<Press>,
     hovered: bool,
     action: Box<dyn Fn(Event)>,
@@ -78,6 +79,7 @@ impl Window {
                 bounds: None,
                 dpi: 96,
                 fullscreen: null_mut(),
+                keep_above_taskbar: false,
                 press: None,
                 hovered: false,
                 action: Box::new(action),
@@ -138,6 +140,18 @@ impl Window {
         }
     }
 
+    pub(super) fn keep_above_taskbar(&mut self, enabled: bool) {
+        let mut state = self.popup.state.borrow_mut();
+        if state.keep_above_taskbar != enabled {
+            state.keep_above_taskbar = enabled;
+            if enabled {
+                taskbar::nudge(self.popup.window);
+            } else {
+                unsafe { KillTimer(self.popup.window, taskbar::TIMER) };
+            }
+        }
+    }
+
     /// Takes the size that has to wait while the pointer holds the bubble.
     pub(super) fn settle(&mut self) {
         self.popup.state.borrow_mut().settle(self.popup.window);
@@ -181,7 +195,7 @@ impl State {
         self.size_pending = false;
         let position = saved.filter(|position| display.matches(&position.display));
         let bounds = placement(
-            display.work,
+            Position::area(position, display.work, display.bounds),
             self.dpi,
             content,
             self.width_at_dpi(),
@@ -277,6 +291,9 @@ impl State {
         let suppressed = !self.fullscreen.is_null();
         let visible = self.bounds.is_some() && !suppressed;
         let changed = fullscreen::show(window, visible);
+        if self.keep_above_taskbar && visible && changed.is_some() {
+            taskbar::nudge(window);
+        }
         if self.benchmark
             && let Some(focus_preserved) = changed
         {
@@ -361,15 +378,15 @@ impl State {
             .position(|display| display.bounds.contains(at.x, at.y))
             .or(self.target);
         if let Some(target) = target {
-            let work = self.displays[target].work;
+            let area = self.displays[target].bounds;
             self.dpi = self.displays[target].dpi;
             let (width, height) =
-                dimensions(work, self.dpi, self.layout.content(), self.width_at_dpi());
+                dimensions(area, self.dpi, self.layout.content(), self.width_at_dpi());
             let bounds = Rect {
                 x: (at.x - press.offset.x.min(width - 1))
-                    .clamp(work.x, work.x + work.width - width),
+                    .clamp(area.x, area.x + area.width - width),
                 y: (at.y - press.offset.y.min(height - 1))
-                    .clamp(work.y, work.y + work.height - height),
+                    .clamp(area.y, area.y + area.height - height),
                 width,
                 height,
             };
@@ -396,8 +413,12 @@ impl State {
         };
         if press.moving {
             let display = &self.displays[target];
-            let position =
-                Position::from_bounds(display.preferred_id().to_owned(), display.work, bounds);
+            let position = Position::from_bounds(
+                display.preferred_id().to_owned(),
+                display.bounds,
+                bounds,
+                true,
+            );
             self.layout.position = Some(position.clone());
             self.record_placement();
             (self.action)(Event::Move(position));
@@ -420,6 +441,16 @@ impl State {
             emit_benchmark(BenchmarkEvent::BubblePlacement {
                 bounds: bounds.values(),
                 work_area: display.work.values(),
+                display_area: display.bounds.values(),
+                placement_area: Position::area(
+                    self.layout
+                        .position
+                        .as_ref()
+                        .filter(|position| display.matches(&position.display)),
+                    display.work,
+                    display.bounds,
+                )
+                .values(),
                 displays: self.displays.len(),
                 primary: display.primary,
                 dpi: self.dpi,
@@ -453,10 +484,19 @@ unsafe extern "system" fn window_proc(
                         state.reflow(window);
                     }
                 }
-                fullscreen::VISIBILITY_CHANGED => state.sync_visibility(window, false),
-                WM_TIMER if wparam == fullscreen::PAUSE_CHECK_TIMER => {
-                    state.sync_visibility(window, false)
+                fullscreen::VISIBILITY_CHANGED => {
+                    state.sync_visibility(window, false);
+                    if state.keep_above_taskbar {
+                        taskbar::nudge(window);
+                    }
                 }
+                WM_TIMER if wparam == fullscreen::PAUSE_CHECK_TIMER => {
+                    state.sync_visibility(window, false);
+                    if state.keep_above_taskbar {
+                        taskbar::nudge(window);
+                    }
+                }
+                WM_TIMER if wparam == taskbar::TIMER => taskbar::settled(window),
                 WM_TIMER if wparam == DRAG_TIMER => {
                     let button = if GetSystemMetrics(SM_SWAPBUTTON) == 0 {
                         VK_LBUTTON
@@ -618,7 +658,7 @@ mod tests {
             };
             let name = format!("DISPLAY{}", index + 1);
             let layout = Layout {
-                position: Some(Position::from_bounds(name, work, at)),
+                position: Some(Position::from_bounds(name, work, at, false)),
                 ..Layout::default()
             };
             bubble.restore(&layout);

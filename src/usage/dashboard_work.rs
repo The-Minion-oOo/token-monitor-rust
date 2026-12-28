@@ -14,6 +14,8 @@ const TITLE_CANDIDATES: usize = 48;
 pub struct WorkReport {
     pub(crate) projects: Arc<ProjectReport>,
     pub(crate) sessions: Vec<Row>,
+    #[cfg(windows)]
+    pub(crate) remote_activity: std::collections::BTreeMap<usize, super::device_work::Activity>,
     /// The latest model and effort of each session.
     pub(crate) setups: Vec<Setup>,
     /// The rows of the session list, in no order.
@@ -107,6 +109,8 @@ impl WorkReport {
         Self {
             projects: Arc::new(projects),
             sessions,
+            #[cfg(windows)]
+            remote_activity: Default::default(),
             setups: details.into_iter().map(|(setup, _)| setup).collect(),
             entries,
             conversations,

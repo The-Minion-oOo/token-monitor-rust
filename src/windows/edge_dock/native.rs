@@ -797,7 +797,7 @@ impl State {
             return true;
         }
         let rate = self.items.get(index).filter(|_| row.switches);
-        if let Some(&Item::LiveRate { per_minute }) = rate {
+        if let Some(&Item::LiveRate { per_minute, .. }) = rate {
             let per_minute = !per_minute;
             (self.tell)(Event::Unit { per_minute });
         }
@@ -2101,7 +2101,13 @@ mod tests {
         keep_off_screen(window);
         let mut state = dock.popup.state.borrow_mut();
         state.displays = two_displays();
-        state.items = vec![Item::TODAY, Item::LiveRate { per_minute: false }];
+        state.items = vec![
+            Item::TODAY,
+            Item::LiveRate {
+                per_minute: false,
+                all_devices: false,
+            },
+        ];
         state.layout.items = Some(state.items.clone());
         let mut cells = with_facts(None, |facts| {
             cells(&state.items, facts, &style(false, false)).cells
@@ -2354,7 +2360,10 @@ mod tests {
         state.items = vec![
             Item::RECENT,
             Item::limits(Provider::CLAUDE),
-            Item::LiveRate { per_minute: false },
+            Item::LiveRate {
+                per_minute: false,
+                all_devices: false,
+            },
             Item::TODAY,
         ];
         state.layout.items = Some(state.items.clone());

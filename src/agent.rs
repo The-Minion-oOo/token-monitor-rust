@@ -53,7 +53,7 @@ Without a terminal and with the secret in the environment, it ignores what setup
 
 With options, the agent uses only these and nothing from setup:
 
-  token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--share-lifetime-history] [--once | --dry-run]";
+  token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--share-lifetime-history | --no-history] [--watch] [--wsl] [--projects] [--session-archive] [--once | --dry-run]";
 
 struct Options {
     hub: String,
@@ -66,6 +66,15 @@ struct Options {
     /// Whether they have what was spent from balances.
     limits_spend: bool,
     share_lifetime_history: bool,
+    history: bool,
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    watch: bool,
+    #[cfg(windows)]
+    scan_wsl: bool,
+    #[cfg(windows)]
+    projects: bool,
+    #[cfg(windows)]
+    session_archive: bool,
     name: String,
     interval: Duration,
     once: bool,
@@ -83,6 +92,14 @@ impl Options {
             limits: Vec::new(),
             limits_spend: false,
             share_lifetime_history: false,
+            history: true,
+            watch: false,
+            #[cfg(windows)]
+            scan_wsl: false,
+            #[cfg(windows)]
+            projects: false,
+            #[cfg(windows)]
+            session_archive: false,
             name: "Token Monitor Agent".to_owned(),
             interval: Duration::from_secs(300),
             once: false,
@@ -113,6 +130,27 @@ impl Options {
                 }
                 Some("--once") => options.once = true,
                 Some("--share-lifetime-history") => options.share_lifetime_history = true,
+                Some("--no-history") => options.history = false,
+                Some("--watch") if cfg!(desktop) => options.watch = true,
+                Some("--watch") => return Err(invalid("The file watcher needs a desktop build.")),
+                #[cfg(windows)]
+                Some("--wsl") => options.scan_wsl = true,
+                #[cfg(not(windows))]
+                Some("--wsl") => return Err(invalid("WSL collection is available on Windows.")),
+                #[cfg(windows)]
+                Some("--projects") => options.projects = true,
+                #[cfg(not(windows))]
+                Some("--projects") => {
+                    return Err(invalid("Agent project sharing is available on Windows."));
+                }
+                #[cfg(windows)]
+                Some("--session-archive") => options.session_archive = true,
+                #[cfg(not(windows))]
+                Some("--session-archive") => {
+                    return Err(invalid(
+                        "The agent's session archive is available on Windows.",
+                    ));
+                }
                 Some("--dry-run") => options.dry_run = true,
                 _ => {
                     return Err(invalid(
@@ -120,6 +158,11 @@ impl Options {
                     ));
                 }
             }
+        }
+        if !options.history && options.share_lifetime_history {
+            return Err(invalid(
+                "Choose either --share-lifetime-history or --no-history.",
+            ));
         }
         Ok(Some(options))
     }
@@ -746,11 +789,14 @@ impl Sender {
     }
 
     fn scanner(&self) -> io::Result<scan::Scanner<'_>> {
-        scan::Scanner::new(
+        let scanner = scan::Scanner::new(
             &self.options.scanner,
             self.options.clients.clone(),
             self.cache.clone(),
-        )
+        )?;
+        #[cfg(windows)]
+        let scanner = scanner.with_sources(self.options.scan_wsl, self.options.session_archive)?;
+        Ok(scanner)
     }
 
     /// This computer and the Hub, as a dashboard names them.
@@ -770,6 +816,7 @@ impl Sender {
             once,
             limits_spend,
             share_lifetime_history,
+            history,
             ..
         } = &self.options;
         let scanner = self.scanner()?;
@@ -799,12 +846,17 @@ impl Sender {
                 overview
                     .graph
                     .as_ref()
-                    .filter(|_| !overview.partial)
+                    .filter(|_| *history && !overview.partial)
                     .map(|graph| (graph, *share_lifetime_history, overview.graph_matched)),
                 &self.device,
                 name,
                 *interval,
             )?;
+            #[cfg(windows)]
+            if self.options.projects {
+                let projects = scanner.projects(&overview.reports).await;
+                crate::hub_wire::add_agent_projects(&mut body, projects.as_ref());
+            }
             report.scanned(overview, started.elapsed());
             if let Some(limits) = &limits {
                 add_limits(&mut body, limits, *limits_spend).await;
@@ -817,6 +869,14 @@ impl Sender {
         };
         let client = client()?;
         let mut identity = self.identity.clone();
+        #[cfg(desktop)]
+        let watcher = (self.options.watch && !once)
+            .then(|| scanner.watch())
+            .flatten();
+        #[cfg(desktop)]
+        let changes = watcher.as_ref().map(|watch| &*watch.changed);
+        #[cfg(not(desktop))]
+        let changes = None;
         let sharing = share(
             collect,
             async |body| {
@@ -829,6 +889,7 @@ impl Sender {
             report,
             *once,
             *interval,
+            changes,
         );
         beside(limits.as_ref(), report, sharing).await
     }
@@ -921,6 +982,7 @@ async fn share(
     report: &impl Report,
     once: bool,
     interval: Duration,
+    changes: Option<&tokio::sync::Notify>,
 ) -> io::Result<()> {
     let mut retry = FIRST_RETRY;
     let mut waiting: Option<Scan> = None;
@@ -974,7 +1036,19 @@ async fn share(
                 delay.min(interval)
             }
         };
-        report.wait(delay, sent).await;
+        if let Some(changes) = changes.filter(|_| sent) {
+            let normal = report.wait(delay, sent);
+            let changed = async {
+                changes.notified().await;
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            };
+            tokio::select! {
+                () = normal => {}
+                () = changed => {}
+            }
+        } else {
+            report.wait(delay, sent).await;
+        }
     }
 }
 
@@ -1335,6 +1409,7 @@ mod tests {
                 &Lines,
                 false,
                 Duration::from_millis(interval),
+                None,
             ));
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
             assert_eq!(sent, [1, scans].map(Value::from));
@@ -1432,6 +1507,7 @@ mod tests {
             &Lines,
             false,
             Duration::from_secs(60),
+            None,
         )
         .await;
         assert!(result.is_err());

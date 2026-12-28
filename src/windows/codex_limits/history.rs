@@ -160,6 +160,27 @@ fn add_up(samples: &[Sample], bucket: &str, spend: &mut Spend, now: DateTime<Utc
     }
 }
 
+pub(in crate::windows) fn spend_key(window: &limit_readings::Window) -> Option<String> {
+    let spend = window.spend.as_ref()?;
+    Some(format!("{} {}", window.label, spend.currency))
+}
+
+pub(in crate::windows) fn spend_readings(
+    samples: &[Sample],
+    window: &limit_readings::Window,
+) -> Vec<(DateTime<Utc>, f64, DateTime<Utc>)> {
+    let Some(key) = spend_key(window) else {
+        return Vec::new();
+    };
+    samples
+        .iter()
+        .filter_map(|sample| {
+            let amount = sample.amounts.iter().find(|amount| amount.bucket == key)?;
+            Some((sample.checked, amount.spent, amount.since))
+        })
+        .collect()
+}
+
 /// When each sample read this window, how much was used and when it resets.
 pub(in crate::windows) fn readings(
     samples: &[Sample],
@@ -489,6 +510,65 @@ pub(in crate::windows) mod tests {
             recent
         };
         assert_eq!(recent(samples), recent(&readings));
+    }
+
+    #[test]
+    fn spending_chart_keeps_cross_day_spend_unallocated_and_does_not_mix_currencies() {
+        use crate::windows::limit_history::{DAYS, spend_days};
+        use crate::windows::limit_readings::{
+            Counter, Provider, Window as CurrentWindow, tests::quota,
+        };
+        use chrono::TimeZone;
+        let at = |day, h, m| {
+            Local
+                .with_ymd_and_hms(2026, 12, day, h, m, 0)
+                .single()
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let now = at(28, 12, 5);
+        let since = at(27, 23, 59);
+        let mut window = CurrentWindow::timed(0, 0.0, None);
+        window.label = "Fixture spend".into();
+        window.spend = Some(Spend {
+            currency: "USD".into(),
+            counter: Some(Counter::Spent(13.0)),
+            ..Spend::default()
+        });
+        let key = spend_key(&window).unwrap();
+        let sample = |checked, spent| Sample {
+            checked,
+            windows: Vec::new(),
+            amounts: vec![
+                Amount {
+                    bucket: key.clone(),
+                    amount: spent,
+                    spent,
+                    since,
+                },
+                Amount {
+                    bucket: "Fixture spend EUR".into(),
+                    amount: 900.0,
+                    spent: 900.0,
+                    since,
+                },
+            ],
+        };
+        let mut quota = quota(Provider::CODEX, vec![window.clone()]);
+        quota.checked = now;
+        quota.history = [
+            sample(at(27, 23, 59), 10.0),
+            sample(at(28, 0, 1), 12.0),
+            sample(at(28, 0, 5), 13.0),
+            sample(now, 13.0),
+        ]
+        .into_iter()
+        .collect::<Vec<_>>()
+        .into();
+        let chart = spend_days(&quota, &window, now);
+        assert_eq!(chart.days[DAYS - 1], Some(1.0));
+        assert_eq!(chart.days[DAYS - 2], None);
+        assert_eq!(chart.unallocated, 2.0);
     }
 
     #[test]

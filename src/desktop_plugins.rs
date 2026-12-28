@@ -375,6 +375,8 @@ pub(crate) struct Plugins {
     models: model_intelligence::Monitor,
     #[cfg(windows)]
     view: windows_settings::View,
+    #[cfg(windows)]
+    safe_mode: bool,
 }
 
 impl Plugins {
@@ -424,7 +426,16 @@ impl Plugins {
             models: model_intelligence::Monitor::new(profile),
             #[cfg(windows)]
             view: windows_settings::View::default(),
+            #[cfg(windows)]
+            safe_mode: false,
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn open_windows(profile: &Path, benchmark: bool, safe_mode: bool) -> Self {
+        let mut plugins = Self::open(profile, benchmark);
+        plugins.safe_mode = safe_mode;
+        plugins
     }
 
     /// Whether Quota alerts is installed.
@@ -710,7 +721,7 @@ impl Plugins {
 
     #[cfg(windows)]
     fn running(&self, plugin: Plugin) -> bool {
-        self.saved.plugins_enabled && self.enabled(plugin)
+        !self.safe_mode && self.saved.plugins_enabled && self.enabled(plugin)
     }
 
     /// The pages of the running plugins in the Dashboard window.
@@ -1230,6 +1241,28 @@ pub(crate) use picker::choose as choose_mac;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn a_safe_launch_disables_running_plugins_without_editing_the_saved_choices() {
+        let root = tempfile::tempdir().unwrap();
+        let mut regular = Plugins::open(root.path(), false);
+        install_models(&mut regular);
+        assert!(regular.running(Plugin::ModelIntelligence));
+        let saved = std::fs::read(&regular.settings_path).unwrap();
+        drop(regular);
+
+        let safe = Plugins::open_windows(root.path(), false, true);
+        assert!(safe.enabled(Plugin::ModelIntelligence));
+        assert!(!safe.running(Plugin::ModelIntelligence));
+        assert!(safe.dashboard_pages().is_empty());
+        drop(safe);
+        assert_eq!(
+            std::fs::read(root.path().join("plugins.json")).unwrap(),
+            saved
+        );
+        assert!(Plugins::open(root.path(), false).running(Plugin::ModelIntelligence));
+    }
+
     use super::*;
 
     pub(super) fn install(plugins: &mut Plugins) {

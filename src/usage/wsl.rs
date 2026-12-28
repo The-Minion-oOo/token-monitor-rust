@@ -27,6 +27,9 @@ mod snapshots;
 mod sources;
 #[cfg(test)]
 pub(super) mod tests;
+pub(super) use merge::merge as merge_scanner_reports;
+#[cfg(windows)]
+pub(super) use merge::same_report;
 pub(super) use reports::add_homes;
 pub(super) use sources::folder_client;
 
@@ -194,6 +197,24 @@ impl Roots {
             .map(|stage| (Tool::Mcode, stage.path().to_owned()));
         let in_place = self.in_place.iter().filter(|_| !self.apart);
         in_place.cloned().chain(minimax)
+    }
+
+    pub(super) fn agent_copies(
+        &self,
+        clients: &[crate::scanner_report::ScannerClient],
+    ) -> Vec<(PathBuf, String)> {
+        self.copies
+            .iter()
+            .filter_map(|copy| {
+                let clients = clients
+                    .iter()
+                    .filter(|client| copy.snapshot.tools.contains(&client.tool))
+                    .map(|client| client.id)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                (!clients.is_empty()).then(|| (copy.snapshot.path().to_path_buf(), clients))
+            })
+            .collect()
     }
 
     pub(super) fn title_roots(self) -> impl Iterator<Item = (Tool, PathBuf)> {

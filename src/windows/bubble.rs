@@ -188,10 +188,20 @@ pub(super) struct Position {
     display: String,
     x: u16,
     y: u16,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    full_display: bool,
 }
 
 impl Position {
-    fn from_bounds(display: String, work: Rect, bounds: Rect) -> Self {
+    fn area(position: Option<&Self>, work: Rect, bounds: Rect) -> Rect {
+        if position.is_some_and(|position| !position.full_display) {
+            work
+        } else {
+            bounds
+        }
+    }
+
+    fn from_bounds(display: String, area: Rect, bounds: Rect, full_display: bool) -> Self {
         fn ratio(offset: i32, span: i32) -> u16 {
             if span <= 0 {
                 return 0;
@@ -201,8 +211,9 @@ impl Position {
         }
         Self {
             display,
-            x: ratio(bounds.x - work.x, work.width - bounds.width),
-            y: ratio(bounds.y - work.y, work.height - bounds.height),
+            x: ratio(bounds.x - area.x, area.width - bounds.width),
+            y: ratio(bounds.y - area.y, area.height - bounds.height),
+            full_display,
         }
     }
 }
@@ -485,6 +496,7 @@ impl Bubble {
         ctx: &Context,
         currency: currency::Display,
         available: bool,
+        keep_above_taskbar: bool,
         facts: impl FnOnce() -> Facts<'a>,
     ) {
         if self.typing.due(ctx) {
@@ -512,6 +524,7 @@ impl Bubble {
         {
             wake(self.expiry);
             if let Some(window) = &mut self.window {
+                window.keep_above_taskbar(keep_above_taskbar);
                 window.settle();
             }
             return;
@@ -556,6 +569,7 @@ impl Bubble {
             self.unavailable = self.window.is_none();
         }
         if let Some(window) = &mut self.window {
+            window.keep_above_taskbar(keep_above_taskbar);
             let content = self.saved.content();
             if let Some((drawing, scope)) = drawing {
                 wake(self.expiry);
@@ -759,6 +773,7 @@ mod tests {
                 display: "display".into(),
                 x,
                 y: 500,
+                full_display: true,
             });
             assert_eq!(bubble.message.is_some(), x == 100);
         }
@@ -788,7 +803,7 @@ mod tests {
         let currency = currency::Settings::open(root.path()).display();
         let update = |bubble: &mut Bubble| {
             with_facts(None, |facts| {
-                bubble.update(&ctx, currency, false, || Facts { ..*facts });
+                bubble.update(&ctx, currency, false, false, || Facts { ..*facts });
             });
         };
         update(&mut bubble);
@@ -835,7 +850,7 @@ mod tests {
             width: 34,
             height: 34,
         };
-        let saved = Position::from_bounds("display".into(), work, moved);
+        let saved = Position::from_bounds("display".into(), work, moved, false);
         let restored = placement(work, 96, Content::Icon, None, Some(&saved));
         assert!((restored.x - moved.x).abs() <= 1 && (restored.y - moved.y).abs() <= 1);
         let enlarged = Rect {
@@ -854,6 +869,41 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_uses_the_full_monitor_and_old_positions_keep_their_work_area() {
+        let monitor = Rect {
+            x: -1000,
+            y: 0,
+            width: 1000,
+            height: 700,
+        };
+        let work = Rect {
+            height: 650,
+            ..monitor
+        };
+        let old: Position =
+            serde_json::from_str(r#"{"display":"left","x":1000,"y":1000}"#).unwrap();
+        let old_bounds = placement(
+            Position::area(Some(&old), work, monitor),
+            96,
+            Content::Icon,
+            None,
+            Some(&old),
+        );
+        assert_eq!(old_bounds.y + old_bounds.height, 650);
+        let now = placement(monitor, 96, Content::Icon, None, Some(&old));
+        let saved = Position::from_bounds("left".into(), monitor, now, true);
+        let restored = placement(
+            Position::area(Some(&saved), work, monitor),
+            96,
+            Content::Icon,
+            None,
+            Some(&saved),
+        );
+        assert_eq!(restored.y + restored.height, 700);
+        assert_eq!(restored, now);
+    }
+
+    #[test]
     fn default_and_saved_extremes_keep_the_bubble_inside_work_area() {
         let work = Rect {
             x: 1920,
@@ -867,6 +917,7 @@ mod tests {
             display: "display".into(),
             x: 65535,
             y: 65535,
+            full_display: false,
         };
         assert_eq!(
             placement(work, 192, Content::Tokens, None, Some(&saved)),

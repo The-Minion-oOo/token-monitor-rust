@@ -489,7 +489,10 @@ impl Dock {
                 let mut next = self.saved.clone();
                 let mut items = next.items();
                 for item in &mut items {
-                    if let Item::LiveRate { per_minute: unit } = item {
+                    if let Item::LiveRate {
+                        per_minute: unit, ..
+                    } = item
+                    {
                         *unit = per_minute;
                     }
                 }
@@ -1194,7 +1197,15 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (sender, _) = std::sync::mpsc::channel();
         let mut dock = Dock::open(root.path(), sender.clone(), true);
-        let items = |per_minute| Some(vec![Item::TODAY, Item::LiveRate { per_minute }]);
+        let items = |per_minute| {
+            Some(vec![
+                Item::TODAY,
+                Item::LiveRate {
+                    per_minute,
+                    all_devices: false,
+                },
+            ])
+        };
         assert!(dock.save_layout(Layout {
             items: items(false),
             ..Layout::default()

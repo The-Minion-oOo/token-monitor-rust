@@ -49,6 +49,7 @@ struct Day {
     tools: ByTool<u64>,
     other_tokens: u128,
     usd: f64,
+    unpriced: u128,
 }
 
 impl Default for Day {
@@ -57,6 +58,7 @@ impl Default for Day {
             tools: empty_tool_counts(),
             other_tokens: 0,
             usd: 0.0,
+            unpriced: 0,
         }
     }
 }
@@ -69,6 +71,12 @@ impl Day {
         add(&mut self.tools, tools);
         self.other_tokens += u128::from(usage.tokens).saturating_sub(known);
         self.usd += usage.usd();
+        self.unpriced += u128::from(
+            usage
+                .unpriced_tokens
+                .unwrap_or(usage.tokens)
+                .min(usage.tokens),
+        );
     }
 
     fn apply(&self, day: &mut ChartDay) {
@@ -456,9 +464,11 @@ impl AllDevices {
                 let price = prices.entry(*day).or_insert(ActivityDayPrice {
                     tokens: empty_tool_counts(),
                     usd: 0.0,
+                    unpriced: 0,
                 });
                 add(&mut price.tokens, &usage.tools);
                 price.usd += usage.usd;
+                price.unpriced += usage.unpriced;
             }
             prices
         }))
@@ -912,6 +922,7 @@ pub(super) mod tests {
             ActivityDayPrice {
                 tokens: crate::usage::core_counts(100, 0),
                 usd: 1.0,
+                unpriced: 0,
             },
         )]);
         let prices = all.prices(Some(&own)).unwrap();

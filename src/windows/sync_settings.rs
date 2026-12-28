@@ -294,14 +294,7 @@ impl TrayApp {
         if client {
             self.hub_receiver.remote_usage_ui(ui);
         }
-        match change {
-            Change::None => {}
-            Change::Alias => {
-                self.session_view.filtered_day = None;
-                self.edge_dock.invalidate();
-            }
-            Change::Price => self.refresh_model_costs(),
-        }
+        self.apply_model_settings_change(change);
     }
 }
 

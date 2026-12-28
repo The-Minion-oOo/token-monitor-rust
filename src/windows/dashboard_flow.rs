@@ -787,7 +787,7 @@ mod tests {
                 display: self.display,
                 now: chrono::DateTime::from_timestamp_millis(NOW_MS).unwrap(),
             };
-            self.rows.update(&page);
+            self.rows.update(&page, ui.ctx());
             let data = Data {
                 page: &page,
                 rows: &self.rows,

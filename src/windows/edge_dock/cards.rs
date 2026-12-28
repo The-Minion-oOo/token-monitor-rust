@@ -432,12 +432,18 @@ pub(super) fn model_parts(
     aliases: &model_settings::Aliases,
     palette: Palette,
 ) -> Vec<Part> {
-    let part = |(model, row): (&str, crate::windows::home::model_rows::ModelTotals)| {
-        let name = model_settings::label(aliases, model).to_owned();
-        let mark = model_mark(model, row.codex_only());
-        (mark, name, row.tokens, palette.model_color(model))
-    };
-    combine_models(report).into_iter().map(part).collect()
+    combine_models(report, aliases)
+        .into_iter()
+        .map(|(name, row)| {
+            let mark = model_mark(row.model, row.codex_only());
+            (
+                mark,
+                name.to_owned(),
+                row.tokens,
+                palette.model_color(row.model),
+            )
+        })
+        .collect()
 }
 
 /// Each part with its share, the largest first. A bar compares it with the largest.
@@ -463,7 +469,51 @@ pub(super) fn breakdown(mut parts: Vec<Part>, compact: Compact) -> Vec<Line> {
 pub(super) fn live_rate(
     facts: &Facts<'_>,
     unit: RateUnit,
+    all_devices: bool,
 ) -> (&'static str, Vec<Line>, Option<Instant>) {
+    if all_devices && facts.usage.others.is_some_and(|others| others.any()) {
+        let history = facts.details.fleet_history;
+        let sample = facts
+            .fleet_rate
+            .or_else(|| history.back().map(|(_, sample)| *sample));
+        let Some(sample) = sample else {
+            return ("Waiting for activity", Vec::new(), None);
+        };
+        let value = |sample, rate_unit| match rate_unit {
+            RateUnit::TokensPerSecond => facts.format_rate(Some(sample), false),
+            RateUnit::TokensPerMinute => facts.format_rate(Some(sample), true),
+        };
+        let text = |sample, unit| {
+            let (shown, suffix) = value(sample, unit);
+            format!("{shown} {suffix}")
+        };
+        let samples: Vec<_> = history
+            .iter()
+            .map(|(at, sample)| {
+                let number = match unit {
+                    RateUnit::TokensPerSecond => sample.tokens_per_second,
+                    RateUnit::TokensPerMinute => sample.tokens_per_minute,
+                };
+                (*at, number)
+            })
+            .collect();
+        let figure = Line {
+            kind: Kind::Figure,
+            value: format!("≈ {}", text(sample, unit.other())),
+            switches: true,
+            ..text(sample, unit).into()
+        };
+        let curve = Line {
+            curve: rate_chart::still(&samples),
+            ..Line::default()
+        };
+        let mut rows = vec![figure, curve];
+        rows.resize(1 + CURVE_LINES, Line::default());
+        return match facts.fleet_rate {
+            Some(live) => ("Live", rows, Some(live.expires)),
+            None => ("Idle", rows, None),
+        };
+    }
     let (rates, now) = (facts.details.rates, Instant::now());
     let Some(latest) = rates.latest(now) else {
         return ("Waiting for activity", Vec::new(), None);
@@ -863,7 +913,10 @@ mod tests {
                     ..facts.details
                 };
                 let facts = Facts { details, ..*facts };
-                let item = Item::LiveRate { per_minute };
+                let item = Item::LiveRate {
+                    per_minute,
+                    all_devices: false,
+                };
                 item.cell(&facts, &style(false, false), Utc::now()).0
             });
             assert_eq!(cell.note, "Live");

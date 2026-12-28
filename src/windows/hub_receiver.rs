@@ -4,6 +4,7 @@ mod name_removal;
 mod profiles;
 mod projects_view;
 mod sessions_view;
+mod shared_automatic;
 mod shared_form;
 mod shared_settings_view;
 mod sync_view;
@@ -119,6 +120,7 @@ pub(super) struct Receiver {
     projects: ProjectsView,
     sessions: SessionsView,
     shared: SharedSettingsView,
+    automatic: shared_automatic::Automatic,
     accounts: AccountSync,
     title_sharing: Sharing,
     name_removal: NameRemoval,
@@ -202,6 +204,7 @@ impl Receiver {
             projects: ProjectsView::default(),
             sessions: SessionsView::default(),
             shared: SharedSettingsView::default(),
+            automatic: shared_automatic::Automatic::open(root),
             accounts: AccountSync::open(root),
             title_sharing: Sharing::default(),
             name_removal: NameRemoval::default(),
@@ -707,7 +710,19 @@ impl Receiver {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn poll(&mut self, ctx: &Context, sessions_visible: bool, benchmark: bool) {
+        self.poll_with_models(ctx, sessions_visible, benchmark, None);
+    }
+
+    pub(super) fn poll_with_models(
+        &mut self,
+        ctx: &Context,
+        sessions_visible: bool,
+        benchmark: bool,
+        models: Option<&mut super::model_settings::Settings>,
+    ) -> super::model_settings::Change {
+        let mut change = super::model_settings::Change::None;
         let now = Instant::now();
         if let Some(due) = self.next_offer(now) {
             ctx.request_repaint_after(due.saturating_duration_since(now));
@@ -723,9 +738,16 @@ impl Receiver {
             self.projects.poll(connection, &self.state, benchmark);
             if self.state.status == Status::Reconnecting {
                 self.accounts.reconnecting();
+                self.automatic.reconnect();
             }
-            self.shared
-                .poll(connection, &self.state, &mut self.accounts, ctx, benchmark);
+            change = self.shared.poll(
+                connection,
+                &self.state,
+                &mut self.accounts,
+                models.map(|models| (&mut self.automatic, models)),
+                ctx,
+                benchmark,
+            );
             if let Some(result) = connection.removal_result() {
                 self.error = result.err();
             }
@@ -800,6 +822,7 @@ impl Receiver {
                     .map(|snapshot| snapshot.settings_revisions),
             });
         }
+        change
     }
 
     pub(super) fn provider_label(&self, provider: AccountProvider, key: &str) -> Option<&str> {
@@ -818,6 +841,11 @@ impl Receiver {
     pub(super) fn provider_label_ui(&mut self, ui: &mut Ui, identity: &AccountIdentity) {
         self.accounts
             .editor(ui, identity.provider, &identity.key, self.state.status);
+    }
+
+    pub(super) fn queue_account_order(&mut self, provider: AccountProvider, order: Vec<String>) {
+        self.accounts
+            .queue_order(provider, order, self.state.status);
     }
 
     pub(super) fn provider_rank(&self, identity: &AccountIdentity) -> Option<usize> {
@@ -1025,6 +1053,7 @@ impl Receiver {
         self.confirm_titles = false;
         self.sessions.new_connection();
         self.shared = SharedSettingsView::default();
+        self.automatic.select(None);
         self.accounts.select(None);
     }
 
@@ -1090,8 +1119,9 @@ impl Receiver {
         self.active = profile;
         self.route = endpoint.route();
         self.outbound_connection = uuid::Uuid::new_v4();
-        self.accounts
-            .select(profile.and_then(|id| self.profiles.presentation_scope(id)));
+        let scope = profile.and_then(|id| self.profiles.presentation_scope(id));
+        self.automatic.select(scope.clone());
+        self.accounts.select(scope);
         let ctx = ctx.clone();
         match Connection::start(endpoint.clone(), move || {
             ctx.request_repaint_of(eframe::egui::ViewportId::ROOT)
@@ -1125,6 +1155,7 @@ mod tests {
             let options = Options {
                 config,
                 benchmark: true,
+                plugins_safe_mode: false,
                 claude_statusline: false,
                 claude_history_profile: None,
                 tray_start: false,

@@ -22,6 +22,10 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+#[cfg(windows)]
+#[path = "scan_projects.rs"]
+mod projects;
+
 const MAX_REPORT_BYTES: u64 = 24 * 1024 * 1024;
 const SCAN_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SAFE_TOKENS: u64 = (1 << 53) - 1;
@@ -42,6 +46,8 @@ const ENVIRONMENT: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "HERMES_HOME",
     "GEMINI_CLI_HOME",
+    "ANTIGRAVITY_HOME",
+    "ANTIGRAVITY_DATA_DIR",
     "CODEBUFF_DATA_DIR",
     "COPILOT_HOME",
     "GJC_CODING_AGENT_DIR",
@@ -150,6 +156,7 @@ impl SessionUse {
 #[derive(Deserialize)]
 struct SessionReport {
     entries: Rows<ScannerRow>,
+    #[serde(default)]
     sessions: Rows<SessionTime>,
 }
 
@@ -210,6 +217,12 @@ fn first_of_month(day: NaiveDate) -> NaiveDate {
     day.with_day(1).expect("every month has a first day")
 }
 
+#[cfg(desktop)]
+pub(super) struct Watch {
+    _watcher: notify::RecommendedWatcher,
+    pub(super) changed: std::sync::Arc<tokio::sync::Notify>,
+}
+
 pub(crate) struct Scanner<'a> {
     executable: &'a Path,
     clients: Vec<ScannerClient>,
@@ -218,6 +231,12 @@ pub(crate) struct Scanner<'a> {
     cache: PathBuf,
     whole: WholeReports,
     left_out: LeftOut,
+    #[cfg(windows)]
+    wsl: Option<std::sync::Arc<crate::usage::AgentWsl>>,
+    #[cfg(windows)]
+    archive: Option<std::sync::Arc<crate::usage::AgentArchive>>,
+    #[cfg(windows)]
+    wsl_input: RefCell<Option<crate::usage::AgentWslInput>>,
     /// What [`Scanner::newly_left_out`] said last.
     told: RefCell<Option<String>>,
 }
@@ -259,6 +278,12 @@ impl<'a> Scanner<'a> {
             cache,
             whole: WholeReports::default(),
             left_out: LeftOut::default(),
+            #[cfg(windows)]
+            wsl: None,
+            #[cfg(windows)]
+            archive: None,
+            #[cfg(windows)]
+            wsl_input: RefCell::new(None),
             told: RefCell::default(),
         })
     }
@@ -298,8 +323,62 @@ impl<'a> Scanner<'a> {
         ))
     }
 
+    #[cfg(windows)]
+    pub(super) fn with_sources(mut self, wsl: bool, archive: bool) -> io::Result<Self> {
+        self.wsl = (wsl && !archive).then(Default::default);
+        if archive {
+            let from = |key: &str| {
+                self.environment
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| PathBuf::from(value))
+                    .filter(|path| path.is_absolute())
+            };
+            let home = from("HOME")
+                .or_else(|| from("USERPROFILE"))
+                .or_else(crate::platform::user_home)
+                .ok_or_else(|| io::Error::other("Could not locate the agent's home directory."))?;
+            self.archive = Some(std::sync::Arc::new(crate::usage::AgentArchive::open(
+                self.executable.to_path_buf(),
+                self.cache.clone(),
+                home,
+                wsl,
+                self.clients.clone(),
+                self.environment.clone(),
+            )));
+        }
+        Ok(self)
+    }
+
+    fn allows_report_client(&self, client: ScannerClient) -> bool {
+        #[cfg(windows)]
+        if self.archive.is_some() && client.id == client.tool.id() {
+            return self
+                .clients
+                .iter()
+                .any(|selected| selected.tool == client.tool);
+        }
+        self.clients.contains(&client)
+    }
+
     /// The usage with its days, and the latest sessions if someone wants to see them.
     pub(super) async fn overview(&self, sessions: bool) -> io::Result<Overview> {
+        #[cfg(windows)]
+        if let Some(archive) = self.archive.clone() {
+            tokio::task::spawn_blocking(move || archive.refresh())
+                .await
+                .map_err(io::Error::other)?
+                .map_err(io::Error::other)?;
+        }
+        #[cfg(windows)]
+        if let Some(wsl) = self.wsl.clone() {
+            let cache = self.cache.clone();
+            let clients = self.clients.clone();
+            let inputs = tokio::task::spawn_blocking(move || wsl.inputs(&cache, &clients))
+                .await
+                .map_err(io::Error::other)?;
+            self.wsl_input.replace(Some(inputs));
+        }
         let (reports, graph, partial, graph_matched) = self.usage().await?;
         let sessions = if sessions {
             self.sessions().await
@@ -330,10 +409,20 @@ impl<'a> Scanner<'a> {
                 "Tokscale returned incomplete usage ranges.",
             ));
         }
-        let partial = windows
-            .values()
-            .any(|report| !report.entries.left_out().is_empty());
-        let graph = self.read_graph(&zone).await;
+        let partial = windows.values().any(|report| {
+            #[cfg(windows)]
+            if report.retained_partial {
+                return true;
+            }
+            !report.entries.left_out().is_empty()
+        });
+        let graph = self.read_graph(&zone).await.filter(|graph| {
+            graph
+                .contributions
+                .iter()
+                .flat_map(|row| &row.clients)
+                .all(|row| self.allows_report_client(row.client))
+        });
         let dates = graph.iter().flat_map(|graph| &graph.contributions);
         let mut report_for = |key, range: Option<std::ops::RangeInclusive<_>>| {
             let report = windows
@@ -342,7 +431,7 @@ impl<'a> Scanner<'a> {
             if report
                 .entries
                 .iter()
-                .any(|row| !self.clients.contains(&row.client))
+                .any(|row| !self.allows_report_client(row.client))
             {
                 return Err(io::Error::other(
                     "Tokscale returned a client outside the selected collection scope.",
@@ -366,17 +455,9 @@ impl<'a> Scanner<'a> {
         let (today, _) = report_for("today", Some(day..=day))?;
         let (month, _) = report_for("month", Some(first..=day))?;
         let (all, matched) = report_for("allTime", None)?;
-        let graph = graph.filter(|graph| {
-            !partial
-                && graph
-                    .contributions
-                    .iter()
-                    .flat_map(|row| &row.clients)
-                    .all(|row| self.clients.contains(&row.client))
-        });
         Ok((
             [today, month, all],
-            graph,
+            graph.filter(|_| !partial),
             partial,
             matched == GraphCoverage::Matched,
         ))
@@ -403,8 +484,50 @@ impl<'a> Scanner<'a> {
         let mut batch = read::<WindowBatch<SessionReport>>(command, self)
             .await
             .ok()?;
-        let mut latest = |key| Some(latest_sessions(batch.windows.remove(key)?));
+        let mut latest = |key| {
+            let report = batch.windows.remove(key)?;
+            if report
+                .entries
+                .iter()
+                .any(|row| !self.allows_report_client(row.client))
+                || report
+                    .sessions
+                    .iter()
+                    .any(|row| !self.allows_report_client(row.client))
+            {
+                return None;
+            }
+            Some(latest_sessions(report))
+        };
         Some([latest("today")?, latest("month")?, latest("allTime")?])
+    }
+
+    #[cfg(windows)]
+    pub(super) async fn projects(
+        &self,
+        totals: &[ModelReport; 3],
+    ) -> Option<[crate::hub::projects::ProjectReport; 3]> {
+        let day = Local::now().date_naive();
+        if day != totals[0].day {
+            return None;
+        }
+        let zone = local_zone().unwrap_or_else(|| "UTC".to_owned());
+        let command = self.windows(&zone, day, "client,workspace,session,model");
+        let batch: WindowBatch<projects::Report> = read(command, self).await.ok()?;
+        if batch.schema_version != 1 {
+            return None;
+        }
+        let mut windows = batch.windows;
+        let mut period = |key, index| {
+            windows
+                .remove(key)?
+                .projects(|client| self.allows_report_client(client), &totals[index])
+        };
+        Some([
+            period("today", 0)?,
+            period("month", 1)?,
+            period("allTime", 2)?,
+        ])
     }
 
     /// The update for a Hub.
@@ -484,6 +607,56 @@ impl<'a> Scanner<'a> {
         read(graph, self).await.ok()
     }
 
+    #[cfg(desktop)]
+    pub(super) fn watch(&self) -> Option<Watch> {
+        use notify::{Event, RecursiveMode, Watcher};
+        let home = crate::platform::user_home()?;
+        let chosen = |key, fallback: &str| {
+            self.environment
+                .iter()
+                .find(|(stored, value)| *stored == key && !value.is_empty())
+                .map_or_else(|| home.join(fallback), |(_, value)| PathBuf::from(value))
+        };
+        let paths = [
+            (Tool::Codex, chosen("CODEX_HOME", ".codex").join("sessions")),
+            (
+                Tool::Codex,
+                chosen("CODEX_HOME", ".codex").join("archived_sessions"),
+            ),
+            (
+                Tool::Claude,
+                chosen("CLAUDE_CONFIG_DIR", ".claude").join("projects"),
+            ),
+        ];
+        let changed = std::sync::Arc::new(tokio::sync::Notify::new());
+        let notify = changed.clone();
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+            let Ok(event) = event else { return };
+            if !event.kind.is_access()
+                && event.paths.iter().any(|path| {
+                    path.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+                })
+            {
+                notify.notify_one();
+            }
+        })
+        .ok()?;
+        let mut any = false;
+        for (tool, path) in paths {
+            if self.clients.iter().any(|client| client.tool == tool)
+                && fs::symlink_metadata(&path).is_ok_and(|info| info.is_dir())
+                && watcher.watch(&path, RecursiveMode::Recursive).is_ok()
+            {
+                any = true;
+            }
+        }
+        any.then_some(Watch {
+            _watcher: watcher,
+            changed,
+        })
+    }
+
     fn program(&self) -> Command {
         let mut command = Command::new(self.executable);
         command
@@ -499,6 +672,10 @@ impl<'a> Scanner<'a> {
             .stderr(Stdio::null())
             .stdout(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(windows)]
+        if let Some(input) = self.wsl_input.borrow().as_ref() {
+            command.env("TOKSCALE_EXTRA_DIRS", &input.folders);
+        }
         command
     }
 
@@ -514,8 +691,92 @@ impl<'a> Scanner<'a> {
     }
 }
 
-async fn read<T: DeserializeOwned>(mut command: Command, scanner: &Scanner<'_>) -> io::Result<T> {
+async fn read<T: DeserializeOwned>(command: Command, scanner: &Scanner<'_>) -> io::Result<T> {
     let arguments: Vec<_> = command.as_std().get_args().map(OsStr::to_owned).collect();
+    #[cfg(not(windows))]
+    let (bytes, ended) = read_child(command).await?;
+    #[cfg(windows)]
+    let (bytes, ended) = if let Some(archive) = scanner.archive.clone() {
+        let read = arguments.clone();
+        let bytes = tokio::task::spawn_blocking(move || archive.read(read))
+            .await
+            .map_err(io::Error::other)?
+            .map_err(io::Error::other)?;
+        if bytes.len() as u64 > MAX_REPORT_BYTES {
+            return Err(io::Error::other("Tokscale returned an oversized report."));
+        }
+        (bytes, true)
+    } else {
+        let (bytes, ended) = read_child(command).await?;
+        (
+            merge_wsl_copies(scanner, &arguments, bytes, ended).await?,
+            ended,
+        )
+    };
+    if !scanner
+        .whole
+        .accept_scan(arguments, Outline::read(&bytes), ended, &scanner.left_out)
+    {
+        return Err(io::Error::other(
+            "Tokscale could not finish collecting usage.",
+        ));
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|_| io::Error::other("Tokscale returned an invalid report."))
+}
+
+#[cfg(windows)]
+async fn merge_wsl_copies(
+    scanner: &Scanner<'_>,
+    arguments: &[OsString],
+    bytes: Vec<u8>,
+    ended: bool,
+) -> io::Result<Vec<u8>> {
+    let copies = scanner
+        .wsl_input
+        .borrow()
+        .as_ref()
+        .map(|input| input.copies.clone())
+        .unwrap_or_default();
+    if copies.is_empty() {
+        return Ok(bytes);
+    }
+    let unreadable =
+        || io::Error::other("Tokscale could not finish reading Windows and staged WSL usage.");
+    if !ended || Outline::read(&bytes).error {
+        return Err(unreadable());
+    }
+    let mut report: Value = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+    for (path, clients) in copies {
+        let mut command = scanner.program();
+        command.env_remove("TOKSCALE_EXTRA_DIRS");
+        let mut args = arguments.iter();
+        while let Some(arg) = args.next() {
+            if arg == "--client" {
+                let _ = args.next();
+            } else {
+                command.arg(arg);
+            }
+        }
+        command.args(["--client", &clients, "--home"]).arg(path);
+        let (found, ended) = read_child(command).await?;
+        if !ended || Outline::read(&found).error {
+            return Err(unreadable());
+        }
+        let copied = serde_json::from_slice(&found).map_err(|_| unreadable())?;
+        if !crate::usage::AgentWslInput::same_report(&report, &copied) {
+            return Err(unreadable());
+        }
+        crate::usage::AgentWslInput::merge(&mut report, copied);
+    }
+    let bytes = serde_json::to_vec(&report)?;
+    if bytes.len() as u64 > MAX_REPORT_BYTES {
+        return Err(io::Error::other("Tokscale returned an oversized report."));
+    }
+    Ok(bytes)
+}
+
+async fn read_child(mut command: Command) -> io::Result<(Vec<u8>, bool)> {
     let mut child = command
         .spawn()
         .map_err(|_| io::Error::other("Could not start Tokscale."))?;
@@ -536,16 +797,7 @@ async fn read<T: DeserializeOwned>(mut command: Command, scanner: &Scanner<'_>) 
             return Err(io::Error::other("Tokscale returned an oversized report."));
         }
         let ended = child.wait().await?.success();
-        if !scanner
-            .whole
-            .accept_scan(arguments, Outline::read(&bytes), ended, &scanner.left_out)
-        {
-            return Err(io::Error::other(
-                "Tokscale could not finish collecting usage.",
-            ));
-        }
-        serde_json::from_slice(&bytes)
-            .map_err(|_| io::Error::other("Tokscale returned an invalid report."))
+        Ok((bytes, ended))
     })
     .await;
     match report {
@@ -568,6 +820,27 @@ async fn read<T: DeserializeOwned>(mut command: Command, scanner: &Scanner<'_>) 
 mod tests {
     use super::*;
     use crate::scanner_report::ModelUsage;
+
+    #[cfg(windows)]
+    #[test]
+    fn staged_windows_and_wsl_reports_must_have_the_same_windows_and_groups() {
+        let today = json!({"groupBy":"client,model","entries":[]});
+        let batch = json!({"schemaVersion":1,"windows":{"today":today}});
+        assert!(crate::usage::AgentWslInput::same_report(&today, &today));
+        assert!(crate::usage::AgentWslInput::same_report(&batch, &batch));
+        assert!(!crate::usage::AgentWslInput::same_report(
+            &today,
+            &json!({"error":"incomplete"})
+        ));
+        assert!(!crate::usage::AgentWslInput::same_report(
+            &batch,
+            &json!({"schemaVersion":1,"windows":{}})
+        ));
+        assert!(!crate::usage::AgentWslInput::same_report(
+            &today,
+            &json!({"groupBy":"client,session,model","entries":[]})
+        ));
+    }
 
     #[test]
     fn a_tool_that_is_missing_after_midnight_is_noticed() {

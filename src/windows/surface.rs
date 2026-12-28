@@ -1,6 +1,7 @@
 mod display_id;
 pub(super) mod fullscreen;
 pub(super) mod seen;
+pub(super) mod taskbar;
 
 use crate::desktop_locale::Language;
 use eframe::egui::Color32;

@@ -284,7 +284,7 @@ fn model(value: &str) -> Result<&str, &'static str> {
         .ok_or("Model names must have 1 to 256 characters.")
 }
 
-fn alias_key(value: &str) -> String {
+pub(crate) fn alias_key(value: &str) -> String {
     let mut result = String::new();
     let mut separator = false;
     for ch in value.to_lowercase().chars() {

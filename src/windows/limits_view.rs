@@ -354,9 +354,18 @@ fn cline_month_detail(windows: &mut Vec<Window>) {
 
 /// The accounts behind the states, in their order. `identify` gives the place an account
 /// has here or on the paired Hub and its name.
+type Order = (Option<(u8, usize)>, Option<String>);
+
 pub(super) fn accounts(
     states: Vec<State>,
-    identify: impl Fn(Option<u64>, Option<&AccountIdentity>) -> (Option<(u8, usize)>, Option<String>),
+    identify: impl Fn(Option<u64>, Option<&AccountIdentity>) -> Order,
+) -> Vec<Account> {
+    ordered_accounts(states, |slot, key| (identify(slot, key), None))
+}
+
+pub(super) fn ordered_accounts(
+    states: Vec<State>,
+    identify: impl Fn(Option<u64>, Option<&AccountIdentity>) -> (Order, Option<usize>),
 ) -> Vec<Account> {
     let mut accounts = Vec::new();
     for state in states {
@@ -366,7 +375,7 @@ pub(super) fn accounts(
         };
         for quota in quotas {
             let key = quota.as_ref().and_then(|quota| quota.accounts.first());
-            let (rank, name) =
+            let ((rank, name), shared) =
                 identify(state.account, key.and_then(|account| account.key.as_ref()));
             let origin = key.and_then(|account| account.origin.as_ref());
             let name = name.or_else(|| origin?.name.clone());
@@ -380,25 +389,41 @@ pub(super) fn accounts(
                 signed_in: state.signed_in,
                 quota,
             };
-            accounts.push((rank.unwrap_or((u8::MAX, 0)), account));
+            accounts.push((rank.unwrap_or((u8::MAX, 0)), shared, account));
         }
     }
-    let same = |a: &(_, Account), b: &(_, Account)| a.1.entry().id == b.1.entry().id;
+    let same = |a: &(_, _, Account), b: &(_, _, Account)| a.2.entry().id == b.2.entry().id;
     for own in accounts.chunk_by_mut(same) {
-        own.sort_by_key(|(rank, _)| *rank);
+        own.sort_by_key(|(rank, _, _)| *rank);
+        // Apply the Hub's order in the slots of verified accounts. An unverified account
+        // keeps the position chosen on this computer and never supplies a shared rank.
+        let mut shared: Vec<_> = own
+            .iter()
+            .filter_map(|(_, rank, account)| Some(((*rank)?, account.clone())))
+            .collect();
+        if shared.len() > 1 {
+            shared.sort_by_key(|(rank, _)| *rank);
+            for ((_, _, row), (_, ordered)) in own
+                .iter_mut()
+                .filter(|(_, rank, _)| rank.is_some())
+                .zip(shared)
+            {
+                *row = ordered;
+            }
+        }
         let count = own.len();
         // Two checks of one provider, such as a key and an account, have names of their own.
         let mixed = own
             .iter()
-            .any(|(_, account)| account.provider != own[0].1.provider);
-        for (index, (_, account)) in own.iter_mut().enumerate() {
+            .any(|(_, _, account)| account.provider != own[0].2.provider);
+        for (index, (_, _, account)) in own.iter_mut().enumerate() {
             account.place = (index, count);
             if mixed && account.name.is_none() {
                 account.name = Some(account.provider.label().into());
             }
         }
-        let names: Vec<_> = own.iter().map(|own| own.1.name.clone()).collect();
-        for (_, account) in own {
+        let names: Vec<_> = own.iter().map(|own| own.2.name.clone()).collect();
+        for (_, _, account) in own {
             let id = account.id();
             let Some(name) = &mut account.name else {
                 continue;
@@ -417,7 +442,10 @@ pub(super) fn accounts(
             }
         }
     }
-    accounts.into_iter().map(|(_, account)| account).collect()
+    accounts
+        .into_iter()
+        .map(|(_, _, account)| account)
+        .collect()
 }
 
 /// One reading for all accounts of WorkBuddy, when each of them has a current one of the same

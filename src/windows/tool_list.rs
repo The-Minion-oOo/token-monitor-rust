@@ -1,8 +1,8 @@
 //! The tool list in Collection settings: which tools are collected, and which ones the Tools
 //! view shows, in what order.
 
-use super::ordered_rows;
 use super::profile_json::{self, Stored};
+use super::{ordered_rows, search_field::clear_on_escape};
 use crate::desktop_locale::{Language, fill, phrase};
 use crate::desktop_look::icons::{self, Icon, paint};
 use crate::desktop_look::marks::{self, Mark};
@@ -10,9 +10,11 @@ use crate::desktop_look::{Look, bold, outlined, rows};
 use crate::usage::{ByTool, Tool};
 use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{
-    self, Align, Color32, Key, Layout, Modifiers, Rect, Response, RichText, Role, Sense, Stroke,
-    StrokeKind, TextStyle, TextWrapMode, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    self, Align, Color32, Layout, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind,
+    TextStyle, TextWrapMode, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
+#[cfg(test)]
+use eframe::egui::{Key, Modifiers};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -417,14 +419,7 @@ impl Settings {
                 .desired_width(f32::INFINITY)
         };
         let id = ui.make_persistent_id("tool-search");
-        let focused = ui.memory(|m| m.has_focus(id) || m.had_focus_last_frame(id));
-        // Escape clears the search first, and only then leaves the settings.
-        let clear = focused
-            && !self.query.is_empty()
-            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
-        if clear {
-            self.query.clear();
-        }
+        let clear = clear_on_escape(ui, id, &mut self.query);
         let search = ui.add(search(&mut self.query).id(id));
         if clear {
             search.request_focus();

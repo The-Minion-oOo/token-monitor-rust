@@ -128,6 +128,8 @@ fn is_zero(number: &u32) -> bool {
 struct Profile {
     extra_roots: BTreeMap<SavedTool, Vec<PathBuf>>,
     cadence: Cadence,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    auto_prices: bool,
     trend_minutes: u64,
     preserve_deleted: bool,
     catpaw: bool,
@@ -177,6 +179,7 @@ impl Default for Profile {
         Self {
             extra_roots: BTreeMap::new(),
             cadence: Cadence::Live,
+            auto_prices: false,
             trend_minutes: DEFAULT_TREND_MINUTES,
             preserve_deleted: true,
             catpaw: false,
@@ -236,6 +239,7 @@ pub(super) struct Settings {
     tool: Tool,
     input: String,
     scan: Scan,
+    tool_scan: Option<ToolScan>,
     clear: Clear,
     /// Sessions kept only by the archive, once a session list has counted them.
     retained: Option<usize>,
@@ -249,6 +253,11 @@ enum Scan {
     Idle,
     Running,
     Finished(FullScan),
+}
+
+struct ToolScan {
+    tool: Tool,
+    outcome: Option<Result<(), &'static str>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -265,6 +274,7 @@ pub(super) enum Change {
     None,
     Restart,
     FullScan,
+    ToolScan(Tool),
     ClearArchive,
     /// Whether the Tools list keeps the two versions of Qoder apart.
     SeparateQoder(bool),
@@ -284,6 +294,7 @@ impl Settings {
             tool: Tool::Codex,
             input: String::new(),
             scan: Scan::default(),
+            tool_scan: None,
             clear: Clear::default(),
             retained: None,
             wsl: Panel::default(),
@@ -320,6 +331,7 @@ impl Settings {
                 .map(|(tool, folders)| (tool, folders.clone()))
                 .collect(),
             cadence: self.saved.value.cadence,
+            auto_prices: self.saved.value.auto_prices,
             trend_interval: Duration::from_secs(self.saved.value.trend_minutes * 60),
             preserve_deleted: self.saved.value.preserve_deleted,
             untracked: self.saved.value.untracked(),
@@ -400,6 +412,7 @@ impl Settings {
     /// An old scan ends without an answer when the collector restarts. A clear still answers.
     pub(super) fn restarted(&mut self, clearing: bool) {
         self.scan = Scan::Idle;
+        self.tool_scan = None;
         self.retained = None;
         if clearing {
             self.clear = Clear::Running;
@@ -413,6 +426,27 @@ impl Settings {
 
     pub(super) fn scan_finished(&mut self, outcome: FullScan) {
         self.scan = Scan::Finished(outcome);
+    }
+
+    pub(super) fn tool_scan_started(&mut self, tool: Tool) {
+        self.tool_scan = Some(ToolScan {
+            tool,
+            outcome: None,
+        });
+    }
+
+    pub(super) fn tool_scan_finished(&mut self, tool: Tool, outcome: Result<(), &'static str>) {
+        if let Some(scan) = self.tool_scan.as_mut().filter(|scan| scan.tool == tool) {
+            scan.outcome = Some(outcome);
+        }
+    }
+
+    fn scanning(&self) -> bool {
+        self.scan == Scan::Running
+            || self
+                .tool_scan
+                .as_ref()
+                .is_some_and(|scan| scan.outcome.is_none())
     }
 
     pub(super) fn archive_cleared(&mut self, cleared: bool) {
@@ -470,6 +504,14 @@ impl Settings {
         let mut next = self.saved.value.clone();
         edit(&mut next);
         self.saved.save(next, |path| load(path, &self.base))
+    }
+
+    pub(super) fn auto_prices(&self) -> bool {
+        self.saved.value.auto_prices
+    }
+
+    pub(super) fn set_auto_prices(&mut self, enabled: bool) {
+        self.save(|profile| profile.auto_prices = enabled);
     }
 
     pub(super) fn set_cadence(&mut self, cadence: Cadence) -> Change {
@@ -555,7 +597,17 @@ impl Settings {
                 },
                 usage: usage(tool),
                 today: Local::now().date_naive(),
-                scanning: self.scan == Scan::Running,
+                scanning: self.scanning(),
+                scan_note: self
+                    .tool_scan
+                    .as_ref()
+                    .filter(|scan| scan.tool == tool)
+                    .map(|scan| match scan.outcome {
+                        None => "Scanning today's usage…",
+                        Some(Ok(())) => "Today's usage updated.",
+                        Some(Err(note)) => note,
+                    }),
+                minimax_wsl: tool == Tool::Mcode && self.wsl.tools().any(|inside| inside == tool),
                 separate: matches!(tool, Tool::Qoder | Tool::QoderCn)
                     .then(|| Options::of(ui.ctx()).separate_qoder),
             };
@@ -568,9 +620,8 @@ impl Settings {
             details,
         );
         match press {
-            Some((_, Press::Scan)) => {
-                self.scan = Scan::Running;
-                change = Change::FullScan;
+            Some((tool, Press::Scan)) => {
+                change = Change::ToolScan(tool);
             }
             Some((_, Press::Separate(separate))) => change = Change::SeparateQoder(separate),
             Some((_, Press::Reveal(path))) => {
@@ -608,7 +659,7 @@ impl Settings {
                 label,
                 first,
             );
-            let running = self.scan == Scan::Running;
+            let running = self.scanning();
             let label = if running { "Scanning…" } else { "Start scan" };
             if button_row(ui, "Full scan", label, !running).clicked() {
                 self.scan = Scan::Running;
@@ -1318,5 +1369,29 @@ pub(super) mod tests {
         settings.archive_cleared(true);
         assert!(settings.clear == Clear::Idle && settings.retained == Some(0));
         assert!(!settings.saved.path.exists());
+    }
+}
+
+#[cfg(test)]
+mod price_tests {
+    use super::Profile;
+
+    #[test]
+    fn price_downloads_require_a_saved_choice() {
+        let mut old: Profile = serde_json::from_str("{}").unwrap();
+        assert!(!old.auto_prices);
+        assert!(
+            serde_json::to_value(&old)
+                .unwrap()
+                .get("auto_prices")
+                .is_none()
+        );
+        old.auto_prices = true;
+        let saved = serde_json::to_vec(&old).unwrap();
+        assert!(
+            serde_json::from_slice::<Profile>(&saved)
+                .unwrap()
+                .auto_prices
+        );
     }
 }

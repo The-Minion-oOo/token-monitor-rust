@@ -260,12 +260,14 @@ enum Action {
     Hide,
     Refresh,
     RefreshTray,
+    RestartWithoutPlugins,
     Quit,
 }
 
 struct Options {
     config: Config,
     benchmark: bool,
+    plugins_safe_mode: bool,
     claude_statusline: bool,
     claude_history_profile: Option<String>,
     tray_start: bool,
@@ -286,6 +288,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
     let mut scanner = None;
     let mut profile = None;
     let mut benchmark = false;
+    let mut plugins_safe_mode = false;
     let mut claude_statusline = false;
     let mut claude_history_profile = None;
     let mut start_in_tray = false;
@@ -312,6 +315,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
                 profile = Some(std::path::absolute(folder)?);
             }
             Some("--benchmark") => benchmark = true,
+            Some("--plugins-safe-mode") => plugins_safe_mode = true,
             Some("--claude-statusline") => claude_statusline = true,
             Some("--claude-history-profile") => {
                 claude_history_profile = Some(args.next()
@@ -463,6 +467,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
         config: Config {
             scanner,
             cache,
+            agent_archive: None,
             home,
             scanner_home,
             codex_home,
@@ -486,12 +491,14 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             hide_titles: Default::default(),
             calm_sessions: Default::default(),
             cadence: Default::default(),
+            auto_prices: false,
             trend_interval: std::time::Duration::from_secs(
                 crate::collection::DEFAULT_TREND_MINUTES * 60,
             ),
             preserve_deleted: true,
         },
         benchmark,
+        plugins_safe_mode,
         claude_statusline,
         claude_history_profile,
         tray_start: start_in_tray,
@@ -571,15 +578,34 @@ pub fn run() -> eframe::Result {
         viewport,
         ..Default::default()
     };
+    let restart = Arc::new(AtomicBool::new(false));
+    let request = (!options.benchmark).then(|| Arc::clone(&restart));
     eframe::run_native(
         TITLE,
         native,
         Box::new(move |cc| {
             let mut app = TrayApp::new(cc.egui_ctx.clone(), options, launches)?;
             app.placement = placement;
+            app.restart_without_plugins = request;
             Ok(Box::new(app))
         }),
-    )
+    )?;
+    drop(instance);
+    if restart.load(Ordering::Relaxed) {
+        restart_plugins_safe().map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    }
+    Ok(())
+}
+
+fn restart_plugins_safe() -> io::Result<()> {
+    let args = env::args_os()
+        .skip(1)
+        .filter(|argument| argument != "--plugins-safe-mode");
+    std::process::Command::new(env::current_exe()?)
+        .args(args)
+        .arg("--plugins-safe-mode")
+        .spawn()
+        .map(|_| ())
 }
 
 fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
@@ -1237,6 +1263,8 @@ enum BenchmarkEvent {
     BubblePlacement {
         bounds: [i32; 4],
         work_area: [i32; 4],
+        display_area: [i32; 4],
+        placement_area: [i32; 4],
         displays: usize,
         primary: bool,
         dpi: u32,
@@ -2400,6 +2428,7 @@ struct TrayApp {
     provider_status: crate::desktop_status::Status,
     discord: crate::discord_presence::Presence,
     plugins: desktop_plugins::Plugins,
+    restart_without_plugins: Option<Arc<AtomicBool>>,
     language: desktop_locale::Settings,
     import: desktop_import::Wizard,
     import_scanner: Option<PathBuf>,
@@ -2423,6 +2452,8 @@ struct TrayApp {
     tool_list: tool_list::Settings,
     export: export::Settings,
     live_rate: live_rate::Tracker,
+    native_rates: dashboard_window::NativeRates,
+    fleet_rate: Option<live_rate::Reading>,
     live_rate_enabled: bool,
     reported_rate: Option<(bool, f64, f64)>,
     settings: settings::Navigation,
@@ -2461,6 +2492,7 @@ struct TrayApp {
     detail_revision: u64,
     hub_observed_at: Option<DateTime<Utc>>,
     snapshot_partial: bool,
+    snapshot_sequence: Option<u64>,
     /// The sessions, details and projects that the last summary could have.
     /// What the connected and the own Hub get.
     hub_choices: [(SessionSharing, bool); 2],
@@ -2686,7 +2718,12 @@ impl TrayApp {
             reported_accounts: Vec::new(),
             provider_status: crate::desktop_status::Status::open(&state_root, options.benchmark),
             discord: crate::discord_presence::Presence::open(&state_root, options.benchmark),
-            plugins: desktop_plugins::Plugins::open(&state_root, options.benchmark),
+            plugins: desktop_plugins::Plugins::open_windows(
+                &state_root,
+                options.benchmark,
+                options.plugins_safe_mode,
+            ),
+            restart_without_plugins: None,
             language: desktop_locale::Settings::open(&state_root, &ctx, options.benchmark),
             import: desktop_import::Wizard::open(&state_root),
             import_scanner: options.scanner_override,
@@ -2710,6 +2747,8 @@ impl TrayApp {
             tool_list: tool_list::Settings::open(&state_root),
             export,
             live_rate: live_rate::Tracker::default(),
+            native_rates: Default::default(),
+            fleet_rate: None,
             live_rate_enabled,
             reported_rate: None,
             settings: settings::Navigation::default(),
@@ -2743,6 +2782,7 @@ impl TrayApp {
             detail_revision: 0,
             hub_observed_at: None,
             snapshot_partial: false,
+            snapshot_sequence: None,
             hub_choices: Default::default(),
             hub_stale: false,
             usage_senders: [&state_root; 2]
@@ -3071,20 +3111,18 @@ impl TrayApp {
         );
         self.limit_providers.trim(&mut states);
         let hub = &self.hub_receiver;
-        let accounts = limits_view::accounts(states.clone(), |slot, key| {
+        let accounts = limits_view::ordered_accounts(states.clone(), |slot, key| {
             let named = key.and_then(|key| hub.provider_label(key.provider, &key.key));
             let joined = || self.limit_providers.joined_with(slot?);
             let named = named.or_else(|| self.limit_credentials.name(slot?));
             let named = named.or_else(|| self.limit_credentials.name(joined()?));
             let named = named.or_else(|| self.codex_limits.profile_name(slot?));
-            // An order of this computer comes before that of the Hub.
             let own = slot.and_then(|slot| self.limit_providers.account_place(slot));
             let shared = key.and_then(|key| hub.provider_rank(key));
-            let rank = match (own, shared) {
-                (Some(own), _) => Some((0, own)),
-                (None, shared) => shared.map(|rank| (1, rank)),
-            };
-            (rank, named.map(Into::into))
+            let rank = own
+                .map(|rank| (0, rank))
+                .or_else(|| shared.map(|rank| (1, rank)));
+            ((rank, named.map(Into::into)), shared)
         });
         if self.limit_accounts != accounts {
             self.limit_accounts = accounts;
@@ -3739,6 +3777,7 @@ impl TrayApp {
                     kind: crate::device_kind::host(),
                     system: "Windows".to_owned(),
                     stale: false,
+                    observed_at: None,
                     usage: local,
                     rate: local_rate,
                 });
@@ -3747,6 +3786,7 @@ impl TrayApp {
                     kind: peer.kind,
                     system: peer.system.clone(),
                     stale: peer.stale,
+                    observed_at: peer.observed_at.or(peer.received_at),
                     usage: read(&scope.alone(&peer.id), Default::default()),
                     rate: rates.peers.get(&peer.id).copied(),
                 });
@@ -4620,6 +4660,7 @@ impl TrayApp {
             hub.reset();
         }
         self.snapshot = None;
+        self.snapshot_sequence = None;
         self.live_models = None;
         self.snapshot_saved = false;
         self.history = None;
@@ -4689,6 +4730,40 @@ impl TrayApp {
             self.refresh_detail();
         }
         self.dashboard_window.refresh_detail(&self.collector);
+    }
+
+    fn apply_model_settings_change(&mut self, change: model_settings::Change) {
+        match change {
+            model_settings::Change::None => {}
+            model_settings::Change::Alias => {
+                self.observe_alias_models();
+                self.invalidate_model_names();
+            }
+            model_settings::Change::Price => self.refresh_model_costs(),
+        }
+    }
+
+    fn observe_alias_models(&mut self) {
+        if self.model_settings.automatic_aliases() {
+            let reports = self
+                .lifetime
+                .iter()
+                .chain(self.live_models.as_deref())
+                .chain(
+                    self.recent_models
+                        .iter()
+                        .flat_map(|recent| [&recent.today, &recent.month]),
+                );
+            if self.model_settings.observe_models(reports) {
+                self.invalidate_model_names();
+            }
+        }
+    }
+
+    fn invalidate_model_names(&mut self) {
+        self.session_view.filtered_day = None;
+        self.dashboard_window.invalidate_activity_frame();
+        self.invalidate_surfaces();
     }
 
     fn invalidate_surfaces(&mut self) {
@@ -4882,9 +4957,17 @@ impl eframe::App for TrayApp {
             settings.conceal();
         }
         let mut updated = false;
+        let mut alias_models_changed = false;
         let mut publish_hub = false;
         while let Ok(update) = self.collector.updates.try_recv() {
             updated = true;
+            alias_models_changed |= matches!(
+                &update,
+                Update::Data { .. }
+                    | Update::Reset
+                    | Update::RecentModels(..)
+                    | Update::Lifetime(..)
+            );
             self.usage_revision += 1;
             match update {
                 Update::SourceIdle => {
@@ -4914,11 +4997,13 @@ impl eframe::App for TrayApp {
                     snapshot,
                     partial,
                     refresh,
+                    sequence,
                     models,
                     archived,
                     rate,
                 } => {
                     self.collection_settings.scanned();
+                    self.snapshot_sequence = (!partial).then_some(sequence);
                     self.live_models = models
                         .filter(|(prices, _)| self.collector.is_current_price(*prices))
                         .map(|(_, models)| models);
@@ -4981,6 +5066,9 @@ impl eframe::App for TrayApp {
                 }
                 Update::Notice(collection, archive) => {
                     (self.collection_notice, self.archive_notice) = (collection, archive);
+                }
+                Update::ToolScan(tool, outcome) => {
+                    self.collection_settings.tool_scan_finished(tool, outcome);
                 }
                 Update::FullScan(outcome) => {
                     self.collection_settings.scan_finished(outcome);
@@ -5173,6 +5261,9 @@ impl eframe::App for TrayApp {
                     }
                 }
             }
+        }
+        if alias_models_changed {
+            self.observe_alias_models();
         }
         self.poll_support_report();
         if let Some(settings) = &mut self.android_sync {
@@ -5619,6 +5710,12 @@ impl eframe::App for TrayApp {
                     self.refresh();
                     self.tray.refreshing = Some(self.refresh_button.usage);
                 }
+                Action::RestartWithoutPlugins => {
+                    if let Some(request) = &self.restart_without_plugins {
+                        request.store(true, Ordering::Relaxed);
+                        self.quit(ctx);
+                    }
+                }
                 Action::Quit => self.quit(ctx),
             }
         }
@@ -5643,12 +5740,30 @@ impl eframe::App for TrayApp {
         if self.plugins.poll(ctx) {
             self.report_plugins_after_draw = true;
         }
-        self.hub_receiver.poll(
+        let settings = self.hub_receiver.poll_with_models(
             ctx,
             self.visible && self.page == Page::Sessions,
             self.benchmark,
+            Some(&mut self.model_settings),
         );
+        self.apply_model_settings_change(settings);
         self.sync_all_devices(ctx);
+        let tick = Instant::now();
+        let local = self.live_rate.reading(tick);
+        let feed = self
+            .all_devices
+            .feed()
+            .filter(|feed| feed.ready && feed.peers().next().is_some());
+        let feed = feed.filter(|_| self.live_rate_enabled);
+        let fleet =
+            self.native_rates
+                .native(feed, local.filter(|_| feed.is_some()), Utc::now(), tick);
+        if std::mem::replace(&mut self.fleet_rate, fleet) != fleet {
+            self.invalidate_surfaces();
+        }
+        if let Some(rate) = self.fleet_rate {
+            ctx.request_repaint_after(rate.expires.saturating_duration_since(tick));
+        }
         if self.dashboard_window.reading() {
             let hosted = self.hub.as_ref().map(|hub| hub.address);
             self.dashboard_window.sync_devices(
@@ -5797,7 +5912,11 @@ impl eframe::App for TrayApp {
                 ),
         );
         let fresh = self.usage_freshness();
-        let rate = self.live_rate.reading(Instant::now());
+        let rate = if self.home_settings.rate_all_devices() && self.all_devices.any() {
+            self.fleet_rate
+        } else {
+            self.live_rate.reading(Instant::now())
+        };
         let compact = detail_tokens::compact(ctx);
         if self.edge_dock.wants()[0] {
             self.reset_forecast.follow(ctx);
@@ -5837,6 +5956,8 @@ impl eframe::App for TrayApp {
             retained_days: &self.retained_history_days,
             quotas,
             rate: *rate,
+            fleet_rate: self.fleet_rate,
+            local_rate: self.live_rate.reading(tick),
             compact: *compact,
             details: surface_facts::Details {
                 sessions: &self.home_sessions,
@@ -5844,10 +5965,17 @@ impl eframe::App for TrayApp {
                 titles: !self.session_settings.titles_hidden(),
                 aliases: &self.model_settings.aliases,
                 rates: &self.live_rate,
+                fleet_history: self.native_rates.native_history(),
                 accounts: &self.limit_accounts,
             },
         };
-        self.bubble.update(ctx, currency, collapsible, facts);
+        self.bubble.update(
+            ctx,
+            currency,
+            collapsible,
+            self.chrome.keeps_above_taskbar(),
+            facts,
+        );
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), facts);
         if due {
@@ -6149,6 +6277,7 @@ mod tests {
             let options = Options {
                 config: Config::fixture(root.path()),
                 benchmark: true,
+                plugins_safe_mode: false,
                 claude_statusline: false,
                 claude_history_profile: None,
                 tray_start,
@@ -6180,6 +6309,7 @@ mod tests {
         let options = Options {
             config: Config::fixture(root.path()),
             benchmark: true,
+            plugins_safe_mode: false,
             claude_statusline: false,
             claude_history_profile: None,
             tray_start: false,
@@ -6262,6 +6392,7 @@ mod tests {
         let options = Options {
             config: Config::fixture(root.path()),
             benchmark: true,
+            plugins_safe_mode: false,
             claude_statusline: false,
             claude_history_profile: None,
             tray_start: false,
@@ -6355,6 +6486,7 @@ mod tests {
                     snapshot,
                     partial: false,
                     refresh: 0,
+                    sequence: 1,
                     models: Some((0, Box::new(models()))),
                     archived: None,
                     rate: None,

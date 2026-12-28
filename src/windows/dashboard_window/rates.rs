@@ -1,5 +1,6 @@
-use super::{DeviceMode, DeviceSource, DeviceState};
-use crate::live_rate::{ACTIVE_FOR, Counters, Rate, Velocity};
+use super::{DeviceFeed, DeviceMode, DeviceSource, DeviceState};
+use crate::hub::DeviceSummary;
+use crate::live_rate::{ACTIVE_FOR, Counters, Rate, RateUnit, Reading, Velocity};
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
@@ -67,12 +68,14 @@ fn remember(history: &mut VecDeque<(Instant, Rate)>, at: Instant, rate: Rate) {
 }
 
 #[derive(Default)]
-pub(super) struct Rates {
+pub(in crate::windows) struct Rates {
     source: Option<DeviceSource>,
     peers: BTreeMap<String, Peer>,
     fleet: Option<Sample>,
     fleet_history: VecDeque<(Instant, Rate)>,
     fleet_sampled: bool,
+    native: Option<Reading>,
+    native_history: VecDeque<(Instant, Reading)>,
 }
 
 pub(in crate::windows) struct View {
@@ -92,15 +95,13 @@ impl Rates {
         }
     }
 
-    pub(super) fn observe(
+    fn observe_peers<'a>(
         &mut self,
-        scope: &DeviceState,
-        local: Velocity,
+        devices: impl Iterator<Item = &'a DeviceSummary>,
         wall: DateTime<Utc>,
         now: Instant,
-    ) -> View {
-        self.sync_source(scope.rate_source());
-        let known = scope.current_peers().filter_map(|device| {
+    ) {
+        let known = devices.filter_map(|device| {
             if device.stale || device.accounting("today", wall).is_none() {
                 return None;
             }
@@ -124,6 +125,74 @@ impl Rates {
                 .or_default()
                 .observe(report, wall, now);
         }
+    }
+
+    pub(in crate::windows) fn native(
+        &mut self,
+        feed: Option<&DeviceFeed>,
+        local: Option<Reading>,
+        wall: DateTime<Utc>,
+        now: Instant,
+    ) -> Option<Reading> {
+        let feed = feed.filter(|feed| feed.ready && feed.peers().next().is_some());
+        self.sync_source(feed.map(|feed| feed.source));
+        self.observe_peers(feed.into_iter().flat_map(|feed| feed.peers()), wall, now);
+        let local = local.map(|local| {
+            (
+                local.tokens_per_second,
+                local.tokens_per_minute,
+                local.expires,
+            )
+        });
+        let active = self.peers.values().filter_map(|peer| peer.active(now));
+        let all = active
+            .map(|(rate, expires)| {
+                (
+                    rate.value(RateUnit::TokensPerSecond),
+                    rate.value(RateUnit::TokensPerMinute),
+                    expires,
+                )
+            })
+            .chain(local)
+            .reduce(
+                |(speed, burn, expires), (other_speed, other_burn, other_expires)| {
+                    (
+                        speed + other_speed,
+                        burn + other_burn,
+                        expires.min(other_expires),
+                    )
+                },
+            );
+        let reading = all.map(|(tokens_per_second, tokens_per_minute, expires)| Reading {
+            tokens_per_second,
+            tokens_per_minute,
+            expires,
+        });
+        if self.native != reading {
+            self.native = reading;
+            if let Some(reading) = reading {
+                self.native_history.push_back((now, reading));
+                if self.native_history.len() > SAMPLES {
+                    self.native_history.pop_front();
+                }
+            }
+        }
+        reading
+    }
+
+    pub(in crate::windows) fn native_history(&self) -> &VecDeque<(Instant, Reading)> {
+        &self.native_history
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        scope: &DeviceState,
+        local: Velocity,
+        wall: DateTime<Utc>,
+        now: Instant,
+    ) -> View {
+        self.sync_source(scope.rate_source());
+        self.observe_peers(scope.current_peers(), wall, now);
         let peers: BTreeMap<_, _> = self
             .peers
             .iter()

@@ -3,7 +3,7 @@ mod feed;
 use super::profile_json;
 use crate::desktop_locale::{self, Language, Text, fill, phrase};
 use crate::desktop_look::icons;
-use crate::desktop_look::rows::{choices, icon_button, menu_with, note, text_edit};
+use crate::desktop_look::rows::{choices, icon_button, menu_with, note, text_edit, undo_switch};
 use crate::desktop_ui::Compact;
 use chrono::{DateTime, NaiveDate, Utc};
 use eframe::egui::{Context, Role, Ui, WidgetInfo};
@@ -16,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const RETRY_DELAY: Duration = Duration::from_secs(15 * 60);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 // Display symbols and approximate initial rates for the pinned reference release.
 const CURRENCIES: [Currency; 15] = [
@@ -139,11 +140,13 @@ impl RateCache {
         codes().all(|code| self.rates.contains_key(code))
     }
 
-    fn fresh(&self, now: DateTime<Utc>) -> bool {
-        let age = now - self.fetched_at;
-        self.complete()
-            && (self.date == now.date_naive()
-                || (age >= chrono::TimeDelta::zero() && age < chrono::TimeDelta::days(1)))
+    fn refresh_after(&self, now: DateTime<Utc>) -> Duration {
+        if !self.complete() {
+            return Duration::ZERO;
+        }
+        (now - self.fetched_at)
+            .to_std()
+            .map_or(Duration::ZERO, |age| REFRESH_INTERVAL.saturating_sub(age))
     }
 }
 
@@ -153,6 +156,7 @@ struct Profile {
     currency: String,
     overrides: BTreeMap<String, f64>,
     cache: Option<RateCache>,
+    refresh_while_usd: Option<bool>,
 }
 
 impl Default for Profile {
@@ -161,6 +165,7 @@ impl Default for Profile {
             currency: "USD".into(),
             overrides: BTreeMap::new(),
             cache: None,
+            refresh_while_usd: None,
         }
     }
 }
@@ -606,9 +611,14 @@ impl Settings {
         };
     }
 
-    /// Whether rates are of use: for the shown currency, one that was shown before or a record.
+    fn refresh_while_usd(&self) -> bool {
+        self.saved
+            .refresh_while_usd
+            .unwrap_or(self.saved.cache.is_some())
+    }
+
     fn wanted(&self, billed: bool) -> bool {
-        self.automatic() || billed || self.saved.cache.is_some()
+        self.automatic() || billed || self.refresh_while_usd()
     }
 
     /// `billed`: a subscription or a top-up is recorded in another currency than dollars.
@@ -620,16 +630,22 @@ impl Settings {
                 Err(TryRecvError::Empty) => (),
             }
         }
-        if self.pending.is_none()
-            && self.wanted(billed)
-            && self.retry_at.is_none_or(|next| Instant::now() >= next)
-            && self
-                .saved
-                .cache
-                .as_ref()
-                .is_none_or(|cache| !cache.fresh(Utc::now()))
-        {
+        if self.pending.is_some() || !self.wanted(billed) {
+            return;
+        }
+        let retry = self.retry_at.map_or(Duration::ZERO, |at| {
+            at.saturating_duration_since(Instant::now())
+        });
+        let fresh = self
+            .saved
+            .cache
+            .as_ref()
+            .map_or(Duration::ZERO, |cache| cache.refresh_after(Utc::now()));
+        let wait = retry.max(fresh);
+        if wait.is_zero() {
             self.refresh(ctx);
+        } else {
+            ctx.request_repaint_after(wait);
         }
     }
 
@@ -645,6 +661,25 @@ impl Settings {
             self.choose(chosen.code);
         }
         let code = self.draft.code;
+        if code == "USD" {
+            let current = self.refresh_while_usd();
+            let mut refresh = current;
+            undo_switch(
+                ui,
+                "Refresh exchange rates while showing USD",
+                &mut refresh,
+                false,
+            );
+            if current != refresh {
+                let previous = self.saved.refresh_while_usd.replace(refresh);
+                if self.unreadable || profile_json::write(&self.path, &self.saved).is_err() {
+                    self.saved.refresh_while_usd = previous;
+                    self.message = Some("Could not save the currency settings.");
+                } else {
+                    self.message = None;
+                }
+            }
+        }
         if code != "USD" {
             let was = self.saved.overrides.contains_key(code);
             let mut manual = was;
@@ -708,6 +743,32 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn a_usd_profile_only_reads_rates_in_the_background_when_needed_or_enabled() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        assert!(!settings.wanted(false));
+        assert!(settings.wanted(true));
+        settings.saved.refresh_while_usd = Some(true);
+        profile_json::write(&settings.path, &settings.saved).unwrap();
+        let reopened = Settings::open(root.path());
+        assert!(reopened.wanted(false));
+        assert_eq!(reopened.display().currency.code, "USD");
+
+        settings.saved.cache = Some(RateCache {
+            date: Utc::now().date_naive(),
+            fetched_at: Utc::now(),
+            rates: BTreeMap::new(),
+        });
+        settings.saved.refresh_while_usd = None;
+        assert!(settings.wanted(false));
+        settings.saved.refresh_while_usd = Some(false);
+        profile_json::write(&settings.path, &settings.saved).unwrap();
+        let reopened = Settings::open(root.path());
+        assert!(!reopened.wanted(false));
+        assert!(reopened.wanted(true));
+    }
 
     fn view(code: &str, rate: f64) -> Display {
         Display {
@@ -865,7 +926,15 @@ mod tests {
             fetched_at: yesterday,
             rates,
         }));
-        assert!(!settings.saved.cache.as_ref().unwrap().fresh(Utc::now()));
+        assert!(
+            settings
+                .saved
+                .cache
+                .as_ref()
+                .unwrap()
+                .refresh_after(Utc::now())
+                .is_zero()
+        );
         settings.draft = Currency::find("EUR");
         settings.input = "0.9".into();
         settings.save().unwrap();
@@ -897,9 +966,20 @@ mod tests {
         let cache = settings.saved.cache.as_mut().unwrap();
         let complete = cache.rates.clone();
         (cache.date, cache.fetched_at) = (now.date_naive(), now);
-        assert!(cache.fresh(now));
+        assert_eq!(cache.refresh_after(now), REFRESH_INTERVAL);
+        let cutoff = now + chrono::TimeDelta::hours(6);
+        assert_eq!(
+            cache.refresh_after(cutoff - chrono::TimeDelta::seconds(1)),
+            Duration::from_secs(1)
+        );
+        assert!(cache.refresh_after(cutoff).is_zero());
+        assert!(
+            cache
+                .refresh_after(now - chrono::TimeDelta::seconds(1))
+                .is_zero()
+        );
         cache.rates.remove("TRY");
-        assert!(!cache.fresh(now));
+        assert!(cache.refresh_after(now).is_zero());
         profile_json::write(&settings.path, &settings.saved).unwrap();
         let mut older = Settings::open(&root);
         assert_eq!(older.display().cost(3.0, 400, 0), "€2.25");

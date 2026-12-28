@@ -16,12 +16,14 @@ use std::collections::BTreeMap;
 #[derive(Debug, PartialEq, Eq)]
 struct ModelRow<'a> {
     model: &'a str,
+    label: &'a str,
     tokens: u128,
     share: u8,
     codex_only: bool,
 }
 
-pub(in crate::windows) struct ModelTotals {
+pub(in crate::windows) struct ModelTotals<'a> {
+    pub(in crate::windows) model: &'a str,
     pub(in crate::windows) tokens: u128,
     pub(in crate::windows) cost_usd: f64,
     pub(in crate::windows) unpriced: u128,
@@ -30,13 +32,16 @@ pub(in crate::windows) struct ModelTotals {
     pub(in crate::windows) codex: u128,
 }
 
-impl ModelTotals {
+impl ModelTotals<'_> {
     pub(in crate::windows) fn codex_only(&self) -> bool {
         self.tokens > 0 && self.codex == self.tokens
     }
 }
 
-pub(in crate::windows) fn combine_models(report: &ModelReport) -> BTreeMap<&str, ModelTotals> {
+pub(in crate::windows) fn combine_models<'a>(
+    report: &'a ModelReport,
+    aliases: &'a Aliases,
+) -> BTreeMap<&'a str, ModelTotals<'a>> {
     let mut models = BTreeMap::new();
     let tools = report.models.iter().map(|(tool, rows)| (Some(*tool), rows));
     for (tool, rows) in tools.chain([(None, &report.unsorted.models)]) {
@@ -45,7 +50,9 @@ pub(in crate::windows) fn combine_models(report: &ModelReport) -> BTreeMap<&str,
             if tokens == 0 && usage.cost_usd == 0.0 {
                 continue;
             }
-            let combined = models.entry(model.as_str()).or_insert(ModelTotals {
+            let label = model_label(aliases, model);
+            let combined = models.entry(label).or_insert(ModelTotals {
+                model,
                 tokens: 0,
                 cost_usd: 0.0,
                 unpriced: 0,
@@ -75,12 +82,12 @@ pub(in crate::windows) fn model_mark(model: &str, codex_only: bool) -> Mark<'sta
     }
 }
 
-fn ranked(report: &ModelReport, limit: usize) -> Vec<ModelRow<'_>> {
+fn ranked<'a>(report: &'a ModelReport, aliases: &'a Aliases, limit: usize) -> Vec<ModelRow<'a>> {
     let total = report.total_tokens();
     if total == 0 {
         return Vec::new();
     }
-    let mut rows: Vec<_> = combine_models(report)
+    let mut rows: Vec<_> = combine_models(report, aliases)
         .into_iter()
         .filter(|(_, row)| row.tokens > 0)
         .collect();
@@ -89,8 +96,9 @@ fn ranked(report: &ModelReport, limit: usize) -> Vec<ModelRow<'_>> {
     });
     rows.into_iter()
         .take(limit)
-        .map(|(model, row)| ModelRow {
-            model,
+        .map(|(label, row)| ModelRow {
+            model: row.model,
+            label,
             tokens: row.tokens,
             share: percent(row.tokens, total),
             codex_only: row.codex_only(),
@@ -110,13 +118,13 @@ pub(in crate::windows) fn show(
         let Some(report) = report else {
             return empty(ui, unavailable);
         };
-        let rows = ranked(report, limit);
+        let rows = ranked(report, aliases, limit);
         if rows.is_empty() {
             empty(ui, phrase(ui, "No model usage in this period"));
         }
         for row in rows {
             let line = Line {
-                name: model_label(aliases, row.model),
+                name: row.label,
                 badge: None,
                 tokens: Some(row.tokens),
                 share: Some(Some(row.share)),
@@ -177,7 +185,8 @@ mod tests {
             ]),
             timing: None,
         };
-        let rows = ranked(&report, 5);
+        let aliases = Aliases::new();
+        let rows = ranked(&report, &aliases, 5);
         assert_eq!(
             rows.iter().map(|row| row.model).collect::<Vec<_>>(),
             ["shared", "a", "b", "c", "d"]
@@ -186,6 +195,7 @@ mod tests {
             rows[0],
             ModelRow {
                 model: "shared",
+                label: "shared",
                 tokens: 300,
                 share: 50,
                 codex_only: false
@@ -193,8 +203,19 @@ mod tests {
         );
         assert!(rows[1].codex_only && !rows[4].codex_only);
         assert_eq!(rows.iter().map(|row| u16::from(row.share)).sum::<u16>(), 93);
-        assert_eq!(ranked(&report, 1)[0].share, 50);
-        assert_eq!(ranked(&report, 50).len(), 6);
+        assert_eq!(ranked(&report, &aliases, 1)[0].share, 50);
+        assert_eq!(ranked(&report, &aliases, 50).len(), 6);
+
+        let grouped = Aliases::from([
+            ("shared".into(), "Daily".into()),
+            ("a".into(), "Daily".into()),
+        ]);
+        let rows = ranked(&report, &grouped, 50);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].label, "Daily");
+        assert_eq!(rows[0].tokens, 380);
+        assert_eq!(rows[0].share, 63);
+        assert_eq!(report.models[&Tool::Codex]["a"].tokens.input, 80);
     }
 
     #[test]
@@ -210,7 +231,7 @@ mod tests {
                 tools: BTreeMap::new(),
                 models,
             };
-            let only = combine_models(&report)["unknown"].codex_only();
+            let only = combine_models(&report, &Aliases::new())["unknown"].codex_only();
             matches!(model_mark("unknown", only), Mark::Tool(Tool::Codex))
         };
         assert!(codex(None));
@@ -237,7 +258,8 @@ mod tests {
             )]),
             timing: None,
         };
-        let rows = ranked(&report, 50);
+        let aliases = Aliases::new();
+        let rows = ranked(&report, &aliases, 50);
         assert_eq!(rows.len(), 50);
         assert_eq!(rows[0].model, "model-55");
         assert_eq!(rows[49].model, "model-06");

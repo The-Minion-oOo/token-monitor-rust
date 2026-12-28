@@ -232,10 +232,18 @@ impl Archive {
         let windows: Vec<_> = windows.collect();
         let counter = |window: &Window| {
             let spend = window.spend.as_ref()?;
-            let bucket = format!("{} {}", window.label, spend.currency);
-            Some((label(&bucket)?, spend.counter?))
+            Some((label(&super::spend_key(window)?)?, spend.counter?))
         };
         let counters: Vec<_> = quota.windows.iter().filter_map(counter).collect();
+        let spend_labels: BTreeMap<_, _> = quota
+            .windows
+            .iter()
+            .filter_map(|window| {
+                let key = super::spend_key(window)?;
+                let bucket = label(&key)?;
+                Some((bucket, key))
+            })
+            .collect();
         let (changed, mut samples) = add(
             &mut file.accounts,
             &account,
@@ -260,6 +268,15 @@ impl Archive {
             window.bucket = label.map(|label| (*label).into());
         }
         drop(labels);
+        for sample in &mut samples {
+            sample.amounts.retain_mut(|amount| {
+                let Some(bucket) = spend_labels.get(&amount.bucket) else {
+                    return false;
+                };
+                amount.bucket.clone_from(bucket);
+                true
+            });
+        }
         quota.history = Arc::from(samples);
         for (window, spend) in quota.windows.iter_mut().zip(spends) {
             window.spend = spend.or(window.spend.take());

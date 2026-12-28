@@ -1026,7 +1026,7 @@ mod tests {
                 display: self.display,
                 now: DateTime::from_timestamp_millis(NOW_MS).unwrap(),
             };
-            self.work.rows.update(&data);
+            self.work.rows.update(&data, ui.ctx());
             if panels {
                 let work = self.work.draw(ui, &data);
                 let counts = report.as_ref().map(|report| &report.conversations);
@@ -1159,6 +1159,7 @@ mod tests {
             kind: Kind::Desktop,
             system: system.to_owned(),
             stale: false,
+            observed_at: None,
             usage,
             rate: None,
         }

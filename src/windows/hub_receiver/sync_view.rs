@@ -630,7 +630,7 @@ impl Receiver {
             if self.state.status == Status::Connected
                 && let Some(connection) = &self.connection
             {
-                change = self.shared.ui(ui, connection, models);
+                change = self.shared.ui(ui, connection, models, &mut self.automatic);
             }
         });
         self.pending_names_ui(ui, false);
@@ -1383,6 +1383,7 @@ mod tests {
             let options = Options {
                 config: crate::usage::Config::fixture(root.path()),
                 benchmark: true,
+                plugins_safe_mode: false,
                 claude_statusline: false,
                 claude_history_profile: None,
                 tray_start: false,

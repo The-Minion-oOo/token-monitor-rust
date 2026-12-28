@@ -79,7 +79,7 @@ def run_case(root, command, display_count, position, show_tokens, period=None, s
             assert placed['displays'] == display_count and observed['visible']['focus_preserved'], observed
             assert placed['primary'] == (position is None or display_count == 1), placed
             x, y, width, height = placed['bounds']
-            work_x, work_y, work_width, work_height = placed['work_area']
+            work_x, work_y, work_width, work_height = placed.get('placement_area', placed['work_area'])
             dpi = placed['dpi']
             base_width = ((78 if show_tokens or show_cost else 34) * dpi + 48) // 96
             assert height == (34 * dpi + 48) // 96, placed

@@ -4,8 +4,7 @@ use super::{
     appearance::Palette,
     currency,
     home::model_rows::{ModelTotals, combine_models, model_mark},
-    model_settings::{self, label as model_label},
-    motion,
+    model_settings, motion,
     search_field::SearchField,
     usage_rows::{self, Row},
 };
@@ -50,7 +49,7 @@ impl View {
             .map(|(id, row)| {
                 let name = match id {
                     UNATTRIBUTED => text(ui, Text::RibbonUnclassified),
-                    _ => model_label(&settings.aliases, id),
+                    _ => id,
                 };
                 let value = if by_cost {
                     row.cost_usd
@@ -73,18 +72,18 @@ impl View {
                 for (place, (id, name, value, row)) in rows.iter().enumerate() {
                     let style = || {
                         let codex_only = row.codex_only();
-                        let color = match *id {
+                        let color = match row.model {
                             "unknown" if codex_only => palette.tool_color(Tool::Codex),
                             "unknown" => palette.secondary,
-                            _ => palette.model_color(id),
+                            _ => palette.model_color(row.model),
                         };
-                        (model_mark(id, codex_only), color)
+                        (model_mark(row.model, codex_only), color)
                     };
                     let line = Row {
                         key: id,
                         style: &style,
                         name,
-                        hint: (name != id && *id != UNATTRIBUTED).then_some(*id),
+                        hint: (*id != row.model && *id != UNATTRIBUTED).then_some(row.model),
                         tokens: row.tokens,
                         cost: Some((row.cost_usd, row.unpriced)),
                         length: usage_rows::length(*value, peak),
@@ -124,15 +123,16 @@ const UNATTRIBUTED: &str = "";
 /// are prices. Also returns whether it was the cost.
 fn ranked<'a>(
     report: &'a ModelReport,
-    settings: &model_settings::Settings,
-) -> (Vec<(&'a str, ModelTotals)>, bool) {
-    let mut models = combine_models(report);
+    settings: &'a model_settings::Settings,
+) -> (Vec<(&'a str, ModelTotals<'a>)>, bool) {
+    let mut models = combine_models(report, &settings.aliases);
     let total = report.total_tokens();
     let known: u128 = models.values().map(|row| row.tokens).sum();
     if total > known {
         let (usd, unpriced) = report.pricing_totals();
         let rest = usd - models.values().map(|row| row.cost_usd).sum::<f64>();
         let row = ModelTotals {
+            model: UNATTRIBUTED,
             tokens: total - known,
             // Sums of the same costs in another order differ after many decimals.
             cost_usd: ((rest * 1e6).round() / 1e6).max(0.0),

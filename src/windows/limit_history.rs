@@ -1,7 +1,7 @@
 //! What the history of one limits window shows: how much was left over time and how much
 //! each day used.
 
-use super::codex_limits::history::readings;
+use super::codex_limits::history::{readings, spend_readings};
 use super::limit_readings::{Quota, Window};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 
@@ -106,6 +106,35 @@ impl Chart {
     pub(super) fn today(&self) -> Option<String> {
         self.days[DAYS - 1].map(|used| format!("{used:.0}%"))
     }
+}
+
+pub(super) struct SpendDays {
+    pub(super) days: [Option<f64>; DAYS],
+    pub(super) unallocated: f64,
+}
+
+pub(super) fn spend_days(quota: &Quota, window: &Window, now: DateTime<Utc>) -> SpendDays {
+    let mut samples = spend_readings(&quota.history, window);
+    samples.retain(|(time, spent, _)| *time <= now && spent.is_finite() && *spent >= 0.0);
+    samples.sort_unstable_by_key(|sample| sample.0);
+    let day = |at: DateTime<Utc>| at.with_timezone(&Local).date_naive();
+    let today = day(now);
+    let mut shown = SpendDays {
+        days: [None; DAYS],
+        unallocated: 0.0,
+    };
+    for [(before, old, first), (time, value, since)] in samples.array_windows::<2>() {
+        let days_ago = (today - day(*time)).num_days();
+        if (0..DAYS as i64).contains(&days_ago) && before < time && first == since && old <= value {
+            let spent = value - old;
+            if day(*before) == day(*time) {
+                *shown.days[DAYS - 1 - days_ago as usize].get_or_insert(0.0) += spent;
+            } else {
+                shown.unallocated += spent;
+            }
+        }
+    }
+    shown
 }
 
 #[cfg(test)]

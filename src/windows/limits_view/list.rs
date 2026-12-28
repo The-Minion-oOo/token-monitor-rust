@@ -10,10 +10,10 @@ use crate::windows::limit_credentials::Credentials;
 use crate::windows::limit_providers::{CATALOG, CLAUDE, CODEX, Entry, Place, Providers};
 use crate::windows::limit_readings::Status;
 use crate::windows::limit_settings;
-use crate::windows::ordered_rows;
 use crate::windows::shared_limits::Shared;
 use crate::windows::tool_limits::{self, Credential, Reports};
 use crate::windows::tool_list::logo;
+use crate::windows::{ordered_rows, search_field::clear_on_escape};
 use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, vec2};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +32,8 @@ pub(in crate::windows) struct List {
     removing: Option<u64>,
     /// What was confirmed is done once the keyring has answered.
     waiting: bool,
+    /// An already saved account and whether to scroll to it on the next frame.
+    existing: Option<(u64, bool)>,
     /// What went wrong, and for which provider.
     message: Option<(&'static str, &'static str)>,
 }
@@ -113,6 +115,7 @@ impl List {
         self.editor = None;
         self.removing = None;
         self.waiting = false;
+        self.existing = None;
         self.message = None;
     }
 
@@ -128,8 +131,10 @@ impl List {
         }
         note(ui, "Drag a provider to reorder the list.");
         let hint = phrase(ui, "Search providers");
+        let field = ui.make_persistent_id("provider-search");
+        let cleared = clear_on_escape(ui, field, &mut self.query);
         let search = rows::text_edit(&mut self.query)
-            .id_salt("provider-search")
+            .id(field)
             .desired_width(f32::INFINITY)
             .char_limit(64)
             .margin(egui::Margin {
@@ -138,6 +143,9 @@ impl List {
             })
             .hint_text(hint);
         let search = ui.add(search);
+        if cleared {
+            search.request_focus();
+        }
         let icon = search.rect.left_center() + vec2(14.0, 0.0);
         let icon = Rect::from_center_size(icon, vec2(12.0, 12.0));
         paint(ui.painter(), icons::SEARCH, icon, Look::of(ui).muted);
@@ -490,7 +498,16 @@ impl List {
                 })
                 .collect();
             saved.sort_by_key(|(slot, _)| {
-                parts.providers.account_place(*slot).unwrap_or(usize::MAX)
+                let shown = parts
+                    .accounts
+                    .iter()
+                    .position(|account| account.slot == Some(*slot));
+                (
+                    shown.is_none(),
+                    shown
+                        .or_else(|| parts.providers.account_place(*slot))
+                        .unwrap_or(usize::MAX),
+                )
             });
             let slots: Vec<_> = saved.iter().map(|(slot, _)| *slot).collect();
             let names = saved.iter().enumerate().map(|(index, (slot, _))| {
@@ -588,7 +605,17 @@ impl List {
             },
         };
         let mut changed = false;
-        ui.label(crate::desktop_look::bold(ui, name));
+        let title = ui.label(crate::desktop_look::bold(ui, name));
+        if let Some((_, scroll)) = self.existing.as_mut().filter(|(id, _)| *id == slot) {
+            if std::mem::take(scroll) {
+                title.scroll_to_me(Some(Align::Center));
+            }
+            ui.label(
+                RichText::new(phrase(ui, "Already saved"))
+                    .small()
+                    .color(look.muted),
+            );
+        }
         if named && let Some((_, label)) = tool_limits::provider(check) {
             ui.label(RichText::new(label).small().color(look.muted));
         }
@@ -742,6 +769,16 @@ impl List {
             self.close();
             return false;
         }
+        if (save || passed || self.waiting)
+            && let Some(credential) = &editor.credential
+            && let Some(existing) = parts.credentials.matching_saved(editor.check, credential)
+        {
+            self.close();
+            self.existing = Some((existing, true));
+            self.message = Some((entry.id, "This credential is already saved."));
+            ui.ctx().request_repaint();
+            return false;
+        }
         if save
             && !anyway
             && let Some(credential) = &editor.credential
@@ -884,7 +921,39 @@ fn movable(
 }
 
 fn move_account(parts: &mut Parts, slots: &[u64], moved: Option<(u64, usize)>) -> bool {
-    moved.is_some_and(|(slot, row)| parts.providers.move_account(slots, slot, row).is_ok())
+    let Some((slot, row)) = moved else {
+        return false;
+    };
+    if parts.providers.move_account(slots, slot, row).is_err() {
+        return false;
+    }
+
+    let verified = |slot| {
+        let mut accounts = parts.accounts.iter().filter(|a| a.slot == Some(slot));
+        let account = accounts.next()?;
+        if accounts.next().is_some() {
+            return None;
+        }
+        account.details()?.key.as_ref()
+    };
+    if let Some(moved_account) = verified(slot) {
+        let provider = moved_account.provider;
+        let mut ordered: Vec<_> = slots
+            .iter()
+            .filter_map(|&slot| {
+                let account = verified(slot).filter(|account| account.provider == provider)?;
+                Some((parts.providers.account_place(slot)?, account.key.clone()))
+            })
+            .collect();
+        ordered.sort_by_key(|(place, _)| *place);
+        let mut seen = std::collections::BTreeSet::new();
+        let keys = ordered
+            .into_iter()
+            .filter_map(|(_, key)| seen.insert(key.clone()).then_some(key))
+            .collect();
+        parts.hub.queue_account_order(provider, keys);
+    }
+    true
 }
 
 /// The order of the Codex accounts of this computer, once there are several.

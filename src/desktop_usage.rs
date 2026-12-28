@@ -202,6 +202,8 @@ fn config(scanner: PathBuf, profile: &Path) -> io::Result<Config> {
         .unwrap_or_else(|| home.join(".config/tokscale"));
     let exports = tokscale.unwrap_or_else(|| Config::default_tokscale_config(&home));
     Ok(Config {
+        #[cfg(windows)]
+        agent_archive: None,
         scanner: program(scanner),
         cache: crate::usage::tokscale_inputs::isolated_cache(
             crate::platform::absolute(profile)?.join("tokscale"),
@@ -230,6 +232,7 @@ fn config(scanner: PathBuf, profile: &Path) -> io::Result<Config> {
         hide_titles: Default::default(),
         calm_sessions: Default::default(),
         cadence: Default::default(),
+        auto_prices: false,
         trend_interval: Duration::from_secs(DEFAULT_TREND_MINUTES * 60),
         preserve_deleted: true,
     })
