@@ -769,16 +769,37 @@ impl Found {
         (!task).then(|| (entry.client.tool, id.unwrap_or_default().to_owned()))
     }
 
-    fn read_days(&mut self, day: NaiveDate, report: Report) -> Stopped {
+    fn read_windows(&mut self, all: Option<&Report>, days: Vec<(NaiveDate, &Report)>) -> Stopped {
+        let mut part = Found {
+            names: std::mem::take(&mut self.names),
+            ..Default::default()
+        };
+        let read = || {
+            if let Some(report) = all {
+                super::complete_history(report)?;
+                part.read_totals(report)?;
+            }
+            for (day, report) in days {
+                super::complete_history(report)?;
+                part.read_days(day, report)?;
+            }
+            Ok(())
+        };
+        let result = read();
+        self.names = std::mem::take(&mut part.names);
+        result.map(|()| self.add(part))
+    }
+
+    fn read_days(&mut self, day: NaiveDate, report: &Report) -> Stopped {
         self.days.insert(day);
-        for workspace in report.workspaces {
-            if let Some(path) = workspace.path {
+        for workspace in &report.workspaces {
+            if let Some(path) = &workspace.path {
                 let key = self.name(&workspace.workspace_key);
-                self.folders.insert(key, path);
+                self.folders.insert(key, path.clone());
             }
         }
-        for entry in report.entries {
-            let Some(key) = Self::key(&entry) else {
+        for entry in &report.entries {
+            let Some(key) = Self::key(entry) else {
                 continue;
             };
             let tokens = entry.tokens()?;
@@ -798,12 +819,13 @@ impl Found {
         Ok(())
     }
 
-    fn read_totals(&mut self, report: Report) -> Stopped {
-        let mut times: HashMap<_, _> = (report.sessions.into_iter())
-            .map(|time| ((time.client.tool, time.session_id.clone()), time))
+    fn read_totals(&mut self, report: &Report) -> Stopped {
+        let times: HashMap<_, _> = (&report.sessions)
+            .into_iter()
+            .map(|time| ((time.client.tool, time.session_id.as_str()), time))
             .collect();
-        for entry in report.entries {
-            let Some(key) = Self::key(&entry) else {
+        for entry in &report.entries {
+            let Some(key) = Self::key(entry) else {
                 continue;
             };
             let used = Used {
@@ -813,11 +835,11 @@ impl Found {
             };
             let model = self.name(&entry.model);
             let (_, models) = self.totals.entry(key).or_insert_with_key(|key| {
-                let time = times.remove(key);
+                let time = times.get(&(key.0, key.1.as_str()));
                 let kept = Kept {
-                    first_ms: time.as_ref().and_then(|time| time.first_active_ms),
-                    last_ms: time.as_ref().and_then(|time| time.last_active_ms),
-                    parent: time.and_then(|time| time.parent_session_id),
+                    first_ms: time.and_then(|time| time.first_active_ms),
+                    last_ms: time.and_then(|time| time.last_active_ms),
+                    parent: time.and_then(|time| time.parent_session_id.clone()),
                     ..Default::default()
                 };
                 (kept, BTreeMap::new())
@@ -873,6 +895,51 @@ struct Scan<'a, C> {
     cancelled: &'a C,
     /// Whether something else waits for the look, which then stops between two blocks of days.
     waiting: &'a dyn Fn() -> bool,
+    prepared: Option<&'a PreparedWindows>,
+}
+
+/// Raw finest-group windows already read for the paired model reports. Fold those models and
+/// update retained usage independently, using only the original live rows for the archive.
+pub(super) struct PreparedWindows {
+    day: NaiveDate,
+    clients: String,
+    batch: WindowBatch<Report>,
+    live_graph: Option<Graph>,
+}
+
+impl PreparedWindows {
+    fn graph(&self, config: &Config) -> Option<&Graph> {
+        (super::scanner_clients(config, config.cursor_ready()) == self.clients)
+            .then_some(self.live_graph.as_ref())
+            .flatten()
+    }
+
+    fn read(
+        &self,
+        config: &Config,
+        days: &[NaiveDate],
+        totals: bool,
+        found: &mut Found,
+    ) -> Option<Stopped> {
+        if !totals || super::scanner_clients(config, config.cursor_ready()) != self.clients {
+            return None;
+        }
+        let all = self.batch.windows.get("all")?;
+        let rows: Vec<_> = days
+            .iter()
+            .map(|&day| {
+                let name = if day == self.day {
+                    "today"
+                } else if day.succ_opt() == Some(self.day) {
+                    "yesterday"
+                } else {
+                    return None;
+                };
+                Some((day, self.batch.windows.get(name)?))
+            })
+            .collect::<Option<_>>()?;
+        Some(found.read_windows(Some(all), rows))
+    }
 }
 
 impl<C: Fn() -> bool> Scan<'_, C> {
@@ -885,6 +952,12 @@ impl<C: Fn() -> bool> Scan<'_, C> {
         if (*self.config.kept.slow_from.lock().unwrap()).is_some_and(|most| days.len() > most) {
             return Err(super::STOPPED);
         }
+        if let Some(result) = self
+            .prepared
+            .and_then(|read| read.read(self.config, days, totals, found))
+        {
+            return result;
+        }
         let everything = totals.then(|| format!("{EVERYTHING}::"));
         let windows = super::day_windows(days).chain(
             everything
@@ -896,28 +969,16 @@ impl<C: Fn() -> bool> Scan<'_, C> {
         let batch: WindowBatch<Report> =
             read_live(self.config, command, limit, read_json, self.cancelled)?
                 .map_err(|_| "The scanner returned unreadable session usage.")?;
-        let mut windows = batch.windows;
         let missing = "The scanner did not return all session usage.";
-        let mut part = Found {
-            names: std::mem::take(&mut found.names),
-            ..Default::default()
-        };
-        let mut read = || {
-            if totals {
-                let report = windows.remove(EVERYTHING).ok_or(missing)?;
-                super::complete_history(&report)?;
-                part.read_totals(report)?;
-            }
-            for (i, &day) in days.iter().enumerate() {
-                let report = windows.remove(&format!("d{i}")).ok_or(missing)?;
-                super::complete_history(&report)?;
-                part.read_days(day, report)?;
-            }
-            Ok(())
-        };
-        let result = read();
-        found.names = std::mem::take(&mut part.names);
-        result.map(|()| found.add(part))
+        let all = totals
+            .then(|| batch.windows.get(EVERYTHING).ok_or(missing))
+            .transpose()?;
+        let rows = days
+            .iter()
+            .enumerate()
+            .map(|(i, &day)| Ok((day, batch.windows.get(&format!("d{i}")).ok_or(missing)?)))
+            .collect::<Result<Vec<_>, &'static str>>()?;
+        found.read_windows(all, rows)
     }
 
     /// The sessions with usage on these days, or in all time.
@@ -1093,12 +1154,14 @@ impl Archive {
         zone: &str,
         cancelled: impl Fn() -> bool,
         waiting: impl Fn() -> bool,
+        prepared: Option<&PreparedWindows>,
     ) -> Stopped {
         let scan = Scan {
             config,
             zone,
             cancelled: &cancelled,
             waiting: &waiting,
+            prepared,
         };
         if !self.is_ready(config) {
             let failed = self.notice().filter(|failed| *failed == UNREADABLE);
@@ -2154,8 +2217,18 @@ fn read_all(
         config: &config,
         ..*scan
     };
-    let graph = only.graph(None)?;
-    found.read_prices(&graph);
+    let live;
+    let graph = match only
+        .prepared
+        .and_then(|prepared| prepared.graph(only.config))
+    {
+        Some(graph) => graph,
+        None => {
+            live = only.graph(None)?;
+            &live
+        }
+    };
+    found.read_prices(graph);
     let mut held = progress.lock().unwrap_or_else(|error| error.into_inner());
     let mut read = (held.take())
         .filter(|held| held.zone == scan.zone && tools.is_subset(&held.tools))
@@ -2266,6 +2339,146 @@ fn load(path: &Path) -> io::Result<Saved> {
     serde_json::from_slice(&bytes).map_err(|_| invalid())
 }
 
+/// Folds the model windows once, leaving the raw batch available for the archive.
+pub(super) fn read_paired_models(
+    config: &Config,
+    calendar: &super::Calendar,
+    arguments: impl IntoIterator<Item = String>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(Vec<u8>, PreparedWindows), &'static str> {
+    let zone = &calendar.zone;
+    let command = report_command(config, zone, SESSION_WORKSPACE_GROUP, arguments);
+    let clients = super::scanner_clients(config, config.cursor_ready());
+    let args: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
+    let request = Request::read(&args).ok_or(super::UNREADABLE_OUTPUT)?;
+    let started = Instant::now();
+    let waiting = || started.elapsed() >= REPORT_WAIT;
+    let batch: WindowBatch<Report> = read_live(
+        config,
+        command,
+        super::SESSION_REPORT_LIMIT,
+        read_json,
+        cancelled,
+    )?
+    .map_err(|_| super::UNREADABLE_OUTPUT)?;
+    if batch.error.is_some()
+        || batch.schema_version != 1
+        || batch.windows.values().any(|report| {
+            report.group_by != SESSION_WORKSPACE_GROUP || super::complete_history(report).is_err()
+        })
+    {
+        return Err(super::UNREADABLE_OUTPUT);
+    }
+    if (cancelled)() || super::scanner_clients(config, config.cursor_ready()) != clients {
+        return Err(super::STOPPED);
+    }
+
+    let mut prepared = PreparedWindows {
+        day: calendar.day,
+        clients,
+        batch,
+        live_graph: None,
+    };
+    let additions = if config.kept.is_ready(config) {
+        let mut seen = Seen::new();
+        for report in prepared.batch.windows.values() {
+            report.note(&mut seen);
+        }
+        let scan = Scan {
+            config,
+            zone,
+            cancelled,
+            waiting: &waiting,
+            prepared: Some(&prepared),
+        };
+        config.kept.additions(&scan, &request, Some(seen))?
+    } else {
+        Vec::new()
+    };
+    let windows: BTreeMap<_, _> = prepared
+        .batch
+        .windows
+        .iter()
+        .map(|(name, report)| {
+            let addition = additions
+                .iter()
+                .find(|addition| addition.window.as_ref() == Some(name));
+            (name, by_model(&report.entries, addition))
+        })
+        .collect();
+    let folded = serde_json::to_vec(&json!({
+        "schemaVersion": prepared.batch.schema_version,
+        "windows": windows,
+    }))
+    .map_err(|_| super::UNREADABLE_OUTPUT)?;
+    prepared
+        .batch
+        .windows
+        .retain(|name, _| matches!(name.as_str(), "all" | "today" | "yesterday"));
+    Ok((folded, prepared))
+}
+
+/// Reads one unbounded graph, keeping its live days available to retention before adding saved usage.
+pub(super) fn read_paired_graph(
+    config: &Config,
+    zone: &str,
+    prepared: &mut PreparedWindows,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Vec<u8>, &'static str> {
+    let started = Instant::now();
+    let command = graph_command(config, zone);
+    let mut raw = read_live(
+        config,
+        super::retry_command(&command),
+        super::REPORT_LIMIT,
+        read_bytes,
+        cancelled,
+    )?;
+    let graph = raw
+        .as_ref()
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Graph>(bytes).ok())
+        .filter(|graph| !graph.partial())
+        .ok_or(super::UNREADABLE_OUTPUT)?;
+    if cancelled() || super::scanner_clients(config, config.cursor_ready()) != prepared.clients {
+        return Err(super::STOPPED);
+    }
+    prepared.live_graph = Some(graph);
+    complete_raw(
+        config,
+        &command,
+        started,
+        &mut raw,
+        cancelled,
+        Some(prepared),
+    )?;
+    raw.map_err(|_| super::UNREADABLE_OUTPUT)
+}
+
+/// Adds retained usage independently to each consumer's original live report.
+pub(super) fn complete_raw<T: Completed>(
+    config: &Config,
+    command: &std::process::Command,
+    started: Instant,
+    report: &mut T,
+    cancelled: &impl Fn() -> bool,
+    prepared: Option<&PreparedWindows>,
+) -> Stopped {
+    let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
+    if let Some(request) = Request::read(&arguments).filter(|_| config.kept.is_ready(config)) {
+        let waiting = || started.elapsed() >= REPORT_WAIT;
+        let scan = Scan {
+            config,
+            zone: &request.zone,
+            cancelled,
+            waiting: &waiting,
+            prepared,
+        };
+        config.kept.complete(&scan, &request, report)?;
+    }
+    Ok(())
+}
+
 /// Runs the scanner and adds the saved usage that the logs don't have any more.
 pub(super) fn read_complete<T: super::Output + Completed + Send + 'static>(
     config: &Config,
@@ -2286,6 +2499,7 @@ pub(super) fn read_complete<T: super::Output + Completed + Send + 'static>(
         zone: &request.zone,
         cancelled,
         waiting: &waiting,
+        prepared: None,
     };
     if !request.by_model {
         let mut report = read_live(config, command, limit, read, cancelled)?;
@@ -2466,6 +2680,81 @@ mod tests {
         calendar: Calendar,
     }
 
+    #[test]
+    fn paired_model_windows_can_feed_retention_without_reading_the_logs_again() {
+        let fixture = Fixture::new();
+        let config = &fixture.config;
+        let calendar = &fixture.calendar;
+        fixture.set(vec![
+            fixture.log("earlier", 1, 40, 0.25),
+            fixture.log("today", 0, 60, 0.75),
+        ]);
+        let arguments = super::super::recent_model_arguments(calendar.day, true)
+            .chain(["--window".to_owned(), "all::".to_owned()]);
+        let (folded, mut prepared) =
+            read_paired_models(config, calendar, arguments, &|| false).unwrap();
+        let models: serde_json::Value = serde_json::from_slice(&folded).unwrap();
+        assert_eq!(models["windows"]["all"]["entries"][0]["input"], 100);
+        assert_eq!(models["windows"]["today"]["entries"][0]["input"], 60);
+
+        let days = [calendar.day.pred_opt().unwrap(), calendar.day];
+        let mut received = Found::default();
+        let count = config.kept.scans.load(Ordering::Relaxed);
+        let scan = Scan {
+            config,
+            zone: &calendar.zone,
+            cancelled: &|| false,
+            waiting: &|| false,
+            prepared: Some(&prepared),
+        };
+        scan.windows(&days, true, &mut received).unwrap();
+        assert_eq!(config.kept.scans.load(Ordering::Relaxed), count);
+        let mut fresh = Found::default();
+        Scan {
+            prepared: None,
+            ..scan
+        }
+        .windows(&days, true, &mut fresh)
+        .unwrap();
+        assert_eq!(config.kept.scans.load(Ordering::Relaxed), count + 1);
+        assert_eq!(received.days, fresh.days);
+        assert_eq!(
+            received.rows[&(Tool::Claude, "today".to_owned())][0]
+                .tokens
+                .input,
+            60
+        );
+        let summarize = |found: Found| {
+            found
+                .totals
+                .into_iter()
+                .map(|(key, (_, models))| (key, models))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(summarize(received), summarize(fresh));
+
+        read_paired_graph(config, &calendar.zone, &mut prepared, &|| false).unwrap();
+        assert!(prepared.graph(config).is_some());
+        let mut narrower = config.clone();
+        narrower.untracked.insert(Tool::Claude);
+        assert!(prepared.graph(&narrower).is_none());
+        assert!(
+            prepared
+                .read(&narrower, &days, true, &mut Found::default())
+                .is_none()
+        );
+        assert!(
+            prepared
+                .read(
+                    config,
+                    &[days[0].pred_opt().unwrap()],
+                    true,
+                    &mut Found::default()
+                )
+                .is_none()
+        );
+    }
+
     /// Tokens, cost in cents and tokens without a price.
     type Sum = (u64, i64, u64);
 
@@ -2511,7 +2800,7 @@ mod tests {
 
         fn save(&self) {
             let kept = &self.config.kept;
-            kept.update(&self.config, &self.calendar.zone, || false, || false)
+            kept.update(&self.config, &self.calendar.zone, || false, || false, None)
                 .unwrap();
         }
 
@@ -2926,7 +3215,7 @@ mod tests {
             let progress = kept.progress.lock().unwrap();
             progress.as_ref().map(|read| read.found.days.len())
         };
-        assert!((kept.update(&fixture.config, zone, stopped, || false)).is_err());
+        assert!((kept.update(&fixture.config, zone, stopped, || false, None)).is_err());
         let first = read().unwrap();
         assert!((1..99).contains(&first), "{first}");
         kept.scans.store(0, Ordering::Relaxed);
@@ -2948,7 +3237,7 @@ mod tests {
         let kept = &fixture.config.kept;
         *kept.slow_from.lock().unwrap() = Some(25);
         let zone = &fixture.calendar.zone;
-        let look = || kept.update(&fixture.config, zone, || false, || true);
+        let look = || kept.update(&fixture.config, zone, || false, || true, None);
         // Each one reads some of the days, so it ends although something always waits.
         let looks = (0..)
             .map(|_| look())
@@ -2989,6 +3278,7 @@ mod tests {
                 zone,
                 cancelled: &cancelled,
                 waiting: &cancelled,
+                prepared: None,
             };
             config.kept.look(&scan, day(today)).unwrap();
         };
@@ -3146,7 +3436,7 @@ mod tests {
                 false
             };
             let zone = &fixture.calendar.zone;
-            let _ = (fixture.config.kept).update(&fixture.config, zone, hang, || false);
+            let _ = (fixture.config.kept).update(&fixture.config, zone, hang, || false, None);
             assert!(cleared.get() && !root.join(FILE).exists());
             assert_eq!((fixture.gone(), next.kept.lock().open), (0, keep));
             fixture.config = next;
@@ -3168,7 +3458,8 @@ mod tests {
         assert_eq!(fixture.all().0, 77);
         assert_eq!(fixture.config.kept.notice(), Some(UNREADABLE));
         let zone = &fixture.calendar.zone;
-        let update = || (fixture.config.kept).update(&fixture.config, zone, || false, || false);
+        let update =
+            || (fixture.config.kept).update(&fixture.config, zone, || false, || false, None);
         assert_eq!(update(), Err(UNREADABLE));
         std::fs::remove_dir(&path).unwrap();
         std::fs::rename(&away, &path).unwrap();
@@ -3284,7 +3575,7 @@ mod tests {
         let kept = &fixture.config.kept;
         kept.lock().revision = uuid::Uuid::nil();
         let zone = &fixture.calendar.zone;
-        let result = kept.update(&fixture.config, zone, || false, || false);
+        let result = kept.update(&fixture.config, zone, || false, || false, None);
         assert_eq!(result, Err(SAVE_ERROR));
     }
 
@@ -3304,7 +3595,7 @@ mod tests {
             *fixture.config.kept.logs.lock().unwrap() = None;
             let kept = &fixture.config.kept;
             let zone = &fixture.calendar.zone;
-            assert!((kept.update(&fixture.config, zone, || false, || false)).is_err());
+            assert!((kept.update(&fixture.config, zone, || false, || false, None)).is_err());
             assert_eq!(fixture.gone(), 0);
             fixture.set(logs.clone());
         }
