@@ -753,6 +753,7 @@ pub(super) mod tests {
 
     pub(in crate::windows) fn config(root: &Path) -> Config {
         Config {
+            agent_archive: None,
             scanner: root.join("scanner.exe"),
             cache: root.join("cache"),
             home: root.into(),
