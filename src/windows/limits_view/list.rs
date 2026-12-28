@@ -498,7 +498,16 @@ impl List {
                 })
                 .collect();
             saved.sort_by_key(|(slot, _)| {
-                parts.providers.account_place(*slot).unwrap_or(usize::MAX)
+                let shown = parts
+                    .accounts
+                    .iter()
+                    .position(|account| account.slot == Some(*slot));
+                (
+                    shown.is_none(),
+                    shown
+                        .or_else(|| parts.providers.account_place(*slot))
+                        .unwrap_or(usize::MAX),
+                )
             });
             let slots: Vec<_> = saved.iter().map(|(slot, _)| *slot).collect();
             let names = saved.iter().enumerate().map(|(index, (slot, _))| {

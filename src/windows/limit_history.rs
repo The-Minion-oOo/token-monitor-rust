@@ -108,38 +108,33 @@ impl Chart {
     }
 }
 
-pub(super) fn spend_days(
-    quota: &Quota,
-    window: &Window,
-    now: DateTime<Utc>,
-) -> [Option<f64>; DAYS] {
+pub(super) struct SpendDays {
+    pub(super) days: [Option<f64>; DAYS],
+    pub(super) unallocated: f64,
+}
+
+pub(super) fn spend_days(quota: &Quota, window: &Window, now: DateTime<Utc>) -> SpendDays {
     let mut samples = spend_readings(&quota.history, window);
-    let cycle = window
-        .reset
-        .zip(window.length)
-        .and_then(|(reset, length)| Some((reset.checked_sub_signed(length)?, reset)));
-    samples.retain(|(time, spent, _)| {
-        *time <= now
-            && spent.is_finite()
-            && *spent >= 0.0
-            && cycle.is_none_or(|(start, end)| (start..end).contains(time))
-    });
+    samples.retain(|(time, spent, _)| *time <= now && spent.is_finite() && *spent >= 0.0);
     samples.sort_unstable_by_key(|sample| sample.0);
     let day = |at: DateTime<Utc>| at.with_timezone(&Local).date_naive();
     let today = day(now);
-    let mut days = [None; DAYS];
+    let mut shown = SpendDays {
+        days: [None; DAYS],
+        unallocated: 0.0,
+    };
     for [(before, old, first), (time, value, since)] in samples.array_windows::<2>() {
         let days_ago = (today - day(*time)).num_days();
-        if (0..DAYS as i64).contains(&days_ago)
-            && before < time
-            && first == since
-            && old <= value
-            && day(*before) == day(*time)
-        {
-            *days[DAYS - 1 - days_ago as usize].get_or_insert(0.0) += value - old;
+        if (0..DAYS as i64).contains(&days_ago) && before < time && first == since && old <= value {
+            let spent = value - old;
+            if day(*before) == day(*time) {
+                *shown.days[DAYS - 1 - days_ago as usize].get_or_insert(0.0) += spent;
+            } else {
+                shown.unallocated += spent;
+            }
         }
     }
-    days
+    shown
 }
 
 #[cfg(test)]

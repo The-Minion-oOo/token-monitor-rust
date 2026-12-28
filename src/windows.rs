@@ -467,6 +467,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
         config: Config {
             scanner,
             cache,
+            agent_archive: None,
             home,
             scanner_home,
             codex_home,
@@ -3110,7 +3111,7 @@ impl TrayApp {
         );
         self.limit_providers.trim(&mut states);
         let hub = &self.hub_receiver;
-        let accounts = limits_view::accounts(states.clone(), |slot, key| {
+        let accounts = limits_view::ordered_accounts(states.clone(), |slot, key| {
             let named = key.and_then(|key| hub.provider_label(key.provider, &key.key));
             let joined = || self.limit_providers.joined_with(slot?);
             let named = named.or_else(|| self.limit_credentials.name(slot?));
@@ -3118,10 +3119,10 @@ impl TrayApp {
             let named = named.or_else(|| self.codex_limits.profile_name(slot?));
             let own = slot.and_then(|slot| self.limit_providers.account_place(slot));
             let shared = key.and_then(|key| hub.provider_rank(key));
-            let rank = shared
+            let rank = own
                 .map(|rank| (0, rank))
-                .or_else(|| own.map(|rank| (1, rank)));
-            (rank, named.map(Into::into))
+                .or_else(|| shared.map(|rank| (1, rank)));
+            ((rank, named.map(Into::into)), shared)
         });
         if self.limit_accounts != accounts {
             self.limit_accounts = accounts;

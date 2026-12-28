@@ -53,7 +53,7 @@ Without a terminal and with the secret in the environment, it ignores what setup
 
 With options, the agent uses only these and nothing from setup:
 
-  token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--share-lifetime-history | --no-history] [--watch] [--wsl] [--once | --dry-run]";
+  token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--share-lifetime-history | --no-history] [--watch] [--wsl] [--projects] [--session-archive] [--once | --dry-run]";
 
 struct Options {
     hub: String,
@@ -71,6 +71,10 @@ struct Options {
     watch: bool,
     #[cfg(windows)]
     scan_wsl: bool,
+    #[cfg(windows)]
+    projects: bool,
+    #[cfg(windows)]
+    session_archive: bool,
     name: String,
     interval: Duration,
     once: bool,
@@ -92,6 +96,10 @@ impl Options {
             watch: false,
             #[cfg(windows)]
             scan_wsl: false,
+            #[cfg(windows)]
+            projects: false,
+            #[cfg(windows)]
+            session_archive: false,
             name: "Token Monitor Agent".to_owned(),
             interval: Duration::from_secs(300),
             once: false,
@@ -129,6 +137,20 @@ impl Options {
                 Some("--wsl") => options.scan_wsl = true,
                 #[cfg(not(windows))]
                 Some("--wsl") => return Err(invalid("WSL collection is available on Windows.")),
+                #[cfg(windows)]
+                Some("--projects") => options.projects = true,
+                #[cfg(not(windows))]
+                Some("--projects") => {
+                    return Err(invalid("Agent project sharing is available on Windows."));
+                }
+                #[cfg(windows)]
+                Some("--session-archive") => options.session_archive = true,
+                #[cfg(not(windows))]
+                Some("--session-archive") => {
+                    return Err(invalid(
+                        "The agent's session archive is available on Windows.",
+                    ));
+                }
                 Some("--dry-run") => options.dry_run = true,
                 _ => {
                     return Err(invalid(
@@ -773,7 +795,7 @@ impl Sender {
             self.cache.clone(),
         )?;
         #[cfg(windows)]
-        let scanner = scanner.with_wsl(self.options.scan_wsl);
+        let scanner = scanner.with_sources(self.options.scan_wsl, self.options.session_archive)?;
         Ok(scanner)
     }
 
@@ -830,6 +852,11 @@ impl Sender {
                 name,
                 *interval,
             )?;
+            #[cfg(windows)]
+            if self.options.projects {
+                let projects = scanner.projects(&overview.reports).await;
+                crate::hub_wire::add_agent_projects(&mut body, projects.as_ref());
+            }
             report.scanned(overview, started.elapsed());
             if let Some(limits) = &limits {
                 add_limits(&mut body, limits, *limits_spend).await;

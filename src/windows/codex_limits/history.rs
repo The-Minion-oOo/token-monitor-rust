@@ -513,6 +513,65 @@ pub(in crate::windows) mod tests {
     }
 
     #[test]
+    fn spending_chart_keeps_cross_day_spend_unallocated_and_does_not_mix_currencies() {
+        use crate::windows::limit_history::{DAYS, spend_days};
+        use crate::windows::limit_readings::{
+            Counter, Provider, Window as CurrentWindow, tests::quota,
+        };
+        use chrono::TimeZone;
+        let at = |day, h, m| {
+            Local
+                .with_ymd_and_hms(2026, 12, day, h, m, 0)
+                .single()
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let now = at(28, 12, 5);
+        let since = at(27, 23, 59);
+        let mut window = CurrentWindow::timed(0, 0.0, None);
+        window.label = "Fixture spend".into();
+        window.spend = Some(Spend {
+            currency: "USD".into(),
+            counter: Some(Counter::Spent(13.0)),
+            ..Spend::default()
+        });
+        let key = spend_key(&window).unwrap();
+        let sample = |checked, spent| Sample {
+            checked,
+            windows: Vec::new(),
+            amounts: vec![
+                Amount {
+                    bucket: key.clone(),
+                    amount: spent,
+                    spent,
+                    since,
+                },
+                Amount {
+                    bucket: "Fixture spend EUR".into(),
+                    amount: 900.0,
+                    spent: 900.0,
+                    since,
+                },
+            ],
+        };
+        let mut quota = quota(Provider::CODEX, vec![window.clone()]);
+        quota.checked = now;
+        quota.history = [
+            sample(at(27, 23, 59), 10.0),
+            sample(at(28, 0, 1), 12.0),
+            sample(at(28, 0, 5), 13.0),
+            sample(now, 13.0),
+        ]
+        .into_iter()
+        .collect::<Vec<_>>()
+        .into();
+        let chart = spend_days(&quota, &window, now);
+        assert_eq!(chart.days[DAYS - 1], Some(1.0));
+        assert_eq!(chart.days[DAYS - 2], None);
+        assert_eq!(chart.unallocated, 2.0);
+    }
+
+    #[test]
     fn the_spend_of_the_days_is_what_a_balance_lost_without_its_top_ups() {
         let noon = |day: i64| {
             let start: NaiveDate = "2026-06-20".parse().unwrap();

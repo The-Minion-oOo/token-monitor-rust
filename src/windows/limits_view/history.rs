@@ -126,11 +126,13 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
     if let Some(spend) = &window.spend
         && spend.counter.is_some()
     {
-        let days = spend_days(quota, window, now);
-        let peak = days.iter().flatten().copied().fold(1.0, f64::max);
+        let spent = spend_days(quota, window, now);
+        let peak = spent.days.iter().flatten().copied().fold(1.0, f64::max);
         ui.add_space(8.0);
         ui.label(phrase(ui, "Daily spending"));
-        let bars = days.map(|day| day.map(|amount| (amount / peak) as f32));
+        let bars = spent
+            .days
+            .map(|day| day.map(|amount| (amount / peak) as f32));
         let picked = ui
             .push_id("spend-days", |ui| draw_days(ui, bars, color))
             .inner;
@@ -140,11 +142,22 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
         } else {
             date(now - TimeDelta::days((DAYS - 1 - index) as i64))
         };
-        let amount = days[index].map_or_else(
+        let amount = spent.days[index].map_or_else(
             || phrase(ui, "Insufficient data").to_owned(),
             |amount| format!("{} {amount:.2}", spend.currency),
         );
         muted(ui, &format!("{name} · {amount}"));
+        if spent.unallocated > 0.0 {
+            let amount = format!("{} {:.2}", spend.currency, spent.unallocated);
+            muted(
+                ui,
+                &fill(
+                    ui,
+                    "Not allocated to time buckets: {amount}",
+                    &[("amount", &amount)],
+                ),
+            );
+        }
     }
     let Some(chart) = chart else { return };
     ui.add_space(8.0);

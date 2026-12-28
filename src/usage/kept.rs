@@ -1209,7 +1209,7 @@ impl Archive {
         if report.partial() {
             return Ok(());
         }
-        let additions = self.additions(scan, request, report.seen())?;
+        let additions = self.additions(scan, request, report.seen(), None)?;
         if !additions.is_empty() {
             report.add(additions);
         }
@@ -1221,9 +1221,13 @@ impl Archive {
         scan: &Scan<'_, impl Fn() -> bool>,
         request: &Request,
         seen: Option<Seen<'_>>,
+        target: Option<Tool>,
     ) -> Result<Vec<Addition>, &'static str> {
         self.heed_others(&scan.config.state_root());
-        let tools = scanned(scan.config);
+        let mut tools = scanned(scan.config);
+        if let Some(target) = target {
+            tools.retain(|tool| *tool == target);
+        }
         let current = Current::read(scan.config);
         // A session that is missing can also have moved to another day, so look once.
         let missing = |state: &State| {
@@ -1291,6 +1295,9 @@ impl Archive {
                 ..Default::default()
             };
             for (&tool, sessions) in &state.sessions {
+                if target.is_some_and(|target| target != tool) {
+                    continue;
+                }
                 let tracked = scan.config.tracks(tool);
                 for (id, kept) in sessions {
                     let counts = if tracked {
@@ -2402,7 +2409,7 @@ pub(super) fn read_paired_models(
             waiting: &waiting,
             prepared: Some(&prepared),
         };
-        config.kept.additions(&scan, &request, Some(seen))?
+        config.kept.additions(&scan, &request, Some(seen), None)?
     } else {
         Vec::new()
     };
@@ -2490,6 +2497,44 @@ pub(super) fn complete_raw<T: Completed>(
     Ok(())
 }
 
+#[cfg(windows)]
+pub(super) fn complete_today_tool(
+    config: &Config,
+    calendar: &super::Calendar,
+    tool: Tool,
+    report: &mut Report,
+    cancelled: &impl Fn() -> bool,
+) -> Stopped {
+    if report.partial() || !config.kept.is_ready(config) {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let waiting = || started.elapsed() >= REPORT_WAIT;
+    let scan = Scan {
+        config,
+        zone: &calendar.zone,
+        cancelled,
+        waiting: &waiting,
+        prepared: None,
+    };
+    let day = Some(calendar.day);
+    let request = Request {
+        zone: calendar.zone.clone(),
+        windows: vec![(None, day, day)],
+        graph: false,
+        by_model: false,
+    };
+    let mut seen = Seen::new();
+    report.note(&mut seen);
+    let additions = config
+        .kept
+        .additions(&scan, &request, Some(seen), Some(tool))?;
+    for addition in additions {
+        report.add_kept(addition);
+    }
+    Ok(())
+}
+
 /// Runs the scanner and adds the saved usage that the logs don't have any more.
 pub(super) fn read_complete<T: super::Output + Completed + Send + 'static>(
     config: &Config,
@@ -2535,7 +2580,7 @@ pub(super) fn read_complete<T: super::Output + Completed + Send + 'static>(
     } else {
         config
             .kept
-            .additions(&scan, &request, Some(reports.seen()))?
+            .additions(&scan, &request, Some(reports.seen()), None)?
     };
     let addition = |name: Option<&str>| {
         let mut additions = additions.iter();
@@ -2929,6 +2974,86 @@ mod tests {
             },
         ]);
         fixture
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_terminal_archive_reads_saved_usage_after_a_session_log_disappears() {
+        use crate::usage::AgentArchive;
+
+        let fixture = fixture();
+        let archive = AgentArchive(fixture.config.clone());
+        archive.refresh().unwrap();
+        fixture.without("today");
+        let day = fixture.calendar.day.to_string();
+        let bytes = archive
+            .read(
+                [
+                    "--offline",
+                    "--json",
+                    "--group-by",
+                    "client,session,model",
+                    "--bucket-timezone",
+                    &fixture.calendar.zone,
+                    "--since",
+                    &day,
+                    "--until",
+                    &day,
+                    "--client",
+                    "codex,claude",
+                ]
+                .into_iter()
+                .map(OsString::from)
+                .collect(),
+            )
+            .unwrap();
+        let report: Report = serde_json::from_slice(&bytes).unwrap();
+        let snapshot = crate::usage::read_today(report, fixture.calendar.day, false)
+            .unwrap()
+            .snapshot;
+        assert_eq!(snapshot.tools[&Tool::Codex].total(), 7);
+        assert_eq!(snapshot.tools[&Tool::Claude].total(), 40);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_tool_rescan_keeps_only_the_target_and_does_not_disable_other_retained_logs() {
+        let fixture = fixture();
+        fixture.add(fixture.log("removed", 0, 25, 0.0));
+        fixture.save();
+        fixture.without("removed");
+        fixture.without("today");
+        fixture.add(Log {
+            tool: Tool::Codex,
+            model: "gpt-test",
+            ..fixture.log("live-codex", 0, 11, 0.0)
+        });
+        let scan = || {
+            super::super::scan_tool_today(
+                &fixture.config,
+                &fixture.calendar,
+                Tool::Claude,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+        };
+        let today = scan();
+        assert_eq!(today.snapshot.total, 65);
+        assert_eq!(
+            today.snapshot.tools.keys().copied().collect::<Vec<_>>(),
+            [Tool::Claude]
+        );
+        assert!(!today.partial);
+        let all = super::super::scan_today(
+            &fixture.config,
+            &fixture.calendar,
+            &AtomicBool::new(false),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(all.snapshot.tools[&Tool::Codex].total(), 18);
+        assert_eq!(all.snapshot.tools[&Tool::Claude].total(), 65);
     }
 
     #[test]

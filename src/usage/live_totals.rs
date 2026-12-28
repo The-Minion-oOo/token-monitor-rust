@@ -342,13 +342,14 @@ impl LifetimeOverview {
             });
             days.insert(day, models.collect());
         }
-        let (usd, _) = today.pricing_totals();
-        if usd > 0.0 {
+        let (usd, unpriced) = today.pricing_totals();
+        if usd.is_finite() {
             self.activity_prices.insert(
                 day,
                 ActivityDayPrice {
                     tokens: self.today,
                     usd,
+                    unpriced,
                 },
             );
         }

@@ -1231,7 +1231,7 @@ fn a_credential_is_tried_out_before_it_is_saved() {
         (credential, Ok(()))
     };
     screen.click("+ Add DeepSeek account", |ui| profile.ui(ui, &[]));
-    screen.type_in("DeepSeek API key", "new fixture", |ui| profile.ui(ui, &[]));
+    screen.type_in("DeepSeek API key", "otherfixture", |ui| profile.ui(ui, &[]));
     screen.click("Save", |ui| profile.ui(ui, &[]));
     assert!(screen.text.contains("Checking…"));
     profile.list.close();

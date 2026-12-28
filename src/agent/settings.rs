@@ -104,6 +104,8 @@ pub(super) struct Settings {
     pub(super) history: bool,
     pub(super) watch: bool,
     pub(super) scan_wsl: bool,
+    pub(super) projects: bool,
+    pub(super) session_archive: bool,
     pub(super) scanner: PathBuf,
     /// Seconds.
     pub(super) interval: u64,
@@ -129,6 +131,8 @@ impl Default for Settings {
             history: true,
             watch: false,
             scan_wsl: false,
+            projects: false,
+            session_archive: false,
             scanner: PathBuf::new(),
             interval: 300,
             language: Language::System,
@@ -316,6 +320,10 @@ impl Settings {
             watch: self.watch && cfg!(desktop),
             #[cfg(windows)]
             scan_wsl: self.scan_wsl,
+            #[cfg(windows)]
+            projects: self.projects,
+            #[cfg(windows)]
+            session_archive: self.session_archive,
             name: self.name.clone(),
             interval: Duration::from_secs(self.interval),
             once: false,

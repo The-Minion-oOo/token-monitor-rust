@@ -1015,9 +1015,38 @@ pub(crate) fn add_projects(
     projects: Option<&crate::hub::projects::ProjectReport>,
     details: bool,
 ) {
+    add_project_period(device, "allTime", projects, details, MAX_PROJECT_BYTES);
+}
+
+#[cfg(windows)]
+pub(crate) fn add_agent_projects(
+    device: &mut Value,
+    projects: Option<&[crate::hub::projects::ProjectReport; 3]>,
+) {
+    let periods = ["today", "month", "allTime"];
+    for (index, period) in periods.into_iter().enumerate() {
+        let known = projects.map(|projects| &projects[index]);
+        add_project_period(
+            device,
+            period,
+            known,
+            false,
+            MAX_PROJECT_BYTES / periods.len(),
+        );
+    }
+}
+
+#[cfg(windows)]
+fn add_project_period(
+    device: &mut Value,
+    key: &str,
+    projects: Option<&crate::hub::projects::ProjectReport>,
+    details: bool,
+    mut room: usize,
+) {
     device["projectsEnabled"] = true.into();
     let Some(period) = device["periods"]
-        .get_mut("allTime")
+        .get_mut(key)
         .and_then(Value::as_object_mut)
     else {
         return;
@@ -1025,8 +1054,8 @@ pub(crate) fn add_projects(
     let mut incomplete = projects.is_none_or(|projects| projects.incomplete);
     let mut rows: Vec<_> = projects.iter().flat_map(|all| &all.rows).collect();
     rows.sort_by(|a, b| b.1.tokens.cmp(&a.1.tokens).then_with(|| a.0.cmp(b.0)));
-    let mut room = MAX_PROJECT_BYTES;
     let mut sent = Map::new();
+    let total_rows = rows.len();
     for (key, project) in rows {
         let row = if details {
             json!(project)
@@ -1044,9 +1073,14 @@ pub(crate) fn add_projects(
         room = left;
         sent.insert(key.clone(), row);
     }
+    let omitted = total_rows.saturating_sub(sent.len());
     period.insert("projects".into(), sent.into());
     if incomplete {
-        device["allTimeProjectsIncomplete"] = true.into();
+        if key == "allTime" {
+            device["allTimeProjectsIncomplete"] = true.into();
+        } else {
+            device["periodProjectsOmitted"][key] = omitted.max(1).into();
+        }
     }
 }
 

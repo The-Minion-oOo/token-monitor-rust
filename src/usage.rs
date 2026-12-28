@@ -116,6 +116,20 @@ const SESSION_GROUP: &str = "client,session,model";
 const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
 
 fn scanner_clients(config: &Config, cursor_ready: bool) -> String {
+    #[cfg(windows)]
+    if let Some(scope) = &config.agent_archive {
+        return scope
+            .clients
+            .iter()
+            .filter(|client| {
+                config.tracks(client.tool)
+                    && (cursor_ready || client.tool != Tool::Cursor)
+                    && (config.antigravity_cache_ready || client.tool != Tool::Antigravity)
+            })
+            .map(|client| client.id)
+            .collect::<Vec<_>>()
+            .join(",");
+    }
     let aliases = SCANNER_ALIASES
         .into_iter()
         .filter(|(id, tool)| *id != tool.scanner_id() && config.tracks(*tool))
@@ -557,6 +571,7 @@ impl YearUsage {
 pub(crate) struct ActivityDayPrice {
     pub tokens: ByTool<u64>,
     pub usd: f64,
+    pub unpriced: u128,
 }
 
 fn lifetime_overview(
@@ -611,21 +626,27 @@ fn lifetime_overview(
         }
         let price_calendar_day = graph_prices_match && row.date >= calendar_start;
         let mut known_usd = 0.0;
+        let mut unpriced = 0;
         let day = OverviewDay::from_graph(row, omitted, |client, total| {
             if row.date >= rolling_start && total > 0 {
                 let label = client.client.tool.shared_model(&client.model_id);
                 *rolling_models.entry(label).or_default() += u128::from(total);
             }
             if price_calendar_day {
-                known_usd += client.known_cost().unwrap_or(0.0);
+                if let Some(usd) = client.known_cost() {
+                    known_usd += usd;
+                } else {
+                    unpriced += u128::from(total);
+                }
             }
         })?;
-        if known_usd.is_finite() && known_usd > 0.0 {
+        if price_calendar_day && known_usd.is_finite() {
             activity_prices.insert(
                 row.date,
                 ActivityDayPrice {
                     tokens: day.tokens,
                     usd: known_usd,
+                    unpriced,
                 },
             );
         }
@@ -921,6 +942,8 @@ fn recent_from_graph(
 pub struct Config {
     pub scanner: PathBuf,
     pub cache: PathBuf,
+    #[cfg(windows)]
+    pub(crate) agent_archive: Option<Arc<AgentArchiveScope>>,
     pub(crate) tokscale_inputs: Arc<tokscale_inputs::Inputs>,
     pub home: PathBuf,
     pub scanner_home: PathBuf,
@@ -995,6 +1018,10 @@ impl Config {
         source_paths::has_cursor_exports(private)
     }
     pub fn state_root(&self) -> PathBuf {
+        #[cfg(windows)]
+        if let Some(scope) = &self.agent_archive {
+            return scope.state.clone();
+        }
         self.cache.with_file_name("usage")
     }
 
@@ -1130,21 +1157,31 @@ impl Config {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, windows))]
 impl Config {
-    pub(crate) fn fixture(root: &std::path::Path) -> Self {
-        let home = root.join("home");
+    #[cfg(test)]
+    pub(crate) fn fixture(root: &Path) -> Self {
+        Self::isolated(
+            root.join("scanner"),
+            root.join("tokscale"),
+            root.join("home"),
+        )
+    }
+
+    fn isolated(scanner: PathBuf, cache: PathBuf, home: PathBuf) -> Self {
         Self {
-            scanner: root.join("scanner"),
-            cache: root.join("tokscale"),
-            scanner_home: home.clone(),
+            scanner,
             codex_home: home.join(".codex"),
             claude_home: home.join(".claude"),
-            cursor_cache: root.join("cursor-cache"),
+            cursor_cache: cache.with_file_name("cursor-cache"),
+            antigravity_cache: cache.with_file_name("antigravity-cache"),
+            amp_exports: cache.with_file_name("amp-cache"),
+            cache,
+            #[cfg(windows)]
+            agent_archive: None,
+            scanner_home: home.clone(),
             cursor_error: None,
-            antigravity_cache: root.join("antigravity-cache"),
             antigravity_cache_ready: false,
-            amp_exports: root.join("amp-cache"),
             amp_mirror: Default::default(),
             home,
             untracked: [Tool::CatPaw].into(),
@@ -1215,8 +1252,16 @@ pub(crate) struct AgentWsl(wsl::Sources);
 #[cfg(windows)]
 pub(crate) struct AgentWslInput {
     pub(crate) folders: String,
+    pub(crate) copies: Vec<(PathBuf, String)>,
     // Keeps the staged usage alive for the entire set of scanner calls.
     _roots: wsl::Roots,
+}
+
+#[cfg(windows)]
+impl AgentWslInput {
+    pub(crate) fn merge(report: &mut serde_json::Value, copied: serde_json::Value) {
+        wsl::merge_scanner_reports(report, copied);
+    }
 }
 
 #[cfg(windows)]
@@ -1235,8 +1280,82 @@ impl AgentWsl {
             .filter(|(tool, _)| clients.iter().any(|client| client.tool == *tool));
         AgentWslInput {
             folders: scan_path_env(String::new(), paths),
+            copies: roots.agent_copies(clients),
             _roots: roots,
         }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct AgentArchiveScope {
+    clients: Vec<crate::scanner_report::ScannerClient>,
+    state: PathBuf,
+}
+
+#[cfg(windows)]
+pub(crate) struct AgentArchive(Config);
+
+#[cfg(windows)]
+impl AgentArchive {
+    pub(crate) fn open(
+        scanner: PathBuf,
+        cache: PathBuf,
+        home: PathBuf,
+        scan_wsl: bool,
+        clients: Vec<crate::scanner_report::ScannerClient>,
+        source: impl Fn(&str) -> Option<PathBuf>,
+    ) -> Self {
+        use sha2::{Digest, Sha256};
+        let mut config = Config::isolated(scanner, cache, home);
+        config.untracked = Tool::ALL
+            .into_iter()
+            .filter(|tool| !clients.iter().any(|client| client.tool == *tool))
+            .collect();
+        config.scan_wsl = scan_wsl;
+        config.cursor_cache = config.cache.join("cursor-cache");
+        config.antigravity_cache_ready = config.tracks(Tool::Antigravity);
+        config.hide_titles.store(true, Ordering::Relaxed);
+        if let Some(home) = source("CODEX_HOME") {
+            config.codex_home = home;
+        }
+        if let Some(home) = source("CLAUDE_CONFIG_DIR") {
+            config.claude_home = home;
+        }
+        let mut scope: Vec<_> = clients.iter().map(|client| client.id).collect();
+        scope.sort_unstable();
+        let key = format!("{:x}", Sha256::digest(scope.join(",").as_bytes()));
+        let state = config.cache.with_file_name("session-archive").join(key);
+        config.agent_archive = Some(Arc::new(AgentArchiveScope { clients, state }));
+        config.kept.open(&config);
+        Self(config)
+    }
+
+    pub(crate) fn refresh(&self) -> Result<(), &'static str> {
+        let calendar = Calendar::read()?;
+        let before = Instant::now();
+        self.0.kept.update(
+            &self.0,
+            &calendar.zone,
+            || before.elapsed() >= Duration::from_secs(60),
+            || false,
+            None,
+        )
+    }
+
+    pub(crate) fn read(&self, arguments: Vec<OsString>) -> Result<Vec<u8>, &'static str> {
+        let mut scanner = Command::new(&self.0.scanner);
+        let mut arguments = arguments.into_iter();
+        while let Some(arg) = arguments.next() {
+            if arg == "--client" {
+                let _ = arguments.next();
+            } else {
+                scanner.arg(arg);
+            }
+        }
+        let started = Instant::now();
+        scan_with_sources(&self.0, scanner, || {
+            started.elapsed() >= Duration::from_secs(60)
+        })
     }
 }
 
@@ -1258,6 +1377,35 @@ fn scan_today(
     let report = read_with_sources(config, command, REPORT_LIMIT, read_json, stopped)?
         .map_err(|_| "The scanner returned an unreadable report.")?;
     read_today(report, calendar.day, live_rate)
+}
+
+#[cfg(windows)]
+fn scan_tool_today(
+    config: &Config,
+    calendar: &Calendar,
+    tool: Tool,
+    stopping: &AtomicBool,
+) -> Result<TodayScan, &'static str> {
+    let mut scope = config.clone();
+    scope
+        .untracked
+        .extend(Tool::ALL.into_iter().filter(|&other| other != tool));
+    scope.left_out = Default::default();
+    if scanner_clients(&scope, scope.cursor_ready()).is_empty() {
+        return Err("The scan could not verify this tool's usage.");
+    }
+    let day = calendar.day.to_string();
+    let command = report_command(
+        &scope,
+        &calendar.zone,
+        SESSION_GROUP,
+        ["--since", &day, "--until", &day],
+    );
+    let stopped = || stopping.load(Ordering::Relaxed);
+    let mut report: Report = read_live(&scope, command, REPORT_LIMIT, read_json, stopped)?
+        .map_err(|_| "The scanner returned an unreadable report.")?;
+    kept::complete_today_tool(config, calendar, tool, &mut report, &stopped)?;
+    read_today(report, calendar.day, false)
 }
 
 fn scan_sessions(
@@ -4169,16 +4317,7 @@ impl Collector {
                                 if !config.tracks(tool) {
                                     return Err("This tool is not tracked.");
                                 }
-                                let mut scope = config.clone();
-                                scope
-                                    .untracked
-                                    .extend(Tool::ALL.into_iter().filter(|&other| other != tool));
-                                scope.left_out = Default::default();
-                                if scanner_clients(&scope, scope.cursor_ready()).is_empty() {
-                                    return Err("The scan could not verify this tool's usage.");
-                                }
-                                let fresh =
-                                    scan_today(&scope, calendar, &stop_worker, false, false)?;
+                                let fresh = scan_tool_today(&config, calendar, tool, &stop_worker)?;
                                 if stop_worker.load(Ordering::Relaxed)
                                     || Calendar::read().as_ref().ok() != Some(&*calendar)
                                     || prices != price_requested.load(Ordering::Relaxed)

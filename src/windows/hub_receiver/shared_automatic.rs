@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 const KINDS: [Kind; 2] = [Kind::ModelAliases, Kind::CustomPricing];
 const RETRY: Duration = Duration::from_secs(5);
+const CONFLICT: &str = "Model settings changed on both devices. Review the Hub values before starting automatic sync again.";
+const AMBIGUOUS: &str = "These model settings contain conflicting model IDs.";
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 enum First {
@@ -28,6 +30,10 @@ struct Previous {
 struct Enabled {
     destination: String,
     first: First,
+    #[serde(default)]
+    initial: BTreeMap<Kind, Value>,
+    #[serde(default)]
+    paused: BTreeSet<Kind>,
     documents: BTreeMap<Kind, Previous>,
 }
 
@@ -97,7 +103,7 @@ impl Automatic {
         Ok(())
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui, idle: bool) {
+    pub(super) fn ui(&mut self, ui: &mut Ui, idle: bool, models: &model_settings::Settings) {
         let Some(destination) = self.destination.clone() else {
             return;
         };
@@ -123,20 +129,62 @@ impl Automatic {
                         .add_enabled(idle, Button::new(phrase(ui, label)))
                         .clicked()
                     {
-                        self.note = self
-                            .store(Some(Enabled {
-                                destination: destination.clone(),
-                                first,
-                                documents: BTreeMap::new(),
-                            }))
-                            .err();
-                        self.work = Default::default();
+                        self.note = self.start(destination.clone(), first, models).err();
                     }
                 }
             });
         }
-        if let Some(note) = self.note {
+        if self.active()
+            && self
+                .enabled
+                .as_ref()
+                .is_some_and(|saved| !saved.paused.is_empty())
+        {
+            ui.small(phrase(ui, CONFLICT));
+        }
+        if let Some(note) = self.note.filter(|note| *note != CONFLICT) {
             ui.small(phrase(ui, note));
+        }
+    }
+
+    fn start(
+        &mut self,
+        destination: String,
+        first: First,
+        models: &model_settings::Settings,
+    ) -> Result<(), &'static str> {
+        let initial = KINDS
+            .into_iter()
+            .map(|kind| models.shared_draft(kind).map(|value| (kind, value)))
+            .collect::<Result<_, _>>()?;
+        self.store(Some(Enabled {
+            destination,
+            first,
+            initial,
+            paused: BTreeSet::new(),
+            documents: BTreeMap::new(),
+        }))?;
+        self.work = Default::default();
+        Ok(())
+    }
+
+    fn failed(&mut self, kind: Kind, ctx: &Context, note: &'static str) {
+        if matches!(note, CONFLICT | AMBIGUOUS) {
+            let index = KINDS
+                .iter()
+                .position(|candidate| *candidate == kind)
+                .expect("automatic kind");
+            self.work[index].stopped = true;
+            if let Some(mut saved) = self.enabled.clone() {
+                saved.paused.insert(kind);
+                if let Err(error) = self.store(Some(saved)) {
+                    self.note = Some(error);
+                    return;
+                }
+            }
+            self.note = Some(note);
+        } else {
+            self.retry(kind, ctx, note);
         }
     }
 
@@ -164,7 +212,12 @@ impl Automatic {
         }
         for (index, kind) in KINDS.into_iter().enumerate() {
             let work = &mut self.work[index];
-            if work.stopped {
+            if work.stopped
+                || self
+                    .enabled
+                    .as_ref()
+                    .is_some_and(|saved| saved.paused.contains(&kind))
+            {
                 continue;
             }
             if let Some(wait) = work
@@ -202,15 +255,13 @@ impl Automatic {
                 let merged = match previous {
                     Some(previous) => replay(kind, &previous.local, &local, &value),
                     None => {
+                        let initial = saved.initial.get(&kind).ok_or(CONFLICT)?;
                         let (kept, other) = match saved.first {
-                            First::Windows => (&local, &value),
-                            First::Hub => (&value, &local),
+                            First::Windows => (initial, &value),
+                            First::Hub => (&value, initial),
                         };
-                        let mut other = other.clone();
-                        if kind == Kind::ModelAliases {
-                            other["modelAliasGrouping"] = kept["modelAliasGrouping"].clone();
-                        }
-                        replay(kind, &kind.empty(), kept, &other)
+                        let selection = seed(kind, kept, other)?;
+                        replay(kind, initial, &local, &selection)
                     }
                 }?;
                 Ok((local, value, merged))
@@ -230,7 +281,7 @@ impl Automatic {
                         return Some(Step::Applied(change));
                     }
                 }
-                Err(note) => self.retry(kind, ctx, note),
+                Err(note) => self.failed(kind, ctx, note),
             }
         }
         None
@@ -252,6 +303,14 @@ impl Automatic {
             .position(|candidate| *candidate == kind)
             .expect("automatic kind");
         match outcome {
+            Ok(SettingsOutcome::Conflict(_))
+                if !self
+                    .enabled
+                    .as_ref()
+                    .is_some_and(|saved| saved.documents.contains_key(&kind)) =>
+            {
+                self.failed(kind, ctx, CONFLICT);
+            }
             Ok(SettingsOutcome::Read(remote) | SettingsOutcome::Conflict(remote)) => {
                 self.work[index].remote = Some(remote);
                 ctx.request_repaint();
@@ -293,6 +352,7 @@ impl Automatic {
                 change = models.apply_shared_changes(kind, &merged, &current)?;
             }
             let mut enabled = self.enabled.clone().expect("active destination");
+            enabled.initial.remove(&kind);
             enabled.documents.insert(
                 kind,
                 Previous {
@@ -314,7 +374,7 @@ impl Automatic {
             Ok(())
         })();
         if let Err(note) = result {
-            self.retry(kind, ctx, note);
+            self.failed(kind, ctx, note);
         } else {
             ctx.request_repaint();
         }
@@ -330,65 +390,117 @@ fn normalized(kind: Kind, raw: &Value) -> Result<Value, &'static str> {
     }
 }
 
-fn rows(kind: Kind, value: &Value) -> BTreeMap<String, (String, Value)> {
+type Rows = BTreeMap<String, (String, Value)>;
+
+fn rows(kind: Kind, value: &Value) -> Result<Rows, &'static str> {
+    let mut rows = Rows::new();
+    let mut insert = |key, name, value| {
+        if rows.insert(key, (name, value)).is_some() {
+            Err(AMBIGUOUS)
+        } else {
+            Ok(())
+        }
+    };
     match kind {
-        Kind::ModelAliases => value["modelAliases"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(id, alias)| (alias_key(id), (id.clone(), alias.clone())))
-            .collect(),
-        Kind::CustomPricing => value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|row| {
-                let id = row["modelId"].as_str()?;
-                Some((id.to_ascii_lowercase(), (id.to_owned(), row.clone())))
-            })
-            .collect(),
+        Kind::ModelAliases => {
+            for (name, value) in value["modelAliases"].as_object().into_iter().flatten() {
+                insert(alias_key(name), name.clone(), value.clone())?;
+            }
+        }
+        Kind::CustomPricing => {
+            for row in value.as_array().into_iter().flatten() {
+                let name = row["modelId"].as_str().ok_or(AMBIGUOUS)?;
+                insert(name.to_ascii_lowercase(), name.to_owned(), row.clone())?;
+            }
+        }
         Kind::LimitAccountPresentation => unreachable!("account edits use their own journal"),
     }
+    Ok(rows)
 }
 
-/// Apply only edits made since the recorded local revision. Untouched remote entries,
-/// including a remote deletion, survive this client's update.
+fn document(kind: Kind, rows: Rows, mode: &Value) -> Result<Value, &'static str> {
+    let value = match kind {
+        Kind::ModelAliases => {
+            let aliases: BTreeMap<_, _> = rows.into_values().collect();
+            json!({"modelAliases":aliases,"modelAliasGrouping":mode})
+        }
+        Kind::CustomPricing => rows.into_values().map(|(_, row)| row).collect(),
+        Kind::LimitAccountPresentation => unreachable!("account edits use their own journal"),
+    };
+    kind.normalize(&value)
+}
+
+fn seed(kind: Kind, chosen: &Value, other: &Value) -> Result<Value, &'static str> {
+    let mut next = rows(kind, other)?;
+    next.extend(rows(kind, chosen)?);
+    document(kind, next, &chosen["modelAliasGrouping"])
+}
+
+/// Rebase compatible edits over the new Hub revision. A simultaneous change of
+/// the same rate or alias needs a new choice before either value is replaced.
 fn replay(
     kind: Kind,
     previous: &Value,
     local: &Value,
     remote: &Value,
 ) -> Result<Value, &'static str> {
-    let previous_rows = rows(kind, previous);
-    let local_rows = rows(kind, local);
-    let mut next = rows(kind, remote);
+    let previous_rows = rows(kind, previous)?;
+    let local_rows = rows(kind, local)?;
+    let mut next = rows(kind, remote)?;
     let keys: BTreeSet<_> = previous_rows.keys().chain(local_rows.keys()).collect();
     for key in keys {
         let old = previous_rows.get(key);
-        let new = local_rows.get(key);
-        if old == new {
+        let edit = local_rows.get(key);
+        if old == edit {
             continue;
         }
-        if let Some(new) = new {
-            next.insert(key.clone(), new.clone());
+        let found = next.get(key);
+        if found == old || found == edit {
+            if let Some(edit) = edit {
+                next.insert(key.clone(), edit.clone());
+            } else {
+                next.remove(key);
+            }
+            continue;
+        }
+        let amount_fields = crate::hub::shared_settings::RATES;
+        if let (
+            Kind::CustomPricing,
+            Some((old_id, old)),
+            Some((edit_id, edit)),
+            Some((remote_id, found)),
+        ) = (kind, old, edit, found)
+            && old_id == edit_id
+            && edit_id == remote_id
+        {
+            let mut row = found.clone();
+            for field in amount_fields {
+                if old[field] == edit[field] {
+                    continue;
+                }
+                if found[field] != old[field] && found[field] != edit[field] {
+                    return Err(CONFLICT);
+                }
+                row[field] = edit[field].clone();
+            }
+            next.insert(key.clone(), (edit_id.clone(), row));
         } else {
-            next.remove(key);
+            return Err(CONFLICT);
         }
     }
-    let value = match kind {
-        Kind::ModelAliases => {
-            let aliases: BTreeMap<_, _> = next.into_values().collect();
-            let mode = if local["modelAliasGrouping"] == previous["modelAliasGrouping"] {
-                &remote["modelAliasGrouping"]
-            } else {
-                &local["modelAliasGrouping"]
-            };
-            json!({"modelAliases":aliases,"modelAliasGrouping":mode})
-        }
-        Kind::CustomPricing => next.into_values().map(|(_, row)| row).collect(),
-        Kind::LimitAccountPresentation => unreachable!("account edits use their own journal"),
+    let (before, now, other) = (
+        &previous["modelAliasGrouping"],
+        &local["modelAliasGrouping"],
+        &remote["modelAliasGrouping"],
+    );
+    let mode = if before == now {
+        other
+    } else if other == before || other == now {
+        now
+    } else {
+        return Err(CONFLICT);
     };
-    kind.normalize(&value)
+    document(kind, next, mode)
 }
 
 #[cfg(test)]
@@ -419,12 +531,7 @@ mod tests {
             |alias: &str| json!({"modelAliases":{"gpt-5.4":alias},"modelAliasGrouping":"off"});
         settings.apply_shared(kind, &set("Local")).unwrap();
         let mut sync = Automatic::open(dir.path());
-        sync.store(Some(Enabled {
-            destination: "one".into(),
-            first: First::Hub,
-            documents: BTreeMap::new(),
-        }))
-        .unwrap();
+        sync.start("one".into(), First::Hub, &settings).unwrap();
         sync.select(Some("one".into()));
         let revisions = [Some(1), None, None];
         assert!(matches!(
@@ -473,12 +580,42 @@ mod tests {
     }
 
     #[test]
+    fn rates_merge_compatible_changes_and_refuse_ambiguous_or_concurrent_values() {
+        let rate = |input: f64, output: f64| json!([{"modelId":"gpt-5.4","inputPerM":input,"outputPerM":output}]);
+        let kind = Kind::CustomPricing;
+        assert_eq!(
+            replay(kind, &rate(1.0, 4.0), &rate(0.0, 4.0), &rate(1.0, 9.0)),
+            Ok(rate(0.0, 9.0))
+        );
+        assert_eq!(
+            replay(kind, &rate(1.0, 4.0), &rate(0.0, 4.0), &rate(2.0, 4.0)),
+            Err(CONFLICT)
+        );
+        assert_eq!(
+            replay(kind, &rate(1.0, 4.0), &rate(0.0, 4.0), &json!([])),
+            Err(CONFLICT)
+        );
+        assert_eq!(
+            seed(
+                kind,
+                &json!([]),
+                &json!([
+                    {"modelId":"gpt-5.4","inputPerM":0.0}, {"modelId":"GPT-5.4","outputPerM":2.0}
+                ])
+            ),
+            Err(AMBIGUOUS)
+        );
+    }
+
+    #[test]
     fn saved_consent_applies_only_to_the_selected_destination() {
         let dir = tempfile::tempdir().unwrap();
         let mut sync = Automatic::open(dir.path());
         sync.store(Some(Enabled {
             destination: "first".into(),
             first: First::Hub,
+            initial: BTreeMap::new(),
+            paused: BTreeSet::new(),
             documents: BTreeMap::new(),
         }))
         .unwrap();

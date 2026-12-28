@@ -115,7 +115,7 @@ impl SharedSettingsView {
     ) -> model_settings::Change {
         let mut local_change = model_settings::Change::None;
         CollapsingHeader::new(phrase(ui, "Shared settings")).show(ui, |ui| {
-            automatic.ui(ui, self.pending.is_none());
+            automatic.ui(ui, self.pending.is_none(), models);
             let before = self.kind;
             ComboBox::from_label(phrase(ui, "Shared setting"))
                 .selected_text(phrase(ui, name(self.kind)))

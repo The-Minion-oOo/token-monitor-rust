@@ -1,6 +1,6 @@
 //! The Trends view: usage over time as bars, above four readings for the date range.
 
-use super::activity_home::{centered, chart_key_delta, chart_tooltip};
+use super::activity_home::{CalendarMetric, centered, chart_key_delta, chart_tooltip};
 use super::{ChartDay, Period, TrayApp, dashboard, detail_tokens, home, motion, overflow_text};
 use crate::desktop_locale::{self, Text, phrase};
 use crate::desktop_look::{Look, bold};
@@ -14,6 +14,8 @@ const PLOT: f32 = 90.0;
 struct Trends {
     period: Period,
     bars: Vec<(NaiveDate, u128)>,
+    prices: std::collections::BTreeMap<NaiveDate, (f64, u128)>,
+    display: super::currency::Display,
     active_days: Option<usize>,
     streak: usize,
     active_ms: Option<u64>,
@@ -53,9 +55,28 @@ impl TrayApp {
         let priced = priced.pricing.is_some();
         let counts = dashboard::overview_metrics(usage, period, &days, fresh, priced, lifetime);
         let active_days = activity.count(&activity.days, home::ActiveDaysRange::AllTime);
+        let known = self
+            .all_devices
+            .prices(lifetime.map(|report| &report.activity_prices));
+        let metric = CalendarMetric::Cost(known);
+        let mut prices = std::collections::BTreeMap::new();
+        for day in &activity.days {
+            let Some(total) = day.total() else { continue };
+            let (usd, unpriced) = metric.known_cost(day).unwrap_or((0.0, total));
+            let date = if matches!(period, Period::Today | Period::Month) {
+                day.date
+            } else {
+                day.date.with_day(1).unwrap_or(day.date)
+            };
+            let price = prices.entry(date).or_insert((0.0, 0));
+            price.0 += usd;
+            price.1 += unpriced;
+        }
         Trends {
             period,
             bars: bars(period, &activity.days),
+            prices,
+            display: self.currency.display(),
             active_days: active_days.map(|(_, days)| days),
             streak: super::activity::activity_streaks(&activity.days)[0],
             active_ms: counts.active_ms,
@@ -225,11 +246,16 @@ impl Trends {
             active = active.or(Some(chosen));
         }
         let (date, total) = self.bars[active.unwrap_or(last)];
+        let (usd, unpriced) = self.prices.get(&date).copied().unwrap_or((0.0, total));
+        let cost = self.display.localized_cost(language, usd, total, unpriced);
         let date = self.date(date);
         response.widget_info(|| {
             let open = language.phrase("Open dashboard");
             let tokens = language.text(Text::Tokens);
-            let name = format!("{open} · {date} · {} {tokens}", language.count(total));
+            let name = format!(
+                "{open} · {date} · {} {tokens} · {cost}",
+                language.count(total)
+            );
             egui::WidgetInfo::labeled(egui::Role::Button, true, name)
         });
         if response.hovered() {
@@ -270,7 +296,11 @@ impl Trends {
             let bar = pos2(chart.left() + slot * (index as f32 + 0.5), top);
             chart_tooltip(&response, bar, |ui| {
                 let date = RichText::new(date).color(look.muted).small();
-                centered(ui, [bold(ui, tokens).into(), date.into()].into_iter());
+                let cost = RichText::new(cost).color(look.muted).small();
+                centered(
+                    ui,
+                    [bold(ui, tokens).into(), cost.into(), date.into()].into_iter(),
+                );
             });
         }
         response.clicked()
@@ -413,6 +443,11 @@ mod tests {
                 trends: Trends {
                     period,
                     bars: bars(period, &history(used)),
+                    prices: Default::default(),
+                    display: super::super::currency::Settings::open(std::path::Path::new(
+                        "fixture",
+                    ))
+                    .display(),
                     active_days: Some(1_234),
                     streak: 365,
                     active_ms: Some(987_654_321),

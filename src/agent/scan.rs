@@ -22,6 +22,10 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+#[cfg(windows)]
+#[path = "scan_projects.rs"]
+mod projects;
+
 const MAX_REPORT_BYTES: u64 = 24 * 1024 * 1024;
 const SCAN_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SAFE_TOKENS: u64 = (1 << 53) - 1;
@@ -229,6 +233,8 @@ pub(crate) struct Scanner<'a> {
     #[cfg(windows)]
     wsl: Option<std::sync::Arc<crate::usage::AgentWsl>>,
     #[cfg(windows)]
+    archive: Option<std::sync::Arc<crate::usage::AgentArchive>>,
+    #[cfg(windows)]
     wsl_input: RefCell<Option<crate::usage::AgentWslInput>>,
     /// What [`Scanner::newly_left_out`] said last.
     told: RefCell<Option<String>>,
@@ -274,6 +280,8 @@ impl<'a> Scanner<'a> {
             #[cfg(windows)]
             wsl: None,
             #[cfg(windows)]
+            archive: None,
+            #[cfg(windows)]
             wsl_input: RefCell::new(None),
             told: RefCell::default(),
         })
@@ -315,13 +323,41 @@ impl<'a> Scanner<'a> {
     }
 
     #[cfg(windows)]
-    pub(super) fn with_wsl(mut self, enabled: bool) -> Self {
-        self.wsl = enabled.then(Default::default);
-        self
+    pub(super) fn with_sources(mut self, wsl: bool, archive: bool) -> io::Result<Self> {
+        self.wsl = (wsl && !archive).then(Default::default);
+        if archive {
+            let from = |key: &str| {
+                self.environment
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| PathBuf::from(value))
+                    .filter(|path| path.is_absolute())
+            };
+            let home = from("HOME")
+                .or_else(|| from("USERPROFILE"))
+                .or_else(crate::platform::user_home)
+                .ok_or_else(|| io::Error::other("Could not locate the agent's home directory."))?;
+            self.archive = Some(std::sync::Arc::new(crate::usage::AgentArchive::open(
+                self.executable.to_path_buf(),
+                self.cache.clone(),
+                home,
+                wsl,
+                self.clients.clone(),
+                from,
+            )));
+        }
+        Ok(self)
     }
 
     /// The usage with its days, and the latest sessions if someone wants to see them.
     pub(super) async fn overview(&self, sessions: bool) -> io::Result<Overview> {
+        #[cfg(windows)]
+        if let Some(archive) = self.archive.clone() {
+            tokio::task::spawn_blocking(move || archive.refresh())
+                .await
+                .map_err(io::Error::other)?
+                .map_err(io::Error::other)?;
+        }
         #[cfg(windows)]
         if let Some(wsl) = self.wsl.clone() {
             let cache = self.cache.clone();
@@ -436,6 +472,30 @@ impl<'a> Scanner<'a> {
             .ok()?;
         let mut latest = |key| Some(latest_sessions(batch.windows.remove(key)?));
         Some([latest("today")?, latest("month")?, latest("allTime")?])
+    }
+
+    #[cfg(windows)]
+    pub(super) async fn projects(
+        &self,
+        totals: &[ModelReport; 3],
+    ) -> Option<[crate::hub::projects::ProjectReport; 3]> {
+        let day = Local::now().date_naive();
+        if day != totals[0].day {
+            return None;
+        }
+        let zone = local_zone().unwrap_or_else(|| "UTC".to_owned());
+        let command = self.windows(&zone, day, "client,workspace,session,model");
+        let batch: WindowBatch<projects::Report> = read(command, self).await.ok()?;
+        if batch.schema_version != 1 {
+            return None;
+        }
+        let mut windows = batch.windows;
+        let mut period = |key, index| windows.remove(key)?.projects(&self.clients, &totals[index]);
+        Some([
+            period("today", 0)?,
+            period("month", 1)?,
+            period("allTime", 2)?,
+        ])
     }
 
     /// The update for a Hub.
@@ -599,8 +659,90 @@ impl<'a> Scanner<'a> {
     }
 }
 
-async fn read<T: DeserializeOwned>(mut command: Command, scanner: &Scanner<'_>) -> io::Result<T> {
+async fn read<T: DeserializeOwned>(command: Command, scanner: &Scanner<'_>) -> io::Result<T> {
     let arguments: Vec<_> = command.as_std().get_args().map(OsStr::to_owned).collect();
+    #[cfg(not(windows))]
+    let (bytes, ended) = read_child(command).await?;
+    #[cfg(windows)]
+    let (bytes, ended) = if let Some(archive) = scanner.archive.clone() {
+        let read = arguments.clone();
+        let bytes = tokio::task::spawn_blocking(move || archive.read(read))
+            .await
+            .map_err(io::Error::other)?
+            .map_err(io::Error::other)?;
+        if bytes.len() as u64 > MAX_REPORT_BYTES {
+            return Err(io::Error::other("Tokscale returned an oversized report."));
+        }
+        (bytes, true)
+    } else {
+        let (bytes, ended) = read_child(command).await?;
+        (
+            merge_wsl_copies(scanner, &arguments, bytes, ended).await?,
+            ended,
+        )
+    };
+    if !scanner
+        .whole
+        .accept_scan(arguments, Outline::read(&bytes), ended, &scanner.left_out)
+    {
+        return Err(io::Error::other(
+            "Tokscale could not finish collecting usage.",
+        ));
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|_| io::Error::other("Tokscale returned an invalid report."))
+}
+
+#[cfg(windows)]
+async fn merge_wsl_copies(
+    scanner: &Scanner<'_>,
+    arguments: &[OsString],
+    mut bytes: Vec<u8>,
+    ended: bool,
+) -> io::Result<Vec<u8>> {
+    if !ended {
+        return Ok(bytes);
+    }
+    let copies = scanner
+        .wsl_input
+        .borrow()
+        .as_ref()
+        .map(|input| input.copies.clone())
+        .unwrap_or_default();
+    let mut base = None;
+    for (path, clients) in copies {
+        let mut command = scanner.program();
+        command.env_remove("TOKSCALE_EXTRA_DIRS");
+        let mut args = arguments.iter();
+        while let Some(arg) = args.next() {
+            if arg == "--client" {
+                let _ = args.next();
+            } else {
+                command.arg(arg);
+            }
+        }
+        command.args(["--client", &clients, "--home"]).arg(path);
+        let (found, ended) = read_child(command).await?;
+        let missing =
+            || io::Error::other("Tokscale could not finish reading the staged WSL usage.");
+        if !ended {
+            return Err(missing());
+        }
+        let copied = serde_json::from_slice(&found).map_err(|_| missing())?;
+        if base.is_none() {
+            base = Some(serde_json::from_slice(&bytes).map_err(|_| missing())?);
+        }
+        let report = base.as_mut().expect("base report");
+        crate::usage::AgentWslInput::merge(report, copied);
+        bytes = serde_json::to_vec(report)?;
+        if bytes.len() as u64 > MAX_REPORT_BYTES {
+            return Err(io::Error::other("Tokscale returned an oversized report."));
+        }
+    }
+    Ok(bytes)
+}
+
+async fn read_child(mut command: Command) -> io::Result<(Vec<u8>, bool)> {
     let mut child = command
         .spawn()
         .map_err(|_| io::Error::other("Could not start Tokscale."))?;
@@ -621,16 +763,7 @@ async fn read<T: DeserializeOwned>(mut command: Command, scanner: &Scanner<'_>) 
             return Err(io::Error::other("Tokscale returned an oversized report."));
         }
         let ended = child.wait().await?.success();
-        if !scanner
-            .whole
-            .accept_scan(arguments, Outline::read(&bytes), ended, &scanner.left_out)
-        {
-            return Err(io::Error::other(
-                "Tokscale could not finish collecting usage.",
-            ));
-        }
-        serde_json::from_slice(&bytes)
-            .map_err(|_| io::Error::other("Tokscale returned an invalid report."))
+        Ok((bytes, ended))
     })
     .await;
     match report {
