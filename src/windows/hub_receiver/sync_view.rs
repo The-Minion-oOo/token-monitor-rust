@@ -1383,6 +1383,7 @@ mod tests {
             let options = Options {
                 config: crate::usage::Config::fixture(root.path()),
                 benchmark: true,
+                plugins_safe_mode: false,
                 claude_statusline: false,
                 claude_history_profile: None,
                 tray_start: false,

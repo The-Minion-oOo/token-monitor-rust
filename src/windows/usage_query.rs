@@ -266,6 +266,7 @@ mod tests {
         let options = crate::windows::Options {
             config,
             benchmark: true,
+            plugins_safe_mode: false,
             claude_statusline: false,
             claude_history_profile: None,
             tray_start: false,

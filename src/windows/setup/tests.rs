@@ -376,6 +376,7 @@ fn options(root: &Path) -> Options {
     Options {
         config: Config::fixture(root),
         benchmark: true,
+        plugins_safe_mode: false,
         claude_statusline: false,
         claude_history_profile: None,
         tray_start: false,
