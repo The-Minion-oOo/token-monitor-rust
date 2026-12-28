@@ -160,7 +160,6 @@ impl Row {
             .map(|(left, length)| left.as_seconds_f32() / length.as_seconds_f32())
             .filter(|left| (0.0..=1.0).contains(left))
             .map(|left| if show_used { 1.0 - left } else { left });
-        let shown = |used| limit_settings::shown(used, show_used).0;
         let name = window.title(language(ui), true);
         let mut reset = left.map_or_else(String::new, countdown);
         if short && (reset.ends_with(" 0h") || reset.ends_with(" 0m")) {
@@ -172,7 +171,7 @@ impl Row {
             reset,
             reading: window.value(language(ui), show_used),
             left: window.left(),
-            share: window.used.map_or(1.0, |used| shown(used) as f32 / 100.0),
+            share: window.meter_share(show_used),
             pace,
             lasts: left.map(next_countdown),
         }
@@ -559,6 +558,25 @@ mod tests {
         assert_eq!(warning(Some(0.0), true), Warning::Exhausted);
         assert_eq!(warning(Some(0.0), false), Warning::None);
         assert_eq!(warning(None, true), Warning::None);
+    }
+
+    #[test]
+    fn compact_balance_keeps_the_amount_and_shows_the_remaining_share() {
+        let mut window = Window::named("Balance".into(), None, None, Some("$4.00".into()), None);
+        window.money = Some(("USD".into(), "4".into()));
+        window.spend = Some(super::super::Spend {
+            currency: "USD".into(),
+            month: Some(6.0),
+            ..Default::default()
+        });
+        let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+            let row = Row::new(ui, &window, false, Utc::now());
+            assert_eq!(row.reading, "$4.00");
+            assert_eq!(row.share, 0.4);
+            assert_eq!(row.left, None);
+            assert_eq!(row.pace, None);
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

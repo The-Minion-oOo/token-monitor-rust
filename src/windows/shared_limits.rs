@@ -924,6 +924,7 @@ mod tests {
         balance.spend = Some(Spend {
             currency: "CNY".into(),
             today: Some(0.25),
+            month: Some(3.125),
             total: Some(4.0),
             since: reset,
             ..Spend::default()
@@ -969,10 +970,19 @@ mod tests {
         assert_eq!(windows(false)[1]["detail"], "Available until renewal");
         assert_eq!(windows(true)[0]["detail"], "$5.00 used of $20.00");
         assert!(windows(true)[0].get("spendDetail").is_none());
+        for include_spend in [false, true] {
+            let wire = windows(include_spend);
+            assert!(wire[1].get("usedPercent").is_none());
+            assert!(wire[1].get("remainingPercent").is_none());
+            assert_eq!(wire[1]["remaining"], 12.5);
+        }
         let rows = received(&own, false);
         assert_eq!(rows.len(), 2);
         let spent = |state: &State| state.quota.as_ref().unwrap().windows[1].spend.clone();
         assert_eq!((spent(&rows[0]), spent(&rows[1])), (None, spent(&own[1])));
+        let remote = &rows[1].quota.as_ref().unwrap().windows[1];
+        assert_eq!(remote.meter_share(false), 0.8);
+        assert_eq!(remote.left(), None);
         for (own, row) in own.iter().zip(&rows) {
             let [own, row] = [own, row].map(|state| state.quota.as_ref().unwrap());
             assert_eq!(own.checked, row.checked);
