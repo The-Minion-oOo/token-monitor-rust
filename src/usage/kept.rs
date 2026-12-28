@@ -917,7 +917,7 @@ impl PreparedWindows {
 
     fn matches(&self, config: &Config) -> bool {
         super::scanner_clients(config, config.cursor_ready()) == self.clients
-            && config.tokscale_inputs.reuse_stamp() == Some(self.prices)
+            && config.tokscale_inputs.reuse_stamp(&config.cache) == Some(self.prices)
     }
 
     fn read(
@@ -2377,7 +2377,7 @@ pub(super) fn read_paired_models(
         return Err(super::UNREADABLE_OUTPUT);
     }
     if (cancelled)()
-        || config.tokscale_inputs.reuse_stamp() != Some(prices)
+        || config.tokscale_inputs.reuse_stamp(&config.cache) != Some(prices)
         || super::scanner_clients(config, config.cursor_ready()) != clients
     {
         return Err(super::STOPPED);

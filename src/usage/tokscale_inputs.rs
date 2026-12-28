@@ -114,16 +114,18 @@ pub(super) type PriceStamp = Option<(std::time::SystemTime, u64)>;
 impl Inputs {
     /// Only share live reads when we can account for the scanner's inputs. External settings can
     /// add folders outside the worker's watches. The user's external prices may change separately.
-    pub(super) fn reuse_stamp(&self) -> Option<PriceStamp> {
+    pub(super) fn reuse_stamp(&self, cache: &Path) -> Option<PriceStamp> {
         let Some(source) = &self.source else {
             return Some(None);
         };
         if super::wsl::distribution_name(source).is_some() {
             return None;
         }
-        match fs::metadata(source.join(SETTINGS)) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            _ => return None,
+        for path in [source.join(SETTINGS), cache.join(LAST_FOLDERS)] {
+            match fs::metadata(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                _ => return None,
+            }
         }
         match fs::metadata(source.join(PRICES)) {
             Ok(metadata) => Some(Some((metadata.modified().ok()?, metadata.len()))),
@@ -456,14 +458,17 @@ mod tests {
     fn external_scanner_settings_disable_report_reuse() {
         let root = tempfile::tempdir().unwrap();
         let inputs = super::Inputs::new(root.path().to_owned());
-        assert_eq!(inputs.reuse_stamp(), Some(None));
+        assert_eq!(inputs.reuse_stamp(root.path()), Some(None));
         let prices = root.path().join(super::PRICES);
         std::fs::write(&prices, "{}").unwrap();
-        let old = inputs.reuse_stamp().unwrap().unwrap();
+        let old = inputs.reuse_stamp(root.path()).unwrap().unwrap();
         std::fs::write(&prices, "{\"models\":{}}").unwrap();
-        assert_ne!(inputs.reuse_stamp(), Some(Some(old)));
+        assert_ne!(inputs.reuse_stamp(root.path()), Some(Some(old)));
+        std::fs::write(root.path().join(super::LAST_FOLDERS), "{}").unwrap();
+        assert_eq!(inputs.reuse_stamp(root.path()), None);
+        std::fs::remove_file(root.path().join(super::LAST_FOLDERS)).unwrap();
         std::fs::write(root.path().join(super::SETTINGS), "{}").unwrap();
-        assert_eq!(inputs.reuse_stamp(), None);
+        assert_eq!(inputs.reuse_stamp(root.path()), None);
     }
 
     use super::*;

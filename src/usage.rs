@@ -3398,7 +3398,11 @@ impl Collector {
                     };
                     let cache_scope = || {
                         let (sources, prices) = daily_revision()?;
-                        Some((sources, prices, config.tokscale_inputs.reuse_stamp()?))
+                        Some((
+                            sources,
+                            prices,
+                            config.tokscale_inputs.reuse_stamp(&config.cache)?,
+                        ))
                     };
                     let next_detail = DetailSurface::ALL
                         .into_iter()
