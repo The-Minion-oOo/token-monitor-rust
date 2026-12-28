@@ -131,10 +131,18 @@ def accept_presence(endpoint, ready, events):
                         assert type(packet['args']['pid']) is int and packet['args']['pid'] > 0
                         assert set(packet['args']) == {'pid', 'activity'}
                         activity = packet['args']['activity']
-                        assert set(activity) == {'type', 'details'} and activity['type'] == 0
+                        assert set(activity) == {'type', 'details', 'timestamps', 'buttons'}
+                        assert activity['type'] == 0
+                        assert set(activity['timestamps']) == {'start'}
+                        start = activity['timestamps']['start']
+                        assert type(start) is int and 0 <= time.time() * 1000 - start < 180_000
+                        assert activity['buttons'] == [{
+                            'label': 'View on GitHub',
+                            'url': 'https://github.com/The-Minion-oOo/token-monitor-rust',
+                        }]
                         received = time.monotonic()
                         peer.reply({'cmd': 'SET_ACTIVITY', 'nonce': packet['nonce']})
-                        events.put(('published', (activity['details'], received)))
+                        events.put(('published', (activity['details'], received, start)))
                     if connection == 0:
                         peer.send(2, b'{}')
                         events.put(('disconnected', time.monotonic()))
@@ -178,9 +186,9 @@ def replay(exe, scanner, root):
         raise AssertionError('Connected while sharing was off')
 
     def published(details):
-        actual, received = receive('published')
+        actual, received, started = receive('published')
         assert actual == details
-        return received
+        return received, started
 
     with running(exe, profile, env, root / 'discord.log', scanner=scanner,
                  stop_by_command=False, forbidden=(PRIVATE_CANARY,)) as (command, wait):
@@ -199,16 +207,18 @@ def replay(exe, scanner, root):
         expect_quiet()
         command('discord-on')
         receive('connected', 0)
-        first = published('Claude · 350 tokens')
+        first, started = published('Claude · 350 tokens')
         edit(2)
         edit(3)
-        second = published('Codex · 630 tokens')
+        second, unchanged = published('Codex · 630 tokens')
         assert second - first >= 14.9
+        assert unchanged == started
         disconnected_at = receive('disconnected')
         edit(4)
         receive('connected', 1)
-        published('Codex · 770 tokens')
+        _, reconnected = published('Codex · 770 tokens')
         assert time.monotonic() - disconnected_at >= 29
+        assert reconnected == started
         command('discord-off')
         receive('cleared', 1)
         until = time.monotonic() + 3
@@ -218,7 +228,8 @@ def replay(exe, scanner, root):
         expect_quiet()
         command('discord-on')
         receive('connected', 2)
-        published('Codex · 770 tokens')
+        _, reenabled = published('Codex · 770 tokens')
+        assert reenabled > started
         command('quit')
         receive('cleared', 2)
 
