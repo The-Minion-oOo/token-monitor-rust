@@ -203,6 +203,7 @@ fn rows(ui: &Ui, account: &Account, options: Options, now: DateTime<Utc>) -> Vec
     let mut account = account.clone();
     account.quota = Some(current);
     let mut windows = account.windows();
+    windows.retain(|window| !(window.note_only && window.typesafe_usage.is_some()));
     let antigravity = account.provider.id() == "antigravity";
     if antigravity {
         windows.retain(antigravity::visible);

@@ -788,6 +788,59 @@ fn cline_shows_month_spend_beside_the_credit_balance_without_a_meter() {
 }
 
 #[test]
+fn typesafe_shows_compact_tokens_with_exact_imported_details_and_a_local_estimate() {
+    let usage = std::sync::Arc::new(limit_readings::TypeSafeUsage {
+        today: Some(0),
+        week: Some(2137),
+        month: 3147,
+        input: Some(2888),
+        output: Some(259),
+        requests: Some(8),
+        estimate: Some(0.000121296),
+    });
+    let mut balance = Window::named(
+        "Credit balance".into(),
+        None,
+        None,
+        Some("$4.98".into()),
+        None,
+    );
+    balance.money = Some(("USD".into(), "4.98".into()));
+    let own = accounts(
+        vec![state(
+            "typesafe",
+            Status::Ready,
+            vec![balance, Window::typesafe_tokens(usage)],
+        )],
+        |_, _| (None, None),
+    );
+    let draw = |ui: &mut Ui| _ = page(ui, &own, Beside::default());
+    let mut screen = Screen::new(420.0);
+    screen.frame(vec![], draw);
+    assert!(
+        screen.text.contains("Today 0 · Month 3.1K"),
+        "{}",
+        screen.text
+    );
+    assert!(!own[0].windows()[1].shows_meter());
+    assert!((0.99..1.0).contains(&own[0].windows()[0].meter_share(false)));
+    screen.click("Provider details", draw);
+    for value in [
+        "Last 7 days · 2,137",
+        "Input tokens · 2,888",
+        "Output tokens · 259",
+        "Estimated spend · $0.0001",
+    ] {
+        assert!(screen.text.contains(value), "{value}: {}", screen.text);
+    }
+    screen.frame(vec![], |ui| {
+        compact::dashboard(ui, &own, compact::Options::DASHBOARD, 0.0);
+    });
+    assert!(!screen.text.contains("Tokens --"));
+    assert!(!screen.text.contains("Month 3.1K"));
+}
+
+#[test]
 fn a_failure_keeps_the_last_reading_and_a_passed_reset_shows_no_percentage() {
     let mut screen = Screen::new(420.0);
     let mut old = state(

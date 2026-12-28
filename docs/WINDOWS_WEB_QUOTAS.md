@@ -17,7 +17,7 @@ Turn on a provider under **Settings → AI Tool Limits** and add an account with
 | Ollama web | Ollama session Cookie | Legacy meters or monthly included usage, plus the separate credit wallet |
 | Alibaba Personal | Native `bl.exe` signed in to Model Studio | Token Plan usage from the active CLI profile, China or International, plus a separate Coding Plan check |
 | Alibaba Team | Active profile in native Bailian CLI 2.22.0 or later | Combined credits across current Token Plan seats |
-| TypeSafe billing report | Pasted billing response from the selected TypeSafe organization | USD credit balance and reported spend |
+| TypeSafe billing report | Pasted billing and optional hourly usage responses from the selected TypeSafe organization | USD credit balance, reported spend, and optional token totals and estimated month cost |
 
 The Bailian commands are `bl usage token-plan --output json` and `bl usage coding-plan --output json`. The China and International entries send the site and region for the selected console. Sign in with a matching Bailian console profile. The web checks use the session supplied for that check. [Bailian usage commands](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/cli/usage-quota) · [Notion credit guidance](https://www.notion.com/help/manage-your-ai-credits) · [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 
@@ -52,7 +52,9 @@ For Alibaba Team, select the Team profile in Bailian CLI before checking Windows
 
 For **Trae CN dashboard**, copy the Cookie from the `GetUserToken` request on the Trae CN usage page. Windows uses it for the token exchange and the credits request on `api.trae.cn`. The generated dashboard response gives 2,455.51 of 15,800 credits used and 13,344.49 remaining in both Rust and Javis. [Trae billing guide](https://docs.trae.cn/ide_plans-and-billing) · [Fixture inputs](../benchmarks/trae_browser_quota_fixtures.json) · [Reference replay](../benchmarks/trae_browser_quota_reference.cjs)
 
-For TypeSafe, select the organization in the console and copy the billing response from `/api/billing/overview` in the browser Network panel. Paste the response into **TypeSafe billing report**. Windows imports the balance and reported spend locally. The generated USD 4.98 balance matches Javis. The import reads spend from the console. Javis estimates spend from token usage. [TypeSafe billing guidance](https://help.typesafe.ai/articles/5505198974-what-s-a-402-error-and-how-can-i-add-more-credits) · [Fixture inputs](../benchmarks/typesafe_billing_fixtures.json) · [Reference replay](../benchmarks/typesafe_billing_reference.cjs)
+For TypeSafe, select the organization in the console and copy the billing response from `/api/billing/overview` in the browser Network panel. Paste the response into **TypeSafe billing report**. Windows imports the balance and reported spend locally. The generated USD 4.98 balance matches Javis. [TypeSafe billing guidance](https://help.typesafe.ai/articles/5505198974-what-s-a-402-error-and-how-can-i-add-more-credits) · [Fixture inputs](../benchmarks/typesafe_billing_fixtures.json) · [Reference replay](../benchmarks/typesafe_billing_reference.cjs)
+
+To include tokens, paste the JSON from `/api/usage?granularity=hour` for the same organization into **TypeSafe hourly usage JSON (optional)** before importing. Limits shows Today and Month tokens and keeps the estimated month cost separate from reported billing spend. The estimate uses the Javis v0.114.0 fallback rate of USD 0.042 per million input tokens and zero for output. The hourly report and its new summary stay on this computer. A billing-only import clears the previous token summary.
 
 ## Account work still open
 

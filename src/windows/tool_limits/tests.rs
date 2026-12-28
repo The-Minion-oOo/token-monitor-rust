@@ -92,6 +92,49 @@ fn typesafe_import_rejects_incomplete_conflicting_and_oversized_reports() {
 }
 
 #[test]
+fn typesafe_import_only_replaces_usage_after_the_combined_report_passes() {
+    let mut reports = Reports::default();
+    let billing = r#"{"billing":{"balance":4.98,"spent":0.01}}"#;
+    let now = Utc::now();
+    reports.text.push_str(billing);
+    reports.typesafe_usage.push_str(r#"{"buckets":[]}"#);
+    assert!(reports.apply_import("typesafe", now));
+    assert!(reports.text.is_empty() && reports.typesafe_usage.is_empty());
+    let whole = reports.readings[0].clone();
+    assert_eq!(whole.windows[2].typesafe_usage.as_ref().unwrap().month, 0);
+    let details = whole.windows[2].local_details.as_deref().unwrap();
+    use crate::windows::limit_readings::LocalDetail;
+    assert!(details.contains(&LocalDetail::Count("Month tokens", 0)));
+    assert!(details.contains(&LocalDetail::Text("Estimated spend", "$0.0000".into())));
+
+    for invalid in [
+        r#"{"buckets":[{}]}"#,
+        "[[]]",
+        r#"{"buckets":[["2027-01-01T00:00:00Z",1,2,3]]}"#,
+    ] {
+        reports.text.push_str(billing);
+        reports.typesafe_usage.push_str(invalid);
+        assert!(!reports.apply_import("typesafe", now));
+        assert!(reports.text.is_empty() && reports.typesafe_usage.is_empty());
+        assert_eq!(reports.readings[0], whole);
+    }
+
+    reports.text.push_str(billing);
+    assert!(reports.apply_import("typesafe", now));
+    assert_eq!(reports.readings[0].windows.len(), 2);
+    assert!(
+        reports.readings[0]
+            .windows
+            .iter()
+            .all(|row| row.typesafe_usage.is_none())
+    );
+
+    reports.typesafe_usage.push_str("fixture-only-text");
+    reports.close();
+    assert!(reports.typesafe_usage.is_empty());
+}
+
+#[test]
 fn supported_routes_use_the_selected_provider_and_preserve_reported_units() {
     let fixture = fixture();
     for (source, id, host, route) in [

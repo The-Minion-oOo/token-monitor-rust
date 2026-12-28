@@ -6,7 +6,7 @@ use super::hub_receiver::{AccountIdentity, AccountProvider};
 use super::limit_providers::OPENAI;
 use super::limit_readings::{
     ANTIGRAVITY_WEEKLY_BLOCK, Account, AntigravityLane, Credits, ENDED, End, Kind, Origin,
-    Provider, Quota, Spend, State, Status, Window, antigravity_group,
+    Provider, Quota, Spend, State, Status, TypeSafeUsage, Window, antigravity_group,
 };
 use super::tool_limits::OPENCODE_LOCAL;
 use crate::hub::limits::{SharedLimits, instant};
@@ -16,6 +16,7 @@ use crate::hub::{Hub, LOCAL_DEVICE_ID};
 use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A Hub takes a reading for old after ten minutes, so it hears again before that.
@@ -336,7 +337,7 @@ fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
         .iter()
         .flat_map(|quota| &quota.windows)
         // That a plan ran out stays on this computer.
-        .filter(|window| window.amount.as_deref() != Some(ENDED))
+        .filter(|window| window.amount.as_deref() != Some(ENDED) && window.typesafe_usage.is_none())
         .map(write_window)
         .collect();
     if let Some(credits) = account.and_then(|account| account.credits.as_deref()) {
@@ -566,6 +567,12 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
             Window::named("Token Plan".into(), None, None, ended, None),
         );
     }
+    if id == "typesafe"
+        && !windows.is_empty()
+        && let Some(usage) = typesafe_usage(&row["usageSummary"])
+    {
+        windows.push(Window::typesafe_tokens(Arc::new(usage)));
+    }
     if windows.is_empty() && account.credits.is_none() {
         return None;
     }
@@ -603,6 +610,21 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
         quota: Some(quota),
         account: None,
         signed_in: false,
+    })
+}
+
+fn typesafe_usage(row: &Value) -> Option<TypeSafeUsage> {
+    if row["period"] != "month" {
+        return None;
+    }
+    Some(TypeSafeUsage {
+        today: row["todayTokens"].as_u64(),
+        week: row["weekTokens"].as_u64(),
+        month: row["totalTokens"].as_u64()?,
+        input: row["inputTokens"].as_u64(),
+        output: row["outputTokens"].as_u64(),
+        requests: row["requests"].as_u64(),
+        estimate: row["standardCost"].as_f64().filter(|amount| *amount >= 0.0),
     })
 }
 
@@ -1312,6 +1334,59 @@ mod tests {
         assert_eq!(windows[1].credit_balance, Some(0.5));
         assert!(!windows[1].shows_meter() && !windows[2].shows_meter());
         assert_eq!(windows[2].money, Some(("USD".into(), "1.25".into())));
+    }
+
+    #[test]
+    fn typesafe_local_usage_is_omitted_from_uploads_and_paired_usage_still_reads() {
+        let balance = || {
+            let mut row = Window::named(
+                "Credit balance".into(),
+                None,
+                None,
+                Some("$4.98".into()),
+                None,
+            );
+            row.money = Some(("USD".into(), "4.98".into()));
+            row
+        };
+        let tokens = Window::typesafe_tokens(Arc::new(TypeSafeUsage {
+            month: 314159,
+            input: Some(310000),
+            estimate: Some(0.032456),
+            ..Default::default()
+        }));
+        let mut shared = Shared::default();
+        shared.update(
+            &[state("typesafe", Status::Ready, vec![balance(), tokens], 0)],
+            PC,
+            Duration::from_secs(300),
+        );
+        for spend in [false, true] {
+            let payload = shared.upload(spend).unwrap();
+            assert_eq!(
+                payload["providers"][0]["windows"].as_array().unwrap().len(),
+                1
+            );
+            assert!(payload["providers"][0].get("usageSummary").is_none());
+            let text = payload.to_string();
+            assert!(!text.contains("314159") && !text.contains("0.032456"));
+        }
+        let remote = json!({
+            "provider": "typesafe", "status": "ok", "source": "web", "sourceDeviceId": "paired",
+            "updatedAt": stamp(Utc::now()), "windows": [write_window(&balance())],
+            "usageSummary": {"period": "month", "totalTokens": 3147, "requests": 0}
+        });
+        let limits = SharedLimits {
+            rows: json!([remote]),
+            ..Default::default()
+        };
+        let quota = read(&limits, &[PC]).remove(0).quota.unwrap();
+        let usage = quota.windows[1].typesafe_usage.as_ref().unwrap();
+        assert_eq!(
+            (usage.today, usage.month, usage.requests, usage.estimate),
+            (None, 3147, Some(0), None)
+        );
+        assert!(!quota.windows[1].shows_meter());
     }
 
     #[test]

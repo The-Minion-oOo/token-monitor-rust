@@ -113,7 +113,13 @@ impl Draft {
         }
         if mode == Mode::Sub2Api {
             let edit = eframe::egui::TextEdit::singleline(&mut self.refresh).password(true);
-            private_field(ui, "limit-refresh", "Refresh token (optional)", edit);
+            private_field(
+                ui,
+                "limit-refresh",
+                "Refresh token (optional)",
+                edit,
+                super::MAX_KEY_LENGTH,
+            );
             let text = "It renews an ended access token and counts once, so don't use it in another app too.";
             rows::note(ui, text);
         }
