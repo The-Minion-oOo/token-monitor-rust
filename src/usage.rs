@@ -1184,7 +1184,7 @@ impl Config {
     }
 }
 
-#[derive(Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 struct Calendar {
     day: NaiveDate,
     zone: String,
@@ -1421,8 +1421,29 @@ fn complete_history(report: &Report) -> Result<(), &'static str> {
 #[derive(Default)]
 struct DailyReports(Option<DailyReport>);
 
-type DailyRevision = (u64, u64);
+type DailyRevision = (u64, u64, tokscale_inputs::PriceStamp);
 type DailyReuse<'a> = (&'a mut DailyReports, &'a dyn Fn() -> Option<DailyRevision>);
+
+#[derive(Default)]
+struct ScanReuse {
+    daily: DailyReports,
+    archive: Option<PreparedArchive>,
+}
+
+struct PreparedArchive {
+    windows: kept::PreparedWindows,
+    revision: DailyRevision,
+    read_at: Instant,
+    calendar: Calendar,
+}
+
+impl PreparedArchive {
+    fn current(&self, revision: Option<DailyRevision>, calendar: &Calendar) -> bool {
+        revision == Some(self.revision)
+            && self.read_at.elapsed() < REUSE_WINDOW
+            && self.calendar == *calendar
+    }
+}
 
 struct DailyReport {
     revision: DailyRevision,
@@ -1738,14 +1759,14 @@ struct PairedModels {
 fn scan_model_pair(
     config: &Config,
     calendar: &Calendar,
-    prepare_archive: bool,
+    archive_prices: Option<tokscale_inputs::PriceStamp>,
     cancelled: impl Fn() -> bool,
 ) -> Option<PairedModels> {
     let arguments =
         recent_model_arguments(calendar.day, true).chain(["--window".into(), "all::".into()]);
-    let (report, mut prepared) = if prepare_archive {
+    let (report, mut prepared) = if let Some(prices) = archive_prices {
         let (report, prepared) =
-            kept::read_paired_models(config, calendar, arguments, &cancelled).ok()?;
+            kept::read_paired_models(config, calendar, arguments, prices, &cancelled).ok()?;
         (report, Some(prepared))
     } else {
         (
@@ -2922,6 +2943,10 @@ impl Collector {
                 let mut watch_cooldown = Instant::now();
                 let mut watched = BTreeMap::new();
                 let mut native_coverage = false;
+                let uses_wsl = config.scan_wsl
+                    || config
+                        .source_roots()
+                        .any(|(_, path)| wsl::distribution_name(&path).is_some());
                 let source_key = config.source_key();
                 let _amp_cleanup = amp_cache::Cleanup::new(&config, left_behind);
                 let sources = config.history_sources();
@@ -2931,7 +2956,7 @@ impl Collector {
                 let mut next_today = Instant::now();
                 let mut next_history = Some(next_today);
                 let mut history_scanned: Option<Instant> = None;
-                let mut daily_reports = DailyReports::default();
+                let mut reuse = ScanReuse::default();
                 let mut full_scan = FullScanProgress::default();
                 let mut notice = (None, None);
                 let mut history_waiting: Option<Instant> = None;
@@ -2948,7 +2973,6 @@ impl Collector {
                 let mut history_failures = 0;
                 let mut details = [DetailDemand::default(); DetailSurface::ALL.len()];
                 let mut next_kept = config.preserve_deleted.then_some(next_today);
-                let mut model_archive = None;
                 let mut kept_failures = 0;
                 let mut kept_waiting: Option<Instant> = None;
                 let mut next_shared_titles = None;
@@ -2984,6 +3008,13 @@ impl Collector {
                     }
                     let refresh = refreshes.load(Ordering::Relaxed);
                     let now = Instant::now();
+                    if reuse
+                        .archive
+                        .as_ref()
+                        .is_some_and(|archive| archive.read_at.elapsed() >= REUSE_WINDOW)
+                    {
+                        reuse.archive = None;
+                    }
                     let calendar = match Calendar::read() {
                         Ok(calendar) => calendar,
                         Err(message) => {
@@ -3123,7 +3154,7 @@ impl Collector {
                             rebuild,
                         );
                         stable_watches = coverage.stable && !moved;
-                        native_coverage = coverage.stable;
+                        native_coverage = coverage.complete;
                         #[cfg(windows)]
                         if let Some(fallback) = &mut fallback {
                             retry_watch =
@@ -3142,7 +3173,7 @@ impl Collector {
                         }
                     }
                     if collect_today {
-                        daily_reports = DailyReports::default();
+                        reuse = ScanReuse::default();
                         let fresh = smart && activity.check(!stable_watches || config.scan_wsl);
                         if smart && !force_today && !fresh {
                             send(Update::SourceIdle);
@@ -3333,7 +3364,7 @@ impl Collector {
                         }
                     }
                     if refresh_prices && event_limit.is_none() && !interrupted() {
-                        daily_reports = DailyReports::default();
+                        reuse = ScanReuse::default();
                         let mut command = Command::new(&config.scanner);
                         command.args(["pricing", "refresh", "--json", "--no-spinner"]);
                         let no_wsl = wsl::Roots::default();
@@ -3355,7 +3386,7 @@ impl Collector {
                         }
                         (native_coverage
                             && !activity.noted.load(Ordering::Relaxed)
-                            && !config.scan_wsl
+                            && !uses_wsl
                             && !interrupted()
                             && !reset.load(Ordering::Relaxed))
                         .then(|| {
@@ -3364,6 +3395,10 @@ impl Collector {
                                 price_requested.load(Ordering::Relaxed),
                             )
                         })
+                    };
+                    let cache_scope = || {
+                        let (sources, prices) = daily_revision()?;
+                        Some((sources, prices, config.tokscale_inputs.reuse_stamp()?))
                     };
                     let next_detail = DetailSurface::ALL
                         .into_iter()
@@ -3431,7 +3466,7 @@ impl Collector {
                                 &config,
                                 calendar,
                                 store,
-                                Some((&mut daily_reports, &daily_revision)),
+                                Some((&mut reuse.daily, &cache_scope)),
                                 cancelled,
                             )
                             .map(DetailReport::Activity),
@@ -3457,7 +3492,7 @@ impl Collector {
                                             &config,
                                             calendar,
                                             store,
-                                            Some((&mut daily_reports, &daily_revision)),
+                                            Some((&mut reuse.daily, &cache_scope)),
                                             cancelled,
                                         )
                                     })
@@ -3537,29 +3572,38 @@ impl Collector {
                                 config.preserve_deleted
                                     && due.saturating_duration_since(now) < REUSE_WINDOW
                             })
-                            .and_then(|_| daily_revision());
-                        let pair = if !models_overdue
-                            && due_now(next_recent)
-                            && due_now(next_lifetime)
-                        {
-                            let current = || {
-                                cancelled()
-                                    || archive_revision
-                                        .is_some_and(|old| daily_revision() != Some(old))
+                            .and_then(|_| cache_scope());
+                        let pair =
+                            if !models_overdue && due_now(next_recent) && due_now(next_lifetime) {
+                                let current = || {
+                                    cancelled()
+                                        || archive_revision.is_some_and(|(sources, prices, _)| {
+                                            daily_revision() != Some((sources, prices))
+                                        })
+                                };
+                                scan_model_pair(
+                                    &config,
+                                    calendar,
+                                    archive_revision.map(|(_, _, external)| external),
+                                    current,
+                                )
+                            } else {
+                                None
                             };
-                            scan_model_pair(&config, calendar, archive_revision.is_some(), current)
-                        } else {
-                            None
-                        };
                         let updates = match pair {
                             Some(PairedModels {
                                 recent,
                                 lifetime,
                                 prepared,
                             }) => {
-                                model_archive =
-                                    prepared.zip(archive_revision).map(|(prepared, stamp)| {
-                                        (prepared, stamp, now, calendar.zone.clone())
+                                reuse.archive =
+                                    prepared.zip(archive_revision).map(|(windows, revision)| {
+                                        PreparedArchive {
+                                            windows,
+                                            revision,
+                                            read_at: now,
+                                            calendar: calendar.clone(),
+                                        }
                                     });
                                 [
                                     Some(Update::RecentModels(revision, Ok(recent))),
@@ -3674,7 +3718,7 @@ impl Collector {
                                 calendar,
                                 earlier,
                                 first,
-                                Some((&mut daily_reports, &daily_revision)),
+                                Some((&mut reuse.daily, &cache_scope)),
                                 cancelled,
                             )
                         } else {
@@ -3799,16 +3843,16 @@ impl Collector {
                         && next_kept.is_some_and(|due| now >= due)
                         && !background_cancelled(kept_overdue)
                     {
-                        let prepared = model_archive.take().filter(|(_, stamp, read_at, zone)| {
-                            daily_revision() == Some(*stamp)
-                                && read_at.elapsed() < REUSE_WINDOW
-                                && *zone == calendar.zone
-                        });
+                        let prepared = reuse
+                            .archive
+                            .take()
+                            .filter(|archive| archive.current(cache_scope(), calendar));
                         let cancelled = || {
                             background_cancelled(kept_overdue)
-                                || prepared
-                                    .as_ref()
-                                    .is_some_and(|(_, stamp, ..)| daily_revision() != Some(*stamp))
+                                || prepared.as_ref().is_some_and(|archive| {
+                                    let (sources, prices, _) = archive.revision;
+                                    daily_revision() != Some((sources, prices))
+                                })
                         };
                         let waiting =
                             || pending.load(Ordering::Relaxed) || Instant::now() >= next_today;
@@ -3817,7 +3861,7 @@ impl Collector {
                             &calendar.zone,
                             cancelled,
                             waiting,
-                            prepared.as_ref().map(|(prepared, ..)| prepared),
+                            prepared.as_ref().map(|archive| &archive.windows),
                         );
                         if saved == Err(kept::SAVE_ERROR) {
                             send(Update::HistoryError(
@@ -3895,7 +3939,7 @@ impl Collector {
                             next_recent = next_lifetime;
                         }
                         Ok(request @ (Request::Refresh { .. } | Request::FullScan)) => {
-                            daily_reports = DailyReports::default();
+                            reuse = ScanReuse::default();
                             let today_only =
                                 matches!(request, Request::Refresh { today_only: true });
                             if matches!(request, Request::FullScan) {
@@ -4185,6 +4229,7 @@ fn watch_shm(path: &std::path::Path) -> bool {
 
 struct WatchCoverage {
     stable: bool,
+    complete: bool,
     #[cfg(windows)]
     missed: Vec<watch_fallback::Root>,
 }
@@ -4257,6 +4302,7 @@ fn update_watches(
             ]);
         }
     }
+    let expected = desired.len();
     let stable = watcher.is_some()
         && reachable_roots
         && !reset
@@ -4283,6 +4329,7 @@ fn update_watches(
 
     WatchCoverage {
         stable,
+        complete: reachable_roots && expected > 0 && watched.len() == expected,
         #[cfg(windows)]
         missed: required
             .into_iter()
@@ -5480,7 +5527,7 @@ exec cat "${0%/*}/$kind.json""#;
     fn a_daily_batch_is_reused_only_in_the_same_scan_scope() {
         let day = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
         let report = |read_at| DailyReport {
-            revision: (4, 3),
+            revision: (4, 3, None),
             read_at,
             dates: vec![day],
             zone: "America/Chicago".to_owned(),
@@ -5490,25 +5537,25 @@ exec cat "${0%/*}/$kind.json""#;
         let now = Instant::now();
         let mut reports = DailyReports(Some(report(now)));
         assert_eq!(
-            reports.take((4, 3), &[day], "America/Chicago", "codex,claude"),
+            reports.take((4, 3, None), &[day], "America/Chicago", "codex,claude"),
             Some(vec![1])
         );
         assert!(
             reports
-                .take((4, 3), &[day], "America/Chicago", "codex,claude")
+                .take((4, 3, None), &[day], "America/Chicago", "codex,claude")
                 .is_none()
         );
         for (revision, dates, zone, clients) in [
-            ((5, 3), vec![day], "America/Chicago", "codex,claude"),
-            ((4, 4), vec![day], "America/Chicago", "codex,claude"),
+            ((5, 3, None), vec![day], "America/Chicago", "codex,claude"),
+            ((4, 4, None), vec![day], "America/Chicago", "codex,claude"),
             (
-                (4, 3),
+                (4, 3, None),
                 vec![day.succ_opt().unwrap()],
                 "America/Chicago",
                 "codex,claude",
             ),
-            ((4, 3), vec![day], "UTC", "codex,claude"),
-            ((4, 3), vec![day], "America/Chicago", "codex"),
+            ((4, 3, None), vec![day], "UTC", "codex,claude"),
+            ((4, 3, None), vec![day], "America/Chicago", "codex"),
         ] {
             let mut reports = DailyReports(Some(report(now)));
             assert!(reports.take(revision, &dates, zone, clients).is_none());
@@ -5516,7 +5563,7 @@ exec cat "${0%/*}/$kind.json""#;
         let mut reports = DailyReports(Some(report(now - Duration::from_secs(16))));
         assert!(
             reports
-                .take((4, 3), &[day], "America/Chicago", "codex,claude")
+                .take((4, 3, None), &[day], "America/Chicago", "codex,claude")
                 .is_none()
         );
     }

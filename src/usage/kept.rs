@@ -905,13 +905,19 @@ pub(super) struct PreparedWindows {
     clients: String,
     batch: WindowBatch<Report>,
     live_graph: Option<Graph>,
+    prices: super::tokscale_inputs::PriceStamp,
 }
 
 impl PreparedWindows {
     fn graph(&self, config: &Config) -> Option<&Graph> {
-        (super::scanner_clients(config, config.cursor_ready()) == self.clients)
+        self.matches(config)
             .then_some(self.live_graph.as_ref())
             .flatten()
+    }
+
+    fn matches(&self, config: &Config) -> bool {
+        super::scanner_clients(config, config.cursor_ready()) == self.clients
+            && config.tokscale_inputs.reuse_stamp() == Some(self.prices)
     }
 
     fn read(
@@ -921,7 +927,7 @@ impl PreparedWindows {
         totals: bool,
         found: &mut Found,
     ) -> Option<Stopped> {
-        if !totals || super::scanner_clients(config, config.cursor_ready()) != self.clients {
+        if !totals || !self.matches(config) {
             return None;
         }
         let all = self.batch.windows.get("all")?;
@@ -2344,6 +2350,7 @@ pub(super) fn read_paired_models(
     config: &Config,
     calendar: &super::Calendar,
     arguments: impl IntoIterator<Item = String>,
+    prices: super::tokscale_inputs::PriceStamp,
     cancelled: &impl Fn() -> bool,
 ) -> Result<(Vec<u8>, PreparedWindows), &'static str> {
     let zone = &calendar.zone;
@@ -2369,7 +2376,10 @@ pub(super) fn read_paired_models(
     {
         return Err(super::UNREADABLE_OUTPUT);
     }
-    if (cancelled)() || super::scanner_clients(config, config.cursor_ready()) != clients {
+    if (cancelled)()
+        || config.tokscale_inputs.reuse_stamp() != Some(prices)
+        || super::scanner_clients(config, config.cursor_ready()) != clients
+    {
         return Err(super::STOPPED);
     }
 
@@ -2378,6 +2388,7 @@ pub(super) fn read_paired_models(
         clients,
         batch,
         live_graph: None,
+        prices,
     };
     let additions = if config.kept.is_ready(config) {
         let mut seen = Seen::new();
@@ -2440,7 +2451,7 @@ pub(super) fn read_paired_graph(
         .and_then(|bytes| serde_json::from_slice::<Graph>(bytes).ok())
         .filter(|graph| !graph.partial())
         .ok_or(super::UNREADABLE_OUTPUT)?;
-    if cancelled() || super::scanner_clients(config, config.cursor_ready()) != prepared.clients {
+    if cancelled() || !prepared.matches(config) {
         return Err(super::STOPPED);
     }
     prepared.live_graph = Some(graph);
@@ -2692,7 +2703,7 @@ mod tests {
         let arguments = super::super::recent_model_arguments(calendar.day, true)
             .chain(["--window".to_owned(), "all::".to_owned()]);
         let (folded, mut prepared) =
-            read_paired_models(config, calendar, arguments, &|| false).unwrap();
+            read_paired_models(config, calendar, arguments, None, &|| false).unwrap();
         let models: serde_json::Value = serde_json::from_slice(&folded).unwrap();
         assert_eq!(models["windows"]["all"]["entries"][0]["input"], 100);
         assert_eq!(models["windows"]["today"]["entries"][0]["input"], 60);
@@ -2735,6 +2746,8 @@ mod tests {
 
         read_paired_graph(config, &calendar.zone, &mut prepared, &|| false).unwrap();
         assert!(prepared.graph(config).is_some());
+        let mut newer = calendar.clone();
+        newer.day = calendar.day.succ_opt().unwrap();
         let mut narrower = config.clone();
         narrower.untracked.insert(Tool::Claude);
         assert!(prepared.graph(&narrower).is_none());
@@ -2753,6 +2766,19 @@ mod tests {
                 )
                 .is_none()
         );
+
+        let revision = (3, 7, None);
+        let archived = super::super::PreparedArchive {
+            windows: prepared,
+            revision,
+            read_at: Instant::now(),
+            calendar: calendar.clone(),
+        };
+        assert!(archived.current(Some(revision), calendar));
+        assert!(!archived.current(Some(revision), &newer));
+        assert!(!archived.current(Some((4, 7, None)), calendar));
+        assert!(!archived.current(Some((3, 8, None)), calendar));
+        assert!(!archived.current(None, calendar));
     }
 
     /// Tokens, cost in cents and tokens without a price.
