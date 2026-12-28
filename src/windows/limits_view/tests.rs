@@ -1686,6 +1686,22 @@ fn workbuddy_totals_match_periods_when_account_windows_arrive_in_a_different_ord
     let mut short = second;
     short.quota.as_mut().unwrap().windows.pop();
     assert!(total(short).is_none());
+
+    let large = accounts(
+        vec![
+            workbuddy("workbuddy", Some("one"), [1.0, 1e306]),
+            workbuddy("workbuddy", Some("two"), [1.0, 1e306]),
+        ],
+        |_, _| (None, None),
+    );
+    let report = workbuddy_total(&large).unwrap();
+    assert!(
+        report.windows()[0]
+            .detail
+            .as_ref()
+            .unwrap()
+            .contains("2e306 credits")
+    );
 }
 
 #[test]

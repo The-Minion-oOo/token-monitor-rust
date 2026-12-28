@@ -514,7 +514,13 @@ fn workbuddy_total(own: &[Account]) -> Option<Account> {
                 return None;
             }
             window.used = Some(sum.used / sum.limit * 100.0);
-            let [used, limit, left] = [sum.used, sum.limit, sum.left].map(tool_limits::credits);
+            let [used, limit, left] = [sum.used, sum.limit, sum.left].map(|amount| {
+                if amount >= 1e21 {
+                    format!("{amount:e}")
+                } else {
+                    tool_limits::credits(amount).to_string()
+                }
+            });
             window.detail = Some(format!("{used} of {limit} credits used · {left} remaining"));
             if windows.len() == 1 {
                 window.label = "Total credits".into();
@@ -540,18 +546,25 @@ fn workbuddy_total(own: &[Account]) -> Option<Account> {
 
 /// The accounts of WorkBuddy as one, when that option is on and they fit together.
 fn with_workbuddy_total(ctx: &egui::Context, accounts: Vec<Account>) -> Vec<Account> {
+    if !limit_settings::workbuddy_total(ctx) {
+        return accounts;
+    }
     let own = |account: &Account| account.entry().id == "workbuddy";
     let Some(place) = accounts.iter().position(own) else {
         return accounts;
     };
-    let (known, mut others): (Vec<_>, Vec<_>) = accounts.iter().cloned().partition(own);
-    match workbuddy_total(&known).filter(|_| limit_settings::workbuddy_total(ctx)) {
-        Some(total) => {
-            others.insert(place, total);
-            others
-        }
-        None => accounts,
-    }
+    let selected: Vec<_> = accounts
+        .iter()
+        .filter(|account| own(account))
+        .cloned()
+        .collect();
+    let Some(total) = workbuddy_total(&selected) else {
+        return accounts;
+    };
+    let mut accounts = accounts;
+    accounts.retain(|account| !own(account));
+    accounts.insert(place, total);
+    accounts
 }
 
 /// The accounts a subscription can be bound to. One that nothing tells from the others is left out.

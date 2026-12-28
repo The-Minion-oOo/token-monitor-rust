@@ -106,6 +106,7 @@ fn trae_shows_structured_credits_for_an_exhausted_balance() {
         (285.0, 260.0, 0.0)
     );
     assert!(matches!(rows[0].amount, Amount::Used(100.0)));
+    assert_eq!(rows[0].detail.as_deref(), Some("285 of 260 credits used"));
 }
 
 #[test]

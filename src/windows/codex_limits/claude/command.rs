@@ -166,7 +166,8 @@ fn executable() -> Option<PathBuf> {
 fn windows(text: &str, now: DateTime<Local>) -> Vec<Window> {
     let mut found = [(300, None, None), (10080, None, None)];
     let mut current = None;
-    let mut dated_reset = None;
+    let mut weekly_resets = (None, None);
+    let mut redraw = None;
     for line in text.lines() {
         let plain: String = line.chars().filter(char::is_ascii_alphanumeric).collect();
         let plain = plain.to_ascii_lowercase();
@@ -177,30 +178,41 @@ fn windows(text: &str, now: DateTime<Local>) -> Vec<Window> {
                 || rest.starts_with("allmodels")
                 || rest.starts_with(|first: char| first.is_ascii_digit());
             current = whole.then_some(1);
+            weekly_resets = (None, None);
+        } else if plain.starts_with("extrausage") {
+            current = None;
         }
-        let when = reset_with_shape(line, now);
-        dated_reset = dated_reset.or(when.filter(|(_, dated)| *dated));
-        if let Some(index) = current {
-            let (_, percent, reset) = &mut found[index];
-            *percent = percent.or_else(|| used(line));
-            *reset = reset.or(when);
+        let Some(index) = current else { continue };
+        let (_, percent, reset) = &mut found[index];
+        *percent = percent.or_else(|| used(line));
+        let Some((when, dated)) = reset_with_shape(line, now) else {
+            continue;
+        };
+        *reset = reset.or(Some(when));
+        if index == 1 {
+            if dated {
+                weekly_resets.1.get_or_insert(when);
+            } else {
+                weekly_resets.0.get_or_insert(when);
+            }
+            redraw = redraw.or(weekly_resets.0.zip(weekly_resets.1));
         }
     }
-    // A redraw can put both resets in the weekly section. A distinct date plus a
-    // bare time is enough to assign them. Two bare times do not say which is which.
-    if found[0].2.is_none()
-        && found[1].2.is_some_and(|(_, dated)| !dated)
-        && let Some(dated) = dated_reset
+    // A redraw can put both resets in a single all-models section, in either order.
+    if found[0].1.is_some()
+        && found[1].1.is_some()
+        && found[0].2.is_none()
+        && let Some((time, date)) = redraw
     {
-        found[0].2 = found[1].2;
-        found[1].2 = Some(dated);
+        found[0].2 = Some(time);
+        found[1].2 = Some(date);
     }
     let windows = found.into_iter().filter_map(|(minutes, used, reset)| {
         Some(Window {
             bucket: None,
             minutes,
             used: used?,
-            reset: reset.map(|(at, _)| at),
+            reset,
         })
     });
     windows.collect()
@@ -315,14 +327,27 @@ mod tests {
     fn a_redrawn_usage_screen_recovers_distinct_session_and_weekly_resets() {
         let now = local("2026-12-28 15:00");
         let text = "Current session\n10% used\nCurrent week (all models)\n20% used\nResets 6pm\nResets Dec 29 at 7pm\nPlan: Max 20x";
-        let report = windows(text, now);
-        let [session, weekly] = report.as_slice() else {
-            panic!("expected two windows");
-        };
-        assert_eq!(session.used, 10.0);
-        assert_eq!(weekly.used, 20.0);
-        assert_eq!(session.reset, Some(local("2026-12-28 18:00").to_utc()));
-        assert_eq!(weekly.reset, Some(local("2026-12-29 19:00").to_utc()));
+        let reversed = text.replace(
+            "Resets 6pm\nResets Dec 29 at 7pm",
+            "Resets Dec 29 at 7pm\nResets 6pm",
+        );
+        for screen in [text, reversed.as_str()] {
+            let report = windows(screen, now);
+            let [session, weekly] = report.as_slice() else {
+                panic!("expected two windows");
+            };
+            assert_eq!(session.used, 10.0);
+            assert_eq!(weekly.used, 20.0);
+            assert_eq!(session.reset, Some(local("2026-12-28 18:00").to_utc()));
+            assert_eq!(weekly.reset, Some(local("2026-12-29 19:00").to_utc()));
+        }
+        let sonnet = text.replace(
+            "Resets Dec 29 at 7pm",
+            "Current week (Sonnet only)\n30% used\nResets Dec 29 at 7pm",
+        );
+        let report = windows(&sonnet, now);
+        assert_eq!(report[0].reset, None);
+        assert_eq!(report[1].reset, Some(local("2026-12-28 18:00").to_utc()));
         assert_eq!(plan(text), Some("Ultra"));
         assert_eq!(plan("Subscription: Max 5x"), Some("Max"));
         assert_eq!(plan("Plan: fixture@example.test"), None);
@@ -465,20 +490,23 @@ mod tests {
         #[cfg(unix)]
         fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         let command = Command::stand_in(folder.clone(), exe);
-        let windows = command.read(&home, &AtomicBool::new(false)).unwrap();
+        let windows = command
+            .read(&home, &AtomicBool::new(false))
+            .unwrap()
+            .windows;
         assert_eq!((windows.len(), windows[0].used), (1, 12.0));
         let written = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
         assert!(written("folder.txt").trim_end().ends_with("claude-probe"));
         assert_eq!(Path::new(written("home.txt").trim_end()), home);
         // A stopped check starts nothing, and a file in the way is not used as a folder.
         assert_eq!(
-            command.read(&home, &AtomicBool::new(true)),
-            Err(Error::Unavailable)
+            command.read(&home, &AtomicBool::new(true)).err(),
+            Some(Error::Unavailable)
         );
         let taken = Command::stand_in(root.path().join(name), root.path().join(name));
         assert_eq!(
-            taken.read(&home, &AtomicBool::new(false)),
-            Err(Error::Start)
+            taken.read(&home, &AtomicBool::new(false)).err(),
+            Some(Error::Start)
         );
     }
 }

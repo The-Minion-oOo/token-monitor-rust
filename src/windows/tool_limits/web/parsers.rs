@@ -665,15 +665,19 @@ pub(super) fn trae_browser(body: &Value) -> Result<Vec<Reading>, Error> {
     } else {
         meter("Credits remaining", Amount::QuotaUnits("0".into()), None)
     };
-    set_trae_credits(&mut row, used, limit);
+    let credits = trae_credits(used, limit);
+    let [used, limit, left] = [credits.used, credits.limit, credits.left].map(shown);
+    row.detail = Some(format!("{used} of {limit} credits used · {left} remaining"));
+    row.credits = Some(credits);
     Ok(vec![row])
 }
 
-fn set_trae_credits(row: &mut Reading, used: f64, limit: f64) {
-    let left = (limit - used).max(0.0);
-    row.credits = Some(Credits { used, limit, left });
-    let [used, limit, left] = [used, limit, left].map(shown);
-    row.detail = Some(format!("{used} of {limit} credits used · {left} remaining"));
+fn trae_credits(used: f64, limit: f64) -> Credits {
+    Credits {
+        used,
+        limit,
+        left: (limit - used).max(0.0),
+    }
 }
 
 pub(super) fn trae(body: &Value) -> Result<Vec<Reading>, Error> {
@@ -709,7 +713,7 @@ pub(super) fn trae(body: &Value) -> Result<Vec<Reading>, Error> {
         used += consumed;
     }
     let mut row = quota("Credits", used, total, None, "credits")?;
-    set_trae_credits(&mut row, used, total);
+    row.credits = Some(trae_credits(used, total));
     Ok(vec![row])
 }
 
