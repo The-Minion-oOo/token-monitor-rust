@@ -10,6 +10,7 @@ use crate::desktop_locale::{self, Language};
 use crate::desktop_look::{Look, bold_font, marks};
 use crate::usage::{ByTool, Tool};
 use eframe::egui::{self, Color32, Ui};
+use sha2::{Digest, Sha256};
 
 pub(super) const CUSTOM: &str = "custom";
 
@@ -206,6 +207,8 @@ pub(super) struct Account {
     /// Its name on this computer. A record keeps only the key, because a name can be an address
     /// and other devices can read the list.
     pub shown: Option<String>,
+    /// The Limits view already distinguishes these accounts when their names are masked.
+    pub mark: Option<String>,
     /// The plan of its last reading.
     pub plan: Option<String>,
     /// A key that this computer made for it. Records have it when the provider gave none.
@@ -232,7 +235,16 @@ impl Account {
     pub(super) fn named(&self, ui: &Ui, all: &[Self]) -> [String; 2] {
         let named = !self.binding.profile_name.is_empty() || !self.binding.account_email.is_empty();
         let name = if self.shown.is_some() || named {
-            limit_settings::account_label(ui.ctx(), &self.label(ui)).into_owned()
+            let raw = self.label(ui);
+            let mut name = limit_settings::account_label(ui.ctx(), &raw).into_owned();
+            if limit_settings::masks_emails(ui.ctx())
+                && raw.contains('@')
+                && let Some(mark) = self.masked_mark(ui, all, &name)
+            {
+                name.push_str(" · ");
+                name.push_str(&mark);
+            }
+            name
         } else {
             index(&self.service)
                 .map_or(self.service.as_str(), |index| SERVICES[index].1)
@@ -249,6 +261,35 @@ impl Account {
         let plan = plan.map(|plan| language.fill("{plan} detected", &[("plan", &plan)]));
         let facts = plan.into_iter().chain(key.filter(|key| !key.is_empty()));
         [name, facts.collect::<Vec<_>>().join(" · ")]
+    }
+
+    fn masked_mark(&self, ui: &Ui, all: &[Self], masked: &str) -> Option<String> {
+        let alike = || {
+            all.iter().filter(|other| {
+                other.service == self.service
+                    && limit_settings::mask_emails(&other.label(ui)).eq_ignore_ascii_case(masked)
+            })
+        };
+        alike().nth(1)?;
+        if let Some(mark) = &self.mark {
+            return Some(mark.clone());
+        }
+        let key = if self.binding.account_key.is_empty() {
+            &self.own
+        } else {
+            &self.binding.account_key
+        };
+        let number = if key.is_empty() {
+            // A record without a provider key still has a local order among masked names.
+            let own = self.label(ui);
+            let prior = alike().filter(|other| other.label(ui) < own).count();
+            prior as u64 + 1
+        } else {
+            let digest = Sha256::digest(key.as_bytes());
+            let (first, _) = digest.split_first_chunk().expect("a hash has 32 bytes");
+            u64::from_be_bytes(*first)
+        };
+        Some(limit_settings::account_mark(number))
     }
 }
 

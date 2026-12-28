@@ -155,7 +155,7 @@ impl Timing {
                 interval(reset.map(|reset| reset.max(started + APART)))
             }
             Err(failure) => match failure.status {
-                Status::SignedOut | Status::Rejected => Next::Stopped,
+                Status::SignedOut | Status::ClineSignedOut | Status::Rejected => Next::Stopped,
                 status @ (Status::RateLimited | Status::Unavailable) => {
                     let cap = RETRY * 2u32.pow(self.failures.min(QUICK_RETRIES));
                     self.failures += 1;

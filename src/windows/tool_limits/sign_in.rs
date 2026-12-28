@@ -395,7 +395,7 @@ fn cline(path: &Path) -> Result<String, Error> {
     let tokens = ["cline", "cline-pass"]
         .map(|id| text(&saved.0["providers"][id]["settings"]["auth"]["accessToken"]));
     let token = tokens.into_iter().find(|token| !token.is_empty());
-    let token = token.ok_or(Error::Unauthorized)?;
+    let token = token.ok_or(Error::ClineSignedOut)?;
     let prefix = token.get(..7).unwrap_or_default();
     Ok(if prefix.eq_ignore_ascii_case("workos:") {
         format!("workos:{}", &token[7..])
@@ -493,6 +493,9 @@ fn workbuddy(
         } else {
             !other("workbuddy.ai") && !other("codebuddy.ai")
         };
+        if own && auth["accessToken"].get("$wbEncrypted").is_some() {
+            return Err(Error::AppSessionEncrypted);
+        }
         if token.is_empty() || user.is_empty() || !own {
             return Err(Error::NoSignIn);
         }

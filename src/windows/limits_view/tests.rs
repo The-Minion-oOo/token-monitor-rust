@@ -311,6 +311,51 @@ fn sample() -> Vec<Account> {
 }
 
 #[test]
+fn limits_show_recovery_guidance_beside_a_paired_devices_notice() {
+    let mut screen = Screen::new(480.0);
+    let known = accounts(
+        vec![
+            state("grok-cli", Status::NotSetUp, vec![]),
+            state("kiro-cli", Status::SignedOut, vec![]),
+            state("cline", Status::ClineSignedOut, vec![]),
+            state(
+                "antigravity",
+                Status::Ready,
+                vec![Window::named(
+                    "Gemini 5-hour".into(),
+                    Some(300.0),
+                    Some(24.0),
+                    None,
+                    None,
+                )],
+            ),
+        ],
+        |_, _| (None, None),
+    );
+    let verify = Notice {
+        provider: "antigravity",
+        text: "Open Antigravity to verify",
+        device: Some("Fixture laptop".into()),
+    };
+    let aside = Beside {
+        notices: &[&verify],
+        ..Beside::default()
+    };
+    screen.frame(Vec::new(), |ui| _ = page(ui, &known, aside));
+    for text in [
+        "Run grok login",
+        "Run kiro-cli login",
+        "Open Cline",
+        "76% left",
+        "Fixture laptop · Open Antigravity to verify",
+    ] {
+        assert!(screen.text.lines().any(|line| line == text), "{text}");
+    }
+    screen.frame(Vec::new(), |ui| _ = page(ui, &known, Beside::default()));
+    assert!(!screen.text.contains("Open Antigravity to verify"));
+}
+
+#[test]
 fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
     let mut screen = Screen::new(420.0);
     let accounts = sample();
@@ -327,7 +372,7 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
         "36% left",
         "Weekly",
         "88% left",
-        "Spark Session",
+        "Spark",
         "95% left",
         "Credits",
         "12.50",
@@ -336,7 +381,7 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
         "2 accounts",
         "Account 1",
         "work@example.com",
-        "Not signed in",
+        "Add API key",
         "Updated just now",
     ] {
         assert!(screen.text.lines().any(|line| line == text), "{text}");
@@ -346,7 +391,7 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
     for row in rows.iter().flatten() {
         assert!(screen.text.lines().any(|line| line == row), "{row}");
     }
-    let spark = ["Spark Session", "95% left", "Reset 2h 30m"];
+    let spark = ["Spark", "95% left", "Reset 2h 30m"];
     assert_eq!(rows[0][6..9], spark);
     assert_eq!(rows[0][9..], ["Credits", "12.50", "2 resets"]);
     let ends = [End::Reset, End::Expiry, End::Mixed].map(|end| {
@@ -390,6 +435,7 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
         let beside = Beside {
             plans: None,
             refreshes,
+            ..Beside::default()
         };
         let mut again = Vec::new();
         screen.frame(Vec::new(), |ui| again.extend(page(ui, &accounts, beside)));
@@ -1500,7 +1546,7 @@ fn the_card_over_a_name_shows_the_saved_plan_and_what_the_usage_was_worth() {
     let computer = "desk";
     let beside = Beside {
         plans: Some(Plans { data, computer }),
-        refreshes: &[],
+        ..Beside::default()
     };
     let mut screen = Screen::new(420.0);
     limit_settings::tests::mask(&screen.ctx);

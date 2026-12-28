@@ -867,13 +867,42 @@ fn a_saved_credential_is_opened_for_its_check_and_a_refused_one_says_so() {
         ("cursor", Status::NotSetUp, Some("Add credential")),
         ("cursor", Status::Unavailable, None),
         ("muse", Status::NotSetUp, None),
+        ("grok-cli", Status::NotSetUp, Some("Run grok login")),
+        ("grok-cli", Status::SignedOut, Some("Re-login")),
+        ("grok-cli", Status::Unavailable, None),
+        ("grok", Status::Rejected, Some("Update credential")),
+        ("kiro-cli", Status::NotSetUp, Some("Run kiro-cli login")),
+        ("kiro-cli", Status::SignedOut, Some("Run kiro-cli login")),
+        ("kiro-cli", Status::Unavailable, None),
+        (
+            "volcengine",
+            Status::NotSetUp,
+            Some("Check arkcli login and plan"),
+        ),
+        ("volcengine", Status::Unavailable, None),
         ("hermes", Status::NotSetUp, Some("Run hermes auth add nous")),
         ("hermes", Status::SignedOut, Some("Open Hermes")),
         ("minimax-code", Status::SignedOut, Some("Open MiniMax Code")),
         ("cline", Status::SignedOut, None),
+        ("cline", Status::ClineSignedOut, Some("Open Cline")),
+        ("cline", Status::Rejected, Some("Update API key")),
         ("kiro", Status::NotSetUp, None),
     ] {
         assert_eq!(credential_action(id, status), action, "{id}");
+    }
+}
+
+#[test]
+fn cline_distinguishes_a_refused_app_sign_in_from_an_api_key() {
+    for (key, expected) in [
+        ("workos:fixture", Status::ClineSignedOut),
+        ("fixture-key", Status::Rejected),
+    ] {
+        let credential = Credential::new(key.into(), String::new());
+        let refused = Failure::refused(credential.fingerprint());
+        let failed = sign_in_failure(Source::Cline, &credential, refused);
+        assert_eq!(failed.status, expected);
+        assert_eq!(failed.refused, refused.refused);
     }
 }
 
