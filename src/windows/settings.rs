@@ -434,6 +434,12 @@ impl TrayApp {
             Section::Collection => {
                 self.collection_ui(ui, frame);
                 fold_card(ui, "Models and pricing", "", None, |ui| {
+                    let mut automatic = self.collection_settings.auto_prices();
+                    if rows::switch(ui, "Refresh prices automatically", &mut automatic) {
+                        self.collection_settings.set_auto_prices(automatic);
+                        self.collector
+                            .schedule_prices(self.collection_settings.auto_prices());
+                    }
                     let idle = !self.refreshing_prices;
                     if rows::button_row(ui, "Pricing catalogs", "Refresh prices", idle).clicked() {
                         self.refreshing_prices = true;

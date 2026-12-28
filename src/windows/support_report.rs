@@ -778,6 +778,7 @@ pub(super) mod tests {
             wsl_sources: Default::default(),
             extra_roots: BTreeMap::new(),
             cadence: Cadence::Smart,
+            auto_prices: false,
             trend_interval: std::time::Duration::from_secs(900),
             preserve_deleted: true,
         }

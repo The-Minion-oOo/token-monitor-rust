@@ -230,6 +230,7 @@ fn config(scanner: PathBuf, profile: &Path) -> io::Result<Config> {
         hide_titles: Default::default(),
         calm_sessions: Default::default(),
         cadence: Default::default(),
+        auto_prices: false,
         trend_interval: Duration::from_secs(DEFAULT_TREND_MINUTES * 60),
         preserve_deleted: true,
     })

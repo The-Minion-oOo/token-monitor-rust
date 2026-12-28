@@ -1,18 +1,13 @@
 //! The prices that the desktop app has on this computer, for the scans of the agent.
 
 use crate::profile_json;
+use crate::scanner_report::PRICE_CATALOG_FILES;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// What **Refresh prices** in the app downloads.
-const CATALOGS: [&str; 3] = [
-    "pricing-litellm.json",
-    "pricing-openrouter.json",
-    "pricing-models-dev.json",
-];
 /// The rates that someone entered in the app.
 const CUSTOM: &str = "custom-pricing.json";
 /// The digests of the rates that were last copied from the app. Any others were written by hand
@@ -32,7 +27,7 @@ pub(super) fn app_cache(folder: &Path) -> Option<PathBuf> {
 /// Copies what the app has newer. Nothing is downloaded, and without the app nothing changes.
 pub(super) fn update(app: &Path, cache: &Path) {
     // The scanner works without prices too, so the next scan tries again.
-    for name in CATALOGS {
+    for name in PRICE_CATALOG_FILES {
         let _ = copy_newer(
             &app.join("cache").join(name),
             &cache.join("cache").join(name),

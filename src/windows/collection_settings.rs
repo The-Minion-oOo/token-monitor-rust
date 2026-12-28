@@ -128,6 +128,8 @@ fn is_zero(number: &u32) -> bool {
 struct Profile {
     extra_roots: BTreeMap<SavedTool, Vec<PathBuf>>,
     cadence: Cadence,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    auto_prices: bool,
     trend_minutes: u64,
     preserve_deleted: bool,
     catpaw: bool,
@@ -177,6 +179,7 @@ impl Default for Profile {
         Self {
             extra_roots: BTreeMap::new(),
             cadence: Cadence::Live,
+            auto_prices: false,
             trend_minutes: DEFAULT_TREND_MINUTES,
             preserve_deleted: true,
             catpaw: false,
@@ -320,6 +323,7 @@ impl Settings {
                 .map(|(tool, folders)| (tool, folders.clone()))
                 .collect(),
             cadence: self.saved.value.cadence,
+            auto_prices: self.saved.value.auto_prices,
             trend_interval: Duration::from_secs(self.saved.value.trend_minutes * 60),
             preserve_deleted: self.saved.value.preserve_deleted,
             untracked: self.saved.value.untracked(),
@@ -470,6 +474,14 @@ impl Settings {
         let mut next = self.saved.value.clone();
         edit(&mut next);
         self.saved.save(next, |path| load(path, &self.base))
+    }
+
+    pub(super) fn auto_prices(&self) -> bool {
+        self.saved.value.auto_prices
+    }
+
+    pub(super) fn set_auto_prices(&mut self, enabled: bool) {
+        self.save(|profile| profile.auto_prices = enabled);
     }
 
     pub(super) fn set_cadence(&mut self, cadence: Cadence) -> Change {
@@ -1318,5 +1330,29 @@ pub(super) mod tests {
         settings.archive_cleared(true);
         assert!(settings.clear == Clear::Idle && settings.retained == Some(0));
         assert!(!settings.saved.path.exists());
+    }
+}
+
+#[cfg(test)]
+mod price_tests {
+    use super::Profile;
+
+    #[test]
+    fn price_downloads_require_a_saved_choice() {
+        let mut old: Profile = serde_json::from_str("{}").unwrap();
+        assert!(!old.auto_prices);
+        assert!(
+            serde_json::to_value(&old)
+                .unwrap()
+                .get("auto_prices")
+                .is_none()
+        );
+        old.auto_prices = true;
+        let saved = serde_json::to_vec(&old).unwrap();
+        assert!(
+            serde_json::from_slice::<Profile>(&saved)
+                .unwrap()
+                .auto_prices
+        );
     }
 }

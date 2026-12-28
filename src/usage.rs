@@ -28,6 +28,7 @@ pub(crate) use dashboard_work::{Entry as WorkEntry, Row as WorkSessionRow};
 pub(crate) use device_work::DevicesWork;
 pub(crate) use live_totals::follow_lifetime;
 pub(crate) mod opencode_claims;
+mod prices;
 mod source_paths;
 pub(crate) mod tokscale_inputs;
 #[cfg(windows)]
@@ -66,7 +67,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(windows)]
 pub(crate) use crate::platform::known_folder;
@@ -948,6 +949,7 @@ pub struct Config {
     /// The sessions of Home are read only after new usage and while a state can change.
     pub(crate) calm_sessions: Arc<AtomicBool>,
     pub cadence: Cadence,
+    pub auto_prices: bool,
     pub trend_interval: Duration,
     pub preserve_deleted: bool,
 }
@@ -1178,6 +1180,7 @@ impl Config {
             hide_titles: Default::default(),
             calm_sessions: Default::default(),
             cadence: Default::default(),
+            auto_prices: false,
             trend_interval: Duration::from_secs(900),
             preserve_deleted: true,
         }
@@ -2501,6 +2504,7 @@ fn scan_recap(
 
 enum Request {
     RefreshPrices,
+    PriceSchedule,
     PricingChanged,
     TrayQuota(bool),
     HomeSessions,
@@ -2712,6 +2716,7 @@ pub struct Collector {
     hub_title_epoch: Arc<AtomicU64>,
     rate_revision: Arc<AtomicU64>,
     price_revision: Arc<AtomicU64>,
+    auto_prices: Arc<AtomicBool>,
     worker: Option<Worker>,
     _codex_work: Option<codex_work::Observer>,
 }
@@ -2773,6 +2778,8 @@ impl Collector {
         let rate_requested = Arc::clone(&rate_revision);
         let price_revision = Arc::new(AtomicU64::new(0));
         let price_requested = Arc::clone(&price_revision);
+        let auto_prices = Arc::new(AtomicBool::new(config.auto_prices));
+        let background_prices = Arc::clone(&auto_prices);
         let forward = requests.clone();
         let left_behind = Arc::new(AtomicBool::new(false));
         let observer = codex_work::Observer::start(&config);
@@ -2981,6 +2988,8 @@ impl Collector {
                 let mut home = HomeSessions::default();
                 let mut next_home = None;
                 let mut refresh_prices = false;
+                let mut scheduled_prices = false;
+                let mut next_prices = None;
                 let mut first_today = true;
                 let mut force_today = true;
                 let mut event_limit = None;
@@ -3008,6 +3017,11 @@ impl Collector {
                     }
                     let refresh = refreshes.load(Ordering::Relaxed);
                     let now = Instant::now();
+                    let automatic = background_prices.load(Ordering::Relaxed);
+                    if scheduled_prices != automatic {
+                        scheduled_prices = automatic;
+                        next_prices = automatic.then_some(now);
+                    }
                     if reuse
                         .archive
                         .as_ref()
@@ -3363,18 +3377,45 @@ impl Collector {
                             }
                         }
                     }
-                    if refresh_prices && event_limit.is_none() && !interrupted() {
+                    let price_due = !first_today && next_prices.is_some_and(|at| now >= at);
+                    if (refresh_prices || price_due) && event_limit.is_none() && !interrupted() {
+                        let manual = std::mem::take(&mut refresh_prices);
+                        if !manual {
+                            let fresh = prices::fresh_for(&config.cache, SystemTime::now());
+                            if !fresh.is_zero() {
+                                next_prices = Some(Instant::now() + fresh);
+                                continue;
+                            }
+                        }
                         reuse = ScanReuse::default();
+                        let before = prices::revision(&config.cache);
                         let mut command = Command::new(&config.scanner);
                         command.args(["pricing", "refresh", "--json", "--no-spinner"]);
                         let no_wsl = wsl::Roots::default();
-                        let result = run_scanner(&config, command, &no_wsl, interrupted);
+                        let cancelled = || {
+                            interrupted() || (!manual && !background_prices.load(Ordering::Relaxed))
+                        };
+                        let result = run_scanner(&config, command, &no_wsl, cancelled);
+                        let finished = Instant::now();
+                        let delay = if result.is_ok() {
+                            prices::INTERVAL
+                        } else {
+                            prices::RETRY
+                        };
+                        next_prices = scheduled_prices.then_some(finished + delay);
+                        if before != prices::revision(&config.cache) {
+                            next_today = finished;
+                            force_today = true;
+                            next_history = Some(finished);
+                            for detail in &mut details {
+                                detail.schedule(finished);
+                            }
+                        }
+                        next_lifetime = Some(finished);
+                        next_recent = next_lifetime;
                         send(Update::PriceRefresh(result.map(|_| ()).map_err(
                             |_| "Could not finish refreshing pricing catalogs. Try again.",
                         )));
-                        refresh_prices = false;
-                        next_lifetime = Some(Instant::now());
-                        next_recent = next_lifetime;
                         continue;
                     }
                     // Reuse one report only while native watches cover its source scope. Unwatched
@@ -3895,6 +3936,7 @@ impl Collector {
                             }),
                             next_shared_titles,
                             next_kept,
+                            next_prices.filter(|_| !interrupted()),
                         ]
                         .into_iter()
                         .flatten()
@@ -3938,6 +3980,7 @@ impl Collector {
                         Ok(Request::RefreshPrices) => {
                             refresh_prices = true;
                         }
+                        Ok(Request::PriceSchedule) => (),
                         Ok(Request::PricingChanged) => {
                             next_lifetime = Some(Instant::now());
                             next_recent = next_lifetime;
@@ -4017,6 +4060,7 @@ impl Collector {
             hub_title_epoch,
             rate_revision,
             price_revision,
+            auto_prices,
             worker: Some(Worker {
                 thread: worker,
                 left_behind,
@@ -4033,6 +4077,12 @@ impl Collector {
 
     pub fn refresh_prices(&self) {
         let _ = self.requests.send(Request::RefreshPrices);
+    }
+
+    pub fn schedule_prices(&self, enabled: bool) {
+        if self.auto_prices.swap(enabled, Ordering::Relaxed) != enabled {
+            let _ = self.requests.send(Request::PriceSchedule);
+        }
     }
 
     pub fn reprice(&self) {

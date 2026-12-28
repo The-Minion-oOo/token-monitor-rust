@@ -704,6 +704,12 @@ impl WholeReports {
     }
 }
 
+pub(crate) const PRICE_CATALOG_FILES: [&str; 3] = [
+    "pricing-litellm.json",
+    "pricing-openrouter.json",
+    "pricing-models-dev.json",
+];
+
 pub(crate) const SCANNER_ALIASES: [(&str, Tool); 8] = [
     ("kilocode", Tool::Kilo),
     ("antigravity-cli", Tool::Antigravity),

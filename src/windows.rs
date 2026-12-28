@@ -486,6 +486,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             hide_titles: Default::default(),
             calm_sessions: Default::default(),
             cadence: Default::default(),
+            auto_prices: false,
             trend_interval: std::time::Duration::from_secs(
                 crate::collection::DEFAULT_TREND_MINUTES * 60,
             ),
