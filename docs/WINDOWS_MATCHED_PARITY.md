@@ -1987,3 +1987,40 @@ Settings text follows the chosen language. I reused the Javis wording in all sev
 The ring beside a running session moves ten steps a second, where Javis moves it 30. It turns only while the window has focus and the row is on screen, because each step draws the whole window again. It holds still in the background, when Settings covers it, and when Windows animations are off.
 
 For a capture with a generated profile, start the app with `--benchmark` and send `capture <full path>.png` on standard input. The app saves its own frame, so the window can stay behind others or on another desktop. It only writes new files.
+
+## Windows Light comparison with v0.114.0
+
+I opened both apps in Light mode with the same generated Codex and Claude Code logs, the Day range, and 100% Windows scaling. The main windows were 540 × 760 and the Dashboards were 1180 × 760. Home showed 2,100 tokens in both. The blue icon identifies the Rust window and Dashboard.
+
+| Javis v0.114.0 | Rust |
+| --- | --- |
+| ![Javis Home in Light mode](assets/windows-v114/javis-home.jpg) | ![Rust Home in Light mode with the blue app icon](assets/windows-v114/rust-home.jpg) |
+
+| View | What the comparison showed |
+| --- | --- |
+| Home | Both showed 1,260 Codex tokens, 840 Claude Code tokens, 182 active days, and a 5.1K peak. |
+| Tools and Models | The counts and list order matched. Rust counted 1,260 tokens as unpriced. Javis showed $0.00 on the Codex row. |
+| Projects | The named project showed 1,260 tokens in both. Rust also showed Claude's 840 tokens in Unassigned. Both counted them in the Day total. |
+| Sessions | Both showed the same two sessions and call counts. The Claude session showed 840 tokens, four turns, and $0.01. Rust also has a session totals section. |
+| Limits | With all providers off, Javis hid Limits from its view menu. Rust showed where to enable the first provider when I opened Limits directly. |
+| Dashboard | Both showed 13 messages. The Claude session drawer showed 840 tokens and $0.01 in both, and Rust also showed the 600 input and 240 output tokens. [Javis drawer](assets/windows-v114/javis-dashboard-drawer.jpg) · [Rust drawer](assets/windows-v114/rust-dashboard-drawer.jpg) |
+
+I measured both Appearance font dropdowns at 25 pixels high and 42 pixels apart in both apps. The previous Rust spacing was 35 pixels. The expanded Rust Settings panel leaves the 2,100-token Home total in view. [Javis Appearance](assets/windows-v114/javis-appearance.jpg) · [Rust Appearance](assets/windows-v114/rust-appearance.jpg)
+
+I selected Monospace for the display font in both profiles. The reset control is centered on the font row. It restored App default and left the interface font and 2,100-token total in place. [Rust before reset](assets/windows-v114/rust-font-reset.jpg) · [Rust after reset](assets/windows-v114/rust-font-reset-result.jpg)
+
+The subscription picker showed six columns at 540 × 760. The Claude form was 578 pixels high in Javis and about 580 in Rust, down from 608. [Javis form](assets/windows-v114/javis-subscription.jpg) · [Rust form](assets/windows-v114/rust-subscription.jpg)
+
+### Current Rust captures
+
+| View | Capture |
+| --- | --- |
+| Home at 340 × 520 | [Rust compact window](assets/windows-v114/rust-home-compact.jpg) · [Javis compact window](assets/windows-v114/javis-home-compact.jpg) |
+| Dashboard at 1180 × 760 | [Dashboard and the activity summary](assets/windows-v114/rust-dashboard.jpg) |
+| Data export | [Today, This Month, All Time, and daily totals from the All ranges option](assets/windows-v114/rust-export.jpg) |
+| Setup | [First step in a fresh profile](assets/windows-v114/rust-setup.jpg) |
+| Updates | [Update notice from a local fixture feed](assets/windows-v114/rust-update.jpg) |
+| Main settings | [Default view order in a new profile](assets/windows-v114/rust-view-order.jpg) |
+| Model Intelligence | [Dashboard with generated model scores and prices](assets/windows-v114/rust-model-intelligence.jpg) |
+
+All Time in Rust includes local logs older than 2024 when they are available. These comparisons use generated data. The separate Windows checklist tracks real provider sign-ins, assistive technology, and physical display checks. [Windows acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md)

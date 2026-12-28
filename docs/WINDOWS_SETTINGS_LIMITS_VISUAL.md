@@ -1,6 +1,6 @@
 # Windows Settings and Codex Limits visual pass
 
-[Current Settings comparison](WINDOWS_MATCHED_PARITY.md#windows-settings-sections) · [Current Codex Limits comparison](WINDOWS_MATCHED_PARITY.md#windows-codex-limits-states) · [Earlier Windows comparison and replay](WINDOWS_FINAL_VISUAL.md)
+[Windows Light comparison with Javis v0.114.0](WINDOWS_MATCHED_PARITY.md#windows-light-comparison-with-v01140) · [Settings sections](WINDOWS_MATCHED_PARITY.md#windows-settings-sections) · [Codex Limits states](WINDOWS_MATCHED_PARITY.md#windows-codex-limits-states) · [Earlier Windows comparison and replay](WINDOWS_FINAL_VISUAL.md)
 
 I compared both apps at 760 × 700 and 100% scaling. Settings now uses one expandable section list above the usage total. The footer returns to the view that opened Settings. The existing controls sit under General, Main, Window, Appearance, Collection, AI Tool Limits, and Multi-device Sync.
 

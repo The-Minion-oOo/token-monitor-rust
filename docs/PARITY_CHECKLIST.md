@@ -146,7 +146,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 
 ### Windows visual parity (open)
 
-I reopened visual parity after comparing the two builds with the same generated logs, date range, theme, window size, and scaling. Each completed step links to the matched window captures. [Matched Windows captures](WINDOWS_MATCHED_PARITY.md)
+I reopened visual parity after comparing the two builds with the same generated logs, date range, theme, window size, and scaling. Each completed step links to the matched window captures. [Light comparison with Javis v0.114.0](WINDOWS_MATCHED_PARITY.md#windows-light-comparison-with-v01140) · [Earlier matched captures](WINDOWS_MATCHED_PARITY.md)
 
 - [x] **V1 Home header and navigation.** Move Day, Month, and Total into the top row. Align the headline and footer and check the date controls at the minimum window size. [Issue #70](https://github.com/The-Minion-oOo/token-monitor-rust/issues/70) · [PR #71](https://github.com/The-Minion-oOo/token-monitor-rust/pull/71) · [Results](WINDOWS_MATCHED_PARITY.md#home-header-and-navigation)
 - [x] **V2 Home limits panel.** Compare the empty panel and aligned quota rows against the same generated quota windows. Check compact size, reset timing, and stale local data. [Issue #218](https://github.com/The-Minion-oOo/token-monitor-rust/issues/218) · [PR #219](https://github.com/The-Minion-oOo/token-monitor-rust/pull/219) · [Results](WINDOWS_MATCHED_PARITY.md#home-limits-panel)
