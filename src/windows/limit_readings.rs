@@ -355,6 +355,43 @@ impl LocalDetail {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct TypeSafeUsage {
+    pub(super) today: Option<u64>,
+    pub(super) week: Option<u64>,
+    pub(super) month: u64,
+    pub(super) input: Option<u64>,
+    pub(super) output: Option<u64>,
+    pub(super) requests: Option<u64>,
+    pub(super) estimate: Option<f64>,
+}
+
+impl TypeSafeUsage {
+    fn details(&self) -> Arc<[LocalDetail]> {
+        let counters = [
+            ("Today Tokens", self.today),
+            ("Last 7 days", self.week),
+            ("Month tokens", Some(self.month)),
+            ("Input tokens", self.input),
+            ("Output tokens", self.output),
+            ("Requests", self.requests),
+        ];
+        let mut rows: Vec<_> = counters
+            .into_iter()
+            .filter_map(|(label, count)| Some(LocalDetail::Count(label, count?)))
+            .collect();
+        if let Some(estimate) = self.estimate {
+            let value = if 0.0 < estimate && estimate < 0.00005 {
+                "<$0.0001".into()
+            } else {
+                format!("${estimate:.4}")
+            };
+            rows.push(LocalDetail::Text("Estimated spend", value));
+        }
+        rows.into()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Window {
     /// Its account's place in `Quota::accounts`.
@@ -366,6 +403,7 @@ pub(super) struct Window {
     pub(super) spend_detail: bool,
     /// The provider supplied a number without a quota meter.
     pub(super) note_only: bool,
+    pub(super) typesafe_usage: Option<Arc<TypeSafeUsage>>,
     pub(super) label: String,
     /// The length of a Codex or Claude window. Zero for the other providers.
     pub(super) minutes: u32,
@@ -499,6 +537,7 @@ impl Window {
             spent: false,
             spend_detail: false,
             note_only: false,
+            typesafe_usage: None,
             credits: None,
             spend: None,
             reset: reset.filter(plausible),
@@ -569,6 +608,7 @@ impl Window {
             spent: false,
             spend_detail: false,
             note_only: false,
+            typesafe_usage: None,
             credits: None,
             spend: None,
             reset: reset.filter(plausible),
@@ -585,6 +625,14 @@ impl Window {
             None,
         );
         row.credit_balance = Some(credits);
+        row.note_only = true;
+        row
+    }
+
+    pub(super) fn typesafe_tokens(usage: Arc<TypeSafeUsage>) -> Self {
+        let mut row = Self::named("Tokens".into(), None, None, None, None);
+        row.local_details = Some(usage.details());
+        row.typesafe_usage = Some(usage);
         row.note_only = true;
         row
     }
@@ -615,10 +663,15 @@ impl Window {
             return 0.0;
         }
         let month = self
-            .spend
+            .typesafe_usage
             .as_ref()
-            .filter(|spend| currency.eq_ignore_ascii_case(&spend.currency))
-            .and_then(|spend| spend.month)
+            .and_then(|usage| usage.estimate)
+            .or_else(|| {
+                self.spend
+                    .as_ref()
+                    .filter(|spend| currency.eq_ignore_ascii_case(&spend.currency))
+                    .and_then(|spend| spend.month)
+            })
             .filter(|month| month.is_finite())
             .unwrap_or_default()
             .max(0.0);

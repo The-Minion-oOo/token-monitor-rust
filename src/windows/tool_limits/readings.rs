@@ -1,13 +1,14 @@
 use crate::hub::shared_settings::has_address;
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::Value;
+use std::sync::Arc;
 
 use super::{Error, Source};
 use crate::windows::currency::written;
 use crate::windows::hub_receiver::AccountIdentity;
 use crate::windows::limit_readings::{
     ANTIGRAVITY_WEEKLY_BLOCK, Account, AntigravityLane, Counter, Credits, ENDED, End, Kind,
-    LocalDetail, Provider, Quota, Spend, Window, lasting,
+    LocalDetail, Provider, Quota, Spend, TypeSafeUsage, Window, lasting,
 };
 
 mod cloud;
@@ -26,6 +27,7 @@ pub(super) enum Amount {
     Ended,
     QuotaUnits(String),
     CreditBalance(f64),
+    TypeSafeTokens(Arc<TypeSafeUsage>),
     Balance {
         currency: String,
         total: String,
@@ -77,6 +79,7 @@ impl Reading {
             Amount::Ended => (None, Some(ENDED.into())),
             Amount::QuotaUnits(total) => (None, Some(total.clone())),
             Amount::CreditBalance(credits) => return Window::balance_in_credits(*credits),
+            Amount::TypeSafeTokens(usage) => return Window::typesafe_tokens(usage.clone()),
             Amount::Balance { currency, total } | Amount::Spent { currency, total } => {
                 (None, Some(written(currency, total)))
             }
@@ -142,8 +145,9 @@ impl Snapshot {
                 window.length = window.length.or(usual_length(id, &row.label));
                 window.owner = owner;
                 window.detail.clone_from(&row.detail);
-                window.local_details =
-                    (!row.local_details.is_empty()).then(|| row.local_details.as_slice().into());
+                if !row.local_details.is_empty() {
+                    window.local_details = Some(row.local_details.as_slice().into());
+                }
                 window.credits = row.credits;
                 window.spend.clone_from(&row.spend);
                 window

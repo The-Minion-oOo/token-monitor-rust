@@ -278,7 +278,7 @@ impl Account {
         let mut rows = Vec::new();
         let windows = self.windows();
         for window in &windows {
-            let value = value_now(language, window, limit_settings::show_used(ctx), now);
+            let value = displayed_value(ctx, window, limit_settings::show_used(ctx), now);
             let title = window_title(language, self.provider, window, &windows);
             rows.extend([title, value]);
             rows.extend(
@@ -301,6 +301,20 @@ impl Account {
             .map_or(Vec::new(), |q| q.windows.clone());
         if self.provider.id() == "cline" {
             cline_month_detail(&mut windows);
+        }
+        if self.provider.id() == "typesafe" {
+            let usage = windows
+                .iter()
+                .find_map(|window| window.typesafe_usage.clone());
+            if let Some(balance) = windows.iter_mut().find(|window| {
+                !window.spent
+                    && window
+                        .money
+                        .as_ref()
+                        .is_some_and(|(currency, _)| currency == "USD")
+            }) {
+                balance.typesafe_usage = usage;
+            }
         }
         if let Some(credits) = self.details().and_then(|account| account.credits.clone()) {
             windows.push(Window::named(
@@ -1173,7 +1187,7 @@ fn meter(
         default_title = window.title(language(ui), false);
         &default_title
     };
-    let value = value_now(language(ui), window, show_used, now);
+    let value = displayed_value(ui.ctx(), window, show_used, now);
     let small = font(ui, 10.0);
     let lines = [(title, &small, look.muted), (&value, &small, value_color)];
     if window.local_details.is_some() {
@@ -1237,6 +1251,35 @@ fn detail_button(ui: &mut Ui, row: Rect, window: &Window, details: &[limit_readi
     };
     let response = response.on_hover_ui(content);
     egui::Popup::menu(&response).show(content);
+}
+
+fn displayed_value(
+    ctx: &egui::Context,
+    window: &Window,
+    show_used: bool,
+    now: DateTime<Utc>,
+) -> String {
+    let language = language_of(ctx);
+    if window.note_only
+        && let Some(usage) = &window.typesafe_usage
+    {
+        let compact = super::detail_tokens::compact(ctx);
+        let shown = |count| {
+            let text = compact.count(count);
+            if text.bytes().all(|digit| digit.is_ascii_digit()) {
+                language.count(count)
+            } else {
+                text
+            }
+        };
+        let month = language.fill("Month {value}", &[("value", &shown(usage.month))]);
+        if let Some(today) = usage.today {
+            let today = language.fill("Today {value}", &[("value", &shown(today))]);
+            return format!("{today} · {month}");
+        }
+        return month;
+    }
+    value_now(language, window, show_used, now)
 }
 
 /// What a window had left before its reset says nothing about it now.

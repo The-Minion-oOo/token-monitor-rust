@@ -12,6 +12,7 @@ mod sign_in;
 #[cfg(test)]
 mod tests;
 mod third_party;
+mod typesafe;
 mod web;
 
 use crate::desktop_locale::{fill, phrase};
@@ -494,6 +495,7 @@ pub(super) enum Error {
     CopilotCliVersion,
     KiroReport,
     TypeSafeReport,
+    TypeSafeUsage,
     CliFailed,
     CliSignedOut,
     Timeout,
@@ -551,6 +553,7 @@ impl Error {
                 "Paste the Kiro plan header and its credits line from one usage report."
             }
             Self::TypeSafeReport => "Paste one TypeSafe billing response with a balance and spend.",
+            Self::TypeSafeUsage => "Paste a valid TypeSafe hourly usage response up to 512 KiB.",
             Self::CliFailed => "The usage command failed. Check that you are signed in to the CLI.",
             Self::CliSignedOut => "Sign in to Ark CLI or select an authenticated profile first.",
             Self::Timeout => "The usage command timed out.",
@@ -804,6 +807,7 @@ fn valid_key(key: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Reports {
     text: Zeroizing<String>,
+    typesafe_usage: Zeroizing<String>,
     readings: Vec<Quota>,
     error: Option<&'static str>,
 }
@@ -860,30 +864,45 @@ impl Reports {
         };
         rows::note(ui, instructions);
         let edit = egui::TextEdit::multiline(&mut *self.text).desired_rows(4);
-        private_field(ui, ("limit-report", id), label, edit);
+        private_field(ui, ("limit-report", id), label, edit, MAX_KEY_LENGTH);
+        if id == "typesafe" {
+            let instruction = "For token counts, paste the hourly usage JSON from the same TypeSafe organization.";
+            rows::note(ui, phrase(ui, instruction));
+            let edit = egui::TextEdit::multiline(&mut *self.typesafe_usage).desired_rows(4);
+            private_field(
+                ui,
+                "typesafe-hourly-usage",
+                "TypeSafe hourly usage JSON (optional)",
+                edit,
+                typesafe::MAX_USAGE_BYTES,
+            );
+        }
         let ready = !self.text.trim().is_empty();
         let import = egui::Button::new(phrase(ui, action));
-        let mut imported = false;
-        if ui.add_enabled(ready, import).clicked() {
-            let text = std::mem::take(&mut self.text);
-            let now = Utc::now();
-            let snapshot = if text.len() > MAX_KEY_LENGTH {
-                Err("The usage report exceeds 8 KiB.")
-            } else if id == "typesafe" {
-                readings::typesafe_report(&text, now).map_err(Error::message)
-            } else {
-                kiro::import(&text, now).map_err(Error::message)
-            };
-            self.error = snapshot.as_ref().err().copied();
-            if let Ok(snapshot) = snapshot {
-                self.keep(id, &snapshot);
-                imported = true;
-            }
-        }
+        let imported = ui.add_enabled(ready, import).clicked() && self.apply_import(id, Utc::now());
         if let Some(error) = self.error {
             rows::note(ui, error);
         }
         imported
+    }
+
+    fn apply_import(&mut self, id: &str, now: chrono::DateTime<Utc>) -> bool {
+        let text = std::mem::take(&mut self.text);
+        let usage = std::mem::take(&mut self.typesafe_usage);
+        let snapshot = if text.len() > MAX_KEY_LENGTH {
+            Err("The usage report exceeds 8 KiB.")
+        } else if id == "typesafe" {
+            typesafe::import(&text, &usage, now).map_err(Error::message)
+        } else {
+            kiro::import(&text, now).map_err(Error::message)
+        };
+        self.error = snapshot.as_ref().err().copied();
+        if let Ok(snapshot) = snapshot {
+            self.keep(id, &snapshot);
+            true
+        } else {
+            false
+        }
     }
 
     fn keep(&mut self, id: &str, snapshot: &Snapshot) {
@@ -896,6 +915,7 @@ impl Reports {
     /// Clears what was typed when Settings closes.
     pub(super) fn close(&mut self) {
         self.text.zeroize();
+        self.typesafe_usage.zeroize();
         self.error = None;
     }
 
@@ -935,6 +955,8 @@ impl Reports {
             (Source::Factory, factory.read())
         } else if let Ok(cline) = serde_json::from_str::<cline::AccountsFixture>(fixture) {
             (Source::Cline, cline.read())
+        } else if let Ok(typesafe) = serde_json::from_str::<typesafe::AccountsFixture>(fixture) {
+            (Source::TypeSafeReport, typesafe.read())
         } else if let Ok(workbuddy) = serde_json::from_str::<WorkBuddyAccountsFixture>(fixture) {
             (Source::Web(web::Provider::WorkBuddyCn), workbuddy.read())
         } else if let Ok(sub2api) =
@@ -971,10 +993,11 @@ fn private_field(
     id: impl std::hash::Hash + std::fmt::Debug,
     label: &str,
     edit: egui::TextEdit<'_>,
+    max_bytes: usize,
 ) -> egui::Response {
     let mut field = edit
         .id_salt(id)
-        .char_limit(MAX_KEY_LENGTH + 1)
+        .char_limit(max_bytes + 1)
         .hint_text(label)
         .desired_width(f32::INFINITY)
         .margin(egui::Margin::symmetric(8, 6))
@@ -1013,7 +1036,7 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
         }
     };
     let edit = egui::TextEdit::singleline(&mut credential.key).password(true);
-    private_field(ui, ("limit-key", id), label, edit);
+    private_field(ui, ("limit-key", id), label, edit, MAX_KEY_LENGTH);
     let extra = match source {
         Source::ZaiGlobal | Source::ZaiChina => Some("Check cash balance"),
         Source::ThirdParty(third_party::Mode::NewApiAccount | third_party::Mode::Sub2Api) => {
