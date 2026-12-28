@@ -1,6 +1,9 @@
 //! The limits on Home and on the Dashboard.
 
-use super::{Account, by_remaining, countdown, font, next_countdown, reading, reset_dates, resets};
+use super::{
+    Account, antigravity, by_remaining, countdown, font, next_countdown, reading, reset_dates,
+    resets,
+};
 use crate::desktop_locale::{Text, language, phrase, text};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold, icons, outlined, paint, scaled};
@@ -8,7 +11,7 @@ use crate::windows::appearance::Palette;
 use crate::windows::display_options::{Options as Display, home_mark, vendor_ink};
 use crate::windows::home::usage_lines::heading_line;
 use crate::windows::home::{LimitDisplay, fading_line, jump_mark, section_open, text_column};
-use crate::windows::limit_readings::{End, Status, Window};
+use crate::windows::limit_readings::{AntigravityLane, End, Status, Window};
 use crate::windows::limit_settings;
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Ui, vec2};
@@ -144,6 +147,7 @@ struct Row {
     spoken: String,
     left: Option<f64>,
     share: f32,
+    show_meter: bool,
     pace: Option<f32>,
     /// How long the text of the row stays.
     lasts: Option<Duration>,
@@ -172,8 +176,19 @@ impl Row {
             reading: window.value(language(ui), show_used),
             left: window.left(),
             share: window.meter_share(show_used),
+            show_meter: window.shows_meter(),
             pace,
             lasts: left.map(next_countdown),
+        }
+    }
+
+    fn group_period(&mut self, ui: &Ui, window: &Window, group: &str) {
+        let period = phrase(ui, antigravity::period(window));
+        self.name = group.into();
+        if self.reset.is_empty() {
+            self.reset = period.into();
+        } else {
+            self.reset = format!("{period} · {}", self.reset);
         }
     }
 }
@@ -188,7 +203,29 @@ fn rows(ui: &Ui, account: &Account, options: Options, now: DateTime<Utc>) -> Vec
     let mut account = account.clone();
     account.quota = Some(current);
     let mut windows = account.windows();
-    windows.sort_by_key(|window| (window.extra, window.kind));
+    let antigravity = account.provider.id() == "antigravity";
+    if antigravity {
+        windows.retain(antigravity::visible);
+        if options.display != LimitDisplay::Default {
+            if let Some(picks) = antigravity::compact(&windows) {
+                return picks
+                    .into_iter()
+                    .map(|(window, group)| {
+                        let mut row = Row::new(ui, window, options.dashboard, now);
+                        if let Some(group) = group {
+                            row.group_period(ui, window, group);
+                        }
+                        row
+                    })
+                    .collect();
+            }
+            windows.retain(|window| window.used.is_some());
+        } else {
+            windows.retain(|window| window.antigravity_lane != Some(AntigravityLane::Unreported));
+        }
+    } else {
+        windows.sort_by_key(|window| (window.extra, window.kind));
+    }
     if options.display != LimitDisplay::Default {
         windows.retain(|window| !window.extra);
         windows.truncate(2);
@@ -446,7 +483,7 @@ impl<'a> Panel<'a> {
                 egui::pos2(value - GAP, middle + 2.0),
             )
         };
-        if self.options.display == LimitDisplay::Text || !track.is_positive() {
+        if !row.show_meter || self.options.display == LimitDisplay::Text || !track.is_positive() {
             return;
         }
         let opacity = match (stale, untouched) {
@@ -575,6 +612,62 @@ mod tests {
             assert_eq!(row.share, 0.4);
             assert_eq!(row.left, None);
             assert_eq!(row.pace, None);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn antigravity_dashboard_keeps_all_periods_and_compact_home_picks_two() {
+        let now = Utc::now();
+        let provider = super::super::Provider::find("antigravity").unwrap();
+        let window = |label: &str, used| Window::named(label.into(), None, used, None, None);
+        let mut disabled = window("Claude/GPT · Weekly", None);
+        disabled.antigravity_lane = Some(AntigravityLane::Unavailable);
+        let windows = vec![
+            window("Gemini · 5h", Some(40.0)),
+            window("Gemini · Weekly", Some(80.01)),
+            window("Claude/GPT · 5h", Some(88.0)),
+            disabled,
+            window("Gemini 4 Argon · Weekly", Some(1.0)),
+        ];
+        let account = Account {
+            provider,
+            status: Status::Ready,
+            slot: None,
+            name: None,
+            mark: None,
+            place: (0, 1),
+            signed_in: false,
+            quota: Some(super::super::Quota::read(
+                provider,
+                now,
+                TimeDelta::minutes(5),
+                windows,
+            )),
+        };
+        let context = egui::Context::default();
+        let mut output = context.run_ui(Default::default(), |ui| {
+            let accounts = std::slice::from_ref(&account);
+            let mut options = Options::DASHBOARD;
+            options.dashboard = false;
+            let dashboard = Panel::new(ui, accounts, options);
+            let all = &dashboard.accounts[0].1;
+            assert_eq!(all.len(), 5);
+            assert_eq!(all[0].name, "Gemini · 5h");
+            assert_eq!(all[1].name, "Gemini · Weekly");
+            assert!(!all[3].show_meter);
+            options.display = LimitDisplay::Text;
+            let selected = Panel::new(ui, accounts, options);
+            let compact = &selected.accounts[0].1;
+            assert_eq!(compact.len(), 2);
+            assert_eq!(
+                (&*compact[0].name, &*compact[0].reset),
+                ("Gemini", "Weekly")
+            );
+            assert_eq!(
+                (&*compact[1].name, &*compact[1].reset),
+                ("Claude/GPT", "5-hour")
+            );
         });
         output.textures_delta.clear();
     }

@@ -232,12 +232,56 @@ fn a_blocked_five_hour_quota_stays_with_its_reset() {
     let buckets = &mut body["command"]["data"]["groups"][0]["buckets"];
     buckets[1]["remaining_fraction"] = json!(0);
     let blocked = parse(Source::Antigravity, &body).unwrap();
-    assert_eq!(used(&blocked), [100.0, 100.0]);
+    let session = blocked.rows[0].window();
+    assert_eq!(session.used, Some(100.0));
+    assert_eq!(
+        session.antigravity_lane,
+        Some(super::super::limit_readings::AntigravityLane::BlockedByWeekly)
+    );
+    assert_eq!(used(&blocked), [100.0]);
     let reset = blocked.rows[0].resets_at.unwrap().to_rfc3339();
     assert_eq!(reset, "2027-01-01T04:00:00+00:00");
     // A quota that is off for another reason has no reading.
     body["command"]["data"]["groups"][0]["buckets"][0]["description"] = json!("Not in this plan");
-    assert_eq!(used(&parse(Source::Antigravity, &body).unwrap()), [100.0]);
+    let unavailable = parse(Source::Antigravity, &body).unwrap();
+    assert_eq!(used(&unavailable), [100.0]);
+    assert_eq!(unavailable.rows[0].window().used, None);
+    assert_eq!(unavailable.rows.len(), 3);
+}
+
+#[test]
+fn antigravity_aliases_keep_their_periods_and_invalid_resets_leave_the_readings() {
+    use crate::windows::limit_readings::{AntigravityLane, Kind, antigravity_group};
+
+    let mut body = fixture()["antigravity"].clone();
+    let buckets = &mut body["command"]["data"]["groups"][0]["buckets"];
+    buckets[0]["window"] = json!("5-hour limit");
+    buckets[1]["window"] = json!("quota pool");
+    buckets[1]["id"] = json!("gemini_weekly");
+    buckets[2]["reset_time"] = json!("");
+    let windows: Vec<_> = parse(Source::Antigravity, &body)
+        .unwrap()
+        .rows
+        .iter()
+        .map(Reading::window)
+        .collect();
+    assert_eq!(
+        windows.iter().map(|window| window.kind).collect::<Vec<_>>(),
+        [Kind::Session, Kind::Weekly, Kind::Weekly]
+    );
+    for window in &windows {
+        assert_eq!(
+            antigravity_group(&window.label, window.kind),
+            Some("Gemini Pro")
+        );
+    }
+    assert_eq!(windows[0].left(), Some(25.0));
+    assert_eq!(windows[1].left(), Some(50.0));
+    assert_eq!(
+        windows[2].antigravity_lane,
+        Some(AntigravityLane::Unavailable)
+    );
+    assert_eq!(windows[2].reset, None);
 }
 
 #[test]

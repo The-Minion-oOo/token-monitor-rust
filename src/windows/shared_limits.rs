@@ -5,7 +5,8 @@ use super::currency;
 use super::hub_receiver::{AccountIdentity, AccountProvider};
 use super::limit_providers::OPENAI;
 use super::limit_readings::{
-    Account, Credits, ENDED, End, Kind, Origin, Provider, Quota, Spend, State, Status, Window,
+    ANTIGRAVITY_WEEKLY_BLOCK, Account, AntigravityLane, Credits, ENDED, End, Kind, Origin,
+    Provider, Quota, Spend, State, Status, Window, antigravity_group,
 };
 use super::tool_limits::OPENCODE_LOCAL;
 use crate::hub::limits::{SharedLimits, instant};
@@ -353,7 +354,15 @@ fn write_window(window: &Window) -> Value {
     // A Hub drops a longer name, so the start of it is better.
     let label: String = label.replace(" · ", " ").chars().take(32).collect();
     let mut row = json!({"kind": kind, "label": plain(&label, 32)});
-    if let Some(used) = window.used {
+    if let Some(lane) = window
+        .antigravity_lane
+        .filter(|lane| *lane != AntigravityLane::Unreported)
+    {
+        row["showMeter"] = false.into();
+        if lane == AntigravityLane::BlockedByWeekly {
+            row["resetDescription"] = ANTIGRAVITY_WEEKLY_BLOCK.into();
+        }
+    } else if let Some(used) = window.used {
         row["usedPercent"] = json!(used);
     }
     if let Some(reset) = window.reset {
@@ -441,7 +450,8 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
         origin: None,
     };
     let mut windows = Vec::new();
-    for window in row["windows"].as_array().into_iter().flatten() {
+    let source = row["windows"].as_array().map_or(&[][..], Vec::as_slice);
+    for window in source {
         if window["currency"] == "CREDITS" && window["label"] == "Credits" && id == "codex" {
             let left = remaining(window);
             account.credits = left.map(|left| left.replace("Credits ", ""));
@@ -453,6 +463,13 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
                 && window["currency"] == row["balance"]["currency"]
             {
                 read.spend = read_spend(&row["balance"]);
+            }
+            if let Some(read) = &mut read
+                && read.antigravity_lane == Some(AntigravityLane::Unavailable)
+                && antigravity_weekly_blocked(read, window, source)
+            {
+                read.antigravity_lane = Some(AntigravityLane::BlockedByWeekly);
+                read.used = Some(100.0);
             }
             windows.extend(read);
         }
@@ -544,6 +561,24 @@ pub(super) fn reset_ends(resets: &Value) -> Vec<DateTime<Utc>> {
     ends
 }
 
+fn antigravity_weekly_blocked(read: &Window, input: &Value, source: &[Value]) -> bool {
+    read.kind == Kind::Session
+        && input["resetDescription"]
+            .as_str()
+            .is_some_and(|note| note.starts_with(ANTIGRAVITY_WEEKLY_BLOCK))
+        && antigravity_group(&read.label, read.kind).is_some_and(|group| {
+            source.iter().any(|weekly| {
+                weekly["kind"] == "weekly"
+                    && weekly["showMeter"] != false
+                    && weekly["usedPercent"].as_f64() == Some(100.0)
+                    && weekly["label"]
+                        .as_str()
+                        .and_then(|label| antigravity_group(label, Kind::Weekly))
+                        == Some(group)
+            })
+        })
+}
+
 fn read_window(provider: Provider, window: &Value) -> Option<Window> {
     let kind = match window["kind"].as_str()? {
         "session" => Kind::Session,
@@ -555,6 +590,20 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
     let used = window["usedPercent"].as_f64();
     let reset = instant(&window["resetsAt"]);
     let length = window["windowMinutes"].as_f64().filter(|m| *m > 0.0);
+    if provider.id() == "antigravity"
+        && antigravity_group(label, kind).is_some()
+        && (used.is_none() || window["showMeter"] == false)
+    {
+        let mut read = Window::named(label.into(), length, None, None, reset);
+        read.kind = kind;
+        let lane = if window["showMeter"] == false {
+            AntigravityLane::Unavailable
+        } else {
+            AntigravityLane::Unreported
+        };
+        read.antigravity_lane = Some(lane);
+        return Some(read);
+    }
     let whole = length.filter(|minutes| minutes.fract() == 0.0 && *minutes < 1.0e6);
     let timed = matches!(provider, Provider::CODEX | Provider::CLAUDE);
     let extra = window["additional"] == true;
@@ -799,6 +848,82 @@ mod tests {
     fn used(states: &[State]) -> Vec<Option<f64>> {
         let quotas = states.iter().map(|state| state.quota.as_ref());
         quotas.map(|quota| quota?.windows[0].used).collect()
+    }
+
+    #[test]
+    fn antigravity_hub_keeps_disabled_periods_and_requires_an_exact_same_group_weekly_block() {
+        let reset = Some(instant(&stamp(Utc::now() + TimeDelta::hours(2)).into()).unwrap());
+        let expected = AntigravityLane::Unavailable;
+        let lane = |label: &str, kind: Kind, used| {
+            let mut window = Window::named(label.into(), None, used, None, reset);
+            window.kind = kind;
+            window
+        };
+        let mut session = lane("Gemini · 5h", Kind::Session, Some(100.0));
+        session.antigravity_lane = Some(AntigravityLane::BlockedByWeekly);
+        let mut disabled_weekly = lane("Gemini · Weekly", Kind::Weekly, None);
+        disabled_weekly.antigravity_lane = Some(expected);
+        let mut unreported = lane("Claude/GPT · 5h", Kind::Session, None);
+        unreported.antigravity_lane = Some(AntigravityLane::Unreported);
+        let states = [state(
+            "antigravity",
+            Status::Ready,
+            vec![
+                unreported,
+                lane("Gemini · Weekly", Kind::Weekly, Some(40.0)),
+            ],
+            0,
+        )];
+        let read = received(&states, false);
+        let windows = &read[0].quota.as_ref().unwrap().windows;
+        let unreported = windows
+            .iter()
+            .find(|window| window.kind == Kind::Session)
+            .unwrap();
+        assert_eq!(
+            unreported.antigravity_lane,
+            Some(AntigravityLane::Unreported)
+        );
+        assert!(!unreported.shows_meter());
+        let row = write_window(&session);
+        assert_eq!(row["label"], "Gemini 5h");
+        assert_eq!(row["showMeter"], false);
+        assert_eq!(row["resetDescription"], ANTIGRAVITY_WEEKLY_BLOCK);
+        assert!(row.get("usedPercent").is_none());
+        assert!(
+            write_window(&disabled_weekly)
+                .get("resetDescription")
+                .is_none()
+        );
+
+        for (weekly, blocked) in [
+            (lane("Gemini · Weekly", Kind::Weekly, Some(100.0)), true),
+            (lane("Gemini · Weekly", Kind::Weekly, Some(99.9996)), false),
+            (lane("Claude/GPT Weekly", Kind::Weekly, Some(100.0)), false),
+            (disabled_weekly, false),
+        ] {
+            let states = [state(
+                "antigravity",
+                Status::Ready,
+                vec![session.clone(), weekly],
+                0,
+            )];
+            let read = received(&states, false);
+            let windows = &read[0].quota.as_ref().unwrap().windows;
+            let session = windows
+                .iter()
+                .find(|window| window.kind == Kind::Session)
+                .unwrap();
+            let lane = if blocked {
+                AntigravityLane::BlockedByWeekly
+            } else {
+                expected
+            };
+            assert_eq!(session.antigravity_lane, Some(lane));
+            assert_eq!(session.used, blocked.then_some(100.0));
+            assert_eq!(session.reset, reset);
+            assert_eq!(windows.len(), 2);
+        }
     }
 
     #[test]
