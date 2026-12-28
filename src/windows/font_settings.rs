@@ -204,6 +204,7 @@ fn choice_ui(
     let selected = phrase(ui, choice.preset.texts()[0]);
     let room = ui.available_width() - rows::text_width(ui, title) - 32.0;
     let width = rows::menu_width(ui, selected).max(room.min(220.0));
+    ui.add_space(3.5);
     let reset = rows::row(ui, title, undo, width, |ui, _| {
         let response = rows::combo(title, selected)
             .width(width)
@@ -219,6 +220,7 @@ fn choice_ui(
         let name = format!("{title}: {selected}");
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
     });
+    ui.add_space(3.5);
     if reset {
         *choice = Choice::default();
     }

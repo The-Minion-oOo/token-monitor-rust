@@ -1656,6 +1656,39 @@ fn workbuddy_has_a_total_only_when_every_account_fits() {
 }
 
 #[test]
+fn workbuddy_totals_match_periods_when_account_windows_arrive_in_a_different_order() {
+    let fixture = |key, daily, monthly, reverse| {
+        let mut account = workbuddy("workbuddy", Some(key), daily);
+        let mut month = workbuddy("workbuddy", Some(key), monthly);
+        let windows = &mut account.quota.as_mut().unwrap().windows;
+        windows[0].label = "Daily credits".into();
+        let mut monthly = month.quota.as_mut().unwrap().windows.remove(0);
+        monthly.label = "Monthly credits".into();
+        windows.push(monthly);
+        if reverse {
+            windows.reverse();
+        }
+        account
+    };
+    let first = fixture("first", [3.0, 10.0], [14.0, 30.0], false);
+    let second = fixture("second", [4.0, 20.0], [13.0, 20.0], true);
+    let total = |other| workbuddy_total(&accounts(vec![first.clone(), other], |_, _| (None, None)));
+    let reading = total(second.clone()).unwrap();
+    let amounts: Vec<_> = reading
+        .windows()
+        .iter()
+        .map(|window| {
+            let credits = window.credits.unwrap();
+            (credits.used, credits.limit, credits.left)
+        })
+        .collect();
+    assert_eq!(amounts, [(7.0, 30.0, 23.0), (27.0, 50.0, 23.0)]);
+    let mut short = second;
+    short.quota.as_mut().unwrap().windows.pop();
+    assert!(total(short).is_none());
+}
+
+#[test]
 fn a_subscription_is_offered_every_account_but_no_name() {
     let money = |amount: &str| {
         let shown = Some(format!("${amount}"));

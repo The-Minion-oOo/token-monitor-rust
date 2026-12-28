@@ -15,7 +15,7 @@ use super::billing_services;
 use super::dashboard_window::{DeviceSource, DeviceState};
 use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
-use super::limit_providers::{CODEX, Entry, Place, Providers};
+use super::limit_providers::{CLAUDE, CODEX, Entry, Place, Providers};
 use super::limit_readings::{
     self, Credits, End, Kind, Provider, Quota, Spend, State, Status, Window, reading,
 };
@@ -588,9 +588,10 @@ pub(super) fn owned(accounts: &[Account]) -> impl Iterator<Item = Quota> {
 }
 
 /// The text beside a provider without a current reading.
-pub(super) fn status_text(status: Status) -> &'static str {
+pub(super) fn status_text(check: &str, status: Status) -> &'static str {
     match status {
         Status::Ready | Status::Idle | Status::Pending => "",
+        Status::NotSetUp if check == CLAUDE => "Not configured",
         Status::NotSetUp => "Not signed in",
         Status::SignedOut | Status::Rejected => "Sign in again",
         Status::ClineSignedOut => "Open Cline",
@@ -974,7 +975,7 @@ fn limit_color(ui: &Ui, provider: Provider) -> Color32 {
 
 fn account_status_text(account: &Account) -> &'static str {
     tool_limits::credential_action(account.provider.id(), account.status)
-        .unwrap_or_else(|| status_text(account.status))
+        .unwrap_or_else(|| status_text(account.provider.id(), account.status))
 }
 
 /// Whether the reading of an account is no longer current.

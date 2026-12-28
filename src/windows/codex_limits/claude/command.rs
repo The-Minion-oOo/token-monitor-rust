@@ -267,6 +267,20 @@ mod tests {
         Local.from_local_datetime(&time).earliest().unwrap()
     }
 
+    #[test]
+    fn a_redrawn_usage_screen_recovers_distinct_session_and_weekly_resets() {
+        let now = local("2026-12-28 15:00");
+        let text = "Current session\n10% used\nCurrent week (all models)\n20% used\nResets 6pm\nResets Dec 29 at 7pm\nPlan: Max 20x";
+        let report = windows(text, now);
+        let [session, weekly] = report.as_slice() else {
+            panic!("expected two windows");
+        };
+        assert_eq!(session.used, 10.0);
+        assert_eq!(weekly.used, 20.0);
+        assert_eq!(session.reset, Some(local("2026-12-28 18:00").to_utc()));
+        assert_eq!(weekly.reset, Some(local("2026-12-29 19:00").to_utc()));
+    }
+
     /// Every window as its minutes, used share and reset in local time.
     fn read(text: &str) -> Vec<(u32, f64, Option<String>)> {
         let windows = windows(text, local("2026-06-13 15:00")).into_iter();

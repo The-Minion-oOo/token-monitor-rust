@@ -467,6 +467,13 @@ fn glm_team_uses_one_explicit_organization_and_project() {
     assert_eq!(used(&actual), [20.0]);
     let account = actual.rows[0].account.as_ref().unwrap();
     assert_eq!(account.provider, AccountProvider::ZaiTeam);
+    assert_eq!(actual.plan.as_deref(), Some("Team"));
+    let mut named = fixture["glm_team"].clone();
+    named["data"]["planName"] = serde_json::json!("glm_team_plus");
+    assert_eq!(
+        parse(Source::ZaiTeam, &named).unwrap().plan.as_deref(),
+        Some("GLM Team Plus")
+    );
     assert_eq!(
         account,
         &AccountIdentity::from_verified_parts(

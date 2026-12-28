@@ -1015,7 +1015,7 @@ fn status_tag(check: &str, status: Status) -> Tag {
             let action = tool_limits::credential_action(check, status);
             let quiet = status == Status::NotSetUp;
             let level = if quiet { Level::Quiet } else { Level::Warning };
-            (action.unwrap_or(status_text(status)), level)
+            (action.unwrap_or(status_text(check, status)), level)
         }
     };
     ((text, level), level)
