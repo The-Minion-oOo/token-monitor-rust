@@ -205,7 +205,8 @@ fn choice_ui(
     let room = ui.available_width() - rows::text_width(ui, title) - 32.0;
     let preferred = ui.available_width() * 0.57;
     let width = rows::menu_width(ui, selected).max(room.min(preferred));
-    ui.add_space(5.0);
+    const ROW_PADDING: f32 = 2.0;
+    ui.add_space(ROW_PADDING);
     let reset = rows::row(ui, title, undo, width, |ui, _| {
         ui.spacing_mut().interact_size.y = 25.0;
         let response = rows::combo(title, selected)
@@ -222,7 +223,7 @@ fn choice_ui(
         let name = format!("{title}: {selected}");
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
     });
-    ui.add_space(5.0);
+    ui.add_space(ROW_PADDING);
     if reset {
         *choice = Choice::default();
     }
