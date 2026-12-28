@@ -38,6 +38,8 @@ pub(super) struct Details<'a> {
     pub(super) usage: Usage,
     pub(super) today: NaiveDate,
     pub(super) scanning: bool,
+    pub(super) scan_note: Option<&'static str>,
+    pub(super) minimax_wsl: bool,
     /// For Qoder, whether its two versions have their own rows in the Tools list.
     pub(super) separate: Option<bool>,
 }
@@ -81,6 +83,14 @@ impl Details<'_> {
                         for line in &self.synced {
                             text(ui, line, look.muted, 9.0);
                         }
+                        if self.minimax_wsl {
+                            text(
+                                ui,
+                                phrase(ui, "MiniMax logs larger than 16 MiB in WSL are skipped."),
+                                look.muted,
+                                9.0,
+                            );
+                        }
                     },
                 );
                 line(ui, look);
@@ -98,6 +108,9 @@ impl Details<'_> {
                         press = Some(Press::Reveal(source.path.clone()));
                     }
                 });
+                if let Some(note) = self.scan_note {
+                    text(ui, phrase(ui, note), look.muted, 9.0);
+                }
                 if let Some(mut separate) = self.separate {
                     let first = display_options::Options::default().separate_qoder;
                     let before = separate;
@@ -310,6 +323,8 @@ mod tests {
                     usage: Usage::default(),
                     today: NaiveDate::from_ymd_opt(2026, 12, 25).unwrap(),
                     scanning: false,
+                    scan_note: None,
+                    minimax_wsl: false,
                     separate: Some(false),
                 };
                 press = details.ui(ui).or(press.take());

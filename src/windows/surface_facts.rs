@@ -18,6 +18,9 @@ pub(super) struct Facts<'a> {
     pub(super) retained_days: &'a [NaiveDate],
     pub(super) quotas: &'a [Quota],
     pub(super) rate: Option<live_rate::Reading>,
+    /// The fleet and local readings remain independent of the default for new items.
+    pub(super) fleet_rate: Option<live_rate::Reading>,
+    pub(super) local_rate: Option<live_rate::Reading>,
     /// How short counts are written.
     pub(super) compact: Compact,
     pub(super) details: Details<'a>,
@@ -34,6 +37,8 @@ pub(super) struct Details<'a> {
     pub(super) titles: bool,
     pub(super) aliases: &'a Aliases,
     pub(super) rates: &'a live_rate::Tracker,
+    pub(super) fleet_history:
+        &'a std::collections::VecDeque<(std::time::Instant, live_rate::Reading)>,
     /// Every account of the enabled providers, also without a reading.
     pub(super) accounts: &'a [limits_view::Account],
 }
@@ -63,7 +68,23 @@ impl<'a> Facts<'a> {
 
     /// The rate and its unit. A dash stands for an idle meter.
     pub(super) fn rate_text(&self, per_minute: bool) -> (String, &'static str) {
-        let value = self.rate.map(|reading| {
+        self.format_rate(self.rate, per_minute)
+    }
+
+    pub(super) fn rate_for(&self, all_devices: bool) -> Option<live_rate::Reading> {
+        if all_devices && self.usage.others.is_some_and(|others| others.any()) {
+            self.fleet_rate
+        } else {
+            self.local_rate
+        }
+    }
+
+    pub(super) fn format_rate(
+        &self,
+        reading: Option<live_rate::Reading>,
+        per_minute: bool,
+    ) -> (String, &'static str) {
+        let value = reading.map(|reading| {
             self.compact.rate(if per_minute {
                 reading.tokens_per_minute
             } else {
@@ -222,6 +243,8 @@ pub(super) mod tests {
             retained_days: &[],
             quotas: &quotas,
             rate,
+            fleet_rate: rate,
+            local_rate: rate,
             compact: Compact::default(),
             details: Details {
                 sessions: &[],
@@ -229,6 +252,7 @@ pub(super) mod tests {
                 titles: true,
                 aliases: &Aliases::new(),
                 rates: &live_rate::Tracker::default(),
+                fleet_history: &Default::default(),
                 accounts: &[],
             },
         })

@@ -12,7 +12,7 @@ use crate::projects::Project;
 use crate::session_activity::{Setup, State};
 use crate::session_history::GroupKind;
 use crate::usage::{ByTool, HomeSession, SessionCost, Tool, WorkEntry, WorkReport};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{self, Align2, FontId, RichText, Ui, pos2, vec2};
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -88,7 +88,12 @@ impl Data<'_> {
 }
 
 /// What the rows came from, with each live item's state and whether it finished.
-type Source = (Arc<WorkReport>, Arc<[HomeSession]>, Vec<(State, bool)>);
+struct Source {
+    report: Arc<WorkReport>,
+    live: Arc<[HomeSession]>,
+    local_states: Vec<(State, bool)>,
+    remote_states: BTreeMap<usize, (State, bool)>,
+}
 
 /// The first rows of the list and of Live Flow, matched with live activity.
 /// Worked out again only when a report or an activity state changes.
@@ -115,7 +120,7 @@ pub(super) struct Row {
 }
 
 impl Rows {
-    pub(super) fn update(&mut self, data: &Data<'_>) {
+    pub(super) fn update(&mut self, data: &Data<'_>, ctx: &egui::Context) {
         let Some(report) = data.report else {
             *self = Self {
                 version: self.version,
@@ -127,13 +132,40 @@ impl Rows {
         let states: Vec<_> = live
             .map(|item| (item.state(data.now), item.finished(data.now)))
             .collect();
-        let known = self.source.as_ref().is_some_and(|(old, live, seen)| {
-            Arc::ptr_eq(old, report) && Arc::ptr_eq(live, data.live) && *seen == states
+        let mut remote = BTreeMap::new();
+        let mut next = None;
+        if data.current {
+            for (&index, activity) in &report.remote_activity {
+                let device = data.device(report.sessions[index].owner.as_deref());
+                let observed = device
+                    .filter(|device| !device.stale)
+                    .and_then(|device| device.observed_at);
+                let Some(observed) = observed else { continue };
+                let expiry =
+                    (activity.at + TimeDelta::minutes(10)).min(observed + TimeDelta::minutes(2));
+                if activity.at > data.now + TimeDelta::seconds(30)
+                    || observed > data.now + TimeDelta::seconds(30)
+                    || expiry <= data.now
+                {
+                    continue;
+                }
+                remote.insert(index, (activity.state, activity.finished));
+                next = Some(next.map_or(expiry, |current: DateTime<Utc>| current.min(expiry)));
+            }
+        }
+        if let Some(wait) = next.and_then(|expiry| (expiry - data.now).to_std().ok()) {
+            ctx.request_repaint_after(wait);
+        }
+        let known = self.source.as_ref().is_some_and(|old| {
+            Arc::ptr_eq(&old.report, report)
+                && Arc::ptr_eq(&old.live, data.live)
+                && old.local_states == states
+                && old.remote_states == remote
         });
         if !known {
             *self = Self {
                 version: self.version + 1,
-                ..Self::new(report, data.live, states)
+                ..Self::new(report, data.live, states, remote)
             };
         }
     }
@@ -142,6 +174,7 @@ impl Rows {
         report: &Arc<WorkReport>,
         items: &Arc<[HomeSession]>,
         states: Vec<(State, bool)>,
+        remote: BTreeMap<usize, (State, bool)>,
     ) -> Self {
         let positions: BTreeMap<_, _> = items
             .iter()
@@ -161,7 +194,9 @@ impl Rows {
             .collect();
         let state = |row: &usize| {
             live.get(row)
-                .map_or((State::Idle, false), |&item| states[item])
+                .map(|&item| states[item])
+                .or_else(|| remote.get(row).copied())
+                .unwrap_or((State::Idle, false))
         };
         let mut top: Vec<_> = report
             .entries
@@ -204,6 +239,7 @@ impl Rows {
         // Every active row counts towards its workspace, also one below the limit.
         let running: BTreeSet<_> = live
             .keys()
+            .chain(remote.keys())
             .filter(|row| state(row).0 != State::Idle)
             .map(|&row| {
                 let session = &report.sessions[row].session;
@@ -243,15 +279,26 @@ impl Rows {
             active_in,
             active_workspace,
             live,
-            source: Some((Arc::clone(report), Arc::clone(items), states)),
+            source: Some(Source {
+                report: Arc::clone(report),
+                live: Arc::clone(items),
+                local_states: states,
+                remote_states: remote,
+            }),
             version: 0,
         }
     }
 
     /// What a session, by its position in the report, does now.
     pub(super) fn state(&self, session: usize) -> State {
-        let item = self.live.get(&session).zip(self.source.as_ref());
-        item.map_or(State::Idle, |(&item, (.., states))| states[item].0)
+        let Some(source) = &self.source else {
+            return State::Idle;
+        };
+        self.live
+            .get(&session)
+            .map(|&item| source.local_states[item].0)
+            .or_else(|| source.remote_states.get(&session).map(|(state, _)| *state))
+            .unwrap_or(State::Idle)
     }
 
     /// The live item of a row that is one conversation, and the row's model with its effort.

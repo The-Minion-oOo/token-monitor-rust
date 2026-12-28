@@ -223,7 +223,7 @@ impl SessionCost {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Snapshot {
     pub day: NaiveDate,
     pub total: u64,
@@ -1069,31 +1069,11 @@ impl Config {
 
     /// The app’s recorded tasks and a separate WSL scan use environment roots.
     fn scan_path_env(&self, wsl_paths: impl IntoIterator<Item = (Tool, PathBuf)>) -> String {
-        let mut value = self
+        let value = self
             .codex_work_logs()
             .filter(|path| path.to_str().is_some_and(|text| !text.contains(',')))
             .map_or_else(String::new, |path| format!("codex:{}", path.display()));
-        // Win32 environment variable values have a 32,767-character limit.
-        if value.encode_utf16().count() >= 32_767 {
-            value.clear();
-        }
-        let mut units = value.encode_utf16().count();
-        for (tool, path) in wsl_paths {
-            if path.to_str().is_none_or(|text| text.contains(',')) {
-                continue;
-            }
-            let entry = format!("{}:{}", wsl::folder_client(tool), path.display());
-            let added = entry.encode_utf16().count() + usize::from(!value.is_empty());
-            if units + added >= 32_767 {
-                break;
-            }
-            if !value.is_empty() {
-                value.push(',');
-            }
-            value.push_str(&entry);
-            units += added;
-        }
-        value
+        scan_path_env(value, wsl_paths)
     }
 
     /// The folders that can come to hold the usage of another account.
@@ -1201,6 +1181,62 @@ impl Calendar {
             day: Local::now().date_naive(),
             zone,
         })
+    }
+}
+
+fn scan_path_env(mut value: String, paths: impl IntoIterator<Item = (Tool, PathBuf)>) -> String {
+    // Win32 environment variable values have a 32,767-character limit.
+    if value.encode_utf16().count() >= 32_767 {
+        value.clear();
+    }
+    let mut units = value.encode_utf16().count();
+    for (tool, path) in paths {
+        if path.to_str().is_none_or(|text| text.contains(',')) {
+            continue;
+        }
+        let entry = format!("{}:{}", wsl::folder_client(tool), path.display());
+        let added = entry.encode_utf16().count() + usize::from(!value.is_empty());
+        if units + added >= 32_767 {
+            break;
+        }
+        if !value.is_empty() {
+            value.push(',');
+        }
+        value.push_str(&entry);
+        units += added;
+    }
+    value
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+pub(crate) struct AgentWsl(wsl::Sources);
+
+#[cfg(windows)]
+pub(crate) struct AgentWslInput {
+    pub(crate) folders: String,
+    // Keeps the staged usage alive for the entire set of scanner calls.
+    _roots: wsl::Roots,
+}
+
+#[cfg(windows)]
+impl AgentWsl {
+    pub(crate) fn inputs(
+        &self,
+        cache: &Path,
+        clients: &[crate::scanner_report::ScannerClient],
+    ) -> AgentWslInput {
+        let now = Instant::now();
+        let roots = self
+            .0
+            .read(cache, &|| now.elapsed() >= Duration::from_secs(12));
+        let paths = roots
+            .scan_paths()
+            .filter(|(tool, _)| clients.iter().any(|client| client.tool == *tool));
+        AgentWslInput {
+            folders: scan_path_env(String::new(), paths),
+            _roots: roots,
+        }
     }
 }
 
@@ -2502,7 +2538,128 @@ fn scan_recap(
     })
 }
 
+#[cfg(windows)]
+pub(crate) struct ToolScan {
+    pub tool: Tool,
+    pub sequence: u64,
+    pub prices: u64,
+    pub snapshot: Snapshot,
+    pub models: Option<Box<ModelReport>>,
+}
+
+#[cfg(windows)]
+impl ToolScan {
+    fn merge(self, fresh: TodayScan) -> Result<TodayScan, &'static str> {
+        let mut snapshot = self.snapshot;
+        if fresh.partial
+            || fresh.snapshot.day != snapshot.day
+            || fresh.snapshot.tools.keys().any(|&tool| tool != self.tool)
+            || fresh
+                .snapshot
+                .sessions
+                .iter()
+                .any(|session| session.tool != self.tool)
+        {
+            return Err("The scan could not verify this tool's usage.");
+        }
+        snapshot.tools.remove(&self.tool);
+        snapshot.tools.extend(fresh.snapshot.tools);
+        snapshot.total = snapshot
+            .tools
+            .values()
+            .try_fold(0u64, |total, tokens| total.checked_add(tokens.total()))
+            .ok_or("The scanner returned a token total beyond the supported range.")?;
+        snapshot.sessions.retain(|row| row.tool != self.tool);
+        snapshot.sessions.extend(fresh.snapshot.sessions);
+        snapshot
+            .sessions
+            .sort_by_key(|row| std::cmp::Reverse(row.last_active_ms));
+
+        let models = self
+            .models
+            .zip(fresh.models)
+            .and_then(|(mut previous, mut current)| {
+                if previous.day != snapshot.day || current.day != snapshot.day {
+                    return None;
+                }
+                previous.tools.remove(&self.tool);
+                previous.models.remove(&self.tool);
+                if let Some(amount) = current.tools.remove(&self.tool) {
+                    previous.tools.insert(self.tool, amount);
+                }
+                if let Some(amount) = current.models.remove(&self.tool) {
+                    previous.models.insert(self.tool, amount);
+                }
+                // Only one tool was timed in this scan. The fleet samples resume on the next full read.
+                previous.timing = None;
+                Some(previous)
+            });
+        Ok(TodayScan {
+            snapshot,
+            models,
+            partial: false,
+            counters: ModelCounters::new(),
+        })
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn tool_scan_replaces_one_complete_report_even_at_zero() {
+    let day = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+    let tokens = |input| Tokens {
+        input,
+        ..Default::default()
+    };
+    let scan = || ToolScan {
+        tool: Tool::Claude,
+        sequence: 1,
+        prices: 0,
+        snapshot: Snapshot {
+            day,
+            total: 900,
+            tools: BTreeMap::from([(Tool::Codex, tokens(600)), (Tool::Claude, tokens(300))]),
+            sessions: vec![],
+        },
+        models: None,
+    };
+    let fresh = |day, partial, tools| TodayScan {
+        snapshot: Snapshot {
+            day,
+            total: 0,
+            tools,
+            sessions: vec![],
+        },
+        partial,
+        models: None,
+        counters: ModelCounters::new(),
+    };
+    let updated = scan().merge(fresh(day, false, BTreeMap::new())).unwrap();
+    assert_eq!(
+        updated.snapshot.tools,
+        BTreeMap::from([(Tool::Codex, tokens(600))])
+    );
+    assert_eq!(updated.snapshot.total, 600);
+    assert!(scan().merge(fresh(day, true, BTreeMap::new())).is_err());
+    assert!(
+        scan()
+            .merge(fresh(day.succ_opt().unwrap(), false, BTreeMap::new()))
+            .is_err()
+    );
+    assert!(
+        scan()
+            .merge(fresh(
+                day,
+                false,
+                BTreeMap::from([(Tool::Codex, tokens(1))])
+            ))
+            .is_err()
+    );
+}
+
 enum Request {
+    #[cfg(windows)]
+    ToolScan(Box<ToolScan>),
     RefreshPrices,
     PriceSchedule,
     PricingChanged,
@@ -2651,6 +2808,8 @@ impl FullScanProgress {
 
 pub enum Update {
     FullScan(FullScan),
+    #[cfg(windows)]
+    ToolScan(Tool, Result<(), &'static str>),
     ArchiveCleared(bool),
     Lifetime(u64, Result<LifetimeReport, &'static str>),
     RecentModels(u64, Result<RecentModelReports, &'static str>),
@@ -2664,6 +2823,8 @@ pub enum Update {
         partial: bool,
         /// The last [`Collector::refresh`] asked for before the scan started.
         refresh: u64,
+        #[cfg(windows)]
+        sequence: u64,
         /// Today by model with the scanner's unverified costs, and the price
         /// revision they were read at.
         models: Option<(u64, Box<ModelReport>)>,
@@ -2977,6 +3138,8 @@ impl Collector {
                 let mut unmatched_scans = [0_u32; 2];
                 let mut model_failures = [0_u32; 2];
                 let mut today_failures = 0;
+                #[cfg(windows)]
+                let mut today_sequence = 0u64;
                 let mut history_failures = 0;
                 let mut details = [DetailDemand::default(); DetailSurface::ALL.len()];
                 let mut next_kept = config.preserve_deleted.then_some(next_today);
@@ -3047,6 +3210,10 @@ impl Collector {
                                 }
                                 Ok(Request::FullScan) => {
                                     send(Update::FullScan(FullScan::Failed));
+                                }
+                                #[cfg(windows)]
+                                Ok(Request::ToolScan(scan)) => {
+                                    send(Update::ToolScan(scan.tool, Err(message)))
                                 }
                                 Ok(Request::HomeSessions) => next_home = Some(now),
                                 Ok(Request::HubSessionDays) => next_history = Some(now),
@@ -3227,10 +3394,16 @@ impl Collector {
                                 });
                                 home.today(&snapshot);
                                 next_home = Some(Instant::now());
+                                #[cfg(windows)]
+                                {
+                                    today_sequence = today_sequence.wrapping_add(1);
+                                }
                                 send(Update::Data {
                                     snapshot,
                                     partial,
                                     refresh,
+                                    #[cfg(windows)]
+                                    sequence: today_sequence,
                                     models: models.map(|models| (prices, models)),
                                     archived: archived.map(Box::new),
                                     rate,
@@ -3981,6 +4154,64 @@ impl Collector {
                             refresh_prices = true;
                         }
                         Ok(Request::PriceSchedule) => (),
+                        #[cfg(windows)]
+                        Ok(Request::ToolScan(scan)) => {
+                            let tool = scan.tool;
+                            let prices = price_requested.load(Ordering::Relaxed);
+                            let result = (|| {
+                                let stale = "Today's usage changed. Try scanning this tool again.";
+                                if scan.sequence != today_sequence
+                                    || scan.prices != prices
+                                    || scan.snapshot.day != calendar.day
+                                {
+                                    return Err(stale);
+                                }
+                                if !config.tracks(tool) {
+                                    return Err("This tool is not tracked.");
+                                }
+                                let mut scope = config.clone();
+                                scope
+                                    .untracked
+                                    .extend(Tool::ALL.into_iter().filter(|&other| other != tool));
+                                scope.left_out = Default::default();
+                                if scanner_clients(&scope, scope.cursor_ready()).is_empty() {
+                                    return Err("The scan could not verify this tool's usage.");
+                                }
+                                let fresh =
+                                    scan_today(&scope, calendar, &stop_worker, false, false)?;
+                                if stop_worker.load(Ordering::Relaxed)
+                                    || Calendar::read().as_ref().ok() != Some(&*calendar)
+                                    || prices != price_requested.load(Ordering::Relaxed)
+                                {
+                                    return Err(stale);
+                                }
+                                let combined = scan.merge(fresh)?;
+                                let key = scanner_key(&config);
+                                let (archived, save_failed) =
+                                    combined.save(&config, store, key.as_deref());
+                                reuse = ScanReuse::default();
+                                models_current = ModelWatch::Off as u8;
+                                home.today(&combined.snapshot);
+                                next_home = Some(Instant::now());
+                                today_sequence = today_sequence.wrapping_add(1);
+                                send(Update::Data {
+                                    snapshot: combined.snapshot,
+                                    partial: false,
+                                    refresh,
+                                    sequence: today_sequence,
+                                    models: combined.models.map(|models| (prices, models)),
+                                    archived: archived.map(Box::new),
+                                    rate: None,
+                                });
+                                if save_failed {
+                                    send(Update::HistoryError(
+                                        "Could not save usage to the local history.",
+                                    ));
+                                }
+                                Ok(())
+                            })();
+                            send(Update::ToolScan(tool, result));
+                        }
                         Ok(Request::PricingChanged) => {
                             next_lifetime = Some(Instant::now());
                             next_recent = next_lifetime;
@@ -4099,6 +4330,18 @@ impl Collector {
         let refresh = self.refresh_revision.fetch_add(1, Ordering::Relaxed) + 1;
         self.request_refresh(false);
         refresh
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn scan_tool(&self, scan: ToolScan) -> bool {
+        self.requests
+            .send(Request::ToolScan(Box::new(scan)))
+            .is_ok()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn price_revision(&self) -> u64 {
+        self.price_revision.load(Ordering::Relaxed)
     }
 
     /// Refreshes every report and answers with `Update::FullScan` once they are all in.

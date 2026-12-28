@@ -1217,6 +1217,12 @@ fn a_credential_is_tried_out_before_it_is_saved() {
     assert_eq!(count(&profile), 2);
     assert!(screen.find("Cancel").is_none());
 
+    screen.click("+ Add DeepSeek account", |ui| profile.ui(ui, &[]));
+    screen.type_in("DeepSeek API key", "good", |ui| profile.ui(ui, &[]));
+    screen.click("Save", |ui| profile.ui(ui, &[]));
+    assert!(screen.text.contains("This credential is already saved."));
+    assert!(!screen.text.contains("Checking…"));
+
     // Closing the settings forgets the credential and stops the check.
     profile.try_out = |_, credential, cancelled| {
         while !cancelled.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1225,7 +1231,7 @@ fn a_credential_is_tried_out_before_it_is_saved() {
         (credential, Ok(()))
     };
     screen.click("+ Add DeepSeek account", |ui| profile.ui(ui, &[]));
-    screen.type_in("DeepSeek API key", "good", |ui| profile.ui(ui, &[]));
+    screen.type_in("DeepSeek API key", "new fixture", |ui| profile.ui(ui, &[]));
     screen.click("Save", |ui| profile.ui(ui, &[]));
     assert!(screen.text.contains("Checking…"));
     profile.list.close();

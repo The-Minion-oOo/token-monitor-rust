@@ -254,6 +254,8 @@ struct Layout {
     show_live_rate: bool,
     #[serde(default, deserialize_with = "profile_json::read_known")]
     rate_unit: RateUnit,
+    #[serde(default = "yes", deserialize_with = "read_yes")]
+    rate_all_devices: bool,
     #[serde(default, deserialize_with = "profile_json::read_known")]
     limit_display: LimitDisplay,
     #[serde(
@@ -424,6 +426,7 @@ impl Default for Layout {
             date_tabs: Vec::new(),
             show_live_rate: false,
             rate_unit: RateUnit::default(),
+            rate_all_devices: true,
             limit_display: LimitDisplay::default(),
             limit_accounts: default_limit_accounts(),
             highlight_low_limits: false,
@@ -693,7 +696,11 @@ impl Settings {
 
     /// The title and the footer show the same unit, and either can switch it.
     pub(super) fn switch_rate_unit(&mut self) {
-        self.save_live_rate(self.saved.show_live_rate, self.saved.rate_unit.other());
+        self.save_live_rate(
+            self.saved.show_live_rate,
+            self.saved.rate_unit.other(),
+            self.saved.rate_all_devices,
+        );
     }
 
     /// Saves the choices, or takes them back when that fails.
@@ -715,16 +722,23 @@ impl Settings {
         }
     }
 
-    fn save_live_rate(&mut self, show_live_rate: bool, rate_unit: RateUnit) {
+    fn save_live_rate(
+        &mut self,
+        show_live_rate: bool,
+        rate_unit: RateUnit,
+        rate_all_devices: bool,
+    ) {
         let layout = Layout {
             show_live_rate,
             rate_unit,
+            rate_all_devices,
             ..self.saved.clone()
         };
         self.live_rate_save_failed = self.unreadable || layout.save(&self.path).is_err();
         if !self.live_rate_save_failed {
             self.draft.show_live_rate = show_live_rate;
             self.draft.rate_unit = rate_unit;
+            self.draft.rate_all_devices = rate_all_devices;
             self.saved = layout;
         }
     }
@@ -762,11 +776,19 @@ impl Settings {
     }
 
     /// The live rate switch, which Appearance shows with the other usage settings.
+    pub(super) fn rate_all_devices(&self) -> bool {
+        self.saved.rate_all_devices
+    }
+
     pub(super) fn live_rate_setting(&mut self, ui: &mut Ui) {
         let mut show_live_rate = self.saved.show_live_rate;
+        let mut all = self.saved.rate_all_devices;
         undo_switch(ui, "Show live token rate", &mut show_live_rate, false);
-        if show_live_rate != self.saved.show_live_rate {
-            self.save_live_rate(show_live_rate, self.saved.rate_unit);
+        if show_live_rate {
+            undo_switch(ui, "Include other devices in the live rate", &mut all, true);
+        }
+        if (show_live_rate, all) != (self.saved.show_live_rate, self.saved.rate_all_devices) {
+            self.save_live_rate(show_live_rate, self.saved.rate_unit, all);
         }
         note(
             ui,

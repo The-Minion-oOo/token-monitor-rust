@@ -42,6 +42,8 @@ const ENVIRONMENT: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "HERMES_HOME",
     "GEMINI_CLI_HOME",
+    "ANTIGRAVITY_HOME",
+    "ANTIGRAVITY_DATA_DIR",
     "CODEBUFF_DATA_DIR",
     "COPILOT_HOME",
     "GJC_CODING_AGENT_DIR",
@@ -210,6 +212,12 @@ fn first_of_month(day: NaiveDate) -> NaiveDate {
     day.with_day(1).expect("every month has a first day")
 }
 
+#[cfg(desktop)]
+pub(super) struct Watch {
+    _watcher: notify::RecommendedWatcher,
+    pub(super) changed: std::sync::Arc<tokio::sync::Notify>,
+}
+
 pub(crate) struct Scanner<'a> {
     executable: &'a Path,
     clients: Vec<ScannerClient>,
@@ -218,6 +226,10 @@ pub(crate) struct Scanner<'a> {
     cache: PathBuf,
     whole: WholeReports,
     left_out: LeftOut,
+    #[cfg(windows)]
+    wsl: Option<std::sync::Arc<crate::usage::AgentWsl>>,
+    #[cfg(windows)]
+    wsl_input: RefCell<Option<crate::usage::AgentWslInput>>,
     /// What [`Scanner::newly_left_out`] said last.
     told: RefCell<Option<String>>,
 }
@@ -259,6 +271,10 @@ impl<'a> Scanner<'a> {
             cache,
             whole: WholeReports::default(),
             left_out: LeftOut::default(),
+            #[cfg(windows)]
+            wsl: None,
+            #[cfg(windows)]
+            wsl_input: RefCell::new(None),
             told: RefCell::default(),
         })
     }
@@ -298,8 +314,23 @@ impl<'a> Scanner<'a> {
         ))
     }
 
+    #[cfg(windows)]
+    pub(super) fn with_wsl(mut self, enabled: bool) -> Self {
+        self.wsl = enabled.then(Default::default);
+        self
+    }
+
     /// The usage with its days, and the latest sessions if someone wants to see them.
     pub(super) async fn overview(&self, sessions: bool) -> io::Result<Overview> {
+        #[cfg(windows)]
+        if let Some(wsl) = self.wsl.clone() {
+            let cache = self.cache.clone();
+            let clients = self.clients.clone();
+            let inputs = tokio::task::spawn_blocking(move || wsl.inputs(&cache, &clients))
+                .await
+                .map_err(io::Error::other)?;
+            self.wsl_input.replace(Some(inputs));
+        }
         let (reports, graph, partial, graph_matched) = self.usage().await?;
         let sessions = if sessions {
             self.sessions().await
@@ -484,6 +515,56 @@ impl<'a> Scanner<'a> {
         read(graph, self).await.ok()
     }
 
+    #[cfg(desktop)]
+    pub(super) fn watch(&self) -> Option<Watch> {
+        use notify::{Event, RecursiveMode, Watcher};
+        let home = crate::platform::user_home()?;
+        let chosen = |key, fallback: &str| {
+            self.environment
+                .iter()
+                .find(|(stored, value)| *stored == key && !value.is_empty())
+                .map_or_else(|| home.join(fallback), |(_, value)| PathBuf::from(value))
+        };
+        let paths = [
+            (Tool::Codex, chosen("CODEX_HOME", ".codex").join("sessions")),
+            (
+                Tool::Codex,
+                chosen("CODEX_HOME", ".codex").join("archived_sessions"),
+            ),
+            (
+                Tool::Claude,
+                chosen("CLAUDE_CONFIG_DIR", ".claude").join("projects"),
+            ),
+        ];
+        let changed = std::sync::Arc::new(tokio::sync::Notify::new());
+        let notify = changed.clone();
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+            let Ok(event) = event else { return };
+            if !event.kind.is_access()
+                && event.paths.iter().any(|path| {
+                    path.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+                })
+            {
+                notify.notify_one();
+            }
+        })
+        .ok()?;
+        let mut any = false;
+        for (tool, path) in paths {
+            if self.clients.iter().any(|client| client.tool == tool)
+                && fs::symlink_metadata(&path).is_ok_and(|info| info.is_dir())
+                && watcher.watch(&path, RecursiveMode::Recursive).is_ok()
+            {
+                any = true;
+            }
+        }
+        any.then_some(Watch {
+            _watcher: watcher,
+            changed,
+        })
+    }
+
     fn program(&self) -> Command {
         let mut command = Command::new(self.executable);
         command
@@ -499,6 +580,10 @@ impl<'a> Scanner<'a> {
             .stderr(Stdio::null())
             .stdout(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(windows)]
+        if let Some(input) = self.wsl_input.borrow().as_ref() {
+            command.env("TOKSCALE_EXTRA_DIRS", &input.folders);
+        }
         command
     }
 

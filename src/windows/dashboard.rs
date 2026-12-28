@@ -742,7 +742,7 @@ impl OverviewFrame {
             display: self.currency,
             now,
         };
-        overview.work.rows.update(&work_data);
+        overview.work.rows.update(&work_data, ui.ctx());
         egui::ScrollArea::vertical()
             .id_salt("dashboard-overview")
             .auto_shrink([false, false])

@@ -239,6 +239,7 @@ pub(super) struct Settings {
     tool: Tool,
     input: String,
     scan: Scan,
+    tool_scan: Option<ToolScan>,
     clear: Clear,
     /// Sessions kept only by the archive, once a session list has counted them.
     retained: Option<usize>,
@@ -252,6 +253,11 @@ enum Scan {
     Idle,
     Running,
     Finished(FullScan),
+}
+
+struct ToolScan {
+    tool: Tool,
+    outcome: Option<Result<(), &'static str>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -268,6 +274,7 @@ pub(super) enum Change {
     None,
     Restart,
     FullScan,
+    ToolScan(Tool),
     ClearArchive,
     /// Whether the Tools list keeps the two versions of Qoder apart.
     SeparateQoder(bool),
@@ -287,6 +294,7 @@ impl Settings {
             tool: Tool::Codex,
             input: String::new(),
             scan: Scan::default(),
+            tool_scan: None,
             clear: Clear::default(),
             retained: None,
             wsl: Panel::default(),
@@ -404,6 +412,7 @@ impl Settings {
     /// An old scan ends without an answer when the collector restarts. A clear still answers.
     pub(super) fn restarted(&mut self, clearing: bool) {
         self.scan = Scan::Idle;
+        self.tool_scan = None;
         self.retained = None;
         if clearing {
             self.clear = Clear::Running;
@@ -417,6 +426,27 @@ impl Settings {
 
     pub(super) fn scan_finished(&mut self, outcome: FullScan) {
         self.scan = Scan::Finished(outcome);
+    }
+
+    pub(super) fn tool_scan_started(&mut self, tool: Tool) {
+        self.tool_scan = Some(ToolScan {
+            tool,
+            outcome: None,
+        });
+    }
+
+    pub(super) fn tool_scan_finished(&mut self, tool: Tool, outcome: Result<(), &'static str>) {
+        if let Some(scan) = self.tool_scan.as_mut().filter(|scan| scan.tool == tool) {
+            scan.outcome = Some(outcome);
+        }
+    }
+
+    fn scanning(&self) -> bool {
+        self.scan == Scan::Running
+            || self
+                .tool_scan
+                .as_ref()
+                .is_some_and(|scan| scan.outcome.is_none())
     }
 
     pub(super) fn archive_cleared(&mut self, cleared: bool) {
@@ -567,7 +597,17 @@ impl Settings {
                 },
                 usage: usage(tool),
                 today: Local::now().date_naive(),
-                scanning: self.scan == Scan::Running,
+                scanning: self.scanning(),
+                scan_note: self
+                    .tool_scan
+                    .as_ref()
+                    .filter(|scan| scan.tool == tool)
+                    .map(|scan| match scan.outcome {
+                        None => "Scanning today's usage…",
+                        Some(Ok(())) => "Today's usage updated.",
+                        Some(Err(note)) => note,
+                    }),
+                minimax_wsl: tool == Tool::Mcode && self.wsl.tools().any(|inside| inside == tool),
                 separate: matches!(tool, Tool::Qoder | Tool::QoderCn)
                     .then(|| Options::of(ui.ctx()).separate_qoder),
             };
@@ -580,9 +620,8 @@ impl Settings {
             details,
         );
         match press {
-            Some((_, Press::Scan)) => {
-                self.scan = Scan::Running;
-                change = Change::FullScan;
+            Some((tool, Press::Scan)) => {
+                change = Change::ToolScan(tool);
             }
             Some((_, Press::Separate(separate))) => change = Change::SeparateQoder(separate),
             Some((_, Press::Reveal(path))) => {
@@ -620,7 +659,7 @@ impl Settings {
                 label,
                 first,
             );
-            let running = self.scan == Scan::Running;
+            let running = self.scanning();
             let label = if running { "Scanning…" } else { "Start scan" };
             if button_row(ui, "Full scan", label, !running).clicked() {
                 self.scan = Scan::Running;

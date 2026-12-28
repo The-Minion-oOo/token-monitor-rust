@@ -338,6 +338,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn files_at_the_minimax_wsl_cap_are_read_and_larger_files_are_skipped() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("messages.jsonl");
+        let file = File::create(&path).unwrap();
+        file.set_len(MAX_FILE_BYTES).unwrap();
+        let mut budget = MAX_FILE_BYTES * 2;
+        let kept = bounded_read(&path, MAX_FILE_BYTES, &mut budget, &|| false).unwrap();
+        assert_eq!(kept.len() as u64, MAX_FILE_BYTES);
+        file.set_len(MAX_FILE_BYTES + 1).unwrap();
+        assert!(bounded_read(&path, MAX_FILE_BYTES, &mut budget, &|| false).is_none());
+        assert_eq!(budget, MAX_FILE_BYTES);
+    }
+
+    #[test]
     fn named_profile_keeps_ordered_usage_without_copying_transcripts_or_databases() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");

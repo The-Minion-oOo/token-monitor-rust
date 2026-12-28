@@ -8,9 +8,17 @@ Use **Load Windows entries into draft** to start a shared model alias or pricing
 
 The Hub saves shared documents with its profile. Authorized readers can request the value at `/api/sync/settings/<kind>`. The live usage stream carries the three revision numbers. Quota cards use shared labels when a successful quota check identifies an account, plan, or project. [Javis shared settings contract](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md)
 
+## Automatic model settings
+
+In **Shared settings**, choose **Start with Windows values** or **Start with Hub values**. This decides which value wins when the same model already has an alias or rate on both sides. Entries unique to either side are kept. After that choice, edits and removals follow this Hub in the background. **Stop automatic sync** leaves the saved model settings on each device.
+
+Model aliases affect the display. Choose **Off**, **Group duplicates**, or **Hide provider prefixes** in **Models and pricing**. Several model IDs can use the same display name. Custom rates still apply to the recorded model IDs.
+
 ## Codex account labels
 
 Connect to a saved Hub and open the Codex Limits card. Use **Shared account label** to save a name or clear it. The name can be an email address of up to 64 characters, which **Mask account emails** hides like any other. The card uses the label for the verified Codex workspace, even when two workspaces use the same sign-in email.
+
+When a saved Hub is connected, reorder verified accounts with the drag handle or the keyboard. The Hub receives their verified keys and keeps accounts that exist only on other devices. Accounts without a verified identity can still be ordered on this computer.
 
 You can save an edit while that Hub reconnects. The app keeps the edit across a restart and sends it when the same saved Hub is available again. Other account names and provider settings stay in place. Changing a saved Hub’s address or secret gives that connection a separate set of pending edits. [Account label replay](../benchmarks/windows_hub_codex_labels.py)
 

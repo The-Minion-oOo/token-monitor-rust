@@ -6,7 +6,7 @@ use super::{Account, DETAILS, ends, font, line};
 use crate::desktop_locale::{fill, language, phrase};
 use crate::desktop_look::rows::segment_button;
 use crate::desktop_look::{Look, bold_font};
-use crate::windows::limit_history::{Chart, DAYS};
+use crate::windows::limit_history::{Chart, DAYS, spend_days};
 use crate::windows::limit_readings::{End, Window};
 use crate::windows::limit_settings;
 use chrono::{DateTime, Local, TimeDelta, Utc};
@@ -18,7 +18,7 @@ const WIDTH: f32 = 286.0;
 /// Opens the card from `area`, where the meters of the account are.
 pub(super) fn attach(ui: &Ui, area: Rect, account: &Account, windows: &[Window], color: Color32) {
     let opens = limit_settings::history_card(ui.ctx());
-    if opens == QuotaHistory::Off || !windows.iter().any(|window| window.used.is_some()) {
+    if opens == QuotaHistory::Off || !windows.iter().any(history_window) {
         return;
     }
     let id = ui.scope_id().with(("history", account.place));
@@ -46,6 +46,14 @@ pub(super) fn attach(ui: &Ui, area: Rect, account: &Account, windows: &[Window],
         .show(|ui| card(ui, account, windows, color));
 }
 
+fn history_window(window: &Window) -> bool {
+    window.used.is_some()
+        || window
+            .spend
+            .as_ref()
+            .is_some_and(|spend| spend.counter.is_some())
+}
+
 /// The window chosen last for this provider, else its weekly one, else its first one.
 fn chosen<'a>(ui: &Ui, provider: &str, windows: &[&'a Window]) -> Option<&'a Window> {
     let last = limit_settings::history_window(ui.ctx(), provider);
@@ -59,14 +67,12 @@ fn chosen<'a>(ui: &Ui, provider: &str, windows: &[&'a Window]) -> Option<&'a Win
 fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
     let Some(quota) = &account.quota else { return };
     let provider = account.entry().id;
-    let counted: Vec<_> = windows.iter().filter(|own| own.used.is_some()).collect();
+    let counted: Vec<_> = windows.iter().filter(|own| history_window(own)).collect();
     let Some(window) = chosen(ui, provider, &counted) else {
         return;
     };
     let now = Utc::now();
-    let Some(chart) = Chart::new(quota, window, now) else {
-        return;
-    };
+    let chart = Chart::new(quota, window, now);
     let look = Look::of(ui);
     let language = language(ui);
     let (small, body) = (font(ui, 10.0), font(ui, 11.0));
@@ -117,6 +123,30 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
             muted(ui, &detail.text(language));
         }
     }
+    if let Some(spend) = &window.spend
+        && spend.counter.is_some()
+    {
+        let days = spend_days(quota, window, now);
+        let peak = days.iter().flatten().copied().fold(1.0, f64::max);
+        ui.add_space(8.0);
+        ui.label(phrase(ui, "Daily spending"));
+        let bars = days.map(|day| day.map(|amount| (amount / peak) as f32));
+        let picked = ui
+            .push_id("spend-days", |ui| draw_days(ui, bars, color))
+            .inner;
+        let index = picked.unwrap_or(DAYS - 1);
+        let name = if index == DAYS - 1 {
+            phrase(ui, "Today").to_owned()
+        } else {
+            date(now - TimeDelta::days((DAYS - 1 - index) as i64))
+        };
+        let amount = days[index].map_or_else(
+            || phrase(ui, "Insufficient data").to_owned(),
+            |amount| format!("{} {amount:.2}", spend.currency),
+        );
+        muted(ui, &format!("{name} · {amount}"));
+    }
+    let Some(chart) = chart else { return };
     ui.add_space(8.0);
     let trend = if chart.cycle {
         phrase(ui, "Remaining over time").to_owned()
@@ -147,7 +177,7 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
     let range = (range.as_str(), &small, look.muted);
     ends(ui, row, 0.0, [(heading, &body, look.text), range]);
     ui.add_space(8.0);
-    let picked = draw_days(ui, &chart, color);
+    let picked = draw_days(ui, chart.bars(), color);
     let day = |index: usize| date(now - TimeDelta::days((DAYS - 1 - index) as i64));
     ui.add_space(5.0);
     let row = line(ui, 13.0);
@@ -244,7 +274,7 @@ fn draw_trend(
 }
 
 /// The bar of each day. Returns the one under the pointer.
-fn draw_days(ui: &mut Ui, chart: &Chart, color: Color32) -> Option<usize> {
+fn draw_days(ui: &mut Ui, values: [Option<f32>; DAYS], color: Color32) -> Option<usize> {
     let look = Look::of(ui);
     let rect = line(ui, 52.0);
     // A click does nothing, but the card stays open while the pointer is on it.
@@ -254,7 +284,7 @@ fn draw_days(ui: &mut Ui, chart: &Chart, color: Color32) -> Option<usize> {
     let picked = picked.map(|at| (((at.x - rect.left()) / step) as usize).min(DAYS - 1));
     let base = Stroke::new(1.0, look.line(0.13));
     ui.painter().hline(rect.x_range(), rect.bottom(), base);
-    for (index, bar) in chart.bars().into_iter().enumerate() {
+    for (index, bar) in values.into_iter().enumerate() {
         let Some(bar) = bar else { continue };
         let middle = rect.left() + step * index as f32 + (step - 3.0) / 2.0;
         let half = ((step - 3.0) / 2.0).min(5.0);

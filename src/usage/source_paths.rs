@@ -967,6 +967,16 @@ fn read_kimi_share(config: &Path) -> Option<PathBuf> {
     (!path.trim().is_empty()).then(|| PathBuf::from(path))
 }
 
+fn antigravity_transcript_roots(roots: Vec<PathBuf>) -> impl Iterator<Item = (Tool, PathBuf)> {
+    let mut seen = BTreeSet::new();
+    roots
+        .into_iter()
+        .filter(move |root| seen.insert(root.clone()))
+        .flat_map(|root| {
+            ["conversations", "brain"].map(|name| (Tool::Antigravity, root.join(name)))
+        })
+}
+
 fn ide_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
     let roaming = env_path("APPDATA").unwrap_or_else(|| home.join("AppData/Roaming"));
     let local = env_path("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData/Local"));
@@ -1004,17 +1014,21 @@ fn ide_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
     let gemini = home.join(".gemini");
     let own = nonblank_path("GEMINI_CLI_HOME").filter(|own| !same_folder(own, &gemini));
     let command_line = own.as_ref().unwrap_or(&gemini);
-    let mut antigravity = ["antigravity-cli", "antigravity-acp"]
-        .map(|app| command_line.join(app))
-        .to_vec();
+    let mut antigravity: Vec<_> = ["ANTIGRAVITY_HOME", "ANTIGRAVITY_DATA_DIR"]
+        .into_iter()
+        .filter_map(nonblank_path)
+        .collect();
+    antigravity.extend(["antigravity-cli", "antigravity-acp"].map(|app| command_line.join(app)));
     for gemini in std::iter::once(&gemini).chain(&own) {
-        let apps = ["antigravity", "antigravity-ide", "antigravity-insiders"];
+        let apps = [
+            "antigravity",
+            "antigravity-ide",
+            "antigravity-insiders",
+            "antigravity-backup",
+        ];
         antigravity.extend(apps.map(|app| gemini.join(app)));
     }
-    for app in antigravity {
-        let paths = ["conversations", "brain"].map(|name| app.join(name));
-        roots.extend(owned(Tool::Antigravity, paths));
-    }
+    roots.extend(antigravity_transcript_roots(antigravity));
     let exporter = env::var("COPILOT_OTEL_FILE_EXPORTER_PATH")
         .ok()
         .map(|path| PathBuf::from(path.trim()))
@@ -1171,6 +1185,22 @@ pub(super) fn has_cursor_exports(root: PathBuf) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn antigravity_reads_only_transcript_folders_from_explicit_roots() {
+        let home = PathBuf::from("fixture-antigravity");
+        let data = PathBuf::from("fixture-data");
+        let roots = antigravity_transcript_roots(vec![home.clone(), data.clone(), home.clone()]);
+        assert_eq!(
+            roots.collect::<Vec<_>>(),
+            [
+                (Tool::Antigravity, home.join("conversations")),
+                (Tool::Antigravity, home.join("brain")),
+                (Tool::Antigravity, data.join("conversations")),
+                (Tool::Antigravity, data.join("brain")),
+            ]
+        );
+    }
     use notify::{RecursiveMode, Watcher};
     use std::collections::BTreeSet;
     use std::fs;

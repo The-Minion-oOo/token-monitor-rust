@@ -655,6 +655,7 @@ mod tests {
             kind: crate::device_kind::Kind::Desktop,
             system: String::new(),
             stale: false,
+            observed_at: None,
             usage: DeviceUsage::from_local(
                 Some(codex + claude),
                 None,
@@ -751,22 +752,25 @@ mod tests {
         let live: Arc<[HomeSession]> = Arc::new([split]);
         let folder = tempfile::tempdir().unwrap();
         let mut rows = Rows::default();
-        rows.update(&dashboard_work::Data {
-            report: Some(&report),
-            error: false,
-            totals: None,
-            range_total: None,
-            range_cost: None,
-            parts: None,
-            attribution: None,
-            live: &live,
-            current: true,
-            rate: None,
-            aliases: &Default::default(),
-            devices: None,
-            display: crate::windows::currency::Settings::open(folder.path()).display(),
-            now: chrono::DateTime::from_timestamp_millis(NOW_MS).unwrap(),
-        });
+        rows.update(
+            &dashboard_work::Data {
+                report: Some(&report),
+                error: false,
+                totals: None,
+                range_total: None,
+                range_cost: None,
+                parts: None,
+                attribution: None,
+                live: &live,
+                current: true,
+                rate: None,
+                aliases: &Default::default(),
+                devices: None,
+                display: crate::windows::currency::Settings::open(folder.path()).display(),
+                now: chrono::DateTime::from_timestamp_millis(NOW_MS).unwrap(),
+            },
+            &egui::Context::default(),
+        );
         let graph = Graph::sessions(
             "This device",
             Language::default(),

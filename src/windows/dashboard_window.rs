@@ -2,6 +2,7 @@ use super::activity::ActivityView;
 mod devices;
 mod header;
 mod rates;
+pub(super) use rates::Rates as NativeRates;
 mod settings_popup;
 
 use super::activity_stage::{self, Metric, Stage};

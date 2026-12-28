@@ -410,6 +410,69 @@ mod tests {
     }
 
     #[test]
+    fn after_first_adoption_a_late_reply_preserves_a_new_local_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let kind = Kind::ModelAliases;
+        let mut settings = model_settings::Settings::open(dir.path(), dir.path());
+        let set =
+            |alias: &str| json!({"modelAliases":{"gpt-5.4":alias},"modelAliasGrouping":"off"});
+        settings.apply_shared(kind, &set("Local")).unwrap();
+        let mut sync = Automatic::open(dir.path());
+        sync.store(Some(Enabled {
+            destination: "one".into(),
+            first: First::Hub,
+            documents: BTreeMap::new(),
+        }))
+        .unwrap();
+        sync.select(Some("one".into()));
+        let revisions = [Some(1), None, None];
+        assert!(matches!(
+            sync.next(revisions, &ctx, &mut settings),
+            Some(Step::Send(Kind::ModelAliases, Request::Read, None))
+        ));
+        let document = |revision, value| Document {
+            revision,
+            value,
+            ..Document::default()
+        };
+        let remote = document(1, set("Hub"));
+        sync.reply(
+            kind,
+            Request::Read,
+            Ok(SettingsOutcome::Read(remote)),
+            &mut settings,
+            &ctx,
+        );
+        assert!(matches!(
+            sync.next(revisions, &ctx, &mut settings),
+            Some(Step::Applied(model_settings::Change::Alias))
+        ));
+        assert_eq!(settings.shared_draft(kind).unwrap(), set("Hub"));
+
+        settings.apply_shared(kind, &set("First edit")).unwrap();
+        let Some(Step::Send(_, pending, Some((1, outgoing)))) =
+            sync.next(revisions, &ctx, &mut settings)
+        else {
+            panic!("queue the local edit on the acknowledged revision");
+        };
+        settings.apply_shared(kind, &set("Second edit")).unwrap();
+        let change = sync.reply(
+            kind,
+            pending,
+            Ok(SettingsOutcome::Saved(document(2, outgoing))),
+            &mut settings,
+            &ctx,
+        );
+        assert!(matches!(change, model_settings::Change::None));
+        assert_eq!(settings.shared_draft(kind).unwrap(), set("Second edit"));
+        assert!(matches!(
+            sync.next([Some(2), None, None], &ctx, &mut settings),
+            Some(Step::Send(_, Request::Write { .. }, Some((2, _))))
+        ));
+    }
+
+    #[test]
     fn saved_consent_applies_only_to_the_selected_destination() {
         let dir = tempfile::tempdir().unwrap();
         let mut sync = Automatic::open(dir.path());

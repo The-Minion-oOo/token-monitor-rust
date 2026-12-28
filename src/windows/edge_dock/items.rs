@@ -45,6 +45,8 @@ pub(super) enum Item {
     LiveRate {
         #[serde(default)]
         per_minute: bool,
+        #[serde(default)]
+        all_devices: bool,
     },
     Sessions {
         #[serde(default)]
@@ -159,7 +161,7 @@ impl Item {
                 Period::AllTime => "Total",
                 Period::Today | Period::Yesterday => period.label(),
             },
-            Self::LiveRate { per_minute } => surface_facts::rate_unit(per_minute),
+            Self::LiveRate { per_minute, .. } => surface_facts::rate_unit(per_minute),
             Self::CacheHit => "Cache",
             Self::Limits { provider, .. } => provider.short_label(),
             Self::Sessions { .. } | Self::Refresh => self.name(),
@@ -210,9 +212,14 @@ impl Item {
                 );
                 switch_row(ui, "Show cost on the rail", show_cost);
             }
-            Self::LiveRate { per_minute } => {
+            Self::LiveRate {
+                per_minute,
+                all_devices,
+            } => {
                 let units = [(false, "Tokens per second"), (true, "Tokens per minute")];
                 choices(ui, "Rate", per_minute, &units);
+                let scopes = [(false, "This device"), (true, "All devices")];
+                choices(ui, "Device source", all_devices, &scopes);
                 note(ui, "Uses the timing recorded with new replies.");
             }
             Self::Sessions {
@@ -346,7 +353,13 @@ pub(super) fn editor(
                 period,
                 show_cost: true,
             });
-            let rates = [Item::LiveRate { per_minute: false }, Item::CacheHit];
+            let rates = [
+                Item::LiveRate {
+                    per_minute: false,
+                    all_devices: false,
+                },
+                Item::CacheHit,
+            ];
             let sessions = Item::Sessions {
                 running_only: false,
                 by_tool: false,
@@ -535,9 +548,13 @@ impl Item {
                     cell.measures[1] = cost;
                 }
             }
-            Self::LiveRate { per_minute } => {
-                cell.value = facts.rate_text(per_minute).0;
-                cell.measures[0] = facts.rate.map(|rate| {
+            Self::LiveRate {
+                per_minute,
+                all_devices,
+            } => {
+                let reading = facts.rate_for(all_devices);
+                cell.value = facts.format_rate(reading, per_minute).0;
+                cell.measures[0] = reading.map(|rate| {
                     let value = if per_minute {
                         rate.tokens_per_minute
                     } else {
@@ -549,14 +566,14 @@ impl Item {
                     true => RateUnit::TokensPerMinute,
                     false => RateUnit::TokensPerSecond,
                 };
-                let (state, rows, until) = cards::live_rate(facts, unit);
+                let (state, rows, until) = cards::live_rate(facts, unit, all_devices);
                 cell.rows = rows;
                 if cell.rows.is_empty() {
                     cell.rows.push(language.phrase(state).to_owned().into());
                 } else {
                     cell.note = language.phrase(state).into();
                 }
-                let rate = facts.rate.map(|reading| reading.expires);
+                let rate = reading.map(|reading| reading.expires);
                 expiry = [until, rate].into_iter().flatten().min();
             }
             Self::Sessions {
@@ -934,7 +951,10 @@ pub(super) mod tests {
             .into_iter()
             .chain(periods)
             .chain([
-                Item::LiveRate { per_minute: false },
+                Item::LiveRate {
+                    per_minute: false,
+                    all_devices: false,
+                },
                 Item::Sessions {
                     running_only: false,
                     by_tool: true,
@@ -1235,7 +1255,10 @@ pub(super) mod tests {
         assert_eq!(grouped.rows.len(), 8);
         assert_eq!(texts(&grouped)[0], "Claude · 1 running");
 
-        let idle = cell(Item::LiveRate { per_minute: false });
+        let idle = cell(Item::LiveRate {
+            per_minute: false,
+            all_devices: false,
+        });
         assert_eq!((idle.label, idle.value.as_str()), ("tok/s", "—"));
         let reading = crate::live_rate::Reading {
             tokens_per_second: 42.5,
@@ -1243,7 +1266,11 @@ pub(super) mod tests {
             expires: Instant::now() + Duration::from_secs(8),
         };
         let (active, expiry) = with_facts(Some(reading), |facts| {
-            Item::LiveRate { per_minute: true }.cell(facts, &style(false, false), Utc::now())
+            Item::LiveRate {
+                per_minute: true,
+                all_devices: false,
+            }
+            .cell(facts, &style(false, false), Utc::now())
         });
         assert_eq!((active.label, active.value.as_str()), ("TPM", "12.3K"));
         assert_eq!(texts(&active), ["Waiting for activity"]);

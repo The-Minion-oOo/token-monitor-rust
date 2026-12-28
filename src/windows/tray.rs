@@ -1388,7 +1388,7 @@ mod tests {
         };
         let (mut commands, callbacks) = MenuCommands::new().unwrap();
         let initial = commands.menu(&[]).unwrap();
-        let original_ids = view_ids(&initial, 11);
+        let original_ids = view_ids(&initial, 12);
         assert!(original_ids.iter().all(|id| *id != 0 && *id != u32::MAX));
         assert_eq!(
             original_ids
@@ -1402,10 +1402,10 @@ mod tests {
             .collect::<Vec<_>>();
         let expanded = commands.menu(&rows).unwrap();
         drop(initial);
-        assert_eq!(view_ids(&expanded, 17), original_ids);
+        assert_eq!(view_ids(&expanded, 18), original_ids);
         let collapsed = commands.menu(&[]).unwrap();
         drop(expanded);
-        assert_eq!(view_ids(&collapsed, 11), original_ids);
+        assert_eq!(view_ids(&collapsed, 12), original_ids);
 
         assert!(commands.sync_recap(Some(2025)));
         assert!(commands.sync_recap(Some(2026)));
@@ -1418,7 +1418,7 @@ mod tests {
         let (_, action) = callbacks.iter().find(|(id, _)| id == item.id()).unwrap();
         assert!(matches!(action.action(), Action::Recap));
         assert!(commands.sync_recap(None));
-        assert_eq!(collapsed.items().len(), 11);
+        assert_eq!(collapsed.items().len(), 12);
         let version = collapsed.items()[8].as_menuitem().unwrap().text();
         assert_eq!(version, format!("Version {}", env!("CARGO_PKG_VERSION")));
 

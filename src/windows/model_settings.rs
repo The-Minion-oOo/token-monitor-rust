@@ -785,7 +785,7 @@ impl Settings {
             let extra = ui.label(phrase(ui, "Other model IDs"));
             ui.add(
                 rows::text_edit(&mut editor.extra_ids)
-                    .hint_text(phrase(ui, "Separate model IDs with commas"))
+                    .hint_text(phrase(ui, "Comma-separated IDs"))
                     .desired_width(220.0)
                     .char_limit(4096),
             )
@@ -1042,6 +1042,25 @@ mod tests {
         settings.save_rates(false).unwrap();
         let saved = settings.saved_models.as_ref().unwrap();
         assert_eq!(saved["gpt-5.4"][..3], [Some(2.5), Some(9.0), Some(0.25)]);
+    }
+
+    #[test]
+    fn all_saved_rate_columns_keep_explicit_zero_and_missing_distinct() {
+        let rules = json!({
+            "input_cost_per_token":0.000002,
+            "output_cost_per_million_tokens":5,
+            "cache_read_input_token_cost_per_million_tokens":0,
+            "cache_creation_input_token_cost_per_million_tokens":1.25,
+            "cache_creation_input_token_cost_per_million_tokens_above_1hr":2
+        });
+        assert_eq!(
+            rates_of(&rules),
+            [Some(2.0), Some(5.0), Some(0.0), Some(1.25), Some(2.0)]
+        );
+        assert_eq!(
+            rates_of(&json!({"input_cost_per_million_tokens":0})),
+            [Some(0.0), None, None, None, None]
+        );
     }
 
     #[test]

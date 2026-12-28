@@ -2451,6 +2451,8 @@ struct TrayApp {
     tool_list: tool_list::Settings,
     export: export::Settings,
     live_rate: live_rate::Tracker,
+    native_rates: dashboard_window::NativeRates,
+    fleet_rate: Option<live_rate::Reading>,
     live_rate_enabled: bool,
     reported_rate: Option<(bool, f64, f64)>,
     settings: settings::Navigation,
@@ -2489,6 +2491,7 @@ struct TrayApp {
     detail_revision: u64,
     hub_observed_at: Option<DateTime<Utc>>,
     snapshot_partial: bool,
+    snapshot_sequence: Option<u64>,
     /// The sessions, details and projects that the last summary could have.
     /// What the connected and the own Hub get.
     hub_choices: [(SessionSharing, bool); 2],
@@ -2743,6 +2746,8 @@ impl TrayApp {
             tool_list: tool_list::Settings::open(&state_root),
             export,
             live_rate: live_rate::Tracker::default(),
+            native_rates: Default::default(),
+            fleet_rate: None,
             live_rate_enabled,
             reported_rate: None,
             settings: settings::Navigation::default(),
@@ -2776,6 +2781,7 @@ impl TrayApp {
             detail_revision: 0,
             hub_observed_at: None,
             snapshot_partial: false,
+            snapshot_sequence: None,
             hub_choices: Default::default(),
             hub_stale: false,
             usage_senders: [&state_root; 2]
@@ -3770,6 +3776,7 @@ impl TrayApp {
                     kind: crate::device_kind::host(),
                     system: "Windows".to_owned(),
                     stale: false,
+                    observed_at: None,
                     usage: local,
                     rate: local_rate,
                 });
@@ -3778,6 +3785,7 @@ impl TrayApp {
                     kind: peer.kind,
                     system: peer.system.clone(),
                     stale: peer.stale,
+                    observed_at: peer.observed_at.or(peer.received_at),
                     usage: read(&scope.alone(&peer.id), Default::default()),
                     rate: rates.peers.get(&peer.id).copied(),
                 });
@@ -4651,6 +4659,7 @@ impl TrayApp {
             hub.reset();
         }
         self.snapshot = None;
+        self.snapshot_sequence = None;
         self.live_models = None;
         self.snapshot_saved = false;
         self.history = None;
@@ -4987,11 +4996,13 @@ impl eframe::App for TrayApp {
                     snapshot,
                     partial,
                     refresh,
+                    sequence,
                     models,
                     archived,
                     rate,
                 } => {
                     self.collection_settings.scanned();
+                    self.snapshot_sequence = (!partial).then_some(sequence);
                     self.live_models = models
                         .filter(|(prices, _)| self.collector.is_current_price(*prices))
                         .map(|(_, models)| models);
@@ -5054,6 +5065,9 @@ impl eframe::App for TrayApp {
                 }
                 Update::Notice(collection, archive) => {
                     (self.collection_notice, self.archive_notice) = (collection, archive);
+                }
+                Update::ToolScan(tool, outcome) => {
+                    self.collection_settings.tool_scan_finished(tool, outcome);
                 }
                 Update::FullScan(outcome) => {
                     self.collection_settings.scan_finished(outcome);
@@ -5733,6 +5747,22 @@ impl eframe::App for TrayApp {
         );
         self.apply_model_settings_change(settings);
         self.sync_all_devices(ctx);
+        let tick = Instant::now();
+        let local = self.live_rate.reading(tick);
+        let feed = self
+            .all_devices
+            .feed()
+            .filter(|feed| feed.ready && feed.peers().next().is_some());
+        let feed = feed.filter(|_| self.live_rate_enabled);
+        let fleet =
+            self.native_rates
+                .native(feed, local.filter(|_| feed.is_some()), Utc::now(), tick);
+        if std::mem::replace(&mut self.fleet_rate, fleet) != fleet {
+            self.invalidate_surfaces();
+        }
+        if let Some(rate) = self.fleet_rate {
+            ctx.request_repaint_after(rate.expires.saturating_duration_since(tick));
+        }
         if self.dashboard_window.reading() {
             let hosted = self.hub.as_ref().map(|hub| hub.address);
             self.dashboard_window.sync_devices(
@@ -5881,7 +5911,11 @@ impl eframe::App for TrayApp {
                 ),
         );
         let fresh = self.usage_freshness();
-        let rate = self.live_rate.reading(Instant::now());
+        let rate = if self.home_settings.rate_all_devices() && self.all_devices.any() {
+            self.fleet_rate
+        } else {
+            self.live_rate.reading(Instant::now())
+        };
         let compact = detail_tokens::compact(ctx);
         if self.edge_dock.wants()[0] {
             self.reset_forecast.follow(ctx);
@@ -5921,6 +5955,8 @@ impl eframe::App for TrayApp {
             retained_days: &self.retained_history_days,
             quotas,
             rate: *rate,
+            fleet_rate: self.fleet_rate,
+            local_rate: self.live_rate.reading(tick),
             compact: *compact,
             details: surface_facts::Details {
                 sessions: &self.home_sessions,
@@ -5928,6 +5964,7 @@ impl eframe::App for TrayApp {
                 titles: !self.session_settings.titles_hidden(),
                 aliases: &self.model_settings.aliases,
                 rates: &self.live_rate,
+                fleet_history: self.native_rates.native_history(),
                 accounts: &self.limit_accounts,
             },
         };
@@ -6448,6 +6485,7 @@ mod tests {
                     snapshot,
                     partial: false,
                     refresh: 0,
+                    sequence: 1,
                     models: Some((0, Box::new(models()))),
                     archived: None,
                     rate: None,

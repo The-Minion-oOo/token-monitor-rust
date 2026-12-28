@@ -593,6 +593,27 @@ impl TrayApp {
             Change::None => {}
             Change::Restart => self.restart_collection(ctx, false),
             Change::FullScan => self.collector.full_scan(),
+            Change::ToolScan(tool) => {
+                self.collection_settings.tool_scan_started(tool);
+                let sent = self
+                    .snapshot_sequence
+                    .zip(self.snapshot.as_ref())
+                    .is_some_and(|(sequence, snapshot)| {
+                        self.collector.scan_tool(crate::usage::ToolScan {
+                            tool,
+                            sequence,
+                            prices: self.collector.price_revision(),
+                            snapshot: snapshot.clone(),
+                            models: self.live_models.clone(),
+                        })
+                    });
+                if !sent {
+                    self.collection_settings.tool_scan_finished(
+                        tool,
+                        Err("Refresh today's usage before scanning one tool."),
+                    );
+                }
+            }
             Change::ClearArchive => self.restart_collection(ctx, true),
             Change::SeparateQoder(separate) => self.display.separate_qoder(ctx, separate),
         }

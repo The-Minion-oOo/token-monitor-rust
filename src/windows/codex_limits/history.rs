@@ -160,6 +160,27 @@ fn add_up(samples: &[Sample], bucket: &str, spend: &mut Spend, now: DateTime<Utc
     }
 }
 
+pub(in crate::windows) fn spend_key(window: &limit_readings::Window) -> Option<String> {
+    let spend = window.spend.as_ref()?;
+    Some(format!("{} {}", window.label, spend.currency))
+}
+
+pub(in crate::windows) fn spend_readings(
+    samples: &[Sample],
+    window: &limit_readings::Window,
+) -> Vec<(DateTime<Utc>, f64, DateTime<Utc>)> {
+    let Some(key) = spend_key(window) else {
+        return Vec::new();
+    };
+    samples
+        .iter()
+        .filter_map(|sample| {
+            let amount = sample.amounts.iter().find(|amount| amount.bucket == key)?;
+            Some((sample.checked, amount.spent, amount.since))
+        })
+        .collect()
+}
+
 /// When each sample read this window, how much was used and when it resets.
 pub(in crate::windows) fn readings(
     samples: &[Sample],

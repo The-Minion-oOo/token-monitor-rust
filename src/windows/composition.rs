@@ -120,6 +120,7 @@ enum Style {
     Reset,
     Tokens,
     Cost,
+    Balance,
     LiveRate,
     DoubleInfo,
     CustomText,
@@ -154,6 +155,7 @@ impl Style {
                 (Self::Reset, "Reset time"),
                 (Self::Tokens, "Tokens"),
                 (Self::Cost, "Cost"),
+                (Self::Balance, "Balance"),
                 (Self::LiveRate, "Live token rate"),
                 (Self::DoubleInfo, "Two-line information"),
                 (Self::CustomText, "Custom text"),
@@ -205,6 +207,7 @@ enum Metric {
     Reset,
     Tokens,
     Cost,
+    Balance,
     LiveRate,
     Text,
     #[default]
@@ -213,17 +216,21 @@ enum Metric {
 }
 
 impl Metric {
-    const ALL: [(Self, &str); 6] = [
+    const ALL: [(Self, &str); 7] = [
         (Self::Percent, "Percentage"),
         (Self::PercentReset, "Percentage + reset"),
         (Self::Reset, "Reset time"),
         (Self::Tokens, "Tokens"),
         (Self::Cost, "Cost"),
+        (Self::Balance, "Balance"),
         (Self::LiveRate, "Live token rate"),
     ];
 
     fn is_limit(self) -> bool {
-        matches!(self, Self::Percent | Self::PercentReset | Self::Reset)
+        matches!(
+            self,
+            Self::Percent | Self::PercentReset | Self::Reset | Self::Balance
+        )
     }
 }
 
@@ -308,6 +315,7 @@ struct Row {
     full_cost: bool,
     decimals: Option<u8>,
     per_minute: bool,
+    rate_all_devices: bool,
     text: String,
 }
 
@@ -360,6 +368,7 @@ impl Item {
             Style::PercentReset => Some(Metric::PercentReset),
             Style::Tokens => Some(Metric::Tokens),
             Style::Cost => Some(Metric::Cost),
+            Style::Balance => Some(Metric::Balance),
             Style::LiveRate => Some(Metric::LiveRate),
             Style::CustomText | Style::DoubleCustomText => Some(Metric::Text),
             _ => Some(Metric::Percent),
@@ -496,6 +505,24 @@ impl Row {
             Metric::LiveRate => {
                 let units = [(false, "Tokens per second"), (true, "Tokens per minute")];
                 choices(ui, "Rate", &mut self.per_minute, &units);
+                let devices = [(false, "This device"), (true, "All devices")];
+                choices(ui, "Device source", &mut self.rate_all_devices, &devices);
+            }
+            Metric::Balance => {
+                let mut tools = vec![(None, "First available balance")];
+                tools.extend(
+                    limit_readings::offered(quotas, self.provider)
+                        .into_iter()
+                        .map(|provider| (Some(provider), provider.label())),
+                );
+                let before = self.provider;
+                pick(ui, "AI tool", &mut self.provider, &tools);
+                if self.provider != before {
+                    self.account = AccountChoice::default();
+                }
+                if let Some(provider) = self.provider {
+                    self.account.options(ui, provider, quotas);
+                }
             }
             Metric::Tokens | Metric::Cost => {
                 let tools = [(false, "All AI tools"), (true, "Most recently active tool")];
@@ -1021,10 +1048,14 @@ impl Reader<'_> {
     }
 
     fn rate(&self, per_minute: bool) -> Text {
-        let (value, unit) = self.facts.rate_text(per_minute);
+        self.rate_from(self.facts.rate, per_minute)
+    }
+
+    fn rate_from(&self, reading: Option<crate::live_rate::Reading>, per_minute: bool) -> Text {
+        let (value, unit) = self.facts.format_rate(reading, per_minute);
         Text {
             text: format!("{value} {unit}"),
-            known: self.facts.rate.is_some(),
+            known: reading.is_some(),
         }
     }
 
@@ -1052,7 +1083,18 @@ impl Reader<'_> {
     fn part(&self, item: &Item, waits: &mut Vec<Duration>) -> Part {
         let reading = |row: &Row| {
             let quotas = self.facts.quotas.iter();
-            let quotas = quotas.filter(|quota| row.account.picks(quota));
+            let mut quotas = quotas.filter(|quota| row.account.picks(quota));
+            if row.metric == Metric::Balance {
+                return quotas.find_map(|quota| {
+                    if row.provider.is_some_and(|tool| quota.provider != tool) {
+                        return None;
+                    }
+                    let window = quota.windows.iter().find(|window| {
+                        !window.spent && (window.money.is_some() || window.credit_balance.is_some())
+                    })?;
+                    Some((quota, window))
+                });
+            }
             let lowest = || limit_readings::lowest_chosen(quotas, row.provider, row.window);
             row.metric.is_limit().then(lowest)?
         };
@@ -1138,7 +1180,21 @@ impl Reader<'_> {
         match row.metric {
             Metric::Text if row.text.trim().is_empty() => Text::missing(),
             Metric::Text => Text::known(&*row.text),
-            Metric::LiveRate => self.rate(row.per_minute),
+            Metric::LiveRate => {
+                let reading = self.facts.rate_for(row.rate_all_devices);
+                self.rate_from(reading, row.per_minute)
+            }
+            Metric::Balance => reading.map_or_else(Text::missing, |(quota, window)| {
+                let now = Utc::now();
+                let Ok(wait) = (quota.until - now).to_std() else {
+                    return Text::missing();
+                };
+                if wait.is_zero() || quota.stale {
+                    return Text::missing();
+                }
+                waits.push(wait);
+                Text::known(window.value(self.facts.compact.language, false))
+            }),
             Metric::Tokens | Metric::Cost => {
                 let usage = self.facts.range(row.period.usage_period());
                 let compact = self.facts.compact;

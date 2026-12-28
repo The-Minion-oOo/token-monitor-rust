@@ -11,6 +11,38 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub(crate) struct Activity {
+    pub(crate) at: DateTime<chrono::Utc>,
+    pub(crate) state: crate::session_activity::State,
+    pub(crate) finished: bool,
+}
+
+#[cfg(windows)]
+fn remote_activity(row: &Value, session: &Session) -> Option<Activity> {
+    use crate::session_activity::State;
+    if row["archived"].as_bool() == Some(true) {
+        return None;
+    }
+    let at = DateTime::from_timestamp_millis(session.last_active_ms?)?;
+    let ended = row["turnEnded"].as_bool();
+    let state = if ended == Some(true) {
+        State::Idle
+    } else if session.tool == Tool::Codex && row["waitingForInput"].as_bool() == Some(true) {
+        State::Waiting
+    } else if ended == Some(false) {
+        State::Running
+    } else {
+        return None;
+    };
+    Some(Activity {
+        at,
+        state,
+        finished: ended == Some(true),
+    })
+}
+
 pub(crate) struct DevicesWork {
     pub report: Arc<WorkReport>,
     /// Whether some usage of the devices is not among the sessions or the projects.
@@ -29,6 +61,8 @@ impl DevicesWork {
         let mut partial = range == ProjectRange::AllTime && !devices.is_empty();
         let mut sessions = Vec::new();
         let mut owners = Vec::new();
+        #[cfg(windows)]
+        let mut activity = BTreeMap::new();
         let mut shared = Projects::default();
         for work in devices {
             let owner = Arc::<str>::from(work.device.as_str());
@@ -36,6 +70,10 @@ impl DevicesWork {
             for row in work.sessions.values() {
                 match read_session(&work.device, row) {
                     Some(session) => {
+                        #[cfg(windows)]
+                        if let Some(state) = remote_activity(row, &session) {
+                            activity.insert(sessions.len(), state);
+                        }
                         sessions.push(session);
                         owners.push(Arc::clone(&owner));
                     }
@@ -58,6 +96,10 @@ impl DevicesWork {
         rows.sort_by_key(|project| std::cmp::Reverse(project.tokens.total()));
         let projects = ProjectReport::new(day, range, rows, totals);
         let mut report = WorkReport::new(projects, sessions, Default::default(), false);
+        #[cfg(windows)]
+        {
+            report.remote_activity = activity;
+        }
         for (row, owner) in report.sessions.iter_mut().zip(owners) {
             row.set_owner(owner);
         }
@@ -76,6 +118,13 @@ impl WorkReport {
     fn add(&mut self, other: &Self) {
         let first = self.sessions.len();
         self.sessions.extend(other.sessions.iter().cloned());
+        #[cfg(windows)]
+        self.remote_activity.extend(
+            other
+                .remote_activity
+                .iter()
+                .map(|(index, state)| (first + index, *state)),
+        );
         self.setups.extend(other.setups.iter().cloned());
         self.entries.extend(other.entries.iter().map(|entry| Entry {
             members: entry.members.iter().map(|row| first + row).collect(),
@@ -214,6 +263,28 @@ fn read_session(device: &str, row: &Value) -> Option<Session> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(windows)]
+    #[test]
+    fn remote_sessions_need_explicit_activity_and_cannot_infer_it_from_time() {
+        let mut row = json!({"sessionId":"fixture","client":"codex","lastUsedAt":"2026-12-28T11:00:00Z","totalTokens":42});
+        let session = read_session("fixture-device", &row).unwrap();
+        assert!(remote_activity(&row, &session).is_none());
+        row["turnEnded"] = false.into();
+        assert_eq!(
+            remote_activity(&row, &session).unwrap().state,
+            crate::session_activity::State::Running
+        );
+        row["waitingForInput"] = true.into();
+        assert_eq!(
+            remote_activity(&row, &session).unwrap().state,
+            crate::session_activity::State::Waiting
+        );
+        row["turnEnded"] = true.into();
+        assert!(remote_activity(&row, &session).unwrap().finished);
+        row["archived"] = true.into();
+        assert!(remote_activity(&row, &session).is_none());
+    }
 
     #[test]
     fn shared_sessions_keep_full_ids_while_labels_stay_short() {

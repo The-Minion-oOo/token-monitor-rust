@@ -6,7 +6,7 @@ use crate::desktop_look::{
     bold, display,
     marks::{self, Mark},
 };
-use crate::live_rate::{Latest, RateUnit, Tracker};
+use crate::live_rate::{Latest, RateUnit, Reading, Tracker};
 use crate::scanner_report::Counters;
 use eframe::egui::{
     Align, Color32, Event, Key, Layout, Modifiers, Popup, Pos2, Rect, Response, Role, Sense, Shape,
@@ -37,6 +37,27 @@ fn galley(ui: &Ui, text: RichText, width: f32) -> Arc<egui::Galley> {
     )
 }
 
+#[derive(Clone, Copy)]
+struct Fleet<'a> {
+    rate: Option<Reading>,
+    history: &'a std::collections::VecDeque<(Instant, Reading)>,
+}
+
+impl Fleet<'_> {
+    fn latest(self) -> Option<(Reading, bool)> {
+        self.rate
+            .map(|sample| (sample, false))
+            .or_else(|| self.history.back().map(|&(_, sample)| (sample, true)))
+    }
+}
+
+fn value(rate: Reading, unit: RateUnit) -> f64 {
+    match unit {
+        RateUnit::TokensPerSecond => rate.tokens_per_second,
+        RateUnit::TokensPerMinute => rate.tokens_per_minute,
+    }
+}
+
 /// The live rate in the middle of the footer. The pointer or the focus opens its card.
 #[derive(Default)]
 pub(super) struct Pill {
@@ -52,36 +73,50 @@ pub(super) struct Pill {
 
 impl Pill {
     /// Draws the rate in the middle of `row`. Returns true when the unit should change.
-    pub(super) fn show(
+    fn show(
         &mut self,
         ui: &mut Ui,
         row: Rect,
         tracker: &Tracker,
         unit: RateUnit,
         animated: bool,
+        fleet: Option<Fleet<'_>>,
     ) -> bool {
         let now = Instant::now();
-        let latest = tracker.latest(now);
-        if let Some(latest) = &latest {
+        let latest = fleet.is_none().then(|| tracker.latest(now)).flatten();
+        let sample = fleet.and_then(Fleet::latest).or_else(|| {
+            latest.as_ref().map(|sample| {
+                (
+                    Reading {
+                        tokens_per_second: RateUnit::TokensPerSecond.of(sample.usage),
+                        tokens_per_minute: RateUnit::TokensPerMinute.of(sample.usage),
+                        expires: sample.until,
+                    },
+                    sample.idle,
+                )
+            })
+        });
+        if let Some((sample, idle)) = sample
+            && (!idle || fleet.is_none())
+        {
             ui.ctx()
-                .request_repaint_after(latest.until.saturating_duration_since(now));
+                .request_repaint_after(sample.expires.saturating_duration_since(now));
         }
         let look = Look::of(ui);
         let body = egui::TextStyle::Body.resolve(ui.style()).size;
-        let value = latest
-            .as_ref()
-            .map_or(format!("— {}", unit.label()), |latest| {
-                reading(ui, latest.usage, unit)
-            });
-        let text = bold(ui, &value).size(body).color(look.text);
+        let shown = sample.map_or_else(
+            || format!("— {}", unit.label()),
+            |(sample, _)| format!("{} {}", amount(ui, value(sample, unit)), unit.label()),
+        );
+        let text = bold(ui, &shown).size(body).color(look.text);
         let text = galley(ui, text, MAX_WIDTH - 14.0 - 14.0 - 5.0);
         let width = 14.0 + 14.0 + 5.0 + text.size().x;
         let rect = Rect::from_center_size(row.center(), vec2(width, HEIGHT));
         let response = ui.interact(rect, ui.scope_id().with("live-rate"), Sense::click());
-        let name = accessible_name(ui, latest.as_ref(), &value, unit);
+        let name = accessible_name(ui, latest.as_ref(), sample, &shown, unit, fleet.is_some());
         response.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, &name));
 
-        let idle = latest.as_ref().is_none_or(|latest| latest.idle);
+        let idle = sample.is_none_or(|(_, idle)| idle);
         let opacity = if idle { 0.52 } else { 1.0 };
         let mut painter = ui.painter().clone();
         painter.multiply_opacity(opacity);
@@ -93,7 +128,11 @@ impl Pill {
             painter.rect_stroke(rect, 7, ring, egui::StrokeKind::Outside);
         }
         let mark = rect.left_center() + vec2(7.0 + 7.0, 0.0);
-        let (scale, glow) = self.flash(ui, tracker.revision(), !idle && animated);
+        let revision = fleet.map_or_else(
+            || tracker.revision(),
+            |fleet| fleet.rate.map_or(0, |sample| value(sample, unit).to_bits()),
+        );
+        let (scale, glow) = self.flash(ui, revision, !idle && animated);
         let mark = Rect::from_center_size(mark, egui::Vec2::splat(14.0 * scale));
         if glow > 0.0 {
             let shadow = egui::Shadow {
@@ -135,7 +174,7 @@ impl Pill {
                 let area = egui::ScrollArea::vertical().max_height(height - 22.0);
                 let area = area.show(ui, |ui| {
                     scroll_keys(ui, &response, height);
-                    card(ui, tracker, latest.as_ref(), unit, now)
+                    card(ui, tracker, latest.as_ref(), sample, unit, now, fleet)
                 });
                 area.inner
             });
@@ -203,18 +242,35 @@ impl Pill {
 }
 
 /// Everything the button and its card say, in one line.
-fn accessible_name(ui: &Ui, latest: Option<&Latest<'_>>, value: &str, unit: RateUnit) -> String {
+fn accessible_name(
+    ui: &Ui,
+    latest: Option<&Latest<'_>>,
+    sample: Option<(Reading, bool)>,
+    shown: &str,
+    unit: RateUnit,
+    fleet: bool,
+) -> String {
     let speed = unit == RateUnit::TokensPerSecond;
-    let text = match (latest.is_some_and(|latest| latest.idle), speed) {
+    let text = match (sample.is_some_and(|(_, idle)| idle), speed) {
         (false, true) => "Live generation speed ({scope}): {value}. Click to show live TPM.",
         (false, false) => "Live token burn ({scope}): {value}. Click to show live tok/s.",
         (true, true) => "Last observed generation speed ({scope}): {value}. Click to show TPM.",
         (true, false) => "Last observed token burn ({scope}): {value}. Click to show tok/s.",
     };
-    let scope = phrase(ui, "This device");
-    let mut parts = vec![fill(ui, text, &[("scope", &scope), ("value", &value)])];
+    let scope = if fleet {
+        crate::desktop_locale::text(ui, crate::desktop_locale::Text::DashboardAllDevices)
+    } else {
+        phrase(ui, "This device")
+    };
+    let mut parts = vec![fill(ui, text, &[("scope", &scope), ("value", &shown)])];
+    if let Some((sample, _)) = sample {
+        parts.push(format!(
+            "≈ {} {}",
+            amount(ui, value(sample, unit.other())),
+            unit.other().label()
+        ));
+    }
     if let Some(latest) = latest {
-        parts.push(format!("≈ {}", reading(ui, latest.usage, unit.other())));
         let models = ranked(latest, unit).into_iter();
         parts.extend(models.map(|(_, model, usage)| {
             let reading = reading(ui, usage, unit);
@@ -268,19 +324,21 @@ fn card(
     ui: &mut Ui,
     tracker: &Tracker,
     latest: Option<&Latest<'_>>,
+    sample: Option<(Reading, bool)>,
     unit: RateUnit,
     now: Instant,
+    fleet: Option<Fleet<'_>>,
 ) -> Response {
     let look = Look::of(ui);
     let body = egui::TextStyle::Body.resolve(ui.style()).size;
     let scale = body / 11.0;
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     ui.spacing_mut().interact_size.y = 0.0;
-    let live = latest.is_some_and(|latest| !latest.idle);
+    let live = sample.is_some_and(|(_, idle)| !idle);
     ui.horizontal(|ui| {
         ui.label(RichText::new(phrase(ui, "Live rate")).color(look.muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let status = match latest {
+            let status = match sample {
                 None => "Waiting for activity",
                 Some(_) if live => "Live",
                 Some(_) => "Idle",
@@ -304,9 +362,19 @@ fn card(
     let chart = width * 0.42;
     let (row, _) = ui.allocate_exact_size(vec2(width, 54.0 * scale), Sense::hover());
     let (left, right) = row.split_left_right_at_x(row.right() - chart);
-    let figure = figure(ui, left.with_max_x(left.right() - 12.0), latest, unit);
-    let history = tracker.history(now);
-    let history: Vec<_> = history.map(|(at, usage)| (at, unit.of(usage))).collect();
+    let figure = figure(ui, left.with_max_x(left.right() - 12.0), sample, unit);
+    let history: Vec<_> = if let Some(fleet) = fleet {
+        fleet
+            .history
+            .iter()
+            .map(|(at, rate)| (*at, value(*rate, unit)))
+            .collect()
+    } else {
+        tracker
+            .history(now)
+            .map(|(at, usage)| (at, unit.of(usage)))
+            .collect()
+    };
     history_chart(ui, right, &history, unit, live);
 
     let models = latest.map_or(Vec::new(), |latest| ranked(latest, unit));
@@ -334,25 +402,33 @@ fn card(
 }
 
 /// The large rate, and the other unit below it.
-fn figure(ui: &mut Ui, area: Rect, latest: Option<&Latest<'_>>, unit: RateUnit) -> Response {
+fn figure(ui: &mut Ui, area: Rect, sample: Option<(Reading, bool)>, unit: RateUnit) -> Response {
     let look = Look::of(ui);
     let scale = egui::TextStyle::Body.resolve(ui.style()).size / 11.0;
     let (size, small) = match unit {
         RateUnit::TokensPerSecond => (30.0 * scale, 13.0 * scale),
         RateUnit::TokensPerMinute => (24.0 * scale, 11.0 * scale),
     };
-    let color = match latest {
-        Some(latest) if !latest.idle => look.text,
-        _ => look.muted,
+    let color = if sample.is_some_and(|(_, idle)| !idle) {
+        look.text
+    } else {
+        look.muted
     };
-    let value = latest.map_or("—".to_owned(), |latest| amount(ui, unit.of(latest.usage)));
+    let shown = sample.map_or_else(
+        || "—".to_owned(),
+        |(sample, _)| amount(ui, value(sample, unit)),
+    );
     let label = bold(ui, unit.label()).size(small).color(look.muted);
     let label = galley(ui, label, area.width());
-    let number = display(ui, &value).size(size).color(color);
+    let number = display(ui, &shown).size(size).color(color);
     let room = area.width() - 6.0 - label.size().x;
     let number = galley(ui, number.line_height(Some(size * 1.05)), room);
-    let below = latest.map(|latest| {
-        let text = format!("≈ {}", reading(ui, latest.usage, unit.other()));
+    let below = sample.map(|(sample, _)| {
+        let text = format!(
+            "≈ {} {}",
+            amount(ui, value(sample, unit.other())),
+            unit.other().label()
+        );
         galley(ui, RichText::new(text).color(look.muted), area.width())
     });
     let height = number.size().y + below.as_ref().map_or(0.0, |text| 6.0 + text.size().y);
@@ -360,7 +436,7 @@ fn figure(ui: &mut Ui, area: Rect, latest: Option<&Latest<'_>>, unit: RateUnit) 
     let line = vec2(number.size().x + 6.0 + label.size().x, number.size().y);
     let rect = Rect::from_min_size(at, line).expand2(vec2(6.0, 2.0));
     let response = ui.interact(rect, ui.scope_id().with("figure"), Sense::click());
-    let name = format!("{value} {}", unit.label());
+    let name = format!("{shown} {}", unit.label());
     let action = phrase(ui, "Switch tok/s and TPM");
     response.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, &name));
     ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -443,7 +519,21 @@ impl TrayApp {
 
     /// The live rate in the footer. `hidden` makes room for something else there.
     pub(super) fn live_rate_ui(&mut self, ui: &mut Ui, row: Rect, hidden: bool) {
-        self.report_live_rate(self.live_rate.reading(Instant::now()));
+        let fleet =
+            (self.home_settings.rate_all_devices() && self.all_devices.any()).then(|| Fleet {
+                rate: self.fleet_rate,
+                history: self.native_rates.native_history(),
+            });
+        let reading = fleet.map_or_else(
+            || self.live_rate.reading(Instant::now()),
+            |fleet| fleet.rate,
+        );
+        self.report_live_rate(reading);
+        let fleet =
+            (self.home_settings.rate_all_devices() && self.all_devices.any()).then(|| Fleet {
+                rate: self.fleet_rate,
+                history: self.native_rates.native_history(),
+            });
         if hidden {
             self.rate_pill.hide();
             return;
@@ -452,7 +542,7 @@ impl TrayApp {
         let animated = motion::allowed();
         if self
             .rate_pill
-            .show(ui, row, &self.live_rate, unit, animated)
+            .show(ui, row, &self.live_rate, unit, animated, fleet)
         {
             self.home_settings.switch_rate_unit();
             ui.ctx().request_repaint();
@@ -605,7 +695,7 @@ mod tests {
                 let row = row.with_min_y(row.bottom() - HEIGHT);
                 if self
                     .pill
-                    .show(ui, row, &self.tracker, self.unit, self.animated)
+                    .show(ui, row, &self.tracker, self.unit, self.animated, None)
                 {
                     self.unit = self.unit.other();
                 }

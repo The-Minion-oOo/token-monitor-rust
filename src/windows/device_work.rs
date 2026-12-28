@@ -14,7 +14,7 @@ use crate::hub_client::work::{DeviceWork, Reader, Request};
 use crate::live_rate::{Rate, RateUnit};
 use crate::projects::ProjectRange;
 use crate::usage::{DevicesWork, HomeSession, SessionCost, WorkReport};
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use eframe::egui::{self, Align2, Context, Ui, pos2, vec2};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -135,6 +135,7 @@ pub(super) struct Device {
     pub kind: Kind,
     pub system: String,
     pub stale: bool,
+    pub observed_at: Option<DateTime<Utc>>,
     pub usage: DeviceUsage,
     pub rate: Option<(Rate, Instant)>,
 }
