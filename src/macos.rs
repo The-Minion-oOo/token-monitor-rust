@@ -209,7 +209,7 @@ fn tray(sender: &Sender<Action>, ctx: &Context) -> Result<TrayIcon, Box<dyn std:
         .with_menu(Box::new(menu(desktop_locale::language_of(ctx))?))
         .with_menu_on_left_click(false)
         // The menu bar shows it 18 points high, on a Retina display with twice the pixels.
-        .with_icon(Icon::from_rgba(marks::app_icon(36), 36, 36)?)
+        .with_icon(Icon::from_rgba(marks::app_icon(36, false), 36, 36)?)
         .build()?;
     let (menu_sender, menu_ctx) = (sender.clone(), ctx.clone());
     MenuEvent::set_event_handler(Some(Arc::new(move |event| {

@@ -494,13 +494,17 @@ const BESIDE: f32 = 0.78;
 fn icon(mark: Mark, height: i32, share: f32, look: Look) -> Picture {
     let (tray, color) = match mark {
         Mark::App => {
-            // It looks the same on every taskbar.
+            // Its tile and its own colors go with the taskbar or the card.
             let own = Look {
                 ink: Color32::WHITE,
                 artwork: true,
                 ..look
             };
-            let app = shape(marks::app(height as f32), height, own);
+            let app = shape(
+                marks::app(height as f32, look.ink.intensity() < 0.5),
+                height,
+                own,
+            );
             return look
                 .halo
                 .map_or_else(|| (*app).clone(), |halo| app.with_halo(halo));

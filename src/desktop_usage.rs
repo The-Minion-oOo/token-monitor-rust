@@ -57,7 +57,7 @@ pub(crate) fn viewport() -> egui::ViewportBuilder {
         egui::IconData::default()
     } else {
         egui::IconData {
-            rgba: marks::app_icon(48),
+            rgba: marks::app_icon(48, false),
             width: 48,
             height: 48,
         }
