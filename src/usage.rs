@@ -21,6 +21,8 @@ mod home_sessions;
 pub(crate) mod kept;
 mod live_totals;
 mod project_roots;
+#[cfg(windows)]
+mod today_retry;
 pub use dashboard_work::WorkReport;
 #[cfg(test)]
 pub(crate) use dashboard_work::fixture as dashboard_work_fixture;
@@ -101,6 +103,7 @@ const REUSE_WINDOW: Duration = Duration::from_secs(15);
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 const STOPPED: &str = "The scanner stopped before returning a report.";
+const SCAN_TIMED_OUT: &str = "The scanner timed out before returning a report.";
 const LIVE_THREADS: usize = 4;
 const COLD_START_THREADS: usize = 8;
 const RAYON_THREADS: &str = "RAYON_NUM_THREADS";
@@ -1437,13 +1440,17 @@ fn scan_tool_today(
     calendar: &Calendar,
     tool: Tool,
     stopping: &AtomicBool,
+    manual: bool,
 ) -> Result<TodayScan, &'static str> {
     let mut scope = config.clone();
     scope
         .untracked
         .extend(Tool::ALL.into_iter().filter(|&other| other != tool));
-    scope.left_out = Default::default();
-    if scanner_clients(&scope, scope.cursor_ready()).is_empty() {
+    if manual {
+        scope.left_out = Default::default();
+    }
+    let clients = scanner_clients(&scope, scope.cursor_ready());
+    if clients.is_empty() {
         return Err("The scan could not verify this tool's usage.");
     }
     let day = calendar.day.to_string();
@@ -1454,8 +1461,18 @@ fn scan_tool_today(
         ["--since", &day, "--until", &day],
     );
     let stopped = || stopping.load(Ordering::Relaxed);
-    let mut report: Report = read_live(&scope, command, REPORT_LIMIT, read_json, stopped)?
-        .map_err(|_| "The scanner returned an unreadable report.")?;
+    let mut report: Report = read_live_mode(
+        &scope,
+        command,
+        REPORT_LIMIT,
+        read_json,
+        stopped,
+        ScanMode::Isolated,
+    )?
+    .map_err(|_| "The scanner returned an unreadable report.")?;
+    if report.partial() || !agent_report_in_scope(&report.outline(), &clients) {
+        return Err("The scan could not verify this tool's usage.");
+    }
     kept::complete_today_tool(config, calendar, tool, &mut report, &stopped)?;
     read_today(report, calendar.day, false)
 }
@@ -2213,10 +2230,27 @@ fn read_with_sources<T: Output + kept::Completed + Send + 'static>(
 /// Reads a report of what the logs have now.
 fn read_live<T: Output + Send + 'static>(
     config: &Config,
+    command: Command,
+    limit: u64,
+    read: impl FnOnce(&mut dyn Read) -> T + Send + 'static,
+    cancelled: impl Fn() -> bool,
+) -> Result<T, &'static str> {
+    read_live_mode(config, command, limit, read, cancelled, ScanMode::Normal)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    Normal,
+    Isolated,
+}
+
+fn read_live_mode<T: Output + Send + 'static>(
+    config: &Config,
     mut command: Command,
     limit: u64,
     read: impl FnOnce(&mut dyn Read) -> T + Send + 'static,
     cancelled: impl Fn() -> bool,
+    mode: ScanMode,
 ) -> Result<T, &'static str> {
     let cursor = config.cursor_ready();
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
@@ -2246,7 +2280,7 @@ fn read_live<T: Output + Send + 'static>(
     if !wsl.has_homes() {
         let result = match empty {
             Some(report) => read(&mut report.as_slice()),
-            None => read_scanner(config, command, &wsl, limit, read, &cancelled)?,
+            None => read_scanner(config, command, &wsl, limit, read, &cancelled, mode)?,
         };
         verify()?;
         return Ok(result);
@@ -2256,17 +2290,18 @@ fn read_live<T: Output + Send + 'static>(
         Some(report) => report,
         None => {
             let again = retry_command(&command);
-            let mut report = read_scanner(config, command, &wsl, limit, read_bytes, &cancelled);
-            if matches!(report, Err(STOPPED)) && wsl.joined() && !cancelled() {
+            let mut report =
+                read_scanner(config, command, &wsl, limit, read_bytes, &cancelled, mode);
+            if matches!(report, Err(SCAN_TIMED_OUT)) && wsl.joined() && !cancelled() {
                 // A slow distribution must not hold up the usage of Windows.
                 config.wsl_sources.separate(&mut wsl);
-                report = read_scanner(config, again, &wsl, limit, read_bytes, &cancelled);
+                report = read_scanner(config, again, &wsl, limit, read_bytes, &cancelled, mode);
             }
             report?.map_err(|_| UNREADABLE_OUTPUT)?
         }
     };
     verify()?;
-    let report = wsl::add_homes(config, &arguments, &wsl, report, limit, &cancelled)?;
+    let report = wsl::add_homes(config, &arguments, &wsl, report, limit, &cancelled, mode)?;
     Ok(read(&mut report.as_slice()))
 }
 
@@ -2323,8 +2358,16 @@ fn run_scanner(
     wsl: &wsl::Roots,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
-    read_scanner(config, command, wsl, REPORT_LIMIT, read_bytes, cancelled)?
-        .map_err(|_| UNREADABLE_OUTPUT)
+    read_scanner(
+        config,
+        command,
+        wsl,
+        REPORT_LIMIT,
+        read_bytes,
+        cancelled,
+        ScanMode::Normal,
+    )?
+    .map_err(|_| UNREADABLE_OUTPUT)
 }
 
 /// What the catalogs on this computer say about a model, in USD per token.
@@ -2410,16 +2453,20 @@ impl Output for io::Result<Vec<u8>> {
 
 impl Output for serde_json::Result<Report> {
     fn outline(&self) -> Outline {
-        let Ok(report) = self else {
-            return Outline::default();
-        };
+        self.as_ref()
+            .map_or_else(|_| Outline::default(), Output::outline)
+    }
+}
+
+impl Output for Report {
+    fn outline(&self) -> Outline {
         let mut outline = Outline {
-            error: report.error.is_some(),
-            left_out: report.sessions.left_out().clone(),
+            error: self.error.is_some(),
+            left_out: self.sessions.left_out().clone(),
             ..Outline::default()
         };
-        outline.add(&report.entries, |row| row.client);
-        outline.add(&report.sessions, |row| row.client);
+        outline.add(&self.entries, |row| row.client);
+        outline.add(&self.sessions, |row| row.client);
         outline
     }
 }
@@ -2478,6 +2525,7 @@ fn read_scanner<T: Output + Send + 'static>(
     limit: u64,
     read: impl FnOnce(&mut dyn Read) -> T + Send + 'static,
     cancelled: impl Fn() -> bool,
+    mode: ScanMode,
 ) -> Result<T, &'static str> {
     if cancelled() {
         return Err(STOPPED);
@@ -2548,10 +2596,11 @@ fn read_scanner<T: Output + Send + 'static>(
         .unwrap_or(time_limit);
     let start = Instant::now();
     let result = loop {
-        if cancelled() || start.elapsed() >= time_limit {
+        let stopped = cancelled();
+        if stopped || start.elapsed() >= time_limit {
             let _ = child.kill();
             let _ = child.wait();
-            break Err(STOPPED);
+            break Err(if stopped { STOPPED } else { SCAN_TIMED_OUT });
         }
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status.success()),
@@ -2574,11 +2623,17 @@ fn read_scanner<T: Output + Send + 'static>(
     }
     let ended = result?;
     let outline = value.outline();
+    let strict = mode == ScanMode::Isolated;
     #[cfg(windows)]
-    if config.agent_archive.is_some() {
-        if !ended || outline.error {
-            return Err("The scanner could not finish this report.");
-        }
+    let strict = strict || config.agent_archive.is_some();
+    if strict && (!ended || outline.error) {
+        return Err("The scanner could not finish this report.");
+    }
+    if mode == ScanMode::Isolated && (outline.tools.is_none() || !outline.left_out.is_empty()) {
+        return Err("The scan could not verify this tool's usage.");
+    }
+    #[cfg(windows)]
+    if strict {
         let clients = arguments
             .windows(2)
             .find(|pair| pair[0] == "--client")
@@ -2793,56 +2848,71 @@ pub(crate) struct ToolScan {
 #[cfg(windows)]
 impl ToolScan {
     fn merge(self, fresh: TodayScan) -> Result<TodayScan, &'static str> {
-        let mut snapshot = self.snapshot;
+        let mut today = TodayScan {
+            snapshot: self.snapshot,
+            models: self.models,
+            partial: false,
+            counters: ModelCounters::new(),
+        };
+        today.replace_tool(self.tool, fresh)?;
+        today.finish_partitions()?;
+        Ok(today)
+    }
+}
+
+#[cfg(windows)]
+impl TodayScan {
+    fn replace_tool(&mut self, tool: Tool, fresh: TodayScan) -> Result<(), &'static str> {
+        let snapshot = &mut self.snapshot;
         if fresh.partial
             || fresh.snapshot.day != snapshot.day
-            || fresh.snapshot.tools.keys().any(|&tool| tool != self.tool)
+            || fresh.snapshot.tools.keys().any(|&actual| actual != tool)
             || fresh
                 .snapshot
                 .sessions
                 .iter()
-                .any(|session| session.tool != self.tool)
+                .any(|session| session.tool != tool)
         {
             return Err("The scan could not verify this tool's usage.");
         }
-        snapshot.tools.remove(&self.tool);
+        snapshot.tools.remove(&tool);
         snapshot.tools.extend(fresh.snapshot.tools);
-        snapshot.total = snapshot
+        snapshot.sessions.retain(|row| row.tool != tool);
+        snapshot.sessions.extend(fresh.snapshot.sessions);
+        self.models =
+            self.models
+                .take()
+                .zip(fresh.models)
+                .and_then(|(mut previous, mut current)| {
+                    if previous.day != snapshot.day || current.day != snapshot.day {
+                        return None;
+                    }
+                    previous.tools.remove(&tool);
+                    previous.models.remove(&tool);
+                    if let Some(amount) = current.tools.remove(&tool) {
+                        previous.tools.insert(tool, amount);
+                    }
+                    if let Some(amount) = current.models.remove(&tool) {
+                        previous.models.insert(tool, amount);
+                    }
+                    // The timing samples were read at different points.
+                    previous.timing = None;
+                    Some(previous)
+                });
+        Ok(())
+    }
+
+    fn finish_partitions(&mut self) -> Result<(), &'static str> {
+        self.snapshot.total = self
+            .snapshot
             .tools
             .values()
-            .try_fold(0u64, |total, tokens| total.checked_add(tokens.total()))
+            .try_fold(0_u64, |total, tokens| total.checked_add(tokens.total()))
             .ok_or("The scanner returned a token total beyond the supported range.")?;
-        snapshot.sessions.retain(|row| row.tool != self.tool);
-        snapshot.sessions.extend(fresh.snapshot.sessions);
-        snapshot
+        self.snapshot
             .sessions
             .sort_by_key(|row| std::cmp::Reverse(row.last_active_ms));
-
-        let models = self
-            .models
-            .zip(fresh.models)
-            .and_then(|(mut previous, mut current)| {
-                if previous.day != snapshot.day || current.day != snapshot.day {
-                    return None;
-                }
-                previous.tools.remove(&self.tool);
-                previous.models.remove(&self.tool);
-                if let Some(amount) = current.tools.remove(&self.tool) {
-                    previous.tools.insert(self.tool, amount);
-                }
-                if let Some(amount) = current.models.remove(&self.tool) {
-                    previous.models.insert(self.tool, amount);
-                }
-                // Only one tool was timed in this scan. The fleet samples resume on the next full read.
-                previous.timing = None;
-                Some(previous)
-            });
-        Ok(TodayScan {
-            snapshot,
-            models,
-            partial: false,
-            counters: ModelCounters::new(),
-        })
+        Ok(())
     }
 }
 
@@ -3064,6 +3134,9 @@ pub enum Update {
     Data {
         snapshot: Snapshot,
         partial: bool,
+        /// The combined scan timed out and was retried in complete tool partitions.
+        #[cfg(windows)]
+        isolated: bool,
         /// The last [`Collector::refresh`] asked for before the scan started.
         refresh: u64,
         #[cfg(windows)]
@@ -3380,9 +3453,11 @@ impl Collector {
                 let mut published_prices = [None; 2];
                 let mut unmatched_scans = [0_u32; 2];
                 let mut model_failures = [0_u32; 2];
-                let mut today_failures = 0;
+                let mut today_failures = 0_u32;
                 #[cfg(windows)]
                 let mut today_sequence = 0u64;
+                #[cfg(windows)]
+                let mut today_retry = today_retry::Retry::default();
                 let mut history_failures = 0;
                 let mut details = [DetailDemand::default(); DetailSurface::ALL.len()];
                 let mut next_kept = config.preserve_deleted.then_some(next_today);
@@ -3506,6 +3581,10 @@ impl Collector {
                             retained_days: Vec::new(),
                         });
                         home.clear(calendar.day);
+                        #[cfg(windows)]
+                        {
+                            today_retry = today_retry::Retry::default();
+                        }
                         next_home = None;
                         active = Some((calendar, store));
                         next_today = now;
@@ -3609,9 +3688,37 @@ impl Collector {
                         let revision = rate_requested.load(Ordering::Relaxed);
                         let enabled = revision % 2 == 1;
                         let prices = price_requested.load(Ordering::Relaxed);
+                        #[cfg(windows)]
+                        let read_pricing = || {
+                            today_retry::Pricing::read(
+                                &config,
+                                price_requested.load(Ordering::Relaxed),
+                            )
+                        };
+                        #[cfg(windows)]
+                        let pricing = today_retry::Pricing::read(&config, prices);
                         let cold_start = std::mem::take(&mut uncached_start);
                         let update =
                             scan_today(&config, calendar, &stop_worker, enabled, cold_start);
+                        #[cfg(windows)]
+                        let (update, isolated) = match update {
+                            Err(SCAN_TIMED_OUT) if read_pricing() == pricing => {
+                                let update = today_retry.scan(
+                                    &config,
+                                    calendar,
+                                    key.as_deref(),
+                                    pricing,
+                                    &stop_worker,
+                                );
+                                let isolated = update.is_ok();
+                                if scanner_key(&config) == key && read_pricing() == pricing {
+                                    (update, isolated)
+                                } else {
+                                    (Err(SCAN_TIMED_OUT), false)
+                                }
+                            }
+                            other => (other, false),
+                        };
                         if stop_worker.load(Ordering::Relaxed) {
                             break;
                         }
@@ -3620,6 +3727,10 @@ impl Collector {
                         }
                         match update {
                             Ok(today) => {
+                                #[cfg(windows)]
+                                if (!today.partial || isolated) && read_pricing() == pricing {
+                                    today_retry.remember(key.as_deref(), pricing, &today);
+                                }
                                 let (archived, save_failed) =
                                     today.save(&config, store, key.as_deref());
                                 let TodayScan {
@@ -3628,9 +3739,20 @@ impl Collector {
                                     models,
                                     counters,
                                 } = today;
-                                today_failures = 0;
+                                #[cfg(windows)]
+                                let retry_today = isolated && partial;
+                                #[cfg(not(windows))]
+                                let retry_today = false;
+                                today_failures = if retry_today {
+                                    today_failures.saturating_add(1)
+                                } else {
+                                    0
+                                };
                                 models_current = ModelWatch::Off as u8;
-                                let rate = (enabled && !partial).then_some(RateReport {
+                                let sample = enabled && !partial;
+                                #[cfg(windows)]
+                                let sample = sample && !isolated;
+                                let rate = sample.then_some(RateReport {
                                     counters,
                                     observed_at: Instant::now(),
                                     revision,
@@ -3644,6 +3766,8 @@ impl Collector {
                                 send(Update::Data {
                                     snapshot,
                                     partial,
+                                    #[cfg(windows)]
+                                    isolated,
                                     refresh,
                                     #[cfg(windows)]
                                     sequence: today_sequence,
@@ -3665,7 +3789,17 @@ impl Collector {
                                     ));
                                 }
                                 let finished = Instant::now();
-                                next_today = finished + interval;
+                                next_today = finished
+                                    + if retry_today {
+                                        // Source notifications may have stopped along with the tool.
+                                        force_today = true;
+                                        if let Some(outcome) = full_scan.fail() {
+                                            send(Update::FullScan(outcome));
+                                        }
+                                        retry_after(RETRY, today_failures).min(interval)
+                                    } else {
+                                        interval
+                                    };
                                 if save_failed {
                                     let retry = finished + HISTORY_RETRY;
                                     next_history =
@@ -3706,7 +3840,7 @@ impl Collector {
                                 if let Some(outcome) = full_scan.fail() {
                                     send(Update::FullScan(outcome));
                                 }
-                                today_failures += 1;
+                                today_failures = today_failures.saturating_add(1);
                                 let wait = retry_after(RETRY, today_failures);
                                 next_today = Instant::now() + wait.min(interval);
                                 force_today = true;
@@ -4401,6 +4535,7 @@ impl Collector {
                         Ok(Request::ToolScan(scan)) => {
                             let tool = scan.tool;
                             let prices = price_requested.load(Ordering::Relaxed);
+                            let pricing = today_retry::Pricing::read(&config, prices);
                             let result = (|| {
                                 let stale = "Today's usage changed. Try scanning this tool again.";
                                 if scan.sequence != today_sequence
@@ -4412,7 +4547,8 @@ impl Collector {
                                 if !config.tracks(tool) {
                                     return Err("This tool is not tracked.");
                                 }
-                                let fresh = scan_tool_today(&config, calendar, tool, &stop_worker)?;
+                                let fresh =
+                                    scan_tool_today(&config, calendar, tool, &stop_worker, true)?;
                                 if stop_worker.load(Ordering::Relaxed)
                                     || Calendar::read().as_ref().ok() != Some(&*calendar)
                                     || prices != price_requested.load(Ordering::Relaxed)
@@ -4421,6 +4557,9 @@ impl Collector {
                                 }
                                 let combined = scan.merge(fresh)?;
                                 let key = scanner_key(&config);
+                                if today_retry::Pricing::read(&config, prices) == pricing {
+                                    today_retry.remember_manual(key.as_deref(), pricing, &combined);
+                                }
                                 let (archived, save_failed) =
                                     combined.save(&config, store, key.as_deref());
                                 reuse = ScanReuse::default();
@@ -4431,6 +4570,7 @@ impl Collector {
                                 send(Update::Data {
                                     snapshot: combined.snapshot,
                                     partial: false,
+                                    isolated: false,
                                     refresh,
                                     sequence: today_sequence,
                                     models: combined.models.map(|models| (prices, models)),
@@ -5240,11 +5380,41 @@ mod tests {
                 limit,
                 read_bytes,
                 || false,
+                ScanMode::Normal,
             )
             .err()
         };
         assert_eq!(read(8), Some("The scanner's report is too large to read."));
         assert_eq!(read(64), Some("The scanner could not finish this report."));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn isolated_scans_only_accept_complete_empty_reports() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::fixture(root.path());
+        let empty = r#"{"groupBy":"client,session,model","entries":[]}"#;
+        let malformed =
+            r#"{"groupBy":"client,session,model","entries":[],"sessions":{},"error":"failed"}"#;
+        for (json, status, valid) in [(empty, 0, true), (empty, 1, false), (malformed, 0, false)] {
+            config.scanner = scanner(
+                root.path(),
+                &format!("@echo {json}\r\n@exit /b {status}"),
+                "",
+            );
+            let mut command = Command::new(&config.scanner);
+            command.args(["--client", "claude"]);
+            let result = read_scanner(
+                &config,
+                command,
+                &wsl::Roots::default(),
+                REPORT_LIMIT,
+                read_bytes,
+                || false,
+                ScanMode::Isolated,
+            );
+            assert_eq!(result.is_ok(), valid, "{json}, exit {status}");
+        }
     }
 
     #[test]

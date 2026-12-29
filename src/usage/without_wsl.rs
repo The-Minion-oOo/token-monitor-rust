@@ -1,7 +1,7 @@
 //! What the collector asks about WSL, for the systems that don't have it. Every path can be read
 //! and there is nothing to copy.
 
-use super::{Config, Tool};
+use super::{Config, ScanMode, Tool};
 use crate::history::Claim;
 use crate::platform::local_directory;
 use std::collections::BTreeSet;
@@ -92,6 +92,7 @@ pub(super) fn add_homes(
     report: Vec<u8>,
     _limit: u64,
     _cancelled: &impl Fn() -> bool,
+    _mode: ScanMode,
 ) -> Result<Vec<u8>, &'static str> {
     Ok(report)
 }

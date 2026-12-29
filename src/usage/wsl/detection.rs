@@ -219,7 +219,15 @@ fn tools_with_data(
     for home in &mut roots.homes {
         home.reports = Default::default();
     }
-    let report = super::add_homes(&config, &arguments, &roots, report, REPORT_LIMIT, cancelled)?;
+    let report = super::add_homes(
+        &config,
+        &arguments,
+        &roots,
+        report,
+        REPORT_LIMIT,
+        cancelled,
+        crate::usage::ScanMode::Normal,
+    )?;
     let report: crate::usage::Report = serde_json::from_slice(&report)
         .map_err(|_| "The scanner returned unreadable WSL usage.")?;
     let mut tools = BTreeSet::new();
