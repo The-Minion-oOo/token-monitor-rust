@@ -10,7 +10,7 @@ The Hub saves shared documents with its profile. Authorized readers can request 
 
 ## Automatic model settings
 
-In **Shared settings**, choose **Start with Windows values** or **Start with Hub values**. This decides which value wins when the same model already has an alias or rate on both sides. Entries unique to either side are kept. After that choice, edits and removals follow this Hub in the background. **Stop automatic sync** leaves the saved model settings on each device.
+In **Shared settings**, choose **Start with Windows values** or **Start with Hub values**. This decides which value wins when the same model already has an alias or rate on both sides. Entries unique to either side are kept. After that choice, edits and removals follow this Hub in the background, and so does the order of accounts in AI Tool Limits. Without it, that order stays on this computer. If the Hub has a value that Windows can’t use, the app tries again after 5 seconds and then waits longer each time, up to about 40 minutes. A new value on either side is tried right away. **Stop automatic sync** leaves the saved model settings on each device.
 
 Model aliases affect the display. Choose **Off**, **Group duplicates**, or **Hide provider prefixes** in **Models and pricing**. Several model IDs can use the same display name. Custom rates still apply to the recorded model IDs.
 

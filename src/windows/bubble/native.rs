@@ -378,7 +378,12 @@ impl State {
             .position(|display| display.bounds.contains(at.x, at.y))
             .or(self.target);
         if let Some(target) = target {
-            let area = self.displays[target].bounds;
+            // Behind the taskbar it would be out of reach.
+            let area = if self.keep_above_taskbar {
+                self.displays[target].bounds
+            } else {
+                self.displays[target].work
+            };
             self.dpi = self.displays[target].dpi;
             let (width, height) =
                 dimensions(area, self.dpi, self.layout.content(), self.width_at_dpi());

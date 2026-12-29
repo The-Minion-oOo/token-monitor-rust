@@ -771,7 +771,7 @@ impl Dock {
         let scope = items
             .iter()
             .any(|item| matches!(item, Item::Usage { .. }))
-            .then(|| facts.all_devices_scope(language))
+            .then(|| facts.all_devices_scope(language, None))
             .flatten();
         let readouts = Readouts {
             cells,

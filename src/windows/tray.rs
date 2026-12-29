@@ -1183,7 +1183,8 @@ impl Surface {
             || layout
                 .drawn
                 .is_some_and(|drawn| drawn.shows_usage(&self.settings.items()));
-        if shows_usage && let Some(scope) = facts.all_devices_scope(language) {
+        let scope = facts.all_devices_scope(language, Some(layout.period));
+        if let Some(scope) = scope.filter(|_| shows_usage) {
             rows.insert(0, scope.to_owned());
         }
         self.set_readouts(rows)

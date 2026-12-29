@@ -49,14 +49,19 @@ impl<'a> Facts<'a> {
             .detail_for_period(period, self.fresh, self.retained_days)
     }
 
+    /// Says that a total has the other devices, and whether some of them are missing.
     pub(super) fn all_devices_scope(
         &self,
         language: crate::desktop_locale::Language,
+        period: Option<Period>,
     ) -> Option<&'static str> {
-        self.usage
-            .others
-            .filter(|others| others.any())
-            .map(|_| language.text(crate::desktop_locale::Text::DashboardAllDevices))
+        use crate::desktop_locale::Text;
+        let others = self.usage.others.filter(|others| others.any())?;
+        Some(language.text(if others.is_partial(period) {
+            Text::DashboardPartialDevices
+        } else {
+            Text::DashboardAllDevices
+        }))
     }
 
     /// The tool of the session with the latest activity today.

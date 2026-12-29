@@ -185,19 +185,21 @@ impl Chrome {
         true
     }
 
+    /// The bubble stays above the taskbar in every window mode, the window only while it floats.
     pub(super) fn keeps_above_taskbar(&self) -> bool {
-        self.keep_above_taskbar && self.window_mode == WindowMode::Floating
+        self.keep_above_taskbar
     }
 
     fn sync_above_taskbar(&mut self) {
-        let target = self.window.filter(|_| self.keeps_above_taskbar());
+        let floats = self.window_mode == WindowMode::Floating;
+        let target = self.window.filter(|_| floats && self.keep_above_taskbar);
         if self.above_taskbar.as_ref().map(taskbar::Above::window) != target {
             self.above_taskbar = None;
             self.above_taskbar = target.and_then(taskbar::Above::open);
         }
     }
 
-    pub(super) fn window_settings(&mut self, ui: &mut Ui) {
+    pub(super) fn window_settings(&mut self, ui: &mut Ui, bubble: bool) {
         let language = desktop_locale::language(ui);
         if let Some(index) = menu(
             ui,
@@ -215,7 +217,7 @@ impl Chrome {
                 "Desktop pinned keeps the widget below other apps and locks drag/resize while staying clickable.",
             );
         }
-        if self.window_mode == WindowMode::Floating {
+        if self.window_mode == WindowMode::Floating || bubble {
             let mut keep_above = self.keep_above_taskbar;
             if switch_row(ui, "Keep above taskbar (Experimental)", &mut keep_above) {
                 if profile_json::write(&self.keep_above_path, &keep_above).is_ok() {

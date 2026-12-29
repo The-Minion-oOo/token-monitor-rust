@@ -843,7 +843,15 @@ impl Receiver {
             .editor(ui, identity.provider, &identity.key, self.state.status);
     }
 
+    /// The order of the accounts is shared with the same choice as aliases and prices.
+    pub(super) fn shares_account_order(&self) -> bool {
+        self.automatic.active()
+    }
+
     pub(super) fn queue_account_order(&mut self, provider: AccountProvider, order: Vec<String>) {
+        if !self.shares_account_order() {
+            return;
+        }
         self.accounts
             .queue_order(provider, order, self.state.status);
     }

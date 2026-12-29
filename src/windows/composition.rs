@@ -925,13 +925,15 @@ impl Reader<'_> {
             let ends = self.facts.quotas.iter().map(|quota| quota.until - self.now);
             waits.extend(ends.filter_map(|wait| wait.to_std().ok()));
         }
-        let rate = self.facts.rate.filter(|_| wanted[2]);
+        let facts = self.facts;
+        let rates = [facts.rate, facts.local_rate, facts.fleet_rate];
+        let rates = rates.into_iter().flatten().filter(|_| wanted[2]);
         let next = waits
             .into_iter()
             .min()
             .map(|wait| Instant::now() + wait)
             .into_iter()
-            .chain(rate.map(|reading| reading.expires))
+            .chain(rates.map(|reading| reading.expires))
             .min();
         Resolved { parts, rows, next }
     }

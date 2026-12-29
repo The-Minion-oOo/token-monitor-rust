@@ -53,13 +53,24 @@ struct Work {
     marker: Option<Option<u64>>,
     local_revision: Option<u64>,
     retry_at: Option<Instant>,
+    /// Failures in a row, and the Hub and local revisions of the last one. A change of
+    /// either is worth another try at once.
+    failures: u32,
+    failed_at: Option<(Option<u64>, u64)>,
     stopped: bool,
+}
+
+/// The wait doubles after each failure, up to about 40 minutes.
+fn retry_wait(failures: u32) -> Duration {
+    RETRY * (1 << failures.saturating_sub(1).min(9))
 }
 
 pub(super) struct Automatic {
     path: PathBuf,
     destination: Option<String>,
     enabled: Option<Enabled>,
+    /// A newer version or damage. The file stays as it is.
+    unreadable: bool,
     work: [Work; 2],
     note: Option<&'static str>,
 }
@@ -67,11 +78,12 @@ pub(super) struct Automatic {
 impl Automatic {
     pub(super) fn open(root: &Path) -> Self {
         let path = root.join("hub-model-settings-sync.json");
-        let enabled = profile_json::read(&path).ok().flatten();
+        let read = profile_json::read(&path);
         Self {
             path,
             destination: None,
-            enabled,
+            unreadable: read.is_err(),
+            enabled: read.ok().flatten(),
             work: Default::default(),
             note: None,
         }
@@ -87,18 +99,22 @@ impl Automatic {
         for work in &mut self.work {
             work.marker = None;
             work.remote = None;
+            work.failed_at = None;
         }
     }
 
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         self.enabled
             .as_ref()
             .is_some_and(|saved| self.destination.as_ref() == Some(&saved.destination))
     }
 
     fn store(&mut self, value: Option<Enabled>) -> Result<(), &'static str> {
-        profile_json::write(&self.path, &value)
-            .map_err(|_| "Could not save automatic model settings sync.")?;
+        const FAILED: &str = "Could not save automatic model settings sync.";
+        if self.unreadable {
+            return Err(FAILED);
+        }
+        profile_json::write(&self.path, &value).map_err(|_| FAILED)?;
         self.enabled = value;
         Ok(())
     }
@@ -108,7 +124,10 @@ impl Automatic {
             return;
         };
         if self.active() {
-            ui.label(phrase(ui, "Model aliases and prices sync automatically."));
+            ui.label(phrase(
+                ui,
+                "Model aliases, prices and the account order sync automatically.",
+            ));
             if ui
                 .add_enabled(idle, Button::new(phrase(ui, "Stop automatic sync")))
                 .clicked()
@@ -118,7 +137,7 @@ impl Automatic {
         } else {
             ui.label(phrase(
                 ui,
-                "Automatically sync model aliases and custom prices with this Hub.",
+                "Automatically sync model aliases, custom prices and the order of limit accounts with this Hub.",
             ));
             ui.horizontal_wrapped(|ui| {
                 for (label, first) in [
@@ -194,8 +213,11 @@ impl Automatic {
         };
         let work = &mut self.work[index];
         work.remote = None;
-        work.retry_at = Some(Instant::now() + RETRY);
-        ctx.request_repaint_after(RETRY);
+        work.failures += 1;
+        work.failed_at = None;
+        let wait = retry_wait(work.failures);
+        work.retry_at = Some(Instant::now() + wait);
+        ctx.request_repaint_after(wait);
         self.note = Some(note);
     }
 
@@ -220,15 +242,17 @@ impl Automatic {
             {
                 continue;
             }
+            let marker = revisions[index];
+            let now = (marker, models.sync_revisions[index]);
             if let Some(wait) = work
                 .retry_at
                 .and_then(|at| at.checked_duration_since(Instant::now()))
+                && *work.failed_at.get_or_insert(now) == now
             {
                 ctx.request_repaint_after(wait);
                 continue;
             }
             work.retry_at = None;
-            let marker = revisions[index];
             if work.marker != Some(marker) {
                 work.marker = Some(marker);
                 if work
@@ -368,6 +392,7 @@ impl Automatic {
                 .position(|candidate| *candidate == kind)
                 .expect("automatic kind");
             self.work[index].remote = Some(remote);
+            self.work[index].failures = 0;
             self.work[index].local_revision =
                 (merged == baseline).then_some(models.sync_revisions[index]);
             self.note = None;
@@ -506,6 +531,61 @@ fn replay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_windows_cannot_use_is_not_asked_for_again_and_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let kind = Kind::ModelAliases;
+        let mut settings = model_settings::Settings::open(dir.path(), dir.path());
+        let mut sync = Automatic::open(dir.path());
+        assert!(!sync.active());
+        sync.start("one".into(), First::Hub, &settings).unwrap();
+        sync.select(Some("one".into()));
+        let reads = |step: &Option<Step>| {
+            matches!(
+                step,
+                Some(Step::Send(Kind::ModelAliases, Request::Read, None))
+            )
+        };
+        let revisions = |hub| [Some(hub), None, None];
+        let long = "x".repeat(200);
+        let mut refuse = |sync: &mut Automatic, hub: u64| {
+            assert!(reads(&sync.next(revisions(hub), &ctx, &mut settings)));
+            let remote = Document {
+                revision: hub,
+                value: json!({"modelAliases":{"gpt-5.4":&long},"modelAliasGrouping":"off"}),
+                ..Document::default()
+            };
+            let read = Ok(SettingsOutcome::Read(remote));
+            sync.reply(kind, Request::Read, read, &mut settings, &ctx);
+            for _ in 0..3 {
+                // The prices have no answer yet and are asked for.
+                let step = sync.next(revisions(hub), &ctx, &mut settings);
+                assert!(!reads(&step));
+            }
+        };
+        refuse(&mut sync, 1);
+        assert_eq!(sync.work[0].failures, 1);
+        // Another version on the Hub is tried at once.
+        refuse(&mut sync, 2);
+        assert_eq!(sync.work[0].failures, 2);
+        assert_eq!(retry_wait(1), RETRY);
+        assert_eq!(retry_wait(2), 2 * RETRY);
+        assert!(retry_wait(40) < Duration::from_secs(3_600));
+    }
+
+    #[test]
+    fn a_choice_from_a_newer_version_stays_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub-model-settings-sync.json");
+        std::fs::write(&path, r#"{"destination":7}"#).unwrap();
+        let settings = model_settings::Settings::open(dir.path(), dir.path());
+        let mut sync = Automatic::open(dir.path());
+        assert!(sync.start("one".into(), First::Hub, &settings).is_err());
+        assert!(!sync.active());
+        assert_eq!(std::fs::read(&path).unwrap(), br#"{"destination":7}"#);
+    }
 
     #[test]
     fn concurrent_changes_keep_remote_deletions_and_explicit_zero() {

@@ -298,6 +298,12 @@ impl AllDevices {
         self.any().then_some(feed.published_at).flatten()
     }
 
+    /// Whether a device is missing from the total of `period`, or the Hub is away.
+    pub(super) fn is_partial(&self, period: Option<Period>) -> bool {
+        self.feed.as_ref().is_some_and(|feed| !feed.ready)
+            || period.is_some_and(|period| self.others(period).missing > 0)
+    }
+
     fn days_of(&self, id: &str) -> Option<&DeviceHistory> {
         self.history()?.device(id)
     }

@@ -279,6 +279,9 @@ pub(crate) struct Archive {
     /// The most days that one scan has to read, for the tests.
     #[cfg(test)]
     slow_from: Mutex<Option<usize>>,
+    /// Scans with this tool take too long.
+    #[cfg(test)]
+    hangs: Mutex<Option<Tool>>,
     #[cfg(test)]
     logs: Mutex<Option<Vec<Log>>>,
     #[cfg(test)]
@@ -956,6 +959,10 @@ impl<C: Fn() -> bool> Scan<'_, C> {
     fn windows(&self, days: &[NaiveDate], totals: bool, found: &mut Found) -> Stopped {
         if (self.cancelled)() {
             return Err(super::STOPPED);
+        }
+        #[cfg(test)]
+        if (*self.config.kept.hangs.lock().unwrap()).is_some_and(|tool| self.config.tracks(tool)) {
+            return Err(super::SCAN_TIMED_OUT);
         }
         #[cfg(test)]
         if (*self.config.kept.slow_from.lock().unwrap()).is_some_and(|most| days.len() > most) {
@@ -1751,7 +1758,7 @@ impl State {
             let read = scanned(&config);
             // The other tools still have to be read since then.
             let (zone, through) = (self.zone.clone(), self.through);
-            match self.look_at(&last, &read, today, progress) {
+            match self.look_at(&last, &read, today, progress, false) {
                 Ok(()) => {
                     (self.zone, self.through) = (zone, through);
                     self.leaving.clear();
@@ -1762,11 +1769,51 @@ impl State {
             }
         }
         let tools = scanned(scan.config);
-        self.look_at(scan, &tools, today, progress)?;
+        match self.look_at(scan, &tools, today, progress, false) {
+            Err(error @ super::SCAN_TIMED_OUT) if tools.len() > 1 => {
+                self.look_at_each(scan, &tools, today)?;
+                // What the others used is safe, and the whole look is tried again.
+                let _ = self.save(&scan.config.state_root(), current);
+                return Err(error);
+            }
+            result => result?,
+        }
         self.tracked = &tools | &self.leaving;
         self.looked_at = Some(Instant::now());
         self.save(&scan.config.state_root(), current)
             .map_err(|_| SAVE_ERROR)
+    }
+
+    /// Saves what each tool used when one that hangs stops the whole look. Which logs are gone
+    /// takes all tools, because a session can move to another one.
+    fn look_at_each(
+        &mut self,
+        scan: &Scan<'_, impl Fn() -> bool>,
+        tools: &BTreeSet<Tool>,
+        today: NaiveDate,
+    ) -> Stopped {
+        let (zone, through) = (self.zone.clone(), self.through);
+        let mut hung = 0;
+        for &tool in tools {
+            let one = BTreeSet::from([tool]);
+            let config = scan.only(&one);
+            let scan = Scan {
+                config: &config,
+                waiting: &|| false,
+                ..*scan
+            };
+            let result = self.look_at(&scan, &one, today, &Mutex::default(), true);
+            // Every tool still has to be read since then.
+            (self.zone, self.through) = (zone.clone(), through);
+            if let Err(error) = result {
+                hung += usize::from(error == super::SCAN_TIMED_OUT);
+                // On a computer that is too slow for all of them, it doesn't go on for minutes.
+                if (scan.cancelled)() || hung == 3 {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Looks at some tools. Nothing changes when it fails.
@@ -1776,6 +1823,7 @@ impl State {
         tools: &BTreeSet<Tool>,
         today: NaiveDate,
         progress: &Mutex<Option<Progress>>,
+        alone: bool,
     ) -> Stopped {
         if tools.is_empty() {
             return Ok(());
@@ -1813,7 +1861,7 @@ impl State {
         }
         let current = Current::read(scan.config);
         let missing: Vec<Key> = (self.sessions.iter())
-            .filter(|(tool, _)| tools.contains(tool))
+            .filter(|(tool, _)| !alone && tools.contains(tool))
             .flat_map(|(&tool, sessions)| {
                 let current = &current;
                 let known = sessions.iter();
@@ -3701,6 +3749,40 @@ mod tests {
         assert_eq!(fixture.all().0, 5050);
         fixture.restart(|_| ());
         assert_eq!(fixture.all().0, 5050);
+    }
+
+    #[test]
+    fn a_tool_that_hangs_does_not_keep_the_others_from_being_saved() {
+        let mut fixture = Fixture::new();
+        let claude = |tokens| fixture.log("claude", 0, tokens, 0.0);
+        let codex = Log {
+            tool: Tool::Codex,
+            ..fixture.log("codex", 0, 1_000, 0.0)
+        };
+        let (before, after) = (claude(10), claude(25));
+        assert_ne!(before.tool, Tool::Codex);
+        fixture.set(vec![before, codex.clone()]);
+        fixture.save();
+        let kept = Arc::clone(&fixture.config.kept);
+        *kept.hangs.lock().unwrap() = Some(Tool::Codex);
+        fixture.set(vec![after, codex.clone()]);
+        let zone = &fixture.calendar.zone;
+        let look = || kept.update(&fixture.config, zone, || false, || false, None);
+        assert_eq!(look(), Err(super::super::SCAN_TIMED_OUT));
+        // It is gone before the other tool answers again. Nothing counts as deleted until then.
+        fixture.set(vec![codex.clone()]);
+        assert_eq!(look(), Err(super::super::SCAN_TIMED_OUT));
+        let gone = |kept: &Archive| {
+            let state = kept.lock();
+            let all = state.sessions.values().flat_map(BTreeMap::values);
+            all.filter(|kept| kept.gone).count()
+        };
+        assert_eq!(gone(&kept), 0);
+        // Also after another start.
+        fixture.restart(|_| ());
+        fixture.save();
+        assert_eq!(gone(&fixture.config.kept), 1);
+        assert_eq!(fixture.all().0, 1_025);
     }
 
     #[test]
