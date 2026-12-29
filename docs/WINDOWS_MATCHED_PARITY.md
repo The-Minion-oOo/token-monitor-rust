@@ -2026,3 +2026,9 @@ The subscription picker showed six columns at 540 × 760. The Claude form was 57
 | Model Intelligence | [Dashboard with generated model scores and prices](assets/windows-v114/rust-model-intelligence.jpg) |
 
 All Time in Rust includes local logs older than 2024 when they are available. These comparisons use generated data. The separate Windows checklist tracks real provider sign-ins, assistive technology, and physical display checks. [Windows acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md)
+
+### Matched Home replay
+
+I ran three fresh profiles per build with the same 3,160 generated sessions, the pinned Tokscale 4.27.1 binary, and a 340 × 650 Home window. The median cold start to Today was 3.728 seconds in Rust and 5.197 in Javis. Once Home had settled, app CPU was 0.125 and 0.094 seconds per minute, respectively. Neither scanner started during the settled or hidden measurements. All six runs showed 28,000 tokens, then 28,140 and 28,350 after the new replies.
+
+![Median Windows Home processor time for the app and scanner in each of the three phases.](assets/windows-v114/windows-home-processor-time.png)
