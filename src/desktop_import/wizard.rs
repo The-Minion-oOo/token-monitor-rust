@@ -70,7 +70,7 @@ struct Form {
 }
 
 enum Done {
-    Preview(io::Result<Preview>),
+    Preview(io::Result<Arc<Preview>>),
     Import(io::Result<PathBuf>),
 }
 
@@ -113,9 +113,7 @@ impl Form {
         let done = match task.try_recv() {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(io::ErrorKind::Other.into()),
-            Ok(Done::Preview(preview)) => {
-                preview.map(|preview| self.preview = Some(Arc::new(preview)))
-            }
+            Ok(Done::Preview(preview)) => preview.map(|preview| self.preview = Some(preview)),
             Ok(Done::Import(path)) => path.map(|path| self.result = Some(path)),
         };
         self.task = None;
@@ -159,10 +157,9 @@ impl Form {
             let settings = PathBuf::from(&self.settings_folder);
             let archive = PathBuf::from(&self.archive_folder);
             self.start(ui, move || {
-                Done::Preview(
-                    Sources::open(&settings, &archive)
-                        .and_then(|sources| Preview::read(sources, Local::now().date_naive())),
-                )
+                Done::Preview(Sources::open(&settings, &archive).and_then(|sources| {
+                    Preview::read(sources, Local::now().date_naive()).map(Arc::new)
+                }))
             });
         }
         if let Some(preview) = self.preview.clone() {
@@ -311,10 +308,9 @@ mod tests {
             wait(
                 &mut form,
                 Box::new(move || {
-                    Done::Preview(
-                        Sources::open(&folder, &folder)
-                            .and_then(|sources| Preview::read(sources, Local::now().date_naive())),
-                    )
+                    Done::Preview(Sources::open(&folder, &folder).and_then(|sources| {
+                        Preview::read(sources, Local::now().date_naive()).map(Arc::new)
+                    }))
                 }),
             );
             let preview = form.preview.clone().unwrap();
