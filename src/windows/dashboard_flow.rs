@@ -380,7 +380,8 @@ fn draw_graph(
         let top = canvas.center().y - lane_height[index] * 0.5 - 3.0;
         let bounds = Rect::from_min_size(
             egui::pos2(left, top.max(canvas.top())),
-            egui::vec2(width, lane_height[index]),
+            // Room for the lower edge of the last card.
+            egui::vec2(width, lane_height[index] + 6.0),
         );
         let mut column = ui.new_child(
             egui::UiBuilder::new()
