@@ -2009,6 +2009,8 @@ I measured both Appearance font dropdowns at 25 pixels high and 42 pixels apart 
 
 I selected Monospace for the display font in both profiles. The reset control is centered on the font row. It restored App default and left the interface font and 2,100-token total in place. [Rust before reset](assets/windows-v114/rust-font-reset.jpg) · [Rust after reset](assets/windows-v114/rust-font-reset-result.jpg)
 
+In AI Tool Limits, the labels of two paused DeepSeek accounts are 44 pixels apart in both apps at 100% scaling. [Javis managed accounts](assets/windows-v114/javis-managed-accounts.jpg) · [Rust managed accounts](assets/windows-v114/rust-managed-accounts.jpg)
+
 The subscription picker showed six columns at 540 × 760. The Claude form was 578 pixels high in Javis and about 580 in Rust, down from 608. [Javis form](assets/windows-v114/javis-subscription.jpg) · [Rust form](assets/windows-v114/rust-subscription.jpg)
 
 ### Current Rust captures
