@@ -121,7 +121,7 @@ impl View {
         // The design has a line around the page.
         let area = area.shrink(1.0);
         let bar = area.with_max_y(area.top() + 44.0);
-        let drag = ui.interact(bar, Id::unique("setup-drag"), Sense::drag());
+        let drag = ui.interact(area, Id::unique("setup-drag"), Sense::CLICK | Sense::DRAG);
         if drag.drag_started() {
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
         }

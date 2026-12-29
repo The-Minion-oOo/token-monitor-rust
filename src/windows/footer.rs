@@ -46,16 +46,20 @@ impl Switcher {
         current: Page,
         max_width: f32,
     ) -> Option<Choice> {
-        const ARROW: f32 = 24.0;
+        // Without room for its name, the view has only its icon.
+        let compact = max_width < COMPACT;
+        let arrow_width = if compact { 18.0 } else { 24.0 };
         let now = ui.input(|input| input.time);
         let name = desktop_locale::text(ui, workspace_views::label(current));
         let index = views.iter().position(|(page, _)| *page == current);
         let next = views[index.map_or(0, |index| (index + 1) % views.len())];
 
-        let text = galley(ui, name, (max_width - ARROW - 38.0).max(0.0));
-        let size = egui::vec2(text.size().x + 38.0 + ARROW, 30.0);
+        let shown = if compact { "" } else { name };
+        let text = galley(ui, shown, (max_width - arrow_width - 38.0).max(0.0));
+        let beside = if compact { 28.0 } else { text.size().x + 38.0 };
+        let size = egui::vec2(beside + arrow_width, 30.0);
         let (rect, area) = ui.allocate_exact_size(size, Sense::hover());
-        let (left, right) = rect.split_left_right_at_x(rect.right() - ARROW);
+        let (left, right) = rect.split_left_right_at_x(rect.right() - arrow_width);
         let label = ui.interact(left, area.id.with("next"), Sense::click());
         let arrow = ui.interact(right, area.id.with("choose"), Sense::click());
 
@@ -246,6 +250,9 @@ impl Switcher {
         }
     }
 }
+
+/// The least width of the view button that shows a name.
+const COMPACT: f32 = 100.0;
 
 fn galley(ui: &Ui, text: &str, width: f32) -> Arc<egui::Galley> {
     // A placeholder color lets the text follow the button's state.
@@ -684,6 +691,7 @@ impl TrayApp {
                     let rate = self.home_settings.show_live_rate();
                     let views: Vec<_> = self.workspace_views.visible().collect();
                     let width = match rate {
+                        _ if row.width() < 236.0 => 0.0,
                         true => (row.width() / 2.0 - 66.0).min(112.0),
                         false => (row.width() * 0.52).min(150.0),
                     };

@@ -4837,11 +4837,12 @@ impl TrayApp {
         self.workspace_views.offer_limits(any);
     }
 
-    /// Benchmarks and a closing app check nothing in the background.
+    /// Benchmarks and a closing app check nothing in the background, and neither does a new
+    /// installation before its setup is over.
     fn configure_limits(&mut self) {
         self.limit_history.follow(self.limit_credentials.ids());
         self.limit_providers.configure(
-            !self.benchmark && !self.quitting,
+            !self.benchmark && !self.quitting && !self.setup.is_due(),
             self.limit_settings.saved(),
             &self.limit_credentials,
             &mut self.limit_checks,
@@ -6064,6 +6065,7 @@ impl eframe::App for TrayApp {
                 if page != Page::Settings {
                     self.invite_to_recap(ui);
                     self.headline_ui(ui, view);
+                    chrome::Chrome::end_handle(ui);
                     if self.back_row(ui) {
                         return;
                     }
@@ -6157,18 +6159,20 @@ fn show_cost_metric(ui: &mut Ui, (label, usd, unpriced, currency): CostMetric<'_
             name = format!("{name} · {amount}");
             price.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
         }
-        price.on_hover_text(format!("{name} · {source}"));
-        if unpriced > 0 {
-            ui.small(format!(
-                "{}{} {}",
-                if label == language.text(Text::NoPricing) {
-                    ""
-                } else {
-                    "+ "
-                },
-                language.count(unpriced),
-                language.text(Text::UnpricedTokens)
-            ));
+        // Without any price the count says the same as the total above it.
+        let none = label == language.text(Text::NoPricing);
+        let missing = format!(
+            "{} {}",
+            language.count(unpriced),
+            language.text(Text::UnpricedTokens)
+        );
+        price.on_hover_text(if none {
+            missing.clone()
+        } else {
+            format!("{name} · {source}")
+        });
+        if unpriced > 0 && !none {
+            ui.small(format!("+ {missing}"));
         }
     });
 }

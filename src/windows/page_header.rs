@@ -53,6 +53,12 @@ impl Headline {
         }
     }
 
+    /// Whether there is usage and not a single price for it.
+    fn lacks_prices(self) -> bool {
+        self.cost
+            .is_ok_and(|(usd, unpriced)| usd == 0.0 && unpriced > 0)
+    }
+
     pub(super) fn cost_text(
         self,
         currency: currency::Display,
@@ -77,6 +83,8 @@ impl Headline {
         let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(2, 0));
         frame
             .show(ui, |ui| {
+                // Pulling at the total moves the window.
+                ui.style_mut().interaction.selectable_labels = false;
                 let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
                 let mut title = language.text(Text::TotalTokens).to_owned();
                 let whose = match self.devices {
@@ -259,7 +267,9 @@ impl TrayApp {
 
     pub(super) fn title_bar(&mut self, ui: &mut Ui) {
         self.chrome.rate = self.average_rate();
+        self.chrome.move_handle(ui);
         self.title_and_dates(ui);
+        chrome::Chrome::end_handle(ui);
         if self.chrome.rate_clicked {
             self.home_settings.switch_rate_unit();
             ui.ctx().request_repaint();
@@ -372,9 +382,37 @@ impl TrayApp {
             _ => {}
         });
         if on_screen {
+            self.offer_prices(ui, headline);
             self.usage_notes(ui, view, headline);
             self.report_headline(ui, view, headline);
         }
+    }
+
+    /// A new installation gets the price lists after its setup. An earlier one, or one that
+    /// turned them off, only when asked to.
+    fn offer_prices(&mut self, ui: &mut Ui, headline: Headline) {
+        if !headline.lacks_prices() || self.collection_settings.auto_prices() {
+            return;
+        }
+        ui.add_space(-6.0);
+        let get = ui.small_button(phrase(ui, "Get prices")).on_hover_text(phrase(
+            ui,
+            "Downloads public price lists and refreshes them every hour. Nothing about your usage is sent.",
+        ));
+        ui.add_space(8.0);
+        if get.clicked() {
+            self.start_prices();
+        }
+    }
+
+    /// Gets the price lists now, and again whenever they are an hour old.
+    pub(super) fn start_prices(&mut self) {
+        self.collection_settings.set_auto_prices(true);
+        self.collector
+            .schedule_prices(self.collection_settings.auto_prices());
+        self.refreshing_prices = true;
+        self.price_message = Some("Downloading pricing catalogs…");
+        self.collector.refresh_prices();
     }
 
     /// The way back after opening a view from Home. Returns true once Home is on screen.

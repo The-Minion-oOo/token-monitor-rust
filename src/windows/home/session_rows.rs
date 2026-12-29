@@ -350,10 +350,17 @@ fn session_row(
     }
     let right = bounds.right();
     let count_left = right - font.size * 4.7;
+    let count = detail_tokens::compact(ui.ctx()).count(row.tokens);
+    let wide = |text: &str, font: &egui::FontId| {
+        let text = text.to_owned();
+        let galley = ui.painter().layout_no_wrap(text, font.clone(), color);
+        galley.size().x
+    };
+    // The title goes on up to the number, or to the age before it.
     let title_right = if active {
-        count_left - 7.0
+        right - wide(&count, &font) - 6.0
     } else {
-        count_left - font.size * 3.8 - 7.0
+        count_left - 7.0 - wide(&age, &small) - 6.0
     };
     text_column(
         ui,
@@ -368,7 +375,7 @@ fn session_row(
         ui,
         top,
         count_left..right,
-        &detail_tokens::compact(ui.ctx()).count(row.tokens),
+        &count,
         &font,
         color,
         egui::Align::Max,
@@ -398,7 +405,7 @@ fn session_row(
         text_column(
             ui,
             top,
-            title_right..count_left - 7.0,
+            title_right + 6.0..count_left - 7.0,
             &age,
             &small,
             palette.secondary,

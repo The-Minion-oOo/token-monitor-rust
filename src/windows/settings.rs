@@ -466,6 +466,7 @@ impl TrayApp {
             }
             Section::Limits => {
                 let codex = &mut self.codex_limits;
+                let claude = &mut self.claude_limits;
                 let settings = &mut self.limit_settings;
                 let mut changed = false;
                 let mut parts = limits_view::list::Parts {
@@ -481,6 +482,8 @@ impl TrayApp {
                 let listed = self.limit_list.ui(ui, &mut parts, |ui, provider| {
                     if provider == "codex" {
                         changed |= codex.accounts_ui(ui);
+                    } else if provider == "claude" {
+                        claude.sign_in_ui(ui);
                     }
                     changed |= settings.provider_ui(ui, provider);
                 });

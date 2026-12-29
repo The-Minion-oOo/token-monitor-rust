@@ -278,6 +278,8 @@ fn draw_grid(
     } else {
         0.0
     };
+    // Without a single price every day would look empty.
+    let priced = matches!(metric, CalendarMetric::Cost(_)) && peak_cost > 0.0;
     let language = desktop_locale::language(ui);
     let lead = first.date.weekday().num_days_from_sunday() as usize;
     let width = (days.len() + lead).div_ceil(7) as f32 * PITCH - (PITCH - TILE);
@@ -356,8 +358,10 @@ fn draw_grid(
                 );
                 let total = day.total().unwrap_or(0);
                 let level = match metric {
-                    CalendarMetric::Tokens => tile_level(total, peak_tokens),
-                    CalendarMetric::Cost(_) => cost_tile_level(metric.cost(day), peak_cost),
+                    CalendarMetric::Cost(_) if priced => {
+                        cost_tile_level(metric.cost(day), peak_cost)
+                    }
+                    _ => tile_level(total, peak_tokens),
                 };
                 let color = match level {
                     0 => empty,

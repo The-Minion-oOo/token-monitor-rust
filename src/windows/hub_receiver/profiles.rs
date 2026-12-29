@@ -1205,38 +1205,17 @@ impl Profiles {
 mod tests {
     use super::*;
     use std::fs;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     const FIRST: &str = "http://127.0.0.1:17321";
     const SECOND: &str = "http://127.0.0.1:17322";
 
-    struct TempRoot(PathBuf);
+    /// The folder goes away with the second part.
+    struct TempRoot(PathBuf, #[allow(dead_code)] tempfile::TempDir);
 
     impl TempRoot {
         fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "token-monitor-hub-profiles-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempRoot {
-        fn drop(&mut self) {
-            for name in [
-                "hub-profiles.json",
-                "hub-cleanup.json",
-                "hub-cleanup.v1.json",
-                "hub-device.json",
-            ] {
-                let _ = fs::remove_file(self.0.join(name));
-            }
-            let _ = fs::remove_dir(self.0.join("blocked"));
-            let _ = fs::remove_dir(&self.0);
+            let folder = tempfile::tempdir().unwrap();
+            Self(folder.path().to_owned(), folder)
         }
     }
 

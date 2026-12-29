@@ -210,6 +210,18 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_start_is_read_as_text_and_as_a_file_time() {
+        let start = 1_798_171_323_326;
+        assert_eq!(recorded_start("134426449233263856"), Some(start));
+        let text = recorded_start(&written_start(start)).unwrap();
+        assert!(same_start(text, start));
+        for wrong in ["0", "-5", "", "soon"] {
+            assert_eq!(recorded_start(wrong), None, "{wrong}");
+        }
+    }
+
     #[test]
     fn claimed_pid_must_have_the_same_start_time_and_still_be_running() {
         let root = tempfile::tempdir().unwrap();

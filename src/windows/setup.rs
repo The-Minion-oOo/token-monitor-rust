@@ -540,7 +540,11 @@ impl TrayApp {
         // The setup of a new installation is only over once every choice is kept.
         if first && saved {
             saved = self.setup.save(true).is_ok();
+            if saved {
+                self.start_prices();
+            }
         }
+        self.configure_limits();
         self.sync_quota_sources();
         if !saved {
             // What could be saved is the new start, so that Skip doesn't take it back.
@@ -573,6 +577,9 @@ impl TrayApp {
         if first {
             self.language.choose(now.language, ctx);
             let _ = self.setup.save(true);
+            self.start_prices();
+            self.configure_limits();
+            self.sync_quota_sources();
         } else {
             self.language.preview(start.language, ctx);
         }

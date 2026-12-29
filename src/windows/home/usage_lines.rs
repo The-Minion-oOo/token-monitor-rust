@@ -110,7 +110,15 @@ impl Line<'_> {
             None => right,
         };
         let left = rect.left() + 17.0;
-        let mut room = end + 7.0 - font.size * 5.7 - 6.0;
+        let tokens = self.tokens.map_or_else(
+            || "—".to_owned(),
+            |tokens| detail_tokens::compact(ui.ctx()).count(tokens),
+        );
+        let number = ui
+            .painter()
+            .layout_no_wrap(tokens.clone(), font.clone(), color);
+        // In a narrow window a name needs all of the space up to its number.
+        let mut room = end - number.size().x - 6.0;
         let badge = self.badge.map(|text| project_rows::badge(ui, text));
         if let Some(badge) = &badge {
             let name = RichText::new(self.name).font(font.clone());
@@ -131,11 +139,7 @@ impl Line<'_> {
             let at = egui::pos2(room + 5.0, rect.center().y);
             project_rows::paint_badge(ui, at, badge, Look::of(ui));
         }
-        let tokens = self.tokens.map_or_else(
-            || "—".to_owned(),
-            |tokens| detail_tokens::compact(ui.ctx()).count(tokens),
-        );
-        let count = end + 7.0 - font.size * 5.7;
+        let count = (end + 7.0 - font.size * 5.7).min(room + 6.0);
         let reading = Reading {
             id: ui.scope_id().with(("line", self.name)),
             value: self.tokens.unwrap_or(0),
