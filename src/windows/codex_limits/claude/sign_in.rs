@@ -117,7 +117,7 @@ impl Limits {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
