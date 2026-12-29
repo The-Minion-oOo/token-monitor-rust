@@ -68,7 +68,6 @@ where
 }
 
 /// Keeps an unreadable file beside its replacement as `name.unreadable-1.json`.
-#[cfg(desktop)]
 pub(crate) fn set_aside(path: &Path) -> io::Result<()> {
     fs::rename(path, unreadable(path)?)
 }
