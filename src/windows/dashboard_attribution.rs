@@ -342,11 +342,11 @@ impl View {
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut open = None;
         for (index, (heading, rows)) in groups.into_iter().enumerate() {
-            ui.add_space(if index == 0 { 10.0 } else { 14.0 });
+            ui.add_space(if index == 0 { 12.0 } else { 14.0 });
             let heading =
                 capitals(ui, language.text(heading), 10.0, 0.06).font(heavy_font(ui, 10.0));
             ui.label(heading.color(palette.readable()));
-            ui.add_space(3.0);
+            ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 2.0;
             if rows.is_empty() && frame.total != Some(0) {
                 ui.small(language.text(Text::UsageUnavailable));

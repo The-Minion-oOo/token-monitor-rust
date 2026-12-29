@@ -466,7 +466,7 @@ impl View {
             controls::push_right(ui, controls::segments_width(ui, 10.0, names));
             controls::segments(ui, 10.0, &mut self.mode, &options);
         });
-        ui.add_space(6.0);
+        ui.add_space(9.0);
         if self.mode == Mode::Devices {
             if let Some(devices) = data.devices {
                 return device_work::device_rows(ui, devices, data.display);

@@ -653,8 +653,12 @@ fn row_as(
         // It starts below the title, in the order it has beside one, unless it has to wrap.
         if width <= ui.available_width() {
             let size = vec2(width, ui.spacing().interact_size.y);
+            let mut place = Rect::from_min_size(ui.available_rect_before_wrap().min, size);
+            // A menu cuts its text when it has only its own width.
+            place.min.x -= 12.0;
             let layout = Layout::right_to_left(Align::Center);
-            ui.allocate_ui_with_layout(size, layout, |ui| control(ui, title));
+            let place = egui::UiBuilder::new().max_rect(place).layout(layout);
+            ui.scope_builder(place, |ui| control(ui, title));
         } else {
             ui.horizontal_wrapped(|ui| control(ui, title));
         }
@@ -1150,7 +1154,7 @@ pub(crate) fn wide_menu(
 
 pub(crate) fn menu_width(ui: &Ui, selected: &str) -> f32 {
     let padding = 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_spacing;
-    (text_width(ui, selected) + padding + 16.0).min(200.0)
+    (text_width(ui, selected) + padding + 16.0).min(ui.available_width())
 }
 
 /// A one-line text field in the settings style.

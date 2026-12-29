@@ -55,7 +55,7 @@ pub(super) fn card(
             }
         });
     });
-    ui.add_space(8.0);
+    ui.add_space(11.0);
     let mut switched = false;
     let width = ui.available_width();
     let chart = (width * 0.46).max(110.0);
@@ -86,7 +86,7 @@ pub(super) fn card(
         let (rect, _) = ui.allocate_exact_size(egui::vec2(chart, 54.0), egui::Sense::hover());
         sparkline(ui, rect, velocity, live, unit);
     });
-    ui.add_space(8.0);
+    ui.add_space(5.0);
     models(ui, if live { &velocity.models } else { &[] }, unit);
     switched
 }
