@@ -52,7 +52,7 @@ I checked the labels and selected state for the first eleven shared choices agai
 
 ## Drawn icon
 
-Six more choices draw the icon itself with the readings:
+Six more choices draw the icon itself with the readings. **Show Token Monitor badge on provider icons** adds a small mark of the app to a provider’s logo and starts off.
 
 | Tray Display | Icon |
 | --- | --- |

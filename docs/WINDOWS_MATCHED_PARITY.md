@@ -1978,7 +1978,6 @@ I compared Settings and the main window with the Javis v0.108.0 styles and with 
 These parts are still different:
 
 - Main follows the Javis order. Rust has an extra **Overview** and keeps a separate page for top-ups.
-- Appearance sliders show a percent sign, where Javis shows only the number.
 - General has no automatic download of updates.
 - **Import** is a separate section at the end, because Javis has nothing like it. The provider status choices are in **Main → Status**, as in Javis. The window also has a maximize button.
 - Multi-device Sync lists every device without a disclosure. An empty **Device ID** gives a random ID in Rust and the computer name in Javis. **Share local usage with this Hub** and **Address** are only in Rust.
