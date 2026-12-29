@@ -9,7 +9,7 @@ use super::token_rate::{self, Boost};
 use super::tray::Presence;
 use crate::desktop_locale::{self, Text, fill, phrase, text};
 use crate::desktop_look::rows::{menu, note, switch_row};
-use crate::desktop_look::{Look, bold, icons, paint};
+use crate::desktop_look::{Look, bold, icons, marks, paint};
 use crate::live_rate::RateUnit;
 use crate::profile_json;
 use eframe::egui::{self, Color32, Context, Rect, Sense, Ui, ViewportCommand};
@@ -38,7 +38,9 @@ use winit::platform::windows::WindowExtWindows;
 /// Four buttons and the gaps between them.
 const CONTROLS_WIDTH: f32 = 4.0 * CONTROL.x + 3.0 * CONTROL_GAP;
 pub(super) const CAPTION_HEIGHT: f32 = 42.0;
-const CAPTION_MARK_WIDTH: f32 = 18.0;
+const CAPTION_ICON_SIZE: f32 = 16.0;
+const CAPTION_TITLE_GAP: f32 = 5.0;
+const CAPTION_MARK_WIDTH: f32 = CAPTION_ICON_SIZE + DOT_WIDTH;
 /// The live dot with the space before it.
 const DOT_WIDTH: f32 = 5.0 + 4.0;
 const CONTROL: egui::Vec2 = egui::vec2(34.0, 28.0);
@@ -458,7 +460,7 @@ impl Chrome {
         ));
         let mark_width = room - inline_width(size) + CAPTION_MARK_WIDTH;
         let title = title(ui, Palette::workspace(ui).text);
-        let title = title.map(|title| title.size().x + DOT_WIDTH);
+        let title = title.map(|title| CAPTION_MARK_WIDTH + CAPTION_TITLE_GAP + title.size().x);
         // The name can take the place of the buttons until the pointer brings them back.
         let hidden = if show_buttons { 0.0 } else { 4.0 * size.x };
         let name_room = mark_width + hidden;
@@ -491,17 +493,25 @@ impl Chrome {
     fn mark(&self, ui: &mut Ui, width: f32, room: f32) -> Option<Rect> {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CONTROL.y), Sense::hover());
         let palette = Palette::workspace(ui);
-        let title = title(ui, palette.text).filter(|title| title.size().x + DOT_WIDTH <= room);
-        let whole = title.is_some();
-        let text = title.unwrap_or_else(|| title_text(ui, "Σ", palette.text));
-        let size = text.size();
+        let title = title(ui, palette.text)
+            .filter(|title| CAPTION_MARK_WIDTH + CAPTION_TITLE_GAP + title.size().x <= room);
         // The date tabs beside it are a little taller than the row.
         let middle = rect.top() + 15.0;
-        let place = egui::pos2(rect.left(), middle - text.mesh_bounds.center().y);
-        ui.painter().galley(place, text, palette.text);
-        let mut width = size.x;
+        let icon = Rect::from_min_size(
+            egui::pos2(rect.left(), middle - CAPTION_ICON_SIZE / 2.0),
+            egui::Vec2::splat(CAPTION_ICON_SIZE),
+        );
+        marks::paint_app(ui, icon);
+        let whole = title.is_some();
+        let mut width = CAPTION_ICON_SIZE;
+        if let Some(title) = title {
+            width += CAPTION_TITLE_GAP;
+            let place = egui::pos2(rect.left() + width, middle - title.mesh_bounds.center().y);
+            width += title.size().x;
+            ui.painter().galley(place, title, palette.text);
+        }
         if Options::of(ui.ctx()).live_dot {
-            let dot = egui::pos2(rect.left() + size.x + 5.0 + 2.0, middle + 3.0);
+            let dot = egui::pos2(rect.left() + width + DOT_WIDTH - 2.0, middle + 3.0);
             let color = if self.connected {
                 palette.accent
             } else {
@@ -510,7 +520,7 @@ impl Chrome {
             ui.painter().circle_filled(dot, 2.0, color);
             width += DOT_WIDTH;
         }
-        (!whole).then(|| Rect::from_min_size(place, egui::vec2(width, size.y)))
+        (!whole).then(|| Rect::from_min_size(icon.min, egui::vec2(width, icon.height())))
     }
 
     /// The rate appears between the mark and `right` while the pointer is over the mark.
@@ -983,10 +993,13 @@ mod tests {
                     matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == wanted)
                 })
             };
-            assert_ne!(shows("Σ"), shows("Token Monitor"));
+            assert!(output.shapes.iter().any(|draw| {
+                matches!(&draw.shape, egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default())
+            }));
+            let shows_title = shows("Token Monitor");
             // The rate shows beside the mark only.
-            assert_eq!(chrome.mark_right > 0.0, shows("Σ"));
-            shows("Token Monitor")
+            assert_eq!(chrome.mark_right == 0.0, shows_title);
+            shows_title
         };
         assert!(!titled("{}", 300.0));
         assert!(titled(r#"{"titleIconOnly":false}"#, 300.0));
@@ -1178,21 +1191,24 @@ mod tests {
                 Chrome::default().mark(ui, CAPTION_MARK_WIDTH, CAPTION_MARK_WIDTH);
             });
             output.textures_delta.clear();
-            let mut sigma = None;
+            let mut icon = None;
             let mut dot = None;
             for draw in &output.shapes {
                 match &draw.shape {
-                    egui::Shape::Text(text) => sigma = Some(text.visual_bounding_rect().center().y),
+                    egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                        icon = Some(mesh.calc_bounds());
+                    }
                     egui::Shape::Circle(circle) => dot = Some(circle.center.y),
                     _ => {}
                 }
             }
-            let (sigma, dot) = (sigma.unwrap(), dot.unwrap());
+            let icon = icon.unwrap();
+            let center = icon.center().y;
             assert!(
-                (sigma - middle).abs() <= 1.0 / zoom,
-                "{zoom}: {sigma} beside {middle}"
+                (center - middle).abs() <= 1.0 / zoom,
+                "{zoom}: {center} beside {middle}"
             );
-            assert_eq!(dot, middle + 3.0);
+            assert_eq!(dot.unwrap(), middle + 3.0);
         }
     }
 }

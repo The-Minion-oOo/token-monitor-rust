@@ -694,16 +694,23 @@ impl Billing {
         let data = self.data(held);
         let shown = view.drawer.panel(ui, head, |drawer, ui, height| {
             if step == Step::Picker {
-                return drawer.body(ui, height, |ui| editor.ui(ui, data));
+                return drawer.body(ui, height, |ui| {
+                    let outcome = editor.ui(ui, data);
+                    if below {
+                        ui.add_space(14.0);
+                    }
+                    outcome
+                });
             }
+            let footer = if below { 50.0 } else { FOOTER };
             let mut foot = ui.available_rect_before_wrap();
-            let outcome = drawer.body(ui, height - FOOTER, |ui| editor.ui(ui, data));
+            let outcome = drawer.body(ui, height - footer, |ui| editor.ui(ui, data));
             foot.min.y = if below {
                 ui.cursor().top()
             } else {
-                foot.top() + height - FOOTER
+                foot.top() + height - footer
             };
-            foot.set_height(FOOTER);
+            foot.set_height(footer);
             ui.expand_to_include_rect(foot);
             let line = egui::Stroke::new(1.0, drawer::line(ui));
             if below {
@@ -716,7 +723,14 @@ impl Billing {
                 ui.painter().rect_filled(foot, corners, tint);
             }
             ui.painter().hline(foot.x_range(), foot.top(), line);
-            let inside = foot.shrink2(egui::vec2(18.0, 12.0));
+            let inside = if below {
+                egui::Rect::from_min_max(
+                    foot.min + egui::vec2(14.0, 10.0),
+                    foot.max - egui::vec2(14.0, 14.0),
+                )
+            } else {
+                foot.shrink2(egui::vec2(18.0, 12.0))
+            };
             let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(inside));
             editor.footer(&mut foot, data).or(outcome)
         });

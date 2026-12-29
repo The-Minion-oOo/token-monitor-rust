@@ -21,6 +21,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 const ROW: f32 = 33.0;
+const ACCOUNT_ROW: f32 = 37.0;
 
 #[derive(Default)]
 pub(in crate::windows) struct List {
@@ -900,7 +901,7 @@ fn movable(
 ) -> Option<(u64, usize)> {
     let slot = slots[index];
     rows::divider(ui);
-    let height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 32.0);
+    let height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, ACCOUNT_ROW);
     let line = ui.horizontal_wrapped(|ui| {
         let grip =
             (slots.len() > 1).then(|| ui.allocate_exact_size(vec2(22.0, 28.0), Sense::hover()).0);
@@ -909,13 +910,14 @@ fn movable(
         grip
     });
     ui.spacing_mut().interact_size.y = height;
+    let row_rect = line.response.rect;
     let label = desktop_locale::text(ui, Text::DashboardProviderOrderMove);
     let label = label.replace("{name}", name);
-    let handle = ordered_rows::quiet_grip(ui, line.response.rect, line.inner?, &label);
+    let handle = ordered_rows::quiet_grip(ui, row_rect, line.inner?, &label);
     handle.dnd_set_drag_payload(slot);
     let keys = ordered_rows::keys(ui, &handle, index, slots.len() - 1);
     let row = ui.scope_id().with("row");
-    let row = ui.interact(line.response.rect, row, Sense::hover());
+    let row = ui.interact(row_rect, row, Sense::hover());
     let dropped = ordered_rows::drop(ui, &row, slot, index, slots);
     keys.map(|row| (slot, row)).or(dropped)
 }
@@ -1015,7 +1017,7 @@ fn status_tag(check: &str, status: Status) -> Tag {
             let action = tool_limits::credential_action(check, status);
             let quiet = status == Status::NotSetUp;
             let level = if quiet { Level::Quiet } else { Level::Warning };
-            (action.unwrap_or(status_text(status)), level)
+            (action.unwrap_or(status_text(check, status)), level)
         }
     };
     ((text, level), level)

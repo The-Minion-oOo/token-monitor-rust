@@ -1,6 +1,6 @@
 use super::list::{List, Parts};
 use super::*;
-use crate::desktop_look::rows::clicked;
+use crate::desktop_look::rows::{self, clicked};
 use crate::hub::limits::SharedLimits;
 use crate::windows::hub_receiver::{AccountProvider, Receiver};
 use crate::windows::limit_credentials::Credentials;
@@ -1041,6 +1041,29 @@ fn key(key: egui::Key) -> egui::Event {
 }
 
 #[test]
+fn managed_accounts_are_spaced_in_windows_settings() {
+    let mut screen = Screen::new(540.0);
+    let mut profile = Profile::new(&[]);
+    for name in ["One", "Two"] {
+        let key = tool_limits::Credential::new(format!("fixture-{name}"), String::new());
+        let slot = profile.credentials.save(None, "deepseek", &key).unwrap();
+        profile.credentials.rename(slot, name).unwrap();
+        profile.providers.set_paused(slot, true).unwrap();
+    }
+    let mut draw = |ui: &mut Ui| {
+        rows::style(ui);
+        profile.ui(ui, &[]);
+    };
+    screen.frame(Vec::new(), &mut draw);
+    screen.type_in("Search providers", "DeepSeek", &mut draw);
+    screen.click("DeepSeek", &mut draw);
+    assert_eq!(screen.text.matches("Account paused").count(), 2);
+    let tops =
+        ["Move One", "Move Two"].map(|name| screen.find(name).unwrap().1.bounds().unwrap().y0);
+    assert_eq!(tops[1] - tops[0], 44.0);
+}
+
+#[test]
 fn accounts_are_paused_and_moved() {
     let mut screen = Screen::new(420.0);
     let mut profile = Profile::new(&["codex", "deepseek"]);
@@ -1653,6 +1676,55 @@ fn workbuddy_has_a_total_only_when_every_account_fits() {
         assert!(screen.text.lines().any(|line| line == text), "{text}");
     }
     assert_eq!(with_workbuddy_total(&screen.ctx, both), [total]);
+}
+
+#[test]
+fn workbuddy_totals_match_periods_when_account_windows_arrive_in_a_different_order() {
+    let fixture = |key, daily, monthly, reverse| {
+        let mut account = workbuddy("workbuddy", Some(key), daily);
+        let mut month = workbuddy("workbuddy", Some(key), monthly);
+        let windows = &mut account.quota.as_mut().unwrap().windows;
+        windows[0].label = "Daily credits".into();
+        let mut monthly = month.quota.as_mut().unwrap().windows.remove(0);
+        monthly.label = "Monthly credits".into();
+        windows.push(monthly);
+        if reverse {
+            windows.reverse();
+        }
+        account
+    };
+    let first = fixture("first", [3.0, 10.0], [14.0, 30.0], false);
+    let second = fixture("second", [4.0, 20.0], [13.0, 20.0], true);
+    let total = |other| workbuddy_total(&accounts(vec![first.clone(), other], |_, _| (None, None)));
+    let reading = total(second.clone()).unwrap();
+    let amounts: Vec<_> = reading
+        .windows()
+        .iter()
+        .map(|window| {
+            let credits = window.credits.unwrap();
+            (credits.used, credits.limit, credits.left)
+        })
+        .collect();
+    assert_eq!(amounts, [(7.0, 30.0, 23.0), (27.0, 50.0, 23.0)]);
+    let mut short = second;
+    short.quota.as_mut().unwrap().windows.pop();
+    assert!(total(short).is_none());
+
+    let large = accounts(
+        vec![
+            workbuddy("workbuddy", Some("one"), [1.0, 1e306]),
+            workbuddy("workbuddy", Some("two"), [1.0, 1e306]),
+        ],
+        |_, _| (None, None),
+    );
+    let report = workbuddy_total(&large).unwrap();
+    assert!(
+        report.windows()[0]
+            .detail
+            .as_ref()
+            .unwrap()
+            .contains("2e306 credits")
+    );
 }
 
 #[test]

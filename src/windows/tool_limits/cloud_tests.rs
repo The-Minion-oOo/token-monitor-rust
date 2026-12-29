@@ -176,6 +176,13 @@ fn ollama_purchased_credits_survive_invalid_and_absent_included_usage() {
 fn ark_keeps_healthy_plans_and_never_treats_explicit_null_as_zero() {
     let mut body = fixture()["volcengine"].clone();
     let all = parse(Source::Ark, &body).unwrap();
+    let quota = all.quota("volcengine", chrono::TimeDelta::minutes(10));
+    let plans: Vec<_> = quota
+        .accounts
+        .iter()
+        .map(|account| account.plan.as_deref())
+        .collect();
+    assert_eq!(plans, [Some("Coding Plan"), Some("Agent Plan")]);
     let coding = "sha256:4ed2098e930efa13c3b64edcea44e514e0675b530e1cc72ff437cc6773f76eed";
     let agent = "sha256:fa8e358aee3c844b2fedcc9bc73b3a7b80201ff0f2dd9218167506b915f7ac42";
     let account_keys = all

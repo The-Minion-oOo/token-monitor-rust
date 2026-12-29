@@ -21,6 +21,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{Error, workspace_id};
+use crate::windows::limit_readings::Credits;
 use crate::windows::tool_limits::readings::{
     Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, plan_name, shown, spent,
     usd,
@@ -655,7 +656,6 @@ pub(super) fn trae_browser(body: &Value) -> Result<Vec<Reading>, Error> {
     };
     let used = count("consumed_amount")?;
     let limit = count("total_amount")?;
-    let remaining = (limit - used).max(0.0);
     let mut row = if limit > 0.0 {
         meter(
             "Credits",
@@ -665,11 +665,19 @@ pub(super) fn trae_browser(body: &Value) -> Result<Vec<Reading>, Error> {
     } else {
         meter("Credits remaining", Amount::QuotaUnits("0".into()), None)
     };
-    let [used, limit, remaining] = [used, limit, remaining].map(shown);
-    row.detail = Some(format!(
-        "{used} of {limit} credits used · {remaining} remaining"
-    ));
+    let credits = trae_credits(used, limit);
+    let [used, limit, left] = [credits.used, credits.limit, credits.left].map(shown);
+    row.detail = Some(format!("{used} of {limit} credits used · {left} remaining"));
+    row.credits = Some(credits);
     Ok(vec![row])
+}
+
+fn trae_credits(used: f64, limit: f64) -> Credits {
+    Credits {
+        used,
+        limit,
+        left: (limit - used).max(0.0),
+    }
 }
 
 pub(super) fn trae(body: &Value) -> Result<Vec<Reading>, Error> {
@@ -704,7 +712,9 @@ pub(super) fn trae(body: &Value) -> Result<Vec<Reading>, Error> {
         total += ceiling;
         used += consumed;
     }
-    Ok(vec![quota("Credits", used, total, None, "credits")?])
+    let mut row = quota("Credits", used, total, None, "credits")?;
+    row.credits = Some(trae_credits(used, total));
+    Ok(vec![row])
 }
 
 fn used_from_remaining(value: &Value) -> Option<f64> {

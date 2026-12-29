@@ -93,6 +93,23 @@ fn trae_browser_uses_a_fresh_exchange_and_the_dashboard_summary() {
 }
 
 #[test]
+fn trae_shows_structured_credits_for_an_exhausted_balance() {
+    let input = serde_json::json!({"user_entitlement_pack_list": [
+        {"entitlement_base_info": {"quota": {"credits_limit": 200}}, "usage": {"credits_amount": 175}},
+        {"entitlement_base_info": {"quota": {"credits_limit": 60}}, "usage": {"credits_amount": 110}},
+        {"entitlement_base_info": {"quota": {"enabled": true}}, "usage": {}}
+    ]});
+    let rows = parsers::trae(&input).unwrap();
+    let credits = rows[0].credits.unwrap();
+    assert_eq!(
+        (credits.used, credits.limit, credits.left),
+        (285.0, 260.0, 0.0)
+    );
+    assert!(matches!(rows[0].amount, Amount::Used(100.0)));
+    assert_eq!(rows[0].detail.as_deref(), Some("285 of 260 credits used"));
+}
+
+#[test]
 fn trae_browser_honors_rejected_sessions_and_cancellation_between_calls() {
     let cookie = "sessionid=fixture-session";
     for (payload, error) in [

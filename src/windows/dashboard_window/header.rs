@@ -2,7 +2,7 @@ use super::{
     Action, BenchmarkEvent, Pane, Period, Text, WindowContent, dashboard_dates,
     dashboard_display_mode, desktop_locale, emit_benchmark,
 };
-use crate::desktop_look::{Look, icons, paint, rows};
+use crate::desktop_look::{Look, icons, marks, paint, rows};
 use eframe::egui::{self, Align, Layout, Rect, RichText, Ui, pos2, vec2};
 use serde::Serialize;
 
@@ -198,18 +198,7 @@ pub(super) fn draw(
     left.spacing_mut().item_spacing.x = GROUP_GAP;
     let (mark, response) =
         left.allocate_exact_size(vec2(BRAND_SIZE, BRAND_SIZE), egui::Sense::hover());
-    let sigma = [
-        (11.5, 1.0),
-        (2.5, 1.0),
-        (7.1, 7.0),
-        (2.5, 13.0),
-        (11.5, 13.0),
-    ]
-    .map(|(x, y)| mark.min + vec2(x, y));
-    left.painter().add(egui::Shape::line(
-        sigma.to_vec(),
-        egui::Stroke::new(1.8, left.visuals().text_color()),
-    ));
+    marks::paint_app(&left, mark);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Image, true, language.text(Text::Dashboard))
     });

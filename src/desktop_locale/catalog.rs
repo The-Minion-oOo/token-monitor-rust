@@ -1343,6 +1343,7 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Not bound", "未綁定", "未绑定", "연결 안 됨", "未連携", "Não vinculada", "Sin vincular"],
     ["Not bound to an account", "暫不綁定帳號", "暂不绑定账号", "계정 연결 안 함", "アカウントに紐付けない", "Não vincular a uma conta", "No vincular a una cuenta"],
     ["Not checked", "尚未檢查", "尚未检查", "확인하지 않음", "未確認", "Não verificado", "Sin comprobar"],
+    ["Not configured", "未設定", "未配置", "설정되지 않음", "未設定", "Não configurado", "Sin configurar"],
     ["Not connected", "未連線", "未连接", "연결되지 않음", "未接続", "Não conectado", "Sin conexión"],
     ["Not detected", "未偵測到", "未检测到", "감지되지 않음", "検出されませんでした", "Não detectada", "No detectada"],
     ["Not found · {count}", "找不到 · {count}", "未找到 · {count}", "찾을 수 없음 · {count}", "見つかりません · {count}", "Não encontradas · {count}", "No encontradas · {count}"],

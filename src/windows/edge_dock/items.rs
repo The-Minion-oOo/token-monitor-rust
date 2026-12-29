@@ -755,7 +755,9 @@ impl Item {
                 } else {
                     let mut known = facts.details.accounts.iter();
                     let known = known.find(|account| account.entry().id == provider.entry().id);
-                    let status = known.map_or("", |own| limits_view::status_text(own.status));
+                    let status = known.map_or("", |own| {
+                        limits_view::status_text(own.provider.id(), own.status)
+                    });
                     cell.note = language.phrase(status).into();
                     let empty = if provider == Provider::CODEX {
                         "No recent local quota reading"

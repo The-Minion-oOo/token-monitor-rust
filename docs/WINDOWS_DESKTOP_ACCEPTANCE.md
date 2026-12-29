@@ -2,6 +2,8 @@
 
 I checked keyboard navigation, Windows Narrator, and the Edge Dock and floating bubble on a Windows 11 desktop with two physical 2560 × 1440 displays. I used a separate profile with synthetic Codex and Claude Code logs.
 
+The Light comparison uses separate generated profiles at 100% scaling and shows the blue Rust icon in the main window and Dashboard. [Matched Javis v0.114.0 captures](WINDOWS_MATCHED_PARITY.md#windows-light-comparison-with-v01140)
+
 ## Keyboard and screen reader
 
 - Tab moved through Home to Sessions. Enter opened the search field, and Enter on the Codex result moved focus to **Close details**. Closing the details put focus back on that result.
