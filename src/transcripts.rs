@@ -15,6 +15,7 @@ use crate::platform::{is_at, open_ordinary, same_directory};
 use crate::session_activity::{Context, Reading, Setup, claude_setup, effort};
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Session, Tokens, Tool, buddy_roots, codex_work, shared_model_label};
+pub(crate) use antigravity::archive_fork_candidates;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
