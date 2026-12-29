@@ -164,7 +164,11 @@ pub(super) fn read_beside(
 impl rpc::Snapshot {
     fn quota(&self, provider: Provider, max_age: TimeDelta) -> Quota {
         let windows = self.windows.iter().map(|window| {
-            Window::timed(window.minutes, window.used, window.reset).pool(window.bucket.as_deref())
+            let bucket = window.bucket.as_deref();
+            let mut shown = Window::timed(window.minutes, window.used, window.reset).pool(bucket);
+            // The week of a single model counts like the others. Codex has additional pools.
+            shown.extra &= provider == Provider::CODEX;
+            shown
         });
         let mut quota = Quota::read(provider, self.checked, max_age, windows);
         let key = self.account.as_ref();
