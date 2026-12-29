@@ -21,6 +21,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 const ROW: f32 = 33.0;
+const ACCOUNT_ROW: f32 = 37.0;
 
 #[derive(Default)]
 pub(in crate::windows) struct List {
@@ -898,11 +899,9 @@ fn movable(
     name: &str,
     add: impl FnOnce(&mut Ui),
 ) -> Option<(u64, usize)> {
-    const PADDING: f32 = 2.0;
     let slot = slots[index];
     rows::divider(ui);
-    ui.add_space(PADDING);
-    let height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 32.0);
+    let height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, ACCOUNT_ROW);
     let line = ui.horizontal_wrapped(|ui| {
         let grip =
             (slots.len() > 1).then(|| ui.allocate_exact_size(vec2(22.0, 28.0), Sense::hover()).0);
@@ -911,8 +910,7 @@ fn movable(
         grip
     });
     ui.spacing_mut().interact_size.y = height;
-    ui.add_space(PADDING);
-    let row_rect = line.response.rect.expand2(vec2(0.0, PADDING));
+    let row_rect = line.response.rect;
     let label = desktop_locale::text(ui, Text::DashboardProviderOrderMove);
     let label = label.replace("{name}", name);
     let handle = ordered_rows::quiet_grip(ui, row_rect, line.inner?, &label);

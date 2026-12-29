@@ -1,6 +1,6 @@
 use super::list::{List, Parts};
 use super::*;
-use crate::desktop_look::rows::clicked;
+use crate::desktop_look::rows::{self, clicked};
 use crate::hub::limits::SharedLimits;
 use crate::windows::hub_receiver::{AccountProvider, Receiver};
 use crate::windows::limit_credentials::Credentials;
@@ -1038,6 +1038,29 @@ fn key(key: egui::Key) -> egui::Event {
         repeat: false,
         modifiers: egui::Modifiers::NONE,
     }
+}
+
+#[test]
+fn managed_accounts_are_spaced_in_windows_settings() {
+    let mut screen = Screen::new(540.0);
+    let mut profile = Profile::new(&[]);
+    for name in ["One", "Two"] {
+        let key = tool_limits::Credential::new(format!("fixture-{name}"), String::new());
+        let slot = profile.credentials.save(None, "deepseek", &key).unwrap();
+        profile.credentials.rename(slot, name).unwrap();
+        profile.providers.set_paused(slot, true).unwrap();
+    }
+    let mut draw = |ui: &mut Ui| {
+        rows::style(ui);
+        profile.ui(ui, &[]);
+    };
+    screen.frame(Vec::new(), &mut draw);
+    screen.type_in("Search providers", "DeepSeek", &mut draw);
+    screen.click("DeepSeek", &mut draw);
+    assert_eq!(screen.text.matches("Account paused").count(), 2);
+    let tops =
+        ["Move One", "Move Two"].map(|name| screen.find(name).unwrap().1.bounds().unwrap().y0);
+    assert_eq!(tops[1] - tops[0], 44.0);
 }
 
 #[test]
