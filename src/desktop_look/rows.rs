@@ -657,8 +657,12 @@ fn row_as(
             // A menu cuts its text when it has only its own width.
             place.min.x -= 12.0;
             let layout = Layout::right_to_left(Align::Center);
-            let place = egui::UiBuilder::new().max_rect(place).layout(layout);
-            ui.scope_builder(place, |ui| control(ui, title));
+            let left = ui.max_rect().left();
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(layout));
+            control(&mut child, title);
+            // The room for the text is not part of the row, which would grow to the left by it.
+            let used = child.min_rect();
+            ui.allocate_rect(used.with_min_x(used.left().max(left)), Sense::hover());
         } else {
             ui.horizontal_wrapped(|ui| control(ui, title));
         }

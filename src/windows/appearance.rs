@@ -1920,17 +1920,20 @@ mod tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(292.0, 4000.0));
             let check = |name: &str, draw: &mut dyn FnMut(&mut Ui)| {
                 for _ in 0..3 {
-                    let mut width = 0.0;
+                    let (mut width, mut left) = (0.0, 0.0);
                     let input = egui::RawInput {
                         screen_rect: Some(screen),
                         ..Default::default()
                     };
                     let mut output = ctx.run_ui(input, |ui| {
+                        let edge = ui.max_rect().left();
                         draw(ui);
                         width = ui.min_rect().right();
+                        left = ui.min_rect().left() - edge;
                     });
                     output.textures_delta.clear();
                     assert!(width <= 292.5, "{language:?} {name} {width}");
+                    assert!(left >= -0.5, "{language:?} {name} {left}");
                     for shape in &output.shapes {
                         let egui::epaint::Shape::Text(text) = &shape.shape else {
                             continue;
