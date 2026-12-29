@@ -1615,11 +1615,16 @@ pub struct PromptGroup {
     pub started_at: Option<DateTime<Utc>>,
 }
 
+struct ClaudeReplyRow {
+    index: usize,
+    has_split_input: bool,
+}
+
 #[derive(Default)]
 struct TurnParser {
     model: Option<String>,
     codex_totals: Option<[u64; 4]>,
-    claude_rows: HashMap<(bool, String), usize>,
+    claude_rows: HashMap<(bool, String), ClaudeReplyRow>,
     buddy_rows: HashMap<String, usize>,
     /// Tools that ran since the last counted reply.
     tools: Vec<String>,
@@ -2019,10 +2024,21 @@ impl TurnParser {
                         .map(|id| (false, id.to_owned()))
                 });
             if let Some(key) = key {
+                let usage = &value["message"]["usage"];
+                let has_split_input = usage["input_tokens"].as_u64().is_some()
+                    && (usage["cache_read_input_tokens"].as_u64().is_some()
+                        || usage["cache_creation_input_tokens"].as_u64().is_some());
                 match self.claude_rows.entry(key) {
-                    std::collections::hash_map::Entry::Occupied(entry) => {
-                        let row = &mut rows[*entry.get()];
-                        row.input = row.input.max(turn.input);
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        let saved = entry.get_mut();
+                        let row = &mut rows[saved.index];
+                        // A whole-prompt count includes the cache tokens already.
+                        match (saved.has_split_input, has_split_input) {
+                            (false, true) => row.input = turn.input,
+                            (true, false) => (),
+                            _ => row.input = row.input.max(turn.input),
+                        }
+                        saved.has_split_input |= has_split_input;
                         row.output = row.output.max(turn.output);
                         row.cache_read = row.cache_read.max(turn.cache_read);
                         row.cache_write = row.cache_write.max(turn.cache_write);
@@ -2035,7 +2051,10 @@ impl TurnParser {
                         return;
                     }
                     std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(rows.len());
+                        entry.insert(ClaudeReplyRow {
+                            index: rows.len(),
+                            has_split_input,
+                        });
                     }
                 }
             }
@@ -2712,6 +2731,33 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].output, 300);
         assert_eq!(rows[0].tools, ["Read"]);
+    }
+
+    #[test]
+    fn claude_prefers_split_input_to_the_whole_prompt_in_either_order() {
+        let whole = json!({"type":"assistant","uuid":"whole","message":{
+            "id":"reply","usage":{"input_tokens":95,"output_tokens":35}
+        }});
+        for (split_input, expected_input) in [(Some(75), 75), (Some(0), 0), (None, 95)] {
+            let split = json!({"type":"assistant","uuid":"split","message":{
+                "id":"reply","usage":{
+                    "input_tokens":split_input,"output_tokens":300,"cache_read_input_tokens":12,
+                    "cache_creation_input_tokens":8
+                },"content":[{"type":"tool_use","name":"Read"}]
+            }});
+            for (first, second) in [(&whole, &split), (&split, &whole)] {
+                let mut parser = TurnParser::default();
+                let mut rows = Vec::new();
+                for record in [first, first, second, second] {
+                    parser.push(Tool::Claude, record, &mut rows);
+                }
+                assert_eq!(rows.len(), 1);
+                let reply = &rows[0];
+                assert_eq!(reply.input, expected_input);
+                assert_eq!(reply.total(), u128::from(expected_input) + 300 + 12 + 8);
+                assert_eq!(reply.tools, ["Read"]);
+            }
+        }
     }
 
     #[test]
