@@ -1008,7 +1008,9 @@ mod tests {
                     total
                 );
             }
-            assert_eq!(std::fs::read(&database).unwrap(), stored);
+            // It stays under another name.
+            let kept = root.path().join("hub-fixed-ranges.unreadable-1.json");
+            assert_eq!(std::fs::read(kept).unwrap(), stored);
         }
     }
 
