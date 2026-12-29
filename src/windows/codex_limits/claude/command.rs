@@ -414,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn the_printed_usage_has_the_session_and_the_week_of_all_models() {
+    fn the_printed_usage_has_the_session_the_week_and_the_weeks_of_models() {
         let at = |text: &str| Some(text.to_owned());
         let both = |session: f64, week: f64| {
             vec![
@@ -448,7 +448,7 @@ mod tests {
                 vec![(10080, 80.0, None)],
             ),
             (
-                "Current week (Fable): 7% used · resets Jun 19, 6pm\nCurrent week (): 9% used",
+                "Current week (Fable): 7% used · resets Jun 19, 6pm\nCurrent week (<odd>): 9% used",
                 vec![(10080, 7.0, at("2026-06-19 18:00"))],
             ),
             // It can be printed right after the reset.
