@@ -1,4 +1,6 @@
 use super::{History, PROFILE_HISTORY, Preview, Sources};
+#[cfg(windows)]
+use crate::desktop_locale::Text;
 use crate::desktop_locale::phrase;
 use crate::desktop_look::rows;
 use crate::{desktop_locale, profile_json};
@@ -215,20 +217,27 @@ impl Form {
 /// What the new profile gets for its pages.
 #[cfg(windows)]
 fn window_settings(ui: &mut Ui, window: &crate::windows::imported::Settings) {
+    let language = desktop_locale::language(ui);
     let theme = window.theme.map(|theme| match theme {
-        "light" => phrase(ui, "Light"),
-        _ => phrase(ui, "Dark"),
+        "light" => language.text(Text::Light),
+        _ => language.text(Text::Dark),
     });
     let count = |count: usize| (count > 0).then(|| count.to_string());
     for (name, value) in [
-        ("Home modules", count(window.home_sections)),
-        ("Views", count(window.shown_views)),
-        ("Subscriptions", count(window.subscriptions())),
-        ("Interface theme", theme.map(str::to_owned)),
-        ("Currency", window.currency.map(str::to_owned)),
+        (phrase(ui, "Home modules"), count(window.home_sections)),
+        (language.text(Text::Main), count(window.shown_views)),
+        (
+            language.text(Text::Subscriptions),
+            count(window.subscriptions()),
+        ),
+        (
+            language.text(Text::InterfaceTheme),
+            theme.map(str::to_owned),
+        ),
+        (phrase(ui, "Currency"), window.currency.map(str::to_owned)),
     ] {
         if let Some(value) = value {
-            ui.label(format!("{}  {value}", phrase(ui, name)));
+            ui.label(format!("{name}  {value}"));
         }
     }
 }

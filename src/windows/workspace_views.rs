@@ -240,7 +240,7 @@ impl Settings {
         self.limits = offered;
     }
 
-    fn offered(&self) -> impl Iterator<Item = Page> + '_ {
+    pub(super) fn offered(&self) -> impl Iterator<Item = Page> + '_ {
         let shown = self.saved.shown();
         shown.filter(|page| self.limits || *page != Page::Limits)
     }
