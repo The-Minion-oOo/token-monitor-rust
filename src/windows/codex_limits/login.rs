@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 /// The start of the name of a folder without a finished sign-in, and of one with it.
 const PENDING: &str = "pending-";
 pub(super) const SIGNED_IN: &str = "account-";
-const TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
+pub(super) const TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OUTPUT_LIMIT: usize = 8000;
 /// The only page of a sign-in that is offered as a link.
 const PAGE: &str = "https://auth.openai.com/oauth/authorize?";
@@ -131,7 +131,7 @@ fn end_setup(exe: &Path, home: &Path, route: Option<&proxy::Route>) {
     let _ = private_folder::remove_owned(home);
 }
 
-const FAILED: &str = "Codex didn’t finish the sign-in.";
+pub(super) const FAILED: &str = "Codex didn’t finish the sign-in.";
 
 fn run(
     exe: &Path,

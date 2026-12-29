@@ -39,6 +39,7 @@ use winit::platform::windows::WindowExtWindows;
 const CONTROLS_WIDTH: f32 = 4.0 * CONTROL.x + 3.0 * CONTROL_GAP;
 pub(super) const CAPTION_HEIGHT: f32 = 42.0;
 const CAPTION_ICON_SIZE: f32 = 16.0;
+const NARROW: f32 = 300.0;
 const CAPTION_TITLE_GAP: f32 = 5.0;
 const CAPTION_MARK_WIDTH: f32 = CAPTION_ICON_SIZE + DOT_WIDTH;
 /// The live dot with the space before it.
@@ -90,6 +91,8 @@ pub(super) struct Chrome {
     backdrop: Option<Presentation>,
     backdrop_retry_at: Option<Instant>,
     window_mode: WindowMode,
+    /// The buttons of a narrow window are in the place of its date tabs.
+    over_dates: bool,
     window_path: PathBuf,
     window_error: Option<&'static str>,
     keep_above_taskbar: bool,
@@ -416,6 +419,28 @@ impl Chrome {
         self.backdrop.is_some_and(Presentation::accent_missing)
     }
 
+    /// Lets the whole top of the window move it, wherever no button or tab is. In a narrow
+    /// window the title alone has almost no room for that. Goes before the widgets on it.
+    pub(super) fn move_handle(&self, ui: &Ui) {
+        if self.window_mode == WindowMode::Desktop {
+            return;
+        }
+        let window = ui.ctx().viewport_rect();
+        let end = ui.data(|data| data.get_temp::<f32>(handle_id()));
+        let area = window.with_max_y(end.unwrap_or(window.top() + CAPTION_HEIGHT));
+        // With both, a press on a button above it isn't taken for a drag right away.
+        let handle = ui.interact(area, handle_id(), Sense::CLICK | Sense::DRAG);
+        if handle.drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+    }
+
+    /// The handle ends above the next widget.
+    pub(super) fn end_handle(ui: &Ui) {
+        let end = ui.next_widget_position().y;
+        ui.data_mut(|data| data.insert_temp(handle_id(), end));
+    }
+
     pub(super) fn header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let width = (ui.available_width() - CONTROLS_WIDTH).max(0.0);
@@ -445,6 +470,10 @@ impl Chrome {
             .into_iter()
             .find(|&size| inline_width(size) <= room)
         else {
+            if CAPTION_MARK_WIDTH + 12.0 + date_width <= room {
+                self.header_over_dates(ui, date_width, dates);
+                return;
+            }
             self.header(ui);
             let title_bottom = ui.ctx().viewport_rect().top() + CAPTION_HEIGHT;
             ui.add_space((title_bottom - ui.next_widget_position().y).max(0.0));
@@ -487,6 +516,62 @@ impl Chrome {
             })
             .inner;
         self.caption_controls(ui.ctx(), window_right - left);
+    }
+
+    /// The title of a narrow window, as in Javis: the date tabs stay beside the mark, and the
+    /// window's buttons take their place while the pointer is in the corner beside them or the
+    /// keyboard is on them.
+    fn header_over_dates(&mut self, ui: &mut Ui, date_width: f32, dates: impl FnOnce(&mut Ui)) {
+        let window = ui.ctx().viewport_rect();
+        let row = Rect::from_min_size(
+            ui.next_widget_position(),
+            egui::vec2(ui.available_width(), CONTROL.y),
+        );
+        let corner = Rect::from_min_max(
+            egui::pos2(row.right() - 14.0, window.top()),
+            egui::pos2(window.right(), row.bottom()),
+        );
+        let name = phrase(ui, "Window controls");
+        let hotspot = ui.interact(corner, egui::Id::unique("window-controls"), Sense::click());
+        hotspot.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        let on = |area: Rect| pointer.is_some_and(|at| area.contains(at));
+        // Between the corner and the tabs, so that a tab is never covered by surprise.
+        let entered = on(corner) && !on(row);
+        let buttons = Rect::from_min_max(
+            egui::pos2(row.right() - CONTROLS_WIDTH - 8.0, window.top()),
+            egui::pos2(window.right(), row.bottom() + 6.0),
+        );
+        let focused = ui
+            .memory(|memory| memory.focused())
+            .and_then(|id| ui.ctx().read_response(id))
+            .is_some_and(|response| self.over_dates && buttons.contains_rect(response.rect));
+        self.over_dates =
+            entered || hotspot.has_focus() || focused || (self.over_dates && on(buttons));
+        let over = self.over_dates;
+        let mark_room = row.width() - date_width - 12.0;
+        let left = ui
+            .horizontal(|ui| {
+                let mark = self.mark(ui, CAPTION_MARK_WIDTH, mark_room);
+                let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
+                let left = ui.with_layout(right_to_left, |ui| {
+                    if over {
+                        self.window_buttons(ui, true, CONTROL);
+                        ui.next_widget_position().x
+                    } else {
+                        let place = ui.allocate_ui_with_layout(
+                            egui::vec2(date_width, 28.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            dates,
+                        );
+                        place.response.rect.left()
+                    }
+                });
+                self.average_rate(ui, mark, left.inner);
+                left.inner
+            })
+            .inner;
+        self.caption_controls(ui.ctx(), window.right() - left);
     }
 
     /// The title or its mark, with a dot that takes the accent color while the totals are
@@ -615,7 +700,9 @@ impl Chrome {
                 ViewportCommand::Minimized(true)
             });
         }
-        let can_maximize = self.window_mode.can_maximize() && !self.tray.tray_only;
+        // A narrow window stands at the side of the screen, and its title has little room.
+        let narrow = !maximized && ui.ctx().viewport_rect().width() < NARROW;
+        let can_maximize = self.window_mode.can_maximize() && !self.tray.tray_only && !narrow;
         if can_maximize
             && control(
                 ui,
@@ -671,6 +758,10 @@ enum Control {
 
 /// The footer's icon buttons.
 pub(super) const FOOTER_CONTROL: egui::Vec2 = egui::vec2(34.0, 30.0);
+
+fn handle_id() -> egui::Id {
+    egui::Id::unique("window-handle")
+}
 
 /// The app's name, unless its mark is wanted instead.
 fn title(ui: &Ui, color: Color32) -> Option<Arc<egui::Galley>> {
@@ -931,6 +1022,120 @@ pub(super) fn resize_hit_region(x: i32, y: i32, width: i32, height: i32, dpi: u3
 mod tests {
     use super::*;
     use egui::WindowLevel;
+
+    #[test]
+    fn the_total_moves_the_smallest_window_and_a_button_on_it_still_clicks() {
+        let root = tempfile::tempdir().unwrap();
+        #[derive(Clone, Copy)]
+        enum Spot {
+            Total,
+            Tab,
+            Page,
+        }
+        // Whether pulling there moves the window, and whether the button was clicked.
+        let pull = |mode, spot, by: f32| {
+            let ctx = Context::default();
+            let mut chrome = Chrome::open(root.path(), &ctx);
+            chrome.window_mode = mode;
+            let (mut moved, mut clicked) = (false, false);
+            let mut frame = |events| {
+                let size = egui::Vec2::from(crate::windows::main_placement::SMALLEST);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                };
+                let mut at = egui::Pos2::ZERO;
+                let mut output = ctx.run_ui(input, |ui| {
+                    ui.style_mut().interaction.selectable_labels = false;
+                    chrome.move_handle(ui);
+                    chrome.header(ui);
+                    let total = ui.label("Total tokens");
+                    let tab = ui.button("Tab");
+                    clicked |= tab.clicked();
+                    Chrome::end_handle(ui);
+                    let page = ui.label("Limits");
+                    at = match spot {
+                        Spot::Total => total.rect.center(),
+                        Spot::Tab => tab.rect.center(),
+                        Spot::Page => page.rect.center(),
+                    };
+                });
+                output.textures_delta.clear();
+                let root = &output.viewport_output[&egui::ViewportId::ROOT];
+                moved |= root.commands.contains(&ViewportCommand::StartDrag);
+                at
+            };
+            frame(vec![]);
+            let from = frame(vec![]);
+            let button = |pressed, pos| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(from)]);
+            frame(vec![button(true, from)]);
+            let to = from + egui::vec2(by, by);
+            frame(vec![egui::Event::PointerMoved(to)]);
+            frame(vec![button(false, to)]);
+            (moved, clicked)
+        };
+        assert_eq!(pull(WindowMode::Normal, Spot::Total, 30.0), (true, false));
+        assert_eq!(pull(WindowMode::Floating, Spot::Tab, 30.0), (true, false));
+        assert_eq!(pull(WindowMode::Desktop, Spot::Total, 30.0), (false, false));
+        // A click stays a click, and the page below the total doesn't move the window.
+        assert_eq!(pull(WindowMode::Normal, Spot::Tab, 0.0), (false, true));
+        assert_eq!(pull(WindowMode::Normal, Spot::Total, 0.0), (false, false));
+        assert_eq!(pull(WindowMode::Normal, Spot::Page, 30.0), (false, false));
+    }
+
+    #[test]
+    fn a_narrow_title_keeps_its_dates_until_the_pointer_is_in_the_corner() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut chrome = Chrome::open(root.path(), &ctx);
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(240.0, 1084.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut dates = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        chrome.home_header(ui, 146.0, |ui| {
+                            dates = true;
+                            ui.label("Day");
+                        });
+                    });
+            });
+            output.textures_delta.clear();
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let close = nodes
+                .iter()
+                .any(|(_, node)| node.label().is_some_and(|name| name.starts_with("Close")));
+            (dates, close)
+        };
+        let at = |x, y| vec![egui::Event::PointerMoved(egui::pos2(x, y))];
+        assert_eq!(frame(vec![]), (true, false));
+        // Over the tabs they stay, and the corner beside them brings the buttons.
+        frame(at(180.0, 26.0));
+        assert_eq!(frame(vec![]), (true, false));
+        frame(at(233.0, 20.0));
+        assert_eq!(frame(vec![]), (false, true));
+        // On the way to a button they stay.
+        frame(at(150.0, 26.0));
+        assert_eq!(frame(vec![]), (false, true));
+        frame(at(120.0, 300.0));
+        assert_eq!(frame(vec![]), (true, false));
+    }
 
     #[test]
     fn the_keyboard_shows_the_title_rate_and_switches_its_unit() {

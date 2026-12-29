@@ -1254,7 +1254,12 @@ pub(crate) fn disclosure(
         lay(ui, text, TextWrapMode::Truncate, width)
     };
     let room = ui.available_width() - indent - margin - 17.0;
-    let detail = (!detail.is_empty()).then(|| small(ui, detail, (room * 0.5).clamp(0.0, 150.0)));
+    // The title needs its line more than the note beside it.
+    let whole = lay(ui, title.clone(), TextWrapMode::Extend, 0.0).size().x;
+    let spare = room - whole - 10.0;
+    let detail_room = (room * 0.5).clamp(0.0, 150.0).min(spare);
+    let detail =
+        (!detail.is_empty() && detail_room >= 24.0).then(|| small(ui, detail, detail_room));
     let room = room - detail.as_ref().map_or(0.0, |detail| detail.size().x + 10.0);
     // The title may need a second line. The rest stays on one.
     let title = lay(ui, title, TextWrapMode::Wrap, room);

@@ -411,6 +411,7 @@ impl List {
                 if rows::switch_row(ui, "Ask Claude Code for its limits", &mut asks) {
                     changed |= parts.providers.set_asks_claude(asks).is_ok();
                 }
+                extra(ui, entry.id);
                 note(
                     ui,
                     "Runs Claude Code’s own usage command at each refresh, without a conversation. Needs Claude Code 2.1.178 or later.",

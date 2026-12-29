@@ -9,7 +9,7 @@ The app has two sources for this and shows the newer reading: Claude Code’s ow
 With **Settings → AI Tool Limits → Claude → Ask Claude Code for its limits** on, the app runs the `/usage` command of the installed Claude Code at the interval under **Refresh**, also while the Limits page is closed. It needs no status line. A new profile with Claude Code starts with it on, and turning Claude on turns it on too. An earlier profile keeps only its status line until then.
 
 - It needs Claude Code 2.1.178 or later, signed in with a subscription. With an older version, only the status line is read.
-- Claude Code uses its own sign-in. The app doesn’t read its credentials file, its Keychain entry or a claude.ai session.
+- Claude Code uses its own sign-in. The app doesn’t read its credentials file, its Keychain entry or a claude.ai session. When that sign-in has expired, **Sign in with Claude Code** appears under Claude in **AI Tool Limits**. It starts Claude Code’s own login, which opens the browser.
 - The command starts no conversation and saves no session. It runs without tools, hooks, MCP servers and project settings, in an empty folder of the app.
 - While the status line has a reading that is newer than the refresh interval, or than five minutes, Claude Code isn’t started.
 - A check ends after 43 seconds at the latest, together with everything it started.

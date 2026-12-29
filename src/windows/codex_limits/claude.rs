@@ -1,4 +1,5 @@
 pub(in crate::windows) mod command;
+pub(super) mod sign_in;
 
 use super::history::Account;
 use super::rpc::{Error, Snapshot, Window};

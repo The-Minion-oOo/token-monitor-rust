@@ -10,9 +10,16 @@ mod system;
 
 pub(crate) use system::*;
 
-/// Reads a start that Claude Code wrote down, as milliseconds since 1970.
+/// Reads a start that Claude Code wrote down, as milliseconds since 1970. On Windows its newer
+/// versions write the file time of the process, in steps of 100 ns since 1601.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn recorded_start(value: &str) -> Option<i64> {
+    const TO_1970_MS: i64 = 11_644_473_600_000;
+    if cfg!(windows)
+        && let Ok(steps) = value.parse::<i64>()
+    {
+        return (steps > 0).then(|| steps / 10_000 - TO_1970_MS);
+    }
     ["%a %d %b %Y %H:%M:%S", "%a %b %e %H:%M:%S %Y"]
         .into_iter()
         .find_map(|format| chrono::NaiveDateTime::parse_from_str(value, format).ok())

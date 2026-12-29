@@ -79,6 +79,8 @@ pub(super) struct Limits {
     accounts: Option<Profiles>,
     /// How Claude Code is asked in the background. Without it only its status line is read.
     command: Option<claude::command::Command>,
+    sign_in: Option<claude::sign_in::SignIn>,
+    sign_in_message: Option<&'static str>,
     proxy: Option<proxy::Settings>,
     switching: Option<Switch>,
     workers: Vec<thread::JoinHandle<()>>,
@@ -228,6 +230,8 @@ impl Limits {
             outcome: None,
             accounts,
             command: None,
+            sign_in: None,
+            sign_in_message: None,
             proxy,
             switching: None,
             workers: Vec::new(),
@@ -326,6 +330,7 @@ impl Limits {
 
     /// Reads the limits again once the refresh interval has passed.
     pub fn refresh_when_due(&mut self, ctx: &Context) {
+        self.poll_sign_in();
         let now = Instant::now();
         let Some(due) = self.next_check(now) else {
             return;

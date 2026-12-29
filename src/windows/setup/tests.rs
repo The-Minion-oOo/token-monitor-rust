@@ -358,7 +358,7 @@ fn tab_goes_through_the_choices_of_a_step_before_its_buttons() {
         focused(vec![key(Key::ArrowRight)]);
     }
     let mut order = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..7 {
         focused(vec![key(Key::Tab)]);
         order.extend(focused(Vec::new()));
     }
@@ -414,8 +414,10 @@ fn a_new_installation_waits_for_the_setup_and_a_replay_takes_back_what_was_tried
         };
         true
     });
+    assert!(!app.collection_settings.auto_prices());
     app.handle_setup(Event::Finish, &ctx);
     assert!(!app.setup.shown() && !app.setup.is_due() && app.visible);
+    assert!(app.collection_settings.auto_prices());
     let chosen = app.setup_choices(None);
     assert_eq!(
         (chosen.language, chosen.currency),
@@ -432,6 +434,8 @@ fn a_new_installation_waits_for_the_setup_and_a_replay_takes_back_what_was_tried
     let mut app = TrayApp::new(ctx.clone(), options(root.path()), None).unwrap();
     assert!(!app.setup.shown() && app.visible);
     assert_eq!(app.setup_choices(None), chosen);
+    // A replay leaves the choice made since then alone.
+    app.collection_settings.set_auto_prices(false);
     app.handle_setup(Event::Replay, &ctx);
     assert!(app.setup.shown() && !app.setup.holds_main());
     app.setup.edit(&ctx, |view| {
@@ -444,6 +448,7 @@ fn a_new_installation_waits_for_the_setup_and_a_replay_takes_back_what_was_tried
     app.handle_setup(Event::Skip, &ctx);
     assert_eq!(app.setup_choices(None), chosen);
     assert!(app.visible && !app.setup.shown());
+    assert!(!app.collection_settings.auto_prices());
 }
 
 #[test]

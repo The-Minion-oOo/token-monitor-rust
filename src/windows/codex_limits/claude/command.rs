@@ -62,24 +62,39 @@ impl Command {
         Self { folder, exe }
     }
 
+    fn program(&self) -> Option<PathBuf> {
+        self.exe.clone().or_else(executable)
+    }
+
+    /// The installed Claude Code in its own empty folder, ready for its arguments.
+    pub(super) fn process(&self, home: &Path) -> Result<std::process::Command, Error> {
+        let exe = self.program().ok_or(Error::Missing)?;
+        prepare(&self.folder).map_err(|_| Error::Start)?;
+        self.with(&exe, home).map_err(|_| Error::Start)
+    }
+
+    fn with(&self, exe: &Path, home: &Path) -> Result<std::process::Command, tool_limits::Error> {
+        let mut command = cli::command(exe, &OWN)?;
+        command
+            .current_dir(&self.folder)
+            .env("DISABLE_AUTOUPDATER", "1")
+            .env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1")
+            .env("NO_COLOR", "1");
+        // With the variable, macOS keeps the sign-in under another name. So the usual folder
+        // goes without it.
+        let usual = env::var_os(HOME_VARIABLE).map(|home| Path::new(&home).join(".claude"));
+        if usual.is_none_or(|usual| usual != home) {
+            command.env("CLAUDE_CONFIG_DIR", home);
+        }
+        Ok(command)
+    }
+
     pub(super) fn read(&self, home: &Path, cancel: &AtomicBool) -> Result<Usage, Error> {
-        let exe = self.exe.clone().or_else(executable);
-        let exe = exe.ok_or(Error::Missing)?;
+        let exe = self.program().ok_or(Error::Missing)?;
         prepare(&self.folder).map_err(|_| Error::Start)?;
         let text = ask(|args, seconds| {
-            let mut command = cli::command(&exe, &OWN)?;
-            command
-                .args(args)
-                .current_dir(&self.folder)
-                .env("DISABLE_AUTOUPDATER", "1")
-                .env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1")
-                .env("NO_COLOR", "1");
-            // With the variable, macOS keeps the sign-in under another name. So the usual folder
-            // goes without it.
-            let usual = env::var_os(HOME_VARIABLE).map(|home| Path::new(&home).join(".claude"));
-            if usual.is_none_or(|usual| usual != home) {
-                command.env("CLAUDE_CONFIG_DIR", home);
-            }
+            let mut command = self.with(&exe, home)?;
+            command.args(args);
             cli::run_with(
                 command,
                 Duration::from_secs(seconds),
