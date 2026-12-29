@@ -392,7 +392,7 @@ The date-control comparison and native keyboard checks remain open.
 
 Windows Models keeps its token or estimated-cost ranking after reopening. With the generated 140-token Codex row at $0.42 and 260-token Claude Code row at $0.17, both Javis v0.109.0 and Rust put Codex first when ranked by cost. A range without prices uses token order and keeps the saved choice for priced ranges. Home keeps token order.
 
-The Rust layout test reopens the profile after saving and checks token order, cost order, and alias search. A separate test checks failure and retry when the ranking preference cannot be written. [Current Main and Models results](#windows-main-model-ranking) include native Rust captures and a reference renderer replay. The native Javis selector capture and the V16 keyboard comparison remain open.
+The Rust layout test reopens the profile after saving and checks token order, cost order, and alias search. A separate test checks failure and retry when the ranking preference cannot be written. [Current Main and Models results](#windows-main-model-ranking) include native Rust and Javis captures and a reference renderer replay. The V16 keyboard comparison remains open.
 
 ## Compact and wide header checks
 
@@ -1441,7 +1441,9 @@ I replayed the same generated logs through the isolated Javis v0.109.0 renderer.
 
 [Rust Models ranked by cost](assets/windows-matched/ranking-models-rust.jpg) · [Rust unpriced Models in token order](assets/windows-matched/ranking-unpriced-rust.jpg)
 
-The paired native Javis capture remains open. [Issue #452](https://github.com/The-Minion-oOo/token-monitor-rust/issues/452)
+The native Javis v0.114.0 window shows **Cost** selected under **Settings → Main → Models** with the same 400 generated Today tokens. The capture used Light, 100% app zoom, and a 760 × 760 window. [Issue #452](https://github.com/The-Minion-oOo/token-monitor-rust/issues/452)
+
+![Javis v0.114.0 Main with Cost selected in the Models settings](assets/windows-matched/javis114-models-inspector-cost.jpg)
 
 ## Windows Main middle date tab
 
