@@ -176,6 +176,8 @@ impl Form {
             if let Some(zoom) = preview.settings.zoom {
                 ui.label(format!("{}  {zoom}%", phrase(ui, "Zoom")));
             }
+            #[cfg(windows)]
+            window_settings(ui, &preview.settings.window);
             if let Some(history) = &preview.history {
                 let language = desktop_locale::language(ui);
                 let days = history.days.len();
@@ -206,6 +208,27 @@ impl Form {
                     .err()
                     .map(|_| "Could not open the imported profile.");
             }
+        }
+    }
+}
+
+/// What the new profile gets for its pages.
+#[cfg(windows)]
+fn window_settings(ui: &mut Ui, window: &crate::windows::imported::Settings) {
+    let theme = window.theme.map(|theme| match theme {
+        "light" => phrase(ui, "Light"),
+        _ => phrase(ui, "Dark"),
+    });
+    let count = |count: usize| (count > 0).then(|| count.to_string());
+    for (name, value) in [
+        ("Home modules", count(window.home_sections)),
+        ("Views", count(window.shown_views)),
+        ("Subscriptions", count(window.subscriptions())),
+        ("Interface theme", theme.map(str::to_owned)),
+        ("Currency", window.currency.map(str::to_owned)),
+    ] {
+        if let Some(value) = value {
+            ui.label(format!("{}  {value}", phrase(ui, name)));
         }
     }
 }

@@ -188,6 +188,13 @@ pub(super) struct Settings {
     limits: bool,
 }
 
+/// The file for these views of Token Monitor's Electron app, and how many it shows. The views
+/// that only this app has follow.
+pub(super) fn imported(order: Vec<Page>, hidden: Vec<Page>) -> (serde_json::Value, usize) {
+    let layout = Layout { order, hidden }.normalize();
+    (serde_json::json!(layout), layout.shown().count())
+}
+
 fn load(path: &Path) -> io::Result<Layout> {
     profile_json::read_limited(path, 4096).map(Layout::normalize)
 }
