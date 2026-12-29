@@ -3453,7 +3453,7 @@ impl Collector {
                 let mut published_prices = [None; 2];
                 let mut unmatched_scans = [0_u32; 2];
                 let mut model_failures = [0_u32; 2];
-                let mut today_failures = 0;
+                let mut today_failures = 0_u32;
                 #[cfg(windows)]
                 let mut today_sequence = 0u64;
                 #[cfg(windows)]
@@ -3739,7 +3739,15 @@ impl Collector {
                                     models,
                                     counters,
                                 } = today;
-                                today_failures = 0;
+                                #[cfg(windows)]
+                                let retry_today = isolated && partial;
+                                #[cfg(not(windows))]
+                                let retry_today = false;
+                                today_failures = if retry_today {
+                                    today_failures.saturating_add(1)
+                                } else {
+                                    0
+                                };
                                 models_current = ModelWatch::Off as u8;
                                 let sample = enabled && !partial;
                                 #[cfg(windows)]
@@ -3781,15 +3789,17 @@ impl Collector {
                                     ));
                                 }
                                 let finished = Instant::now();
-                                next_today = finished + interval;
-                                #[cfg(windows)]
-                                if isolated && partial {
-                                    // Source notifications may have stopped along with the tool.
-                                    force_today = true;
-                                    if let Some(outcome) = full_scan.fail() {
-                                        send(Update::FullScan(outcome));
-                                    }
-                                }
+                                next_today = finished
+                                    + if retry_today {
+                                        // Source notifications may have stopped along with the tool.
+                                        force_today = true;
+                                        if let Some(outcome) = full_scan.fail() {
+                                            send(Update::FullScan(outcome));
+                                        }
+                                        retry_after(RETRY, today_failures).min(interval)
+                                    } else {
+                                        interval
+                                    };
                                 if save_failed {
                                     let retry = finished + HISTORY_RETRY;
                                     next_history =
@@ -3830,7 +3840,7 @@ impl Collector {
                                 if let Some(outcome) = full_scan.fail() {
                                     send(Update::FullScan(outcome));
                                 }
-                                today_failures += 1;
+                                today_failures = today_failures.saturating_add(1);
                                 let wait = retry_after(RETRY, today_failures);
                                 next_today = Instant::now() + wait.min(interval);
                                 force_today = true;
