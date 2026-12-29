@@ -12,7 +12,7 @@ The Windows build shows usage history and estimated costs, including per-model b
 
 ## What you can try
 
-This guide describes the current source. Some of it came after Preview 5 and will be in the next preview.
+This guide describes Preview 6 and the current source.
 
 - **Watch your year.** The **Recap** tab of the Windows Dashboard tells a year of usage as a short animation, with a card to save or copy. [Yearly recap](WINDOWS_RECAP.md)
 - **Explore your usage.** Filter sessions by date and tool, find a title, and inspect the recorded replies. Review daily trends, projects, models, and streaks. [Sessions](WINDOWS_SESSIONS_VISUAL.md) · [Dashboard](WINDOWS_DASHBOARD.md) · [Projects and Activity](WINDOWS_MATCHED_PARITY.md#projects-and-activity-navigation)
@@ -25,7 +25,7 @@ This guide describes the current source. Some of it came after Preview 5 and wil
 - **Count Cursor.** On Windows, read export files or sync the usage with a saved session token. The sync starts off, and I haven’t tried it with a real account yet. [Cursor usage](WINDOWS_CURSOR_EXPORTS.md)
 - **Set up your desktop.** Adjust the Home layout, live token rate, theme, and tray readouts. Check usage from the Edge Dock or bubble, open the window with a shortcut, or start in the tray at sign-in. [Windows Home](WINDOWS_HOME.md) · [Windows Settings](WINDOWS_SETTINGS_LIMITS_VISUAL.md) · [Tray](WINDOWS_TRAY_READOUTS.md) · [Edge Dock](WINDOWS_EDGE_DOCK.md) · [Floating bubble](WINDOWS_FLOATING_BUBBLE.md) · [Shortcuts and sign-in](WINDOWS_SHORTCUTS.md)
 - **Hear about new releases.** On Windows, **Settings → General → App updates** can ask GitHub for the list of releases every two hours. It sends no usage or settings and downloads nothing. It stays off until you turn it on there or in the first setup. The notice lists what every version since yours brought.
-- **Choose a desktop language.** Open **Settings → General → Interface language** on Windows, or **Settings → Interface language** on macOS and Linux. Choose **Auto (system)** to follow your desktop preference. In Preview 5 the setting is **Settings → Language** with **System language**. The Windows app and all tray menus follow it. On macOS and Linux most of Settings and the Plugins page are still in English.
+- **Choose a desktop language.** Open **Settings → General → Interface language** on Windows, or **Settings → Interface language** on macOS and Linux. Choose **Auto (system)** to follow your desktop preference. The Windows app and all tray menus follow it. On macOS and Linux most of Settings and the Plugins page are still in English.
 - **Read titles in any script.** The Windows app uses Consolas and Segoe UI from your computer. For other scripts and emoji it opens an installed font when a title needs it. Hack is built in for a computer without those fonts, and small Chinese, Japanese and Korean fonts cover the app’s own translations. Emoji have one color, and Arabic and Hebrew titles of several words show their words from left to right. [Fonts and examples](WINDOWS_MATCHED_PARITY.md#windows-settings-look)
 - **Know when a week starts.** On Windows, **This Week** starts on Monday while the computer hosts a Hub or is connected to one. Otherwise it follows the first display language in Windows. [Week and date ranges](WINDOWS_MODEL_TRENDS.md)
 - **Try an import from Token Monitor.** Open **Import from Token Monitor** in Settings. On Windows it’s under **Import**. Preview the language, display size, and archived daily tokens, then create a separate Rust profile to view **Imported daily usage**. Live usage is still collected from the tools’ own logs.
@@ -59,7 +59,7 @@ In **Settings → iCloud Drive**, choose the same folder in iCloud Drive on each
 
 On Windows, macOS, and Linux, turn on **Provider status** in Settings to check public status pages. Choose which providers to show and use **Check now** or set a refresh interval. Scheduled checks run while the Status page is open.
 
-In the current Windows build, open **Settings → General → Integrations**. Preview 5, macOS, and Linux use **Settings → Discord**. Enter the application ID for a Discord app you registered. Preview Today’s local token total and optionally include the most-used tool and estimated cost. **Include running time and app link** adds how long the app has been running and a button to its GitHub page. It is off at first. **Share usage with Discord** starts publishing through the running Discord client. Turning it off clears the activity.
+On Windows, open **Settings → General → Integrations**. On macOS and Linux, use **Settings → Discord**. Enter the application ID for a Discord app you registered. Preview Today’s local token total and optionally include the most-used tool and estimated cost. **Include running time and app link** adds how long the app has been running and a button to its GitHub page. It is off at first. **Share usage with Discord** starts publishing through the running Discord client. Turning it off clears the activity.
 
 ## Build the Linux app
 

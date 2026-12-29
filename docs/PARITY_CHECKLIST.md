@@ -2,7 +2,7 @@
 
 **11 of 18 milestones complete · 78 of 90 development steps verified**
 
-**Desktop Preview 5 is the newest download.** Work from PRs after #217 came later and will be in the next preview. [Release notes](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5) · [Desktop parity matrix](DESKTOP_PARITY.md)
+**Desktop Preview 6 is the newest download.** [Release notes](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.6) · [Desktop parity matrix](DESKTOP_PARITY.md)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. The newer comparisons use v0.109.0 and v0.114.0, and the [releases up to v0.114.0](#javis-v01090-to-v01140) have their own list. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
