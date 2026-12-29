@@ -220,9 +220,7 @@ impl TrayApp {
                     self.hub_receiver.devices_ui(ui, Devices::Connected, rail);
                 });
             }
-            if method != Method::Local {
-                renamed = self.hub_receiver.device_id_ui(ui, self.hub.as_ref());
-            }
+            renamed = self.hub_receiver.device_id_ui(ui, self.hub.as_ref());
         });
         if let Some(method) = chosen {
             self.set_sync_method(method, ui.ctx());

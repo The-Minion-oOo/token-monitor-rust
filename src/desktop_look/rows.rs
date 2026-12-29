@@ -565,7 +565,9 @@ fn row_as(
         let pressed = undo.is_some_and(|label| icon_button(ui, icons::UNDO, label).clicked());
         (title, pressed)
     };
-    if text_width(ui, title) + 32.0 + width > ui.available_width() {
+    // A reset button needs its place beside the title.
+    let gap = if undo.is_some() { 32.0 } else { 12.0 };
+    if text_width(ui, title) + gap + width > ui.available_width() {
         let (title, pressed) = ui.horizontal_wrapped(heading).inner;
         // It stays at the right, in the order it has beside a title, unless it has to wrap.
         if width <= ui.available_width() {
@@ -1139,6 +1141,9 @@ pub(crate) fn link(icon: Icon, text: &str) -> impl egui::Widget {
     }
 }
 
+/// The number beside a slider, and the space before it.
+const NUMBER: f32 = 42.0;
+
 /// A percentage slider with its value at the right. Returns whether the reset button was pressed.
 pub(crate) fn slider<N: egui::emath::Numeric>(
     ui: &mut Ui,
@@ -1149,9 +1154,15 @@ pub(crate) fn slider<N: egui::emath::Numeric>(
     step: f64,
 ) -> (bool, Option<Response>) {
     let look = Look::of(ui);
-    let width = (ui.available_width() * 0.42).clamp(90.0, 260.0);
+    let mut width = (ui.available_width() * 0.42).clamp(90.0, 260.0);
+    // In a narrow window a shorter track stays beside its title. The reset button that appears
+    // during a drag has room as well.
+    let beside = ui.available_width() - text_width(ui, phrase(ui, title)) - 32.0 - NUMBER;
+    if beside < width && beside >= 56.0 {
+        width = beside;
+    }
     let mut response = None;
-    let pressed = row(ui, title, undo, width + 48.0, |ui, _| {
+    let pressed = row(ui, title, undo, width + NUMBER, |ui, _| {
         let number = ui
             .scope(|ui| {
                 let widgets = &mut ui.visuals_mut().widgets;

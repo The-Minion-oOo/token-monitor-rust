@@ -857,9 +857,17 @@ impl Settings {
         let folder_label = ui.label(phrase(ui, "Extra source folder"));
         let hint = phrase(ui, "Full folder path");
         let button = text_width(ui, phrase(ui, "Add folder")) + 28.0;
-        let width = (ui.available_width() - button).max(100.0);
+        // In a narrow window the button goes below the field.
+        let below = ui.available_width() - button < 100.0;
+        let width = ui.available_width() - if below { 0.0 } else { button };
         let fits = hint_fits(ui, hint, width);
-        ui.horizontal(|ui| {
+        let layout = if below {
+            egui::Layout::top_down(egui::Align::Min)
+        } else {
+            egui::Layout::left_to_right(egui::Align::Center)
+        };
+        let size = egui::vec2(ui.available_width(), 0.0);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
             ui.add(
                 text_edit(&mut self.input)
                     .hint_text(if fits { hint } else { "" })

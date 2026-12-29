@@ -691,7 +691,7 @@ impl TrayApp {
                     let rate = self.home_settings.show_live_rate();
                     let views: Vec<_> = self.workspace_views.visible().collect();
                     let width = match rate {
-                        _ if row.width() < 236.0 => 0.0,
+                        true if row.width() < 236.0 => 0.0,
                         true => (row.width() / 2.0 - 66.0).min(112.0),
                         false => (row.width() * 0.52).min(150.0),
                     };

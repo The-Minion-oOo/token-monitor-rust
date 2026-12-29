@@ -249,9 +249,12 @@ impl TextSize {
     pub(super) fn apply(self, ctx: &Context) {
         crate::desktop_look::set_text_scale(ctx, self.factor());
         ctx.all_styles_mut(|style| {
+            // Hinting moves the edges of letters onto whole pixels. Without it small text is as
+            // soft as in Javis.
+            style.visuals.text_options.font_hinting = false;
             for (kind, font) in &mut style.text_styles {
                 let size = match kind {
-                    egui::TextStyle::Small => 9.75,
+                    egui::TextStyle::Small => 10.0,
                     egui::TextStyle::Heading => 14.0,
                     _ => 11.0,
                 };
