@@ -5072,6 +5072,55 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn claude_projects_junction_preserves_native_usage_notifications() {
+        use std::io::Write;
+
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        std::fs::create_dir_all(&config.claude_home).unwrap();
+        let projects = config.claude_home.join("projects");
+        let target = root.path().join("physical");
+        let transcript = Path::new("project/fixture.jsonl");
+        std::fs::create_dir_all(target.join("project")).unwrap();
+        let physical = target.join(transcript);
+        std::fs::write(&physical, "{}\n").unwrap();
+        crate::platform::testing::link_folder(&target, &projects);
+        assert!(source_paths::watch_roots(&config).contains(&projects));
+
+        let (send, events) = mpsc::channel();
+        let mut watcher = notify::recommended_watcher(send).unwrap();
+        let mut watched = BTreeMap::new();
+        let coverage = update_watches(
+            Some(&mut watcher),
+            std::slice::from_ref(&projects),
+            None,
+            &mut watched,
+            false,
+        );
+        assert!(coverage.complete, "the Claude projects watch is incomplete");
+
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(physical)
+            .unwrap()
+            .write_all(b"{}\n")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let event = events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("a write through the physical target must wake the Claude projects watch")
+                .unwrap();
+            if event.paths.iter().any(|path| {
+                path.ends_with(transcript) && source_paths::relevant_change(&projects, path)
+            }) {
+                break;
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn the_scanner_gets_no_folder_of_a_stopped_distribution() {
         let root = tempfile::tempdir().unwrap();
         let mut config = Config::fixture(root.path());
