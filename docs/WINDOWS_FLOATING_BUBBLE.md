@@ -1,6 +1,6 @@
 # Windows floating bubble
 
-Open **Settings → Window → Bubble** and turn it on. Each change is saved right away. Click the bubble to open Home or drag it where you want it. **Bubble display** chooses the icon, tokens, cost, or both for Today, This Month, or Total. It also offers limits, the live rate, and [a custom layout](#drawn-displays). The bubble and Edge Dock can run together.
+Open **Settings → Window → Bubble** and turn it on. Each change is saved right away. Click the bubble to open Home or drag it where you want it. To put it on the taskbar, first turn on **Keep above taskbar** under **Window → Main Window**. **Bubble display** chooses the icon, tokens, cost, or both for Today, This Month, or Total. It also offers limits, the live rate, and [a custom layout](#drawn-displays). The bubble and Edge Dock can run together.
 
 **Open on** is **Click** by default. **Hover (preview)** also opens the window beside the bubble after 250 ms without taking focus. The preview closes when the pointer leaves both, and clicking inside keeps it open. A minimized window goes back to the taskbar afterwards, and a maximized one previews at its normal size. The bubble stays hidden in tray-only mode and while the window is Desktop Pinned, as in Javis.
 

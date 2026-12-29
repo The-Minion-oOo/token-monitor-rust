@@ -1387,7 +1387,7 @@ I compared every control in the four tabs with the Javis v0.108.0 source. Change
 
 | Tab | Matches Javis | Still different in Rust |
 | --- | --- | --- |
-| Main Window | Floating, Normal, and Desktop Pinned, shortcut recording and Clear | Starts in Normal. Keep above taskbar is open. Windows-key shortcuts and F12 aren't accepted |
+| Main Window | Floating, Normal, and Desktop Pinned, shortcut recording and Clear | Starts in Normal. **Keep above taskbar** also covers the bubble. Windows-key shortcuts and F12 aren't accepted |
 | Edge Dock | Three visibility modes, trigger area, screen edge, rail and detail sizes, low-limit colours, a dock on every display | No running indicator or glass style. Low-limit colours apply to the Quota value |
 | Floating bubble | Click or hover, icon, tokens, cost, limits, live rate, or a custom layout, hidden in tray-only and Desktop Pinned | A partial cost shows as **--** |
 | Tray | Show or hide the icon, the display choices, a custom icon, tray-only mode, Hide taskbar icon | No Token Monitor badge on provider icons. The rows of the tooltip and menu have their own choices |

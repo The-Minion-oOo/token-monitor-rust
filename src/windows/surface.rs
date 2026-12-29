@@ -24,6 +24,13 @@ pub(super) const LAYOUT_CHANGED: u32 = WM_APP + 1;
 /// The choice in Appearance: 0 follows Windows, 1 shows animations, 2 doesn't.
 static ANIMATIONS: AtomicU8 = AtomicU8::new(0);
 
+/// For an error before there is any window.
+pub(super) fn show_error(message: &str) {
+    let message: Vec<_> = message.encode_utf16().chain([0]).collect();
+    let flags = MB_OK | MB_ICONERROR | MB_SETFOREGROUND;
+    unsafe { MessageBoxW(null_mut(), message.as_ptr(), w!("Token Monitor"), flags) };
+}
+
 /// `None` follows Windows.
 pub(super) fn set_animations(shown: Option<bool>) {
     let choice = shown.map_or(0, |shown| if shown { 1 } else { 2 });

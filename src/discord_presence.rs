@@ -127,6 +127,8 @@ struct Saved {
     include_estimate: bool,
     /// Counts the other devices on the Hub too.
     all_devices: bool,
+    /// How long the app runs, and a button to its page.
+    include_app: bool,
 }
 
 fn application_id(value: &str) -> Option<u64> {
@@ -286,13 +288,18 @@ impl Presence {
                 application,
                 day: today.day,
                 expires: crate::hub_wire::usage_window_ends(today.day)[0],
-                activity: today
-                    .activity(self.saved.include_tool, self.saved.include_estimate)
-                    .running_since(
-                        *self
-                            .started_at
-                            .get_or_insert_with(|| Utc::now().timestamp_millis()),
-                    ),
+                activity: {
+                    let started = *self
+                        .started_at
+                        .get_or_insert_with(|| Utc::now().timestamp_millis());
+                    let activity =
+                        today.activity(self.saved.include_tool, self.saved.include_estimate);
+                    if self.saved.include_app {
+                        activity.running_since(started)
+                    } else {
+                        activity
+                    }
+                },
             }),
             _ => None,
         };
@@ -335,6 +342,11 @@ impl Presence {
             });
             rows::switch_row(ui, "Include most-used tool", &mut next.include_tool);
             rows::switch_row(ui, "Include estimated cost", &mut next.include_estimate);
+            rows::switch_row(
+                ui,
+                "Include running time and app link",
+                &mut next.include_app,
+            );
             if hub {
                 rows::switch_row(ui, "Count all devices", &mut next.all_devices);
             }
@@ -358,9 +370,16 @@ impl Presence {
                 include_tool,
                 include_estimate,
                 all_devices,
+                include_app,
                 ..
             } = *saved;
-            [enabled, include_tool, include_estimate, all_devices]
+            [
+                enabled,
+                include_tool,
+                include_estimate,
+                all_devices,
+                include_app,
+            ]
         };
         if choices(&next) != choices(&self.saved) {
             self.save(next);

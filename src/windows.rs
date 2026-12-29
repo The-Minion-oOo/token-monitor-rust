@@ -148,6 +148,7 @@ use model_settings::{Aliases, label as model_label};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use search_field::SearchField;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -510,6 +511,22 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
 }
 
 pub fn run() -> eframe::Result {
+    let result = start();
+    // Without a console nobody would see why the app doesn't open.
+    let quiet = |argument: &OsString| {
+        ["--benchmark", "--claude-statusline"]
+            .iter()
+            .any(|flag| argument.to_string_lossy().starts_with(flag))
+    };
+    if let Err(error) = &result
+        && !env::args_os().any(|argument| quiet(&argument))
+    {
+        surface::show_error(&format!("Token Monitor could not start.\n\n{error}"));
+    }
+    result
+}
+
+fn start() -> eframe::Result {
     let mut options = options(env::args_os().skip(1))
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
     if options.claude_statusline {
@@ -598,14 +615,16 @@ pub fn run() -> eframe::Result {
 }
 
 fn restart_plugins_safe() -> io::Result<()> {
-    let args = env::args_os()
-        .skip(1)
-        .filter(|argument| argument != "--plugins-safe-mode");
     std::process::Command::new(env::current_exe()?)
-        .args(args)
+        .args(restart_arguments(env::args_os().skip(1)))
         .arg("--plugins-safe-mode")
         .spawn()
         .map(|_| ())
+}
+
+/// The window was open, so it opens again also after a quiet start at sign-in.
+fn restart_arguments(args: impl Iterator<Item = OsString>) -> impl Iterator<Item = OsString> {
+    args.filter(|argument| argument != "--plugins-safe-mode" && argument != "--start-in-tray")
 }
 
 fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
@@ -3122,6 +3141,7 @@ impl TrayApp {
             let rank = own
                 .map(|rank| (0, rank))
                 .or_else(|| shared.map(|rank| (1, rank)));
+            let shared = shared.filter(|_| hub.shares_account_order());
             ((rank, named.map(Into::into)), shared)
         });
         if self.limit_accounts != accounts {
@@ -5756,9 +5776,11 @@ impl eframe::App for TrayApp {
             .feed()
             .filter(|feed| feed.ready && feed.peers().next().is_some());
         let feed = feed.filter(|_| self.live_rate_enabled);
-        let fleet =
-            self.native_rates
-                .native(feed, local.filter(|_| feed.is_some()), Utc::now(), tick);
+        // Without the Hub, this computer still has its own rate.
+        let connected = feed.is_some();
+        let own = local.filter(|_| connected);
+        let fleet = self.native_rates.native(feed, own, Utc::now(), tick);
+        let fleet = if connected { fleet } else { local };
         if std::mem::replace(&mut self.fleet_rate, fleet) != fleet {
             self.invalidate_surfaces();
         }

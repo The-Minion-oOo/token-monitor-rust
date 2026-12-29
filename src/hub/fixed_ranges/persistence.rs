@@ -233,11 +233,20 @@ impl Store {
                 None
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            _ => {
-                store.unreadable = true;
-                crate::output::warn(
-                    "Could not read the Hub's retained fixed ranges. Using memory until restart.",
-                );
+            result => {
+                // Damage, or another version. The devices send their ranges again.
+                let other = result
+                    .map_or_else(|error| error.kind() == io::ErrorKind::InvalidData, |_| true);
+                if other && crate::profile_json::set_aside(&path).is_ok() {
+                    crate::output::warn(
+                        "Could not read the Hub's retained fixed ranges. The file was renamed.",
+                    );
+                } else {
+                    store.unreadable = true;
+                    crate::output::warn(
+                        "Could not read the Hub's retained fixed ranges. Using memory until restart.",
+                    );
+                }
                 None
             }
         };
@@ -794,6 +803,27 @@ mod tests {
         );
         assert!(!fs::read_to_string(&database).unwrap().contains("界界界"));
         assert!(restored.retired[DEVICE].1.iter().any(|old| old == REVISION));
+    }
+
+    #[test]
+    fn a_damaged_or_newer_file_is_renamed_and_blocks_nothing() {
+        for bytes in [r#"{"version":1,"#, r#"{"version":9,"ranges":{},"other":1}"#] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("settings.json");
+            let database = root.path().join(FILE);
+            fs::write(&database, bytes).unwrap();
+            let titles = titles::Store::open(Some(root.path()), true);
+            let (mut store, devices) = open(&path, &titles);
+            assert!(devices.is_empty() && !database.exists());
+            let kept = profile_json::unreadable(&database).unwrap();
+            assert!(kept.to_string_lossy().ends_with("unreadable-2.json"));
+            let other = device("other-device");
+            let page = page(&other, REVISION, false, true);
+            assert_eq!(submit(&mut store, &other, page, None), Ok(true));
+            store.revoke_and_flush(other.id()).unwrap();
+            assert!(database.exists());
+            store.remove_durable(other.id()).unwrap();
+        }
     }
 
     #[test]

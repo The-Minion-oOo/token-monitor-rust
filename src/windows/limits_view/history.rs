@@ -127,7 +127,12 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
         && spend.counter.is_some()
     {
         let spent = spend_days(quota, window, now);
-        let peak = spent.days.iter().flatten().copied().fold(1.0, f64::max);
+        let peak = spent
+            .days
+            .iter()
+            .flatten()
+            .copied()
+            .fold(f64::MIN_POSITIVE, f64::max);
         ui.add_space(8.0);
         ui.label(phrase(ui, "Daily spending"));
         let bars = spent

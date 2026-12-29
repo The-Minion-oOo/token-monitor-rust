@@ -1018,8 +1018,14 @@ unsafe extern "system" fn window_proc(
         popup_message::<State>(window, message, wparam, lparam, |state| {
             match message {
                 LAYOUT_CHANGED => {
-                    // A drag to a display with another scale also ends up here.
-                    if !state.dragging() {
+                    // A drag to a display with another scale also ends up here, and so does
+                    // every change of a Windows setting.
+                    let places = |displays: &[Display]| {
+                        let place = |display: &Display| (display.bounds, display.work, display.dpi);
+                        displays.iter().map(place).collect::<Vec<_>>()
+                    };
+                    let moved = places(&displays()) != places(&state.displays);
+                    if moved && !state.dragging() {
                         state.hover.reset();
                         state.handle = Handle::default();
                         state.pressed = None;

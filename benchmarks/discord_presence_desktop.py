@@ -162,7 +162,7 @@ def replay(exe, scanner, root):
     env['TOKEN_MONITOR_DISCORD_FIXTURE'] = str(endpoint)
     profile = None if os.name == 'nt' else directory
     settings = directory / 'discord-presence-fixture.json'
-    settings.write_text(json.dumps({'application': CLIENT_ID, 'includeTool': True}), encoding='utf-8')
+    settings.write_text(json.dumps({'application': CLIENT_ID, 'includeTool': True, 'includeApp': True}), encoding='utf-8')
     events = Queue()
     ready = Event()
     server = Thread(target=accept_presence, args=(endpoint, ready, events), daemon=True)

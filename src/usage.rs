@@ -2862,6 +2862,12 @@ impl ToolScan {
 
 #[cfg(windows)]
 impl TodayScan {
+    fn empty(day: NaiveDate) -> Result<Self, &'static str> {
+        let report = serde_json::json!({ "groupBy": SESSION_GROUP, "entries": [] });
+        let report = serde_json::from_value(report).map_err(|_| UNREADABLE_OUTPUT)?;
+        read_today(report, day, false)
+    }
+
     fn replace_tool(&mut self, tool: Tool, fresh: TodayScan) -> Result<(), &'static str> {
         let snapshot = &mut self.snapshot;
         if fresh.partial

@@ -76,6 +76,44 @@ fn overlap(bounds: Rect, area: Rect) -> i64 {
         * span(bounds.y, bounds.height, area.y, area.height)
 }
 
+/// Keeps a window that opens for the first time on a small screen, or on one with large
+/// text, above the taskbar.
+fn fit(window: HWND) {
+    let Some(bounds) = window_rect(window) else {
+        return;
+    };
+    let work = displays()
+        .into_iter()
+        .max_by_key(|display| overlap(bounds, display.bounds))
+        .map(|display| display.work);
+    if let Some(next) = work.map(|work| fitted(bounds, work))
+        && next != bounds
+    {
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        unsafe {
+            SetWindowPos(
+                window,
+                null_mut(),
+                next.x,
+                next.y,
+                next.width,
+                next.height,
+                flags,
+            )
+        };
+    }
+}
+
+fn fitted(bounds: Rect, work: Rect) -> Rect {
+    let smaller = Rect {
+        width: bounds.width.min(work.width),
+        height: bounds.height.min(work.height),
+        ..bounds
+    };
+    let (x, y) = clamp(smaller, work, 0);
+    Rect { x, y, ..smaller }
+}
+
 pub(super) struct Placement {
     path: PathBuf,
     saved: Option<Place>,
@@ -124,6 +162,7 @@ impl Placement {
             return;
         }
         let Some(saved) = self.saved else {
+            fit(window);
             return;
         };
         self.maximize = saved.maximized;
@@ -240,6 +279,26 @@ impl Placement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_window_stays_above_the_taskbar_of_a_small_screen() {
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let work = rect(0, 0, 1366, 720);
+        // 340 x 650 points at 125%.
+        let small = fitted(rect(100, 80, 425, 813), work);
+        assert_eq!(small, rect(100, 0, 425, 720));
+        let fits = rect(100, 10, 425, 700);
+        assert_eq!(fitted(fits, work), fits);
+        assert_eq!(
+            fitted(rect(100, 80, 425, 700), work),
+            rect(100, 20, 425, 700)
+        );
+    }
     use crate::windows::popover::tests::Fixture;
 
     fn place(x: i32, y: i32) -> Place {

@@ -408,7 +408,7 @@ impl TrayApp {
                     WindowSection::Main => {
                         let title = desktop_locale::text(ui, Text::MainWindow);
                         card(ui, title, |ui| {
-                            self.chrome.window_settings(ui);
+                            self.chrome.window_settings(ui, self.bubble.enabled());
                             self.shortcuts.ui(ui);
                         });
                         false

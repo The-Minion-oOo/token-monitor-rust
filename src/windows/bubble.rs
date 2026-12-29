@@ -543,7 +543,7 @@ impl Bubble {
             let items = self.saved.items();
             let scope = drawn
                 .shows_usage(&items)
-                .then(|| facts.all_devices_scope(language))
+                .then(|| facts.all_devices_scope(language, None))
                 .flatten();
             (reader.resolve(drawn, &items, true), scope)
         });
@@ -609,7 +609,7 @@ impl Bubble {
                 &self.saved,
                 Readout {
                     palette,
-                    scope: period.and_then(|_| facts.all_devices_scope(language)),
+                    scope: period.and_then(|_| facts.all_devices_scope(language, period)),
                     period,
                     tokens: tokens.filter(|_| content.shows_tokens()),
                     compact: detail_tokens::compact(ctx),
