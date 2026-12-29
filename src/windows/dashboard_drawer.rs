@@ -236,7 +236,12 @@ impl Drawer {
                     outline,
                     egui::StrokeKind::Inside,
                 ));
-                let back_of = vec![glass.unwrap_or_else(solid), outline];
+                // Light falls on the upper edge.
+                let shine = if palette.dark { 0.05 } else { 0.45 };
+                let shine = egui::Stroke::new(1.0, look.tint(Color32::WHITE, shine));
+                let edge = rect.x_range().shrink(f32::from(corner));
+                let edge = egui::Shape::hline(edge, rect.top() + 1.5, shine);
+                let back_of = vec![glass.unwrap_or_else(solid), outline, edge];
                 ui.painter().set(back, egui::Shape::Vec(back_of));
                 // Inside the panel, the shadow would show through the glass.
                 let pixel = 1.0 / ui.ctx().pixels_per_point();
