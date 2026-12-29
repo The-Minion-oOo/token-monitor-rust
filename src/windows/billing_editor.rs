@@ -1444,7 +1444,7 @@ impl Editor {
         }
         style(ui);
         ui.spacing_mut().interact_size.y = 26.0;
-        let small = font(ui, 10.0);
+        let small = font(ui, if is_sans(ui) { 11.5 } else { 10.0 });
         ui.style_mut()
             .text_styles
             .insert(egui::TextStyle::Button, small.clone());
