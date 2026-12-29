@@ -1,6 +1,7 @@
 use crate::desktop_locale::{Language, fill, language, phrase};
 use crate::desktop_look::rows::{
-    card_with, fold_row, menu_with, note, pill, row_end, rule, switch_row, text_width,
+    BUTTON_ROW, card_with, divider, fold_row, menu_with, note, of_height, pill, row_end, rule,
+    switch_row, text_width,
 };
 use crate::desktop_look::{Look, bold, bordered, icons, outlined};
 use crate::outbound::Policy;
@@ -467,36 +468,45 @@ impl Settings {
         let pending = self.pending.is_some();
         let newest = self.newer().first();
         let newest = newest.map(|release| (release.version.clone(), release.tag.clone()));
-        ui.horizontal_wrapped(|ui| {
+        let look = Look::of(ui);
+        let (text, color) = match (&newest, &self.found) {
+            (Some((_, tag)), _) => (fill(ui, "{tag} is available", &[("tag", tag)]), look.accent),
+            (None, Some((found, _))) if !found.is_empty() => {
+                (phrase(ui, "Up to date").to_owned(), look.muted)
+            }
+            (None, Some(_)) => (String::new(), look.muted),
+            (None, None) => (phrase(ui, "Not checked").to_owned(), look.muted),
+        };
+        let check = phrase(
+            ui,
+            if pending {
+                "Checking for updates…"
+            } else {
+                "Check for updates"
+            },
+        );
+        let button = text_width(ui, check) + 20.0;
+        // Without the button beside it, the version needs a line of text only.
+        let whole = text_width(ui, VERSION) + text_width(ui, &text) + button + 40.0;
+        let height = if whole > ui.available_width() {
+            18.0
+        } else {
+            BUTTON_ROW
+        };
+        let version = |ui: &mut Ui| {
             ui.label(bold(ui, VERSION));
-            let look = Look::of(ui);
-            let (text, color) = match (&newest, &self.found) {
-                (Some((_, tag)), _) => {
-                    (fill(ui, "{tag} is available", &[("tag", tag)]), look.accent)
-                }
-                (None, Some((found, _))) if !found.is_empty() => {
-                    (phrase(ui, "Up to date").to_owned(), look.muted)
-                }
-                (None, Some(_)) => (String::new(), look.muted),
-                (None, None) => (phrase(ui, "Not checked").to_owned(), look.muted),
-            };
             if !text.is_empty() {
                 pill(ui, &text, color, color);
             }
-            let check = phrase(
-                ui,
-                if pending {
-                    "Checking for updates…"
-                } else {
-                    "Check for updates"
-                },
-            );
-            row_end(ui, text_width(ui, check) + 20.0, |ui| {
+            row_end(ui, button, |ui| {
+                ui.spacing_mut().interact_size.y = BUTTON_ROW;
                 if ui.add_enabled(!pending, egui::Button::new(check)).clicked() {
                     self.check(ui.ctx());
                 }
             });
-        });
+        };
+        divider(ui);
+        of_height(ui, height, |ui| ui.horizontal_wrapped(version));
         if let Some((found, at)) = &self.found {
             if found.is_empty() {
                 note(ui, "No published releases in this channel.");

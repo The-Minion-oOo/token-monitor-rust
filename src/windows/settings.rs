@@ -220,6 +220,8 @@ impl TrayApp {
                     let id = ui.make_persistent_id(("settings-section", section));
                     let title = bold(ui, title);
                     let height = (egui::TextStyle::Body.resolve(ui.style()).size + 32.0).max(43.0);
+                    // The line below an open header takes the place of its lower edge.
+                    let height = height - 2.0 * f32::from(u8::from(expanded));
                     let badge = if section == Section::Plugins {
                         "Experimental"
                     } else {
@@ -244,11 +246,16 @@ impl TrayApp {
                     let expanded = self.settings.section == Some(section);
                     let mut bounds = header.rect;
                     if expanded {
+                        // A list starts closer to the header than a card.
                         let margin = egui::Margin {
                             left: 11,
                             right: 11,
-                            top: 16,
-                            bottom: 6,
+                            top: match section {
+                                Section::Main | Section::Collection => 10,
+                                Section::Limits => 11,
+                                _ => 15,
+                            },
+                            bottom: if section == Section::Window { 9 } else { 0 },
                         };
                         let body = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
                             rows::style(ui);
@@ -357,7 +364,7 @@ impl TrayApp {
                 if replay {
                     self.open_setup(ui.ctx());
                 }
-                rows::frame(ui, |ui| self.about_ui(ui, language));
+                rows::text_frame(ui, |ui| self.about_ui(ui, language));
             }
             Section::Main => {
                 let had_limits = self.home_settings.show_limits();
@@ -487,10 +494,10 @@ impl TrayApp {
                     }
                     changed |= settings.provider_ui(ui, provider);
                 });
+                ui.add_space(16.0);
                 if self.limit_settings.ui(ui) || listed || changed {
                     self.sync_limit_settings(ui.ctx());
                 }
-                ui.add_space(5.0);
             }
             Section::Sync => self.sync_ui(ui),
             Section::Subscriptions => {
@@ -538,6 +545,7 @@ impl TrayApp {
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
+            ui.spacing_mut().interact_size.y = 16.0;
             let report = rows::link(icons::BUG, language.text(Text::ReportIssue));
             if ui.add(report).clicked() {
                 let url = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new/choose");

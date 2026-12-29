@@ -107,8 +107,7 @@ impl Plugins {
         let count = self.list().count();
         let on = self.list().filter(|plugin| self.running(*plugin)).count();
         match (count, self.saved.plugins_enabled) {
-            (_, false) => language.phrase("Off").into(),
-            (0, _) => String::new(),
+            (_, false) | (0, _) => language.phrase("Off").to_lowercase(),
             _ => language.fill("{on} of {count} on", &[("on", &on), ("count", &count)]),
         }
     }
@@ -821,9 +820,9 @@ mod tests {
     fn an_empty_section_offers_a_local_package_and_no_plugin_controls() {
         let profile = tempfile::tempdir().unwrap();
         let mut plugins = Plugins::open(profile.path(), false);
-        assert_eq!(plugins.summary(Language::English), "");
+        assert_eq!(plugins.summary(Language::English), "off");
         plugins.enable_all(false);
-        assert_eq!(plugins.summary(Language::English), "Off");
+        assert_eq!(plugins.summary(Language::English), "off");
         plugins.enable_all(true);
         let labels = drawn(|ui| {
             plugins.windows_settings(ui);
@@ -858,7 +857,7 @@ mod tests {
         plugins.enable(Plugin::QuotaAlerts, true);
         plugins.enable_all(false);
         let mut plugins = Plugins::open(profile.path(), false);
-        assert_eq!(plugins.summary(Language::English), "Off");
+        assert_eq!(plugins.summary(Language::English), "off");
         assert!(plugins.enabled(Plugin::QuotaAlerts) && !plugins.running(Plugin::QuotaAlerts));
         let labels = drawn(|ui| {
             plugins.windows_settings(ui);

@@ -7,7 +7,13 @@ use eframe::egui::{
     StrokeKind, TextStyle, TextWrapMode, Ui, WidgetInfo, WidgetText, vec2,
 };
 
-const ROW: f32 = 28.0;
+const ROW: f32 = 25.0;
+/// A row with one of the larger buttons.
+pub(crate) const BUTTON_ROW: f32 = 30.0;
+/// A title with its control below it.
+pub(crate) const TITLE: f32 = 14.0;
+/// A row with a switch or with a choice between a few words.
+const SWITCH_ROW: f32 = 20.0;
 
 /// Gives egui's buttons, menus and fields the settings page style.
 pub(crate) fn style(ui: &mut Ui) {
@@ -34,6 +40,36 @@ pub(crate) fn style(ui: &mut Ui) {
     }
 }
 
+/// What a card has so far.
+#[derive(Clone, Copy, Default)]
+struct Above {
+    /// The next row follows another one, so a line separates them.
+    row: bool,
+    /// What the last row needs below it besides the space of every row.
+    extra: i8,
+}
+
+fn above(ui: &Ui) -> Above {
+    ui.data(|data| data.get_temp(divider_id()))
+        .unwrap_or_default()
+}
+
+fn set_above(ui: &Ui, row: bool, extra: i8) {
+    ui.data_mut(|data| data.insert_temp(divider_id(), Above { row, extra }));
+}
+
+/// Puts a line above the next row after something that is no row, `extra` pixels further down.
+pub(crate) fn line_follows(ui: &Ui, extra: i8) {
+    set_above(ui, true, extra);
+}
+
+/// Leaves out the line above the next row.
+pub(crate) fn no_line(ui: &mut Ui) {
+    let extra = above(ui).extra;
+    ui.add_space(1.0 + f32::from(extra));
+    set_above(ui, false, 0);
+}
+
 fn divider_id() -> Id {
     Id::unique("settings-row-divider")
 }
@@ -49,9 +85,14 @@ fn in_sheet(ui: &Ui) -> bool {
 
 /// Draws a hairline above every row of a card but the first.
 pub(crate) fn divider(ui: &mut Ui) {
-    let follows = ui.data_mut(|data| *data.get_temp_mut_or(divider_id(), false)) && ui.is_visible();
-    ui.data_mut(|data| data.insert_temp(divider_id(), true));
-    if follows {
+    let above = above(ui);
+    set_above(ui, true, 0);
+    // A row of a card has 5 pixels above and below. The spacing between widgets is 3 of them.
+    let card = !in_sheet(ui);
+    if above.row && ui.is_visible() {
+        if card {
+            ui.add_space(2.0 + f32::from(above.extra));
+        }
         let (strength, wider) = if in_sheet(ui) {
             (0.14, 10.0)
         } else {
@@ -61,6 +102,11 @@ pub(crate) fn divider(ui: &mut Ui) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
         let rect = rect.expand2(vec2(wider, 0.0));
         ui.painter().rect_filled(rect, 0, color);
+        if card {
+            ui.add_space(2.0);
+        }
+    } else if card {
+        ui.add_space(5.0);
     }
 }
 
@@ -69,7 +115,7 @@ pub(crate) fn rule(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::hover());
     let line = Stroke::new(1.0, Look::of(ui).line(0.08));
     ui.painter().hline(rect.x_range(), rect.center().y, line);
-    ui.data_mut(|data| data.insert_temp(divider_id(), false));
+    set_above(ui, false, 0);
 }
 
 /// How far the text beside a [`node`] is indented.
@@ -124,8 +170,12 @@ pub(crate) fn heading(ui: &Ui, text: impl Into<String>) -> RichText {
 /// A small rounded label.
 pub(crate) fn pill(ui: &mut Ui, text: &str, tint: Color32, color: Color32) {
     let look = Look::of(ui);
-    let line = look.tint(tint, 0.35);
-    tag(ui, text, 255, look.tint(tint, 0.14), line, color);
+    let (fill, line) = if tint == look.muted {
+        (look.overlay(0.05), look.line(0.18))
+    } else {
+        (look.tint(tint, 0.14), look.tint(tint, 0.35))
+    };
+    tag(ui, text, 255, fill, line, color);
 }
 
 /// Small text in a box that is no taller than the line around it.
@@ -162,12 +212,15 @@ pub(crate) fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 
 /// A card with a small note at the right of its title.
 pub(crate) fn card_with(ui: &mut Ui, title: &str, detail: &str, add: impl FnOnce(&mut Ui)) {
+    let height = if detail.is_empty() { 10.0 } else { 14.0 };
     let detail = |ui: &mut Ui| {
         if !detail.is_empty() {
-            note(ui, detail);
+            let size = TextStyle::Small.resolve(ui.style()).size * 0.95;
+            let color = Look::of(ui).muted.gamma_multiply(0.65);
+            ui.label(RichText::new(phrase(ui, detail)).size(size).color(color));
         }
     };
-    titled(ui, title, detail, add);
+    titled(ui, title, height, detail, add);
 }
 
 /// A card with a reset button at the right of its title. Returns whether it was pressed.
@@ -179,19 +232,23 @@ pub(crate) fn card_with_reset(
 ) -> bool {
     let button =
         |ui: &mut Ui| undo.is_some_and(|label| icon_button(ui, icons::RESET, label).clicked());
-    titled(ui, title, button, add).unwrap_or(false)
+    titled(ui, title, 24.0, button, add).unwrap_or(false)
 }
 
 fn titled<R>(
     ui: &mut Ui,
     title: &str,
+    height: f32,
     detail: impl FnOnce(&mut Ui) -> R,
     add: impl FnOnce(&mut Ui),
 ) -> Option<R> {
     frame(ui, |ui| {
         let detail = (!title.is_empty()).then(|| {
-            let text = caption(ui, title, Look::of(ui).muted);
-            split(ui, 14.0, |ui| ui.add(egui::Label::new(text).wrap()), detail)
+            let text = caption(ui, title, Look::of(ui).muted.gamma_multiply(0.9));
+            let label = |ui: &mut Ui| ui.add(egui::Label::new(text).wrap());
+            let detail = split(ui, height, label, detail);
+            ui.add_space(1.0);
+            detail
         });
         add(ui);
         detail
@@ -209,7 +266,12 @@ fn caption(ui: &Ui, title: &str, color: Color32) -> RichText {
 
 /// The rounded frame of a card without a title.
 pub(crate) fn frame<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    frame_with(ui, [10, 8, 12], LINE, None, add).inner
+    frame_with(ui, [10, 8, 13], LINE, None, add).inner
+}
+
+/// A [`frame`] whose last part is no row.
+pub(crate) fn text_frame<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    frame_with(ui, [10, 8, 8], LINE, None, add).inner
 }
 
 /// The tinted panel beside a list, with the options of what is chosen there.
@@ -268,8 +330,9 @@ fn frame_with<R>(
         top,
         bottom,
     };
-    let outer = ui.data(|data| data.get_temp::<bool>(divider_id()));
-    ui.data_mut(|data| data.insert_temp(divider_id(), false));
+    let outer = above(ui);
+    set_above(ui, false, 0);
+    let card = fill.is_none() && !in_sheet(ui);
     let (fill, radius) = if let Some(fill) = fill {
         (fill, 10)
     } else if in_sheet(ui) {
@@ -277,18 +340,22 @@ fn frame_with<R>(
     } else {
         (look.surface(0.22), 12)
     };
-    let result = egui::Frame::new()
+    let mut frame = egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, look.line(line)))
         .corner_radius(radius)
         .inner_margin(margin)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        });
-    ui.data_mut(|data| data.insert_temp(divider_id(), outer.unwrap_or(false)));
-    ui.add_space(6.0);
-    result
+        .begin(ui);
+    let content = &mut frame.content_ui;
+    content.set_width(content.available_width());
+    let inner = add(content);
+    if card {
+        frame.frame.inner_margin.bottom += above(ui).extra;
+    }
+    let response = frame.end(ui);
+    set_above(ui, outer.row, outer.extra);
+    ui.add_space(if card { 7.0 } else { 6.0 });
+    egui::InnerResponse::new(inner, response)
 }
 
 /// The title card of an optional surface. The introduction moves to the help
@@ -334,7 +401,8 @@ pub(crate) fn surface(ui: &mut Ui, enabled: bool, add: impl FnOnce(&mut Ui)) {
 pub(crate) fn note(ui: &mut Ui, text: impl AsRef<str>) {
     let text = phrase(ui, text.as_ref());
     let color = Look::of(ui).muted;
-    let line = TextStyle::Small.resolve(ui.style()).size * 1.4;
+    let line = TextStyle::Small.resolve(ui.style()).size * 1.5;
+    set_above(ui, above(ui).row, 2);
     ui.label(
         RichText::new(text)
             .small()
@@ -408,7 +476,16 @@ pub(crate) fn switch_row(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
 pub(crate) fn switch_row_named(ui: &mut Ui, label: &str, name: &str, on: &mut bool) -> bool {
     divider(ui);
     let title = |ui: &mut Ui| ui.add(egui::Label::new(phrase(ui, label)).wrap());
-    split(ui, ROW, title, |ui| switch(ui, name, on))
+    set_above(ui, true, 1);
+    split(ui, SWITCH_ROW, title, |ui| switch(ui, name, on))
+}
+
+/// Adds a row whose controls are `height` high.
+pub(crate) fn of_height<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let before = std::mem::replace(&mut ui.spacing_mut().interact_size.y, height);
+    let result = add(ui);
+    ui.spacing_mut().interact_size.y = before;
+    result
 }
 
 /// A switch with a button that takes it back to its first value. Returns whether the button
@@ -419,9 +496,13 @@ pub(crate) fn switch_row_with_reset(
     undo: Option<&str>,
     on: &mut bool,
 ) -> bool {
-    row(ui, label, undo, 34.0, |ui, _| {
-        switch(ui, label, on);
-    })
+    let pressed = of_height(ui, SWITCH_ROW, |ui| {
+        row(ui, label, undo, 34.0, |ui, _| {
+            switch(ui, label, on);
+        })
+    });
+    set_above(ui, true, 1);
+    pressed
 }
 
 /// What the button says that takes a changed setting back to its first value.
@@ -565,11 +646,19 @@ fn row_as(
         let pressed = undo.is_some_and(|label| icon_button(ui, icons::UNDO, label).clicked());
         (title, pressed)
     };
-    if text_width(ui, title) + 32.0 + width > ui.available_width() {
-        let (title, pressed) = ui.horizontal_wrapped(heading).inner;
-        // It stays at the right, in the order it has beside a title, unless it has to wrap.
+    // A reset button needs its place beside the title.
+    let gap = if undo.is_some() { 32.0 } else { 12.0 };
+    if text_width(ui, title) + gap + width > ui.available_width() {
+        let (title, pressed) = of_height(ui, TITLE, |ui| ui.horizontal_wrapped(heading).inner);
+        // It starts below the title, in the order it has beside one, unless it has to wrap.
         if width <= ui.available_width() {
-            ui.horizontal(|ui| row_end(ui, width, |ui| control(ui, title)));
+            let size = vec2(width, ui.spacing().interact_size.y);
+            let mut place = Rect::from_min_size(ui.available_rect_before_wrap().min, size);
+            // A menu cuts its text when it has only its own width.
+            place.min.x -= 12.0;
+            let layout = Layout::right_to_left(Align::Center);
+            let place = egui::UiBuilder::new().max_rect(place).layout(layout);
+            ui.scope_builder(place, |ui| control(ui, title));
         } else {
             ui.horizontal_wrapped(|ui| control(ui, title));
         }
@@ -779,7 +868,8 @@ pub(crate) fn choices_with_reset<T: Copy + PartialEq>(
         .iter()
         .map(|(_, name)| text_width(ui, phrase(ui, name)) + 22.0)
         .sum();
-    ui.horizontal_wrapped(|ui| {
+    set_above(ui, true, 1);
+    let row = |ui: &mut Ui| {
         ui.label(phrase(ui, label));
         let reset = undo.is_some_and(|label| icon_button(ui, icons::UNDO, label).clicked());
         ui.spacing_mut().item_spacing.x = 2.0;
@@ -790,14 +880,14 @@ pub(crate) fn choices_with_reset<T: Copy + PartialEq>(
             ui.end_row();
         }
         (pills(ui, value, options), reset)
-    })
-    .inner
+    };
+    of_height(ui, SWITCH_ROW, |ui| ui.horizontal_wrapped(row).inner)
 }
 
 fn pills<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let look = Look::of(ui);
     ui.spacing_mut().button_padding = vec2(10.0, 4.0);
-    ui.spacing_mut().interact_size.y = 23.0;
+    ui.spacing_mut().interact_size.y = 20.0;
     let visuals = ui.visuals_mut();
     visuals.selection.bg_fill = look.overlay(0.14);
     visuals.selection.stroke.color = look.text;
@@ -1064,7 +1154,7 @@ pub(crate) fn wide_menu(
 
 pub(crate) fn menu_width(ui: &Ui, selected: &str) -> f32 {
     let padding = 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_spacing;
-    (text_width(ui, selected) + padding + 16.0).min(200.0)
+    (text_width(ui, selected) + padding + 16.0).min(ui.available_width())
 }
 
 /// A one-line text field in the settings style.
@@ -1139,6 +1229,9 @@ pub(crate) fn link(icon: Icon, text: &str) -> impl egui::Widget {
     }
 }
 
+/// The number beside a slider, and the space before it.
+const NUMBER: f32 = 42.0;
+
 /// A percentage slider with its value at the right. Returns whether the reset button was pressed.
 pub(crate) fn slider<N: egui::emath::Numeric>(
     ui: &mut Ui,
@@ -1149,9 +1242,15 @@ pub(crate) fn slider<N: egui::emath::Numeric>(
     step: f64,
 ) -> (bool, Option<Response>) {
     let look = Look::of(ui);
-    let width = (ui.available_width() * 0.42).clamp(90.0, 260.0);
+    let mut width = (ui.available_width() * 0.42).clamp(90.0, 260.0);
+    // In a narrow window a shorter track stays beside its title. The reset button that appears
+    // during a drag has room as well.
+    let beside = ui.available_width() - text_width(ui, phrase(ui, title)) - 32.0 - NUMBER;
+    if beside < width && beside >= 56.0 {
+        width = beside;
+    }
     let mut response = None;
-    let pressed = row(ui, title, undo, width + 48.0, |ui, _| {
+    let control = |ui: &mut Ui, _: Id| {
         let number = ui
             .scope(|ui| {
                 let widgets = &mut ui.visuals_mut().widgets;
@@ -1218,6 +1317,9 @@ pub(crate) fn slider<N: egui::emath::Numeric>(
             painter.circle_stroke(thumb, 9.0, Stroke::new(1.5, look.accent));
         }
         response = Some(track | number);
+    };
+    let pressed = of_height(ui, ROW - 1.0, |ui| {
+        row(ui, title, undo, width + NUMBER, control)
     });
     (pressed, response)
 }
@@ -1249,8 +1351,18 @@ pub(crate) fn disclosure(
     let lay = |ui: &Ui, text: RichText, wrap, width: f32| {
         egui::WidgetText::from(text).into_galley(ui, Some(wrap), width.max(0.0), TextStyle::Body)
     };
+    let quiet = if icon.is_some() {
+        look.readable()
+    } else {
+        look.muted
+    };
     let small = |ui: &Ui, text: &str, width| {
-        let text = RichText::new(text).small().color(look.muted);
+        let text = RichText::new(text).small().color(quiet);
+        lay(ui, text, TextWrapMode::Truncate, width)
+    };
+    let tag = |ui: &Ui, text: &str, width| {
+        let size = TextStyle::Small.resolve(ui.style()).size * 0.95;
+        let text = RichText::new(text).size(size).color(look.muted);
         lay(ui, text, TextWrapMode::Truncate, width)
     };
     let room = ui.available_width() - indent - margin - 17.0;
@@ -1307,7 +1419,7 @@ pub(crate) fn disclosure(
     let left = rect.left() + indent;
     let title_width = title.size().x;
     place(title, left);
-    let badge = (!badge.is_empty()).then(|| small(ui, badge, room - title_width - 20.0));
+    let badge = (!badge.is_empty()).then(|| tag(ui, badge, room - title_width - 20.0));
     if let Some(badge) = badge.filter(|badge| badge.size().x > 0.0) {
         let left = left + title_width + 14.0;
         let rect = Rect::from_min_max(
@@ -1379,8 +1491,8 @@ pub(crate) fn fold_card(
 ) -> Fold {
     frame_with(ui, [10, 3, 3], LINE, None, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let text = caption(ui, title, Look::of(ui).muted);
-        fold(ui, title, text, detail, open, 24.0, |ui| {
+        let text = caption(ui, title, Look::of(ui).muted.gamma_multiply(0.9));
+        fold(ui, title, text, detail, open, 22.0, |ui| {
             style(ui);
             add(ui);
             ui.add_space(5.0);

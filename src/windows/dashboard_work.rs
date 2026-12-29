@@ -453,7 +453,7 @@ impl View {
             ui.label(bold(ui, language.text(heading)).size(scaled(ui, 12.0)));
             if !summary.is_empty() {
                 let summary = RichText::new(summary).size(scaled(ui, 11.0));
-                ui.label(summary.color(palette.secondary));
+                ui.label(summary.color(palette.readable()));
             }
             let options = [
                 (Mode::All, Text::DashboardAttributionAll),
@@ -466,7 +466,7 @@ impl View {
             controls::push_right(ui, controls::segments_width(ui, 10.0, names));
             controls::segments(ui, 10.0, &mut self.mode, &options);
         });
-        ui.add_space(6.0);
+        ui.add_space(9.0);
         if self.mode == Mode::Devices {
             if let Some(devices) = data.devices {
                 return device_work::device_rows(ui, devices, data.display);
@@ -610,7 +610,7 @@ impl View {
             Align2::LEFT_CENTER,
             &sub,
             small.clone(),
-            palette.secondary,
+            palette.readable(),
             (right - left - extras).max(24.0),
         );
         let mut x = if sub.width() > 0.0 {
@@ -723,7 +723,7 @@ impl View {
             Align2::LEFT_CENTER,
             &sub,
             desktop_look::font(ui, 10.5),
-            palette.secondary,
+            palette.readable(),
             right - left,
         );
         let track =
@@ -792,7 +792,7 @@ pub(super) fn paint_figures(ui: &Ui, rect: egui::Rect, tokens: &str, cost: &str)
         Align2::RIGHT_CENTER,
         cost,
         desktop_look::font(ui, 10.5),
-        palette.secondary,
+        palette.readable(),
         width,
     );
     tokens.left().min(cost.left())
@@ -914,7 +914,7 @@ fn workspace_row(
                 Align2::LEFT_CENTER,
                 name,
                 device_font.clone(),
-                palette.secondary,
+                palette.readable(),
                 per_device - 23.0,
             );
             x = label.right() + 3.0;
@@ -926,7 +926,7 @@ fn workspace_row(
                 Align2::LEFT_CENTER,
                 &count,
                 device_font,
-                palette.secondary,
+                palette.readable(),
                 count_space - 6.0,
             )
             .right();
@@ -949,7 +949,7 @@ fn workspace_row(
             Align2::LEFT_CENTER,
             &percent(tokens),
             small.clone(),
-            palette.secondary,
+            palette.readable(),
             60.0,
         );
         x = share.right() + 10.0;
@@ -963,7 +963,7 @@ fn workspace_row(
             Align2::LEFT_CENTER,
             &more,
             small,
-            palette.secondary,
+            palette.readable(),
             40.0,
         );
     }

@@ -391,7 +391,7 @@ fn draw_bars(
     if !plot.is_positive() {
         return;
     }
-    let small = font(ui, 9.5);
+    let (small, quiet) = (font(ui, 10.0), look.text.gamma_multiply(0.56));
     for tick in 0..=4 {
         let fraction = tick as f32 / 4.0;
         let y = plot.bottom() - fraction * plot.height();
@@ -399,7 +399,7 @@ fn draw_bars(
         painter.hline(plot.x_range(), y, (1.0, line));
         let value = money(peak * f64::from(fraction));
         let at = pos2(plot.left() - 8.0, y);
-        painter.text(at, Align2::RIGHT_CENTER, value, small.clone(), look.muted);
+        painter.text(at, Align2::RIGHT_CENTER, value, small.clone(), quiet);
     }
 
     draw_month_labels(ui, &painter, area, plot, buckets);
@@ -522,7 +522,7 @@ fn draw_month_labels(
     buckets: &[Month],
 ) {
     let language = desktop_locale::language(ui);
-    let (small, color) = (font(ui, 10.0), Look::of(ui).muted);
+    let (small, color) = (font(ui, 10.0), Look::of(ui).text.gamma_multiply(0.56));
     let slot = plot.width() / buckets.len() as f32;
     let span_years = buckets
         .first()

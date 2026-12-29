@@ -376,9 +376,12 @@ fn draw_graph(
     let palette = Palette::workspace(ui);
     for (index, title) in heading.into_iter().enumerate() {
         let width = widths[index];
+        // A short column is in the middle, a little higher because of its heading.
+        let top = canvas.center().y - lane_height[index] * 0.5 - 3.0;
         let bounds = Rect::from_min_size(
-            egui::pos2(left, canvas.center().y - lane_height[index] * 0.5),
-            egui::vec2(width, lane_height[index]),
+            egui::pos2(left, top.max(canvas.top())),
+            // Room for the lower edge of the last card.
+            egui::vec2(width, lane_height[index] + 6.0),
         );
         let mut column = ui.new_child(
             egui::UiBuilder::new()
@@ -564,7 +567,6 @@ fn draw_column(
     let mut ports = vec![None; nodes.len()];
     let mut hover = None;
     ui.style_mut().interaction.tooltip_delay = 0.35;
-    // The heading takes the 24 points that the lane height allows for it.
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.spacing_mut().interact_size.y = 12.0;
     let header = ui.available_width();
@@ -580,7 +582,7 @@ fn draw_column(
             ui.label(heading(ui, &language.count(count.unwrap_or(nodes.len()))));
         });
     });
-    ui.add_space(10.0);
+    ui.add_space(13.0);
     ui.spacing_mut().item_spacing.y = 8.0;
     if nodes.is_empty() && graph.is_blank() {
         cards::ghost(ui, row_height);

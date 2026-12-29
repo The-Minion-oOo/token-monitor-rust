@@ -13,8 +13,8 @@ use super::{
 };
 use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::rows::{
-    icon_button, named_icon_button, note, row, switch, undo_choices, undo_menu, undo_number,
-    undo_switch,
+    icon_button, named_icon_button, no_line, note, row, switch, undo_choices, undo_menu,
+    undo_number, undo_switch,
 };
 use crate::desktop_look::{Look, bold, icons, marks::Mark, paint, scaled};
 use crate::live_rate::RateUnit;
@@ -596,6 +596,8 @@ impl Settings {
             let title = |period: Period| language.text(period.title());
             let (all, first) = (Period::MIDDLE, default_middle_range());
             let label = "Default usage range";
+            no_line(ui);
+            ui.add_space(9.0);
             if undo_menu(ui, label, &mut period, all, title, first) {
                 self.date_tabs_save_failed = self.set_middle_date_tab(period, selected).is_err();
             }

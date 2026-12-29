@@ -244,6 +244,9 @@ pub(super) fn font_data(bytes: Blob, face: &Face) -> FontData {
     let mut data = FontData::from_blob(bytes, face.1);
     if face.0.starts_with("consola") {
         data.tweak.y_offset_factor = LOWERED;
+        // With its hints the edges of its letters sit on whole pixels, and small text looks harder
+        // than in Javis. Segoe UI looks the same as there with them.
+        data.tweak.hinting = Some(false);
     }
     if let Some(weight) = face.2 {
         data.tweak.coords = VariationCoords::new([(b"wght", weight)]);

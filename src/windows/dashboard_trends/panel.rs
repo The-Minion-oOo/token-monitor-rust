@@ -784,8 +784,9 @@ impl Panel {
         cell(ui, cost, &row.cost, font, text, Align::Max);
         let color = match row.rising {
             Some(true) if palette.dark => Color32::from_rgb(183, 234, 212),
-            Some(true) => Color32::from_rgb(31, 122, 92),
-            Some(false) => palette.error,
+            Some(true) => Color32::from_rgb(24, 121, 78),
+            // The same red in every theme, as in Javis.
+            Some(false) => Color32::from_rgb(244, 119, 136),
             None => palette.secondary,
         };
         cell(ui, delta, &change, font, color, Align::Max);
@@ -1199,7 +1200,7 @@ impl View {
             }
             input
         });
-        ui.add_space(14.0 - ui.spacing().item_spacing.y);
+        ui.add_space(12.0 - ui.spacing().item_spacing.y);
         let shown = panel.as_ref().filter(|_| input.is_some());
         data_card(ui, |ui| {
             ui.horizontal(|ui| {

@@ -17,7 +17,7 @@ const NO_AGY_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 
 /// What any of these CLIs can need: its home, where it finds other programs and
 /// certificates, and the proxy.
-const ENVIRONMENT: [&str; 26] = [
+const ENVIRONMENT: [&str; 27] = [
     "USERPROFILE",
     "HOME",
     "HOMEDRIVE",
@@ -30,6 +30,8 @@ const ENVIRONMENT: [&str; 26] = [
     "WINDIR",
     "COMSPEC",
     "PATH",
+    // Without it `where` finds no program, and Claude Code opens no browser to sign in.
+    "PATHEXT",
     "TEMP",
     "TMP",
     "TMPDIR",
@@ -448,6 +450,14 @@ pub(in crate::windows) fn run_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_cli_finds_the_program_that_opens_the_browser() {
+        let mut find = command(Path::new("where.exe"), &[]).unwrap();
+        let found = find.arg("rundll32").output().unwrap();
+        assert!(found.status.success() && !found.stdout.is_empty());
+    }
 
     #[test]
     fn a_cli_gets_no_variable_it_has_no_use_for() {

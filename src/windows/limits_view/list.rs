@@ -21,7 +21,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 const ROW: f32 = 33.0;
-const ACCOUNT_ROW: f32 = 37.0;
+const ACCOUNT_ROW: f32 = 33.0;
 
 #[derive(Default)]
 pub(in crate::windows) struct List {
@@ -131,6 +131,7 @@ impl List {
             note(ui, HISTORY_CLOSED);
         }
         note(ui, "Drag a provider to reorder the list.");
+        ui.add_space(6.0);
         let hint = phrase(ui, "Search providers");
         let field = ui.make_persistent_id("provider-search");
         let cleared = clear_on_escape(ui, field, &mut self.query);
@@ -151,7 +152,7 @@ impl List {
         let icon = Rect::from_center_size(icon, vec2(12.0, 12.0));
         paint(ui.painter(), icons::SEARCH, icon, Look::of(ui).muted);
         search.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, hint));
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         let query = self.query.trim().to_lowercase();
         let matches = |entry: &&Entry| {
             let tool = crate::usage::Tool::ALL
@@ -1018,7 +1019,7 @@ fn status_tag(check: &str, status: Status) -> Tag {
             let action = tool_limits::credential_action(check, status);
             let quiet = status == Status::NotSetUp;
             let level = if quiet { Level::Quiet } else { Level::Warning };
-            (action.unwrap_or(status_text(check, status)), level)
+            (action.unwrap_or(status_text(status)), level)
         }
     };
     ((text, level), level)

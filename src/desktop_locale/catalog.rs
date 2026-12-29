@@ -120,7 +120,7 @@ catalog! {
     Yesterday => ["Yesterday", "昨天", "昨天", "어제", "昨日", "Ontem", "Ayer"],
     ThisWeek => ["This Week", "本週", "本周", "이번 주", "今週", "Esta semana", "Esta semana"],
     Last7Days => ["Last 7 Days", "最近 7 天", "最近 7 天", "지난 7일", "過去 7 日間", "Últimos 7 dias", "Últimos 7 días"],
-    ThisMonth => ["This Month", "本月", "本月", "이번 달", "今月", "Este mês", "Este mes"],
+    ThisMonth => ["This month", "本月", "本月", "이번 달", "今月", "Este mês", "Este mes"],
     Last30Days => ["Last 30 Days", "最近 30 天", "最近 30 天", "지난 30일", "過去 30 日間", "Últimos 30 dias", "Últimos 30 días"],
     AllTime => ["All Time", "所有時間", "所有时间", "전체 기간", "全期間", "Todo o período", "Todo el período"],
     Day => ["Day", "日", "日", "일", "日", "Dia", "Día"],
