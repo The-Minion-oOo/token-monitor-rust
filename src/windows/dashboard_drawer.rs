@@ -239,7 +239,9 @@ impl Drawer {
                 let back_of = vec![glass.unwrap_or_else(solid), outline];
                 ui.painter().set(back, egui::Shape::Vec(back_of));
                 // Inside the panel, the shadow would show through the glass.
-                for around in around(rect) {
+                let pixel = 1.0 / ui.ctx().pixels_per_point();
+                let corners = beside_corners(rect, f32::from(corner), pixel);
+                for around in around(rect).into_iter().chain(corners) {
                     let painter = ui.painter().with_clip_rect(around);
                     painter.add(shadow.as_shape(rect, corner));
                 }
@@ -503,6 +505,26 @@ fn around(rect: Rect) -> [Rect; 4] {
         beside.with_max_x(rect.left()),
         beside.with_min_x(rect.right()),
     ]
+}
+
+/// The parts of `rect` outside its round corners, one for each row of pixels.
+fn beside_corners(rect: Rect, radius: f32, pixel: f32) -> impl Iterator<Item = Rect> {
+    let rows = (radius / pixel).ceil() as u32;
+    (0..rows).flat_map(move |row| {
+        let edge = row as f32 * pixel;
+        let up = (radius - edge - pixel * 0.5).max(0.0);
+        let inset = radius - (radius * radius - up * up).sqrt();
+        let size = vec2((inset / pixel).round() * pixel, pixel);
+        [
+            rect.left_top() + vec2(0.0, edge),
+            rect.right_top() + vec2(-size.x, edge),
+            rect.left_bottom() + vec2(0.0, -edge - pixel),
+            rect.right_bottom() + vec2(-size.x, -edge - pixel),
+        ]
+        .into_iter()
+        .filter(move |_| size.x > 0.0)
+        .map(move |corner| Rect::from_min_size(corner, size))
+    })
 }
 
 fn chip(ui: &Ui, left: egui::Pos2, text: &str, color: Color32, fill: Color32, indent: f32) -> f32 {
@@ -886,6 +908,26 @@ mod tests {
         }
         let unknown = Mark::model("example-lab-1", Color32::RED);
         assert!(matches!(unknown, Mark::Swatch(Color32::RED)));
+    }
+
+    #[test]
+    fn the_shadow_reaches_the_round_corners_and_stays_out_of_the_panel() {
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 60.0));
+        for pixel in [1.0, 0.5] {
+            let parts: Vec<_> = beside_corners(rect, 14.0, pixel).collect();
+            assert!(parts.iter().all(|part| rect.contains_rect(*part)));
+            let covers = |x, y| parts.iter().any(|part| part.contains(pos2(x, y)));
+            for x in [10.2, 109.8] {
+                assert!(covers(x, 20.2) && covers(x, 79.8));
+                assert!(!covers(x, 50.0));
+            }
+            // Inside the curve.
+            assert!(!covers(15.0, 25.0) && !covers(105.0, 75.0));
+            // What a square leaves outside a circle.
+            let area: f32 = parts.iter().map(|part| part.area()).sum();
+            let expected = (4.0 - std::f32::consts::PI) * 14.0 * 14.0;
+            assert!((area - expected).abs() < 14.0, "{area} {expected}");
+        }
     }
 
     #[test]
