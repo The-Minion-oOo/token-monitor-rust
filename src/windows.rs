@@ -2291,6 +2291,8 @@ struct SessionView {
     reset_scroll: bool,
     select_first: bool,
     home_target: Option<(Tool, String)>,
+    /// The dates Home had when it opened that session.
+    home_range: SessionRange,
     home_target_missing: bool,
     prompts: sessions::PromptRows,
     prompts_by_tokens: bool,
@@ -2316,6 +2318,16 @@ impl SessionView {
                         .iter()
                         .position(|row| row.session.tool == tool && row.session.id == id);
                     self.home_target_missing = self.selected.is_none();
+                    // The dates of Home stay when the session was active in them.
+                    let active = self
+                        .selected
+                        .and_then(|place| index.rows[place].session.last_active_ms)
+                        .and_then(|time| DateTime::from_timestamp_millis(time.try_into().ok()?))
+                        .map(|time| time.with_timezone(&Local).date_naive());
+                    let today = Local::now().date_naive();
+                    if active.is_some() && self.home_range.includes(today, active) {
+                        self.range = self.home_range;
+                    }
                     self.focus_details = self.selected.is_some();
                     self.search.focus = self.selected.is_none();
                     self.prompts.open_on_load = self.selected.is_some();
@@ -2331,7 +2343,8 @@ impl SessionView {
             .err();
     }
 
-    fn open_from_home(&mut self, target: Option<(Tool, String)>) {
+    /// `range` has the dates that Home shows.
+    fn open_from_home(&mut self, target: Option<(Tool, String)>, range: SessionRange) {
         self.selected = None;
         self.selected_claude_process = None;
         self.group = None;
@@ -2349,6 +2362,7 @@ impl SessionView {
         self.prompts = sessions::PromptRows::default();
         self.turns = None;
         self.home_target = target;
+        self.home_range = range;
         self.home_target_missing = false;
     }
 
@@ -3408,8 +3422,9 @@ impl TrayApp {
             && !returning_to_sessions
             && self.session_view.home_target.is_none()
         {
-            self.session_view.open_from_home(None);
-            self.session_view.range = self.period.session_range();
+            let range = self.period.session_range();
+            self.session_view.open_from_home(None, range);
+            self.session_view.range = range;
         }
         // Settings lies over the view, so a visit there keeps the way back.
         self.opened_from_home &= page == Page::Settings
@@ -4608,7 +4623,8 @@ impl TrayApp {
                 }
             };
             self.hub_receiver.local_sessions();
-            self.session_view.open_from_home(chosen);
+            self.session_view
+                .open_from_home(chosen, self.period.session_range());
             self.set_page(Page::Sessions, ui.ctx());
             self.opened_from_home = true;
             self.session_view.selected_claude_process = process;
@@ -6860,7 +6876,7 @@ mod tests {
             range: SessionRange::Today,
             ..SessionView::default()
         };
-        view.open_from_home(Some((Tool::Codex, "fixture".into())));
+        view.open_from_home(Some((Tool::Codex, "fixture".into())), SessionRange::Today);
         assert!(view.search.query.is_empty() && view.tool.is_none());
         assert!(view.range == SessionRange::AllDates);
         view.update(Ok(SessionIndex::new(
@@ -6873,7 +6889,19 @@ mod tests {
         )));
         assert_eq!(view.selected, Some(2));
         assert!(view.focus_details);
-        view.open_from_home(Some((Tool::Codex, "gone".into())));
+        // A session that was active in the dates of Home keeps them.
+        for (active, range) in [
+            (Some(Local::now().timestamp_millis()), SessionRange::Today),
+            (Some(0), SessionRange::AllDates),
+        ] {
+            let target = Some((Tool::Codex, "fixture".into()));
+            view.open_from_home(target, SessionRange::Today);
+            let mut row = session(Tool::Codex, "fixture");
+            row.last_active_ms = active;
+            view.update(Ok(SessionIndex::new(vec![row], BTreeMap::new())));
+            assert!(view.selected.is_some() && view.range == range);
+        }
+        view.open_from_home(Some((Tool::Codex, "gone".into())), SessionRange::Today);
         view.update(Ok(SessionIndex::new(
             vec![session(Tool::Claude, "gone")],
             BTreeMap::new(),

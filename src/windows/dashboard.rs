@@ -213,7 +213,8 @@ impl TrayApp {
             Some(Destination::Session(tool, id, range)) => {
                 let already_watching = self.page == Page::Sessions
                     && self.detail_view == Some(crate::usage::DetailView::Sessions);
-                self.session_view.open_from_home(Some((tool, id)));
+                let all = crate::session_history::SessionRange::AllDates;
+                self.session_view.open_from_home(Some((tool, id)), all);
                 self.session_view.range = range;
                 self.hub_receiver.local_sessions();
                 self.set_page(Page::Sessions, ctx);

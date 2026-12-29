@@ -773,13 +773,15 @@ fn bars(ui: &mut Ui, data: Data<'_>, months: &[Month]) {
         }
         let lit = current || hovered == Some(index);
         let width = column.width().min(22.0);
-        let parts: Vec<_> = data
+        let mut parts: Vec<_> = data
             .overview
             .groups
             .iter()
             .zip(&month.amortized)
             .filter(|(_, cost)| cost.is_finite() && **cost > 0.0)
             .collect();
+        // The service that was recorded first is at the bottom, as in Javis.
+        parts.sort_by_key(|(group, _)| group.records.iter().map(|member| member.record).min());
         let mut bottom = track.bottom();
         for (place, (group, cost)) in parts.iter().enumerate() {
             let height = (*cost / peak) as f32 * track.height();
