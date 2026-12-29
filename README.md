@@ -29,7 +29,7 @@
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/story/looks-dark.webp"><img src="docs/assets/story/looks-light.webp" width="100%" alt="The same Home view in the Dark, Light and Classic themes."></picture>
 
-<p align="center"><sub>These pictures use sample data and show the newest development build. The Dashboard, 3D view, themes and some other parts are <b>coming soon</b> to the download.</sub></p>
+<p align="center"><sub>These pictures use sample data and show the Windows app. The macOS and Linux apps are smaller for now, and the same pages are <b>coming soon</b> to them.</sub></p>
 
 ## Performance
 
@@ -76,7 +76,7 @@ Both windows were the same size on a normal screen, with identical sample usage,
 <details open>
 <summary><b>macOS and Linux results</b></summary>
 
-The [current download](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5) opened sooner and used less memory than the original on both systems. Its one-minute polling interval made live updates slower. The development build watches files for changes. I haven’t measured that version yet.
+[Preview 5](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5) opened sooner and used less memory than the original on both systems. Its one-minute polling interval made live updates slower. Preview 6 watches files for changes. I haven’t measured that version on macOS and Linux yet.
 
 </details>
 
@@ -94,7 +94,7 @@ The [Android app](https://github.com/The-Minion-oOo/token-monitor-android) is fr
 <summary><b>Pair with Windows in three steps</b></summary>
 
 1. Open **Settings → Multi-device Sync**. In the development build, set **Sync method** to **Host hub on this device**.
-2. Choose your Tailscale or trusted home network address and select **Save**. In today’s download, choose the address and select **Start sharing**.
+2. Choose your Tailscale or trusted home network address and select **Save**.
 3. On Android, open **Settings → Connection → Add Hub**. Enter the address and secret shown on the PC.
 
 </details>
@@ -131,7 +131,7 @@ Pick your file from the [desktop releases](https://github.com/The-Minion-oOo/tok
 You don’t need an account. The preview packages are unsigned, so Windows or macOS may warn you on first launch. [Package details and checksums](docs/DESKTOP_PACKAGES.md)
 
 > [!NOTE]
-> **This is a preview.** Windows has the most features, and you can try it on macOS and Linux too. The pictures show the newest development build, and some of it is **coming soon** to the download. It keeps its own data, so you can run it next to [Javis’s original Token Monitor](https://github.com/Javis603/token-monitor).
+> **This is a preview.** Windows has the most features, and you can try it on macOS and Linux too. The pictures show the Windows app. It keeps its own data, so you can run it next to [Javis’s original Token Monitor](https://github.com/Javis603/token-monitor).
 
 ## Documentation
 

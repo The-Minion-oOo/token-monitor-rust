@@ -8,7 +8,7 @@ Open **Settings → Main → Stats & currency** and choose a currency. It’s sa
 
 [Original test capture](assets/windows-display-currency.jpg)
 
-Automatic rates refresh daily and can also be refreshed from Settings. While everything is in US dollars, the app downloads no rates. Windows keeps the last downloaded rate for offline use. If the first download fails, Settings labels the built-in rate so it’s clear where the estimate came from. [Exchange rate feed](https://github.com/fawazahmed0/exchange-api)
+Automatic rates refresh when the app starts and every six hours, and can also be refreshed from Settings. While everything is in US dollars, the app downloads no rates, unless I turn on **Refresh exchange rates while showing USD**. Windows keeps the last downloaded rate for offline use. If the first download fails, Settings labels the built-in rate so it’s clear where the estimate came from. [Exchange rate feed](https://github.com/fawazahmed0/exchange-api)
 
 Every amount has the decimals of its currency, two or none for yen and won, with grouped thousands as in Javis v0.113.0. A very small estimate rounds to `$0.00` or `JP¥0`, the same as no cost. Under the totals, and on Models and Tools, hover over it to see the amount. Screen readers get it too.
 

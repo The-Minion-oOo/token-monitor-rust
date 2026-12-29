@@ -59,7 +59,7 @@ impl Tray for Item {
 
     fn icon_pixmap(&self) -> Vec<Icon> {
         let icon = |size: u16| {
-            let mut argb = marks::app_icon(size);
+            let mut argb = marks::app_icon(size, false);
             for pixel in argb.chunks_exact_mut(4) {
                 pixel.rotate_right(1);
             }

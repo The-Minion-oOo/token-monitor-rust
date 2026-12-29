@@ -2,9 +2,9 @@
 
 Open **Settings → Multi-device Sync**, connect to a Hub, and open **Hub history**. Enter the first and last dates and choose **Show Hub usage**. Both dates count. The view shows tokens, reported cost, and any tokens without a price. A coverage note appears when a device has missing or unverified dates.
 
-The Hub combines daily rows by calendar date. It keeps reported history from offline devices until they are removed. An omitted history field keeps the last report, and an explicit `null` clears it. If a device’s latest Today total differs from its retained daily row, the Hub marks that date as unverified until the device uploads updated history. When every contributing device supplies a complete compact calendar, the Hub can use those totals for older dates.
+The app and the headless agent send their daily rows when they share usage. The Hub combines the rows by calendar date. It keeps reported history from offline devices until they are removed. An omitted history field keeps the last report, and an explicit `null` clears it. If a device’s latest Today total differs from its retained daily row, the Hub marks that date as unverified until the device uploads updated history. When every contributing device supplies a complete compact calendar, the Hub can use those totals for older dates.
 
-Use an authorized `GET /api/history` for combined history and `GET /api/devices` for each device’s rows. The Windows receiver filters the dates after fetching the history. The local Windows collector contributes the daily rows it has scanned and retained. The view lists the reported cost for those rows. Paged session details through `/api/fixed-ranges` still need interoperability work. [Javis history aggregation](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/history.js)
+Use an authorized `GET /api/history` for combined history and `GET /api/devices` for each device’s rows. The Windows receiver filters the dates after fetching the history. The local Windows collector contributes the daily rows it has scanned and retained. The view lists the reported cost for those rows. Session details of a range come in pages through `/api/fixed-ranges`. [Paged usage ranges](WINDOWS_HUB_UPLOADS.md#paged-usage-ranges) [Javis history aggregation](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/history.js)
 
 ## Windows replay
 

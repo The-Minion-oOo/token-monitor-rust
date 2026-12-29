@@ -42,7 +42,7 @@ Every row opens in a drawer over the Dashboard. A group lists its sessions with 
 
 ## Compare with Javis
 
-Javis v0.108.0 includes a dedicated dashboard with year-long trends and a heatmap. Its project view groups usage and cost across tools and devices. This first Rust slice adds local trends and project token breakdowns for Codex and Claude Code. Javis combines project rows by their project label. Rust groups them by folder so two local folders with the same name can be opened separately. [Javis dashboard and project views](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#usage-dashboard) · [Javis project grouping](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/renderer/projectRows.js)
+Javis v0.108.0 includes a dedicated dashboard with year-long trends and a heatmap. Its project view groups usage and cost across tools and devices. The first Rust version had local trends and project token breakdowns for Codex and Claude Code. Both now cover every tracked tool. Javis combines project rows by their project label. Rust groups them by folder so two local folders with the same name can be opened separately. [Javis dashboard and project views](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#usage-dashboard) · [Javis project grouping](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/renderer/projectRows.js)
 
 ## Dashboard and project check
 

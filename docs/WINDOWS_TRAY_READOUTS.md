@@ -12,13 +12,13 @@ Click the icon to bring the main window to the front with the page it last showe
 
 [Original test capture](assets/windows-tray-readouts.jpg)
 
-**Show Codex quota** is optional. It shows the same reading as Home and the other surfaces: the newer of the last Codex Limits check and the latest supported local record. After a sign-out, or with another Codex profile selected, local records don't fill in. A local record expires after 15 minutes, a check after a few minutes, and each window at its reset. The app checks a bounded set of recent rollouts and watches older rollouts for changes when using Live or Smart collection. Reading local logs needs no account sign-in. The full Codex and Claude Code account integrations are tracked in milestone 10. [Codex rollout test fixture](https://github.com/openai/codex/blob/main/codex-rs/rollout/src/tests.rs) · [Parity checklist](PARITY_CHECKLIST.md#10-limits-and-subscriptions-for-the-first-two-tools)
+**Show Codex quota** is optional. It shows the same reading as Home and the other surfaces: the newer of the last Codex Limits check and the latest supported local record. After a sign-out, or with another Codex profile selected, local records don't fill in. A local record expires after 15 minutes, a check after a few minutes, and each window at its reset. The app checks a bounded set of recent rollouts and watches older rollouts for changes when using Live or Smart collection. Reading local logs needs no account sign-in. Limits of other providers come from the [background checks](WINDOWS_TOOL_QUOTAS.md#background-checks). [Codex rollout test fixture](https://github.com/openai/codex/blob/main/codex-rs/rollout/src/tests.rs) · [Parity checklist](PARITY_CHECKLIST.md#10-limits-and-subscriptions-for-the-first-two-tools)
 
 For current account limits and reset times, open **Limits** from the page menu. [Codex limits on Windows](WINDOWS_CODEX_LIMITS.md)
 
 ## Open View and readout rows
 
-The tray groups Home, Projects, Sessions, Limits, Trends, and Status under **Open View**, as in Javis v0.109.0. Rust also keeps its Dashboard shortcut in that menu. Refresh, Settings, and Quit stay in the main menu.
+The tray groups Home, Dashboard, Projects, Sessions, Limits, Devices, Trends, and Status under **Open View**. From December 15 to January 31 the [yearly recap](WINDOWS_RECAP.md) is there too. Javis has no Devices entry, and puts Dashboard and the recap in the main menu. Refresh, Settings, and Quit stay in the main menu.
 
 **Refresh Now** says **Refreshing…** and can't be chosen again while its refresh runs. If that refresh fails, a Windows notification gives the reason. Automatic refreshes and the refresh button in a window never send one.
 
@@ -32,10 +32,10 @@ flowchart LR
     Tray --> Settings["Settings"]
     Tray --> Quit["Quit Token Monitor"]
     Views --> Main["Home · Dashboard · Projects"]
-    Views --> Details["Sessions · Limits · Trends · Status"]
+    Views --> Details["Sessions · Limits · Devices · Trends · Status"]
 ```
 
-I used the same generated Codex and Claude Code sessions and custom prices in both apps. Today went from 400 tokens and $0.00300 to 660 tokens and $0.00476 after a new reply. The Rust menu also accepted four tool rows and a quota row together. The Win32 test verifies the seven submenu command IDs and their destinations as the menu is rebuilt with zero, five, and zero readouts. The Javis comparison uses its Windows menu template and the running tray composer. Taskbar placement, hover, and keyboard delivery still need a desktop check. [Windows tray replay](../benchmarks/windows_tray_readouts.py) · [Javis menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
+I used the same generated Codex and Claude Code sessions and custom prices in both apps. Today went from 400 tokens and $0.00300 to 660 tokens and $0.00476 after a new reply. The Rust menu also accepted four tool rows and a quota row together. The Win32 test verifies the eight submenu command IDs and their destinations as the menu is rebuilt with zero, five, and zero readouts. The Javis comparison uses its Windows menu template and the running tray composer. Taskbar placement, hover, and keyboard delivery still need a desktop check. [Windows tray replay](../benchmarks/windows_tray_readouts.py) · [Javis menu source](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/electron/tray.js)
 
 ## Tray Display presets
 
@@ -52,7 +52,7 @@ I checked the labels and selected state for the first eleven shared choices agai
 
 ## Drawn icon
 
-Six more choices draw the icon itself with the readings:
+Six more choices draw the icon itself with the readings. **Show Token Monitor badge on provider icons** adds a small mark of the app to a provider’s logo and starts off.
 
 | Tray Display | Icon |
 | --- | --- |

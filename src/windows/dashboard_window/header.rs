@@ -198,7 +198,7 @@ pub(super) fn draw(
     left.spacing_mut().item_spacing.x = GROUP_GAP;
     let (mark, response) =
         left.allocate_exact_size(vec2(BRAND_SIZE, BRAND_SIZE), egui::Sense::hover());
-    marks::paint_app(&left, mark);
+    marks::paint_sign(&left, mark, Look::of(&left).text);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Image, true, language.text(Text::Dashboard))
     });

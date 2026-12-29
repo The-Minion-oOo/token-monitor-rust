@@ -28,7 +28,7 @@ In **Settings → Main → View switcher**, drag a shown view or use the arrow k
 
 Select **Models** in that Settings list to choose how the Models view ranks its rows, by **Tokens** or **Cost**. Home keeps token order. [Model ranking results](WINDOWS_MATCHED_PARITY.md#windows-main-model-ranking)
 
-Choose **Default middle date tab** in **Settings → Main** to change the middle tab on the widget. **Default usage range** still sets the starting view. The middle tab control is hidden while a custom date order is active. Dashboard follows the widget's tabs when **Follow main app** is on. [Middle date tab comparison](WINDOWS_MATCHED_PARITY.md#windows-main-middle-date-tab)
+Choose **Default usage range** in **Settings → Main** to change the middle tab on the widget. The control is hidden while a custom date order is active. Dashboard follows the widget's tabs when **Follow main app** is on. [Middle date tab comparison](WINDOWS_MATCHED_PARITY.md#windows-main-middle-date-tab)
 
 Choose **All Time** or **Last 12 Months** under **Settings → Main → Active days**. The Home calendar still covers the last 12 months. All Time counts active dates from verified usage and retained history, with a rolling count while the lifetime result is unavailable. [Active days comparison](WINDOWS_MATCHED_PARITY.md#windows-home-active-days)
 

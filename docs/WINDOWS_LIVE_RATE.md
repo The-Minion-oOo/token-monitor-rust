@@ -1,6 +1,6 @@
 # Live token rate on Windows
 
-Turn on **Show live token rate** in **Settings → Appearance** to see the latest rate in the middle of the footer. It covers Codex and Claude Code on this device, and starts hidden on new and existing profiles.
+Turn on **Show live token rate** in **Settings → Appearance** to see the latest rate in the middle of the footer. It covers the tracked tools on this device when Tokscale reports how long a reply took, and starts hidden on new and existing profiles. With a Hub it also includes your other devices, unless you turn off **Include other devices in the live rate**.
 
 Click the rate to switch between output tokens per second (tok/s) and all tokens per minute (TPM). The same choice applies to the average beside the Σ mark in the title bar, which appears under the pointer or with keyboard focus and covers the range on screen. Enter and Space switch it too. The unit is saved as `rateUnit` in `home-layout.json`, next to the switch.
 
@@ -10,7 +10,7 @@ Move the pointer over the rate, or reach it with Tab, to open its card. The card
 
 The rate uses the tokens and duration recorded together in Tokscale's current-day report. It includes Codex reasoning in output. When several models report new usage, their latest samples are combined using the reported durations. Each sample expires after eight seconds. The last reading then stays up for three minutes, dimmed and marked Idle. Usage without matching timing still appears in the normal totals.
 
-Turning the setting on refreshes Today to establish a baseline. After that, the rate uses the regular Today scans. The rate stays on Windows and is recomputed from fresh reports after restart.
+Turning the setting on refreshes Today to establish a baseline. After that, the rate uses the regular Today scans. The rate stays on this computer and is recomputed from fresh reports after restart.
 
 The Dashboard's velocity card uses the same samples, so its total matches Home. Its figure and unit follow the same choice. It keeps up to 60 readings from the last five minutes in memory and shows a rate for each model. The history gets a point only when new timed usage arrives.
 

@@ -21,7 +21,7 @@ Turn on a provider under **Settings → AI Tool Limits** and add an account with
 
 The Bailian commands are `bl usage token-plan --output json` and `bl usage coding-plan --output json`. The China and International entries send the site and region for the selected console. Sign in with a matching Bailian console profile. The web checks use the session supplied for that check. [Bailian usage commands](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/cli/usage-quota) · [Notion credit guidance](https://www.notion.com/help/manage-your-ai-credits) · [Reference provider notes](https://github.com/Javis603/token-monitor/tree/v0.108.0/docs/providers)
 
-A StepFun session has a part that ends after half an hour and one that renews it for about 30 days. When StepFun refuses the first part, the app asks for a new one and reads the limits again. If that works, it saves the renewed session.
+A StepFun session has a part that ends after half an hour and one that renews it for about 30 days. With **Renew expired sign-ins** on for that account, the app asks for a new one when StepFun refuses the first part, and reads the limits again. The switch starts off. If that works, it saves the renewed session.
 
 Renewed credentials are encrypted in `limit-renewals.json` beside the saved ones. Two copies of the app take turns, and the second one uses what the first one renewed. Saving a new credential or removing the account forgets the renewed one.
 

@@ -2,7 +2,7 @@
 
 The verification and benchmarks below come from the first session history release. [Current visual pass](WINDOWS_SESSIONS_VISUAL.md) · [Windows session details](WINDOWS_SESSION_DETAILS.md)
 
-Choose **Home → Sessions** or **Session history** from the tray menu. Search by title, project, model, session ID, or local date. A search matches every word regardless of case. Pick a date range at the top and a tool at the bottom. Use **Newest** to switch to **Most tokens**. Open **Search sessions** next to the period cost. With the field focused, Escape clears a query and Escape on an empty field returns focus to the search button.
+Choose **Sessions** in the view menu, or **Open View → Sessions** in the tray menu. Search by title, project, model, session ID, or local date. A search matches every word regardless of case. Pick a date range at the top and a tool at the bottom. Use **Newest** to switch to **Most tokens**. Open **Search sessions** next to the period cost. With the field focused, Escape clears a query and Escape on an empty field returns focus to the search button.
 
 Open a result to see its ID, projects, models, and token breakdown. Press Escape from details to return to the list. If the session still matches the filters, keyboard focus returns to its row. Each date range lists the sessions used in it, with only the tokens, calls, and cost from that range. Reasonix sessions follow their last activity and keep their whole total. After midnight the ranges stay on the previous day until the next scan finishes. The token breakdown covers the whole session.
 
@@ -12,7 +12,7 @@ A mark on the tool’s icon shows a session that is running or waiting for you. 
 
 Subagents share a row with the session that started them. Codex’s automatic reviews and Grok Bot activity have a row each. Open such a row to see its sessions. Choosing a tool adds its subtotal, share, and cost above the list.
 
-Session history loads when you open the view. It uses the raw and archived logs that Tokscale can still read. It also lists deleted sessions the app has saved, marked **Archived**. The index stays in memory on Windows, and the Android Hub continues to share aggregate usage. One scan covers every date range. It stops after 30 seconds, or when the report passes 280 MiB. When a refresh fails, the last successful results stay visible with an error.
+Session history loads when you open the view. It uses the raw and archived logs that Tokscale can still read. It also lists deleted sessions the app has saved, marked **Archived**. The index stays in memory. A Hub gets this computer’s sessions only after I turn that on. One scan covers every date range. It stops after 30 seconds, or when the report passes 280 MiB. When a refresh fails, the last successful results stay visible with an error.
 
 For Codex Work tasks with no Codex transcript, Sessions shows the recorded usage updates as **Model attempt**. Antigravity reply previews keep up to 8,192 UTF-16 units per reply. Long sessions shorten the previews when they reach the shared text budget.
 

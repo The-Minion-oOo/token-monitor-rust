@@ -10,7 +10,7 @@ For Antigravity, Grok and Muse, the check uses the signed-in CLI already install
 
 Kimi Code and GLM Personal and Team have direct key checks too. [Kimi and GLM results](WINDOWS_CODING_PLAN_QUOTAS.md)
 
-ClinePass shows the plan windows available to a pasted API key. Turn on **Read credit balance and spending** for a saved Cline account if you also want its credit balance and paid usage. [ClinePass results](WINDOWS_CLINEPASS_QUOTAS.md)
+ClinePass shows the plan windows available to a pasted API key. Turn on **Read credit balance and spending** for a saved Cline account if you also want its credit balance and paid usage. Z.ai and GLM keys have **Check cash balance**, and New API and Sub2API accounts have **Fetch spending history**. These switches start off, because each one sends more requests to the same service. [ClinePass results](WINDOWS_CLINEPASS_QUOTAS.md)
 
 Zed, Command Code and Mistral Vibe accept a pasted dashboard session. Zed shows token spend and edit predictions. Command Code shows rolling limits and separate monthly and purchased balances. Mistral Vibe shows the included console allowance. [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
 

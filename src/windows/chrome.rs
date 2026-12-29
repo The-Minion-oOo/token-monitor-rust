@@ -503,7 +503,7 @@ impl Chrome {
             egui::pos2(rect.left(), middle - CAPTION_ICON_SIZE / 2.0),
             egui::Vec2::splat(CAPTION_ICON_SIZE),
         );
-        marks::paint_app(ui, icon);
+        marks::paint_sign(ui, icon, palette.text);
         let whole = title.is_some();
         let mut width = CAPTION_ICON_SIZE;
         if let Some(title) = title {

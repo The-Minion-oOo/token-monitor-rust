@@ -8,6 +8,7 @@ use eframe::egui::{
     self, Align2, Color32, ColorImage, FontSelection, Id, Pos2, Rect, TextureHandle,
     TextureOptions, Ui, Vec2, pos2,
 };
+use std::sync::LazyLock;
 use vello_cpu::filter_effects::{EdgeMode, Filter, FilterPrimitive};
 use vello_cpu::kurbo::{Affine, BezPath, Cap, Circle, Join, Shape, Stroke};
 use vello_cpu::peniko::{Color, Fill, Gradient};
@@ -139,26 +140,54 @@ pub(crate) fn paint_named(ui: &Ui, name: &str, center: Pos2, size: f32, color: C
     paint_logo(ui, logo, center, pixels, false, color);
 }
 
-/// Paints the app icon, which has its own colors.
+/// Paints the app icon, which has its own colors for a light and a dark theme.
 pub(crate) fn paint_app(ui: &Ui, area: Rect) {
     let pixels = (area.width() * ui.pixels_per_point()).round().max(1.0);
-    let white = Color32::WHITE;
-    paint_logo(ui, app(pixels), area.center(), pixels, true, white);
+    let logo = app(pixels, !ui.visuals().dark_mode);
+    paint_logo(ui, logo, area.center(), pixels, true, Color32::WHITE);
 }
 
-/// The app icon. A small one has a larger Σ and no border, which would only blur.
-pub(crate) fn app(pixels: f32) -> Logo {
-    if pixels < 64.0 {
-        ("app-small", include_str!("logos/app-small.svg"))
+/// The Σ of the app icon without its tile, for the title of a window. The part that is white
+/// on the icon takes the color of the text, so it also shows in a light theme.
+const SIGN: [Logo; 2] = [
+    ("sign", include_str!("logos/sign.svg")),
+    ("sign-top", include_str!("logos/sign-top.svg")),
+];
+
+pub(crate) fn paint_sign(ui: &Ui, area: Rect, text: Color32) {
+    let pixels = (area.width() * ui.pixels_per_point()).round().max(1.0);
+    let [sign, top] = SIGN;
+    paint_logo(ui, sign, area.center(), pixels, true, Color32::WHITE);
+    paint_logo(ui, top, area.center(), pixels, false, text);
+}
+
+/// The app icon. A small one has a larger Σ and no border, which would only blur. The light
+/// one has a white tile, and the part of the Σ that is white on the dark one is dark.
+pub(crate) fn app(pixels: f32, light: bool) -> Logo {
+    const DARK: [Logo; 2] = [
+        ("app-small", include_str!("logos/app-small.svg")),
+        (
+            "app",
+            include_str!("../../scripts/packaging/token-monitor-rust.svg"),
+        ),
+    ];
+    static LIGHT: LazyLock<[String; 2]> = LazyLock::new(|| {
+        DARK.map(|(_, svg)| {
+            let svg = svg.replace("#fff", "#0b1220").replace("#05070c", "#ffffff");
+            svg.replace("#263041", "#cbd5e1")
+        })
+    });
+    let size = usize::from(pixels >= 64.0);
+    if light {
+        (["app-small-light", "app-light"][size], &LIGHT[size])
     } else {
-        let svg = include_str!("../../scripts/packaging/token-monitor-rust.svg");
-        ("app", svg)
+        DARK[size]
     }
 }
 
 /// The app icon as rows of RGBA, for the system.
-pub(crate) fn app_icon(size: u16) -> Vec<u8> {
-    let mut icon = pixels(app(size.into()), size, Color32::WHITE, true);
+pub(crate) fn app_icon(size: u16, light: bool) -> Vec<u8> {
+    let mut icon = pixels(app(size.into(), light), size, Color32::WHITE, true);
     for pixel in icon.as_chunks_mut().0 {
         let [r, g, b, a] = *pixel;
         *pixel = Color32::from_rgba_premultiplied(r, g, b, a).to_srgba_unmultiplied();
@@ -433,12 +462,20 @@ mod tests {
 
     #[test]
     fn the_app_icon_has_the_same_logo_in_every_size() {
-        let [small, large] = [48.0, 256.0].map(app);
+        let [small, large] = [48.0, 256.0].map(|size| app(size, false));
         let shapes = |(_, svg): Logo| Vec::from_iter(svg.lines().rev().skip(1).take(3));
         assert_ne!(small.0, large.0);
         assert_eq!(shapes(small), shapes(large));
         for size in [16, 20, 24, 32, 48, 256] {
-            let icon = app_icon(size);
+            let light = app_icon(size, true);
+            let light = light.as_chunks::<4>().0;
+            for color in [[255; 3], [0x0b, 0x12, 0x20], [0x58, 0xaa, 0xff]] {
+                assert!(
+                    light.iter().any(|dot| dot[..3] == color),
+                    "{size} {color:?}"
+                );
+            }
+            let icon = app_icon(size, false);
             let dots = icon.as_chunks::<4>().0;
             assert_eq!(dots.len(), usize::from(size).pow(2));
             // The tile reaches every side, and its corners are round.
@@ -448,6 +485,31 @@ mod tests {
                 assert!(dots.iter().any(|dot| dot[..3] == color), "{size} {color:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_sign_in_a_title_has_the_shapes_of_the_icon_and_no_tile() {
+        let icon = app(48.0, false).1;
+        for (_, svg) in SIGN {
+            let shapes = svg
+                .lines()
+                .filter_map(|line| attribute(line.trim_start(), "d"));
+            for shape in shapes {
+                assert!(icon.contains(shape), "{shape}");
+            }
+        }
+        let [sign, top] = SIGN.map(|logo| self::pixels(logo, 16, Color32::WHITE, logo.0 == "sign"));
+        let shown = |bytes: &[u8]| {
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|dot| dot[3] > 0)
+                .count()
+        };
+        // The corners and most of the area stay clear.
+        assert!((20..160).contains(&shown(&sign)) && (8..80).contains(&shown(&top)));
+        assert_eq!((sign[3], top[16 * 16 * 4 - 1]), (0, 0));
     }
 
     /// Explorer reads the icon of Windows from the exe, and Finder that of macOS from the app.
@@ -471,7 +533,7 @@ mod tests {
         ];
 
         fn drawn(size: u16) -> image::RgbaImage {
-            image::RgbaImage::from_raw(size.into(), size.into(), app_icon(size)).unwrap()
+            image::RgbaImage::from_raw(size.into(), size.into(), app_icon(size, false)).unwrap()
         }
 
         /// Apple leaves a margin around the tile, which is 824 of 1024 pixels wide.

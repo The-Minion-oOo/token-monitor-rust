@@ -46,6 +46,8 @@ A disabled plugin removes its tab and stops its checks. **Uninstall** deletes th
 
 ## Plugins with their own code
 
+If a plugin causes trouble, choose **Restart without plugins** in the tray menu. Every plugin stays installed and keeps its settings, and the next normal start uses them again.
+
 Community plugins that bring their own code don't run, and the package review says so. In Javis a plugin's JavaScript runs inside the app's window, and an optional backend runs in Node. Rust has neither, and adding them would let a package read or send more than you agreed to. The official plugins above are drawn by the app itself. Their package is matched by its content, so a changed or unknown version is refused too.
 
 A Dashboard card and the shared controls are part of that code. The manifest names only the place and the title of a card. Its content comes from a function in the plugin, which builds buttons, tables and charts with the controls Javis hands it. So there is nothing Rust could draw from data alone. None of the official plugins in v0.114.0 has a card.

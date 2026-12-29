@@ -827,21 +827,28 @@ impl Image {
         self.retry = None;
         self.shown = wanted;
         let Some(picture) = composition::fit(parts, size, look) else {
-            return app_icon(size).ok();
+            return app_icon(size, look.ink == eframe::egui::Color32::BLACK).ok();
         };
         let side = picture.width as u32;
         Icon::from_rgba(picture.pixels.into_flattened(), side, side).ok()
     }
 }
 
-fn app_icon(size: i32) -> Result<Icon, tray_icon::BadIcon> {
-    Icon::from_rgba(marks::app_icon(size as u16), size as u32, size as u32)
+fn app_icon(size: i32, light: bool) -> Result<Icon, tray_icon::BadIcon> {
+    Icon::from_rgba(
+        marks::app_icon(size as u16, light),
+        size as u32,
+        size as u32,
+    )
+}
+
+fn light_taskbar() -> bool {
+    dashboard_backdrop::theme_choice(w!("SystemUsesLightTheme")) == Some(1)
 }
 
 /// The taskbar's colours and its icon size in pixels.
 fn taskbar(palette: Palette) -> (Look, i32) {
-    let light = dashboard_backdrop::theme_choice(w!("SystemUsesLightTheme")) == Some(1);
-    (Look::on_taskbar(palette, light), icon_size())
+    (Look::on_taskbar(palette, light_taskbar()), icon_size())
 }
 
 fn icon_size() -> i32 {
@@ -896,7 +903,7 @@ impl Surface {
                 .with_menu(Box::new(commands.menu(&[])?))
                 .with_menu_on_left_click(false)
                 .with_tooltip(TITLE)
-                .with_icon(app_icon(icon_size())?);
+                .with_icon(app_icon(icon_size(), light_taskbar())?);
             Some(icon.build()?)
         };
         if let Some(icon) = icon.as_ref().filter(|_| !settings.presence.show_icon) {
