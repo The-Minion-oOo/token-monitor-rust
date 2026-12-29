@@ -205,9 +205,12 @@ fn choice_ui(
     let room = ui.available_width() - rows::text_width(ui, title) - 32.0;
     let preferred = ui.available_width() * 0.57;
     let width = rows::menu_width(ui, selected).max(room.min(preferred));
-    const ROW_PADDING: f32 = 2.0;
-    ui.add_space(ROW_PADDING);
+    ui.add_space(6.0);
+    // Only the title is quiet.
+    let quiet = Some(Look::of(ui).muted);
+    let color = std::mem::replace(&mut ui.visuals_mut().override_text_color, quiet);
     let reset = rows::row(ui, title, undo, width, |ui, _| {
+        ui.visuals_mut().override_text_color = color;
         ui.spacing_mut().interact_size.y = 25.0;
         let response = rows::combo(title, selected)
             .width(width)
@@ -223,7 +226,7 @@ fn choice_ui(
         let name = format!("{title}: {selected}");
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
     });
-    ui.add_space(ROW_PADDING);
+    ui.visuals_mut().override_text_color = color;
     if reset {
         *choice = Choice::default();
     }

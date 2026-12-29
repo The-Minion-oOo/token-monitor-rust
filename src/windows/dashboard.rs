@@ -1248,7 +1248,7 @@ fn usage_card(
                     egui::WidgetInfo::labeled(egui::Role::Label, true, galley.text())
                 });
                 // Both texts stand on the same line.
-                let bottom = place.bottom() - size * 0.17;
+                let bottom = place.bottom() - size * 0.05;
                 let at = egui::pos2(place.left(), bottom - galley.size().y);
                 ui.painter().galley(at, galley, palette.secondary);
             }
@@ -1286,7 +1286,7 @@ fn usage_card(
         details(&mut ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout)));
     }
     if !ribbon.is_empty() {
-        ui.add_space(11.0);
+        ui.add_space(14.0);
         ribbon.draw(ui, palette);
     }
 }

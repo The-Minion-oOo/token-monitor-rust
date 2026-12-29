@@ -9,8 +9,8 @@ use super::wsl_panel::Panel;
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
 use crate::desktop_locale::{self, Language, fill, phrase};
 use crate::desktop_look::rows::{
-    button_row, button_row_as, card, hint_fits, menu_with, note, switch_row, text_edit, text_width,
-    undo_menu,
+    button_row, button_row_as, card, hint_fits, menu_with, no_line, note, switch_row, text_edit,
+    text_width, undo_menu,
 };
 use crate::usage::{Config, FullScan, Tool, codex_work};
 use chrono::{Local, Utc};
@@ -648,6 +648,7 @@ impl Settings {
                 first,
             );
             note(ui, next.cadence.description());
+            no_line(ui);
             let language = desktop_locale::language(ui);
             let label = |minutes| language.fill("{n}m", &[("n", &minutes)]);
             let (value, first) = (&mut next.trend_minutes, DEFAULT_TREND_MINUTES);
@@ -659,6 +660,7 @@ impl Settings {
                 label,
                 first,
             );
+            no_line(ui);
             let running = self.scanning();
             let label = if running { "Scanning…" } else { "Start scan" };
             if button_row(ui, "Full scan", label, !running).clicked() {

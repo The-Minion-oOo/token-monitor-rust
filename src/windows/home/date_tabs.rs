@@ -1,6 +1,6 @@
 use super::super::{Period, date_control};
 use crate::desktop_locale;
-use crate::desktop_look::rows::{note, row, undo};
+use crate::desktop_look::rows::{note, of_height, row, undo};
 use crate::desktop_look::{Look, bold_font};
 use eframe::egui::{self, Key, Modifiers, Ui};
 use serde::{Deserialize, Deserializer};
@@ -137,10 +137,13 @@ pub(super) fn edit(
 
     let title = "Usage range buttons";
     let undo = undo(ui, title, !saved.is_empty());
-    if row(ui, title, undo.as_deref(), 0.0, |_, _| ()) {
+    if of_height(ui, 17.0, |ui| {
+        row(ui, title, undo.as_deref(), 0.0, |_, _| ())
+    }) {
         change = Some(Edit::Reset);
     }
     for visible in [true, false] {
+        ui.add_space(4.0);
         tab_list(ui, visible, |ui| {
             let candidates = if visible { shown } else { &Period::HOME };
             for &period in candidates {
@@ -202,6 +205,7 @@ pub(super) fn edit(
         });
     }
 
+    ui.add_space(3.0);
     note(
         ui,
         "Choose 3–6 ranges. Drag between rows to show or hide, and within the top row to reorder. You can also click to show or hide.",

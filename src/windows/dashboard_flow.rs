@@ -347,7 +347,7 @@ fn draw_graph(
         .map(|height| scaled(ui, height));
     let lane_height = std::array::from_fn::<_, 3, _>(|index| {
         let count = lists[index].len().max(1) as f32;
-        18.0 + (6.0 + count * heights[index] + (count - 1.0) * 8.0).min(292.0)
+        22.0 + (6.0 + count * heights[index] + (count - 1.0) * 8.0).min(292.0)
     });
     let canvas_height = lane_height.into_iter().fold(214.0_f32, f32::max);
     let outer_height = (canvas_height + 6.0).max(296.0);
@@ -356,7 +356,7 @@ fn draw_graph(
     ui.interact(outer, id, egui::Sense::hover())
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, name));
     let canvas = Rect::from_center_size(
-        outer.center() + egui::vec2(0.0, 1.0),
+        outer.center() - egui::vec2(0.0, 2.0),
         egui::vec2(outer.width(), canvas_height),
     );
     let painter = ui.painter_at(canvas);
@@ -564,7 +564,7 @@ fn draw_column(
     let mut ports = vec![None; nodes.len()];
     let mut hover = None;
     ui.style_mut().interaction.tooltip_delay = 0.35;
-    // The heading takes the 24 points that the lane height allows for it.
+    // The heading takes the 28 points that the lane height allows for it.
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.spacing_mut().interact_size.y = 12.0;
     let header = ui.available_width();
@@ -580,7 +580,7 @@ fn draw_column(
             ui.label(heading(ui, &language.count(count.unwrap_or(nodes.len()))));
         });
     });
-    ui.add_space(10.0);
+    ui.add_space(15.0);
     ui.spacing_mut().item_spacing.y = 8.0;
     if nodes.is_empty() && graph.is_blank() {
         cards::ghost(ui, row_height);

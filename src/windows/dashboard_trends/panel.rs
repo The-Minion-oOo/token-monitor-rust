@@ -1200,7 +1200,7 @@ impl View {
             }
             input
         });
-        ui.add_space(14.0 - ui.spacing().item_spacing.y);
+        ui.add_space(12.0 - ui.spacing().item_spacing.y);
         let shown = panel.as_ref().filter(|_| input.is_some());
         data_card(ui, |ui| {
             ui.horizontal(|ui| {

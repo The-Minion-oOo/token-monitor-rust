@@ -3,7 +3,7 @@ use super::{
     surface::{Popup, popup_message},
 };
 use crate::desktop_locale::{fill, phrase};
-use crate::desktop_look::rows::{note, row};
+use crate::desktop_look::rows::{BUTTON_ROW, note, of_height, row};
 use eframe::egui::{Button, Context, Event, Key, Modifiers, Ui};
 use serde::{Deserialize, Serialize};
 use std::fmt::{self, Display};
@@ -349,7 +349,7 @@ impl Settings {
         if changed {
             self.save_draft();
         }
-        row(ui, "Shortcut", None, 130.0, |ui, _| {
+        let buttons = |ui: &mut Ui, _| {
             let clear = ui.add_enabled(self.can_clear(), Button::new(phrase(ui, "Clear")));
             if clear.clicked() {
                 self.stop_recording();
@@ -370,6 +370,9 @@ impl Settings {
                 self.recording = !self.recording;
                 self.message = None;
             }
+        };
+        of_height(ui, BUTTON_ROW, |ui| {
+            row(ui, "Shortcut", None, 130.0, buttons)
         });
         let status = self.message.clone().unwrap_or_else(|| self.status());
         match status {

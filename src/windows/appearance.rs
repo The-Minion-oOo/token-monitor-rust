@@ -4,7 +4,7 @@ use super::profile_json::{self, Saved};
 use super::theme::{self, Choice};
 use super::{color_picker, detail_tokens, display_options, tool_list};
 use crate::desktop_locale::{self, Language, Text};
-use crate::desktop_look::rows::{self, card, note, row};
+use crate::desktop_look::rows::{self, card, note, row, undo_menu};
 use crate::desktop_look::{Look, icons};
 use crate::desktop_ui::{Compact, Units};
 use crate::usage::Tool;
@@ -741,18 +741,21 @@ impl Settings {
             } else {
                 Choice::matching(colors)
             };
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().interact_size.y = 24.0;
-                ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
+                ui.spacing_mut().button_padding = egui::vec2(9.0, 4.0);
+                ui.spacing_mut().item_spacing.x = 5.0;
                 for preset in Choice::ALL {
                     if chip(ui, preset, language, active == Some(preset)) {
                         self.draft.theme.choose(preset);
                     }
                 }
             });
+            rows::line_follows(ui, 3);
             let open = self.show_colors.map(|_| true);
             let title = language.text(Text::CustomizeTheme);
-            rows::fold_row(ui, title, "", open, |ui| {
+            let fold = rows::fold_row(ui, title, "", open, |ui| {
                 for (index, label) in [
                     (theme::BACKGROUND, Text::ColorBackground),
                     (theme::TEXT, Text::ColorForeground),
@@ -772,6 +775,8 @@ impl Settings {
                 }
                 applied = self.code_ui(ui, language, colors);
             });
+            // Closed, the card ends closer to its last line than below a row.
+            rows::line_follows(ui, (8.0 * fold.openness - 8.0) as i8);
         });
         if reset {
             self.draft.theme.set_colors(system, base);
@@ -901,11 +906,13 @@ impl Settings {
         }
         if draft.system_glass {
             let title = language.text(Text::WindowsGlassStyle);
-            choice(
+            undo_menu(
                 ui,
                 title,
                 &mut draft.glass_style,
-                Background::MAIN_STYLES.map(|style| (style, language.text(style.label()))),
+                Background::MAIN_STYLES,
+                |style| language.text(style.label()),
+                Background::Acrylic,
             );
             if draft.glass_style == Background::Accent && self.accent_missing {
                 let missing =
