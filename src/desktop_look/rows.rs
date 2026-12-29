@@ -640,7 +640,7 @@ fn row_as(
     };
     let title = phrase(ui, title);
     let heading = |ui: &mut Ui| {
-        let quiet = in_sheet(ui).then(|| Look::of(ui).muted);
+        let quiet = in_sheet(ui).then(|| Look::of(ui).readable());
         let color = quiet.unwrap_or_else(|| ui.visuals().text_color());
         let title = ui.colored_label(color, title).id;
         let pressed = undo.is_some_and(|label| icon_button(ui, icons::UNDO, label).clicked());

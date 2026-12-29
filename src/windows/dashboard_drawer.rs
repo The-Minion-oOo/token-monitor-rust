@@ -754,10 +754,10 @@ pub(super) fn summary(
                     let (place, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
                     let color = palette.secondary.gamma_multiply(0.85);
                     icons::paint(ui.painter(), icon, place, color);
-                    let label = RichText::new(language.text(label)).size(scaled(ui, 12.0));
-                    ui.label(label.color(palette.secondary));
+                    let label = bold(ui, language.text(label)).size(scaled(ui, 12.0));
+                    ui.label(label.color(palette.text.gamma_multiply(0.73)));
                 });
-                ui.add_space(7.0);
+                ui.add_space(7.0 - ui.spacing().item_spacing.y);
                 let size = if value.chars().count() > 10 {
                     18.0
                 } else {
@@ -773,7 +773,9 @@ pub(super) fn summary(
                 let line = small * 1.33 + (size - small) * 0.25;
                 format.line_height = Some(scaled(ui, line));
                 job.append(symbol, 0.0, format);
-                let format = egui::TextFormat::simple(heavy_font(ui, size), palette.text);
+                let mut format = egui::TextFormat::simple(bold_font(ui, size), palette.text);
+                format.line_height = Some(scaled(ui, size * 1.17));
+                format.extra_letter_spacing = scaled(ui, size) * -0.035;
                 job.append(number, gap, format);
                 ui.add(egui::Label::new(job).truncate());
             });

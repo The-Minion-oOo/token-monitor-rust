@@ -14,8 +14,8 @@ pub(crate) use expand::follow_expand_requests;
 pub(crate) use fonts::{bold, bold_font, display, font, install};
 #[cfg(windows)]
 pub(crate) use fonts::{
-    capitals, draw_glyphs_anew, heavy_font, install_sans, mark_font, outline, sans_style, scaled,
-    set_text_scale,
+    capitals, draw_glyphs_anew, heavy_font, install_sans, is_sans, mark_font, outline, sans_style,
+    scaled, set_text_scale,
 };
 pub(crate) use icons::paint;
 
