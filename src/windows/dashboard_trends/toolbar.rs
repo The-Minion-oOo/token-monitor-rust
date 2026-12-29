@@ -1,7 +1,7 @@
 use super::super::{dashboard_drawer as drawer, model_label, search_field::clear_on_escape};
 use super::{Aliases, Controls, ExtendedRange, Graph, Period, TrendBreakdown};
 use crate::desktop_locale::{self, Text, fill, phrase};
-use crate::desktop_look::{Look, font, icons, rows};
+use crate::desktop_look::{Look, bold_font, icons, rows};
 use crate::usage::Tool;
 use eframe::egui::{self, Align, Button, Layout, Rect, Sense, Ui, vec2};
 use std::collections::BTreeSet;
@@ -130,7 +130,7 @@ fn filter(
         at,
         left,
         caption,
-        font(ui, LABEL),
+        bold_font(ui, LABEL),
         look.text,
         width - 34.0,
     );

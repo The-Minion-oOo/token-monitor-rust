@@ -225,7 +225,7 @@ impl View {
             };
             ui.spacing_mut().item_spacing.x = 0.0;
             quiet(ui, look, vec2(6.0, 4.0), 24.0);
-            let shown = RichText::new(shown.label(active)).size(11.0);
+            let shown = bold(ui, shown.label(active)).size(11.0);
             let menu = rows::combo("setup-language", shown);
             let menu = menu.width(0.0).show_ui(ui, |ui| {
                 for language in Language::CHOICES {
@@ -421,7 +421,13 @@ impl View {
             } else {
                 "WSL detected · enable scanning in Settings anytime"
             };
-            let label = shortened(ui, phrase(ui, label), font(ui, 11.0), look.muted, 560.0);
+            let label = shortened(
+                ui,
+                phrase(ui, label),
+                bold_font(ui, 11.0),
+                look.muted,
+                560.0,
+            );
             let size = vec2(label.size().x + 31.0, 24.0);
             let place = Align2::LEFT_BOTTOM.align_size_within_rect(size, stage);
             card(ui, place, 8.0, look);
@@ -509,7 +515,7 @@ impl View {
 
         let accounts = (found.accounts > 1)
             .then(|| fill(ui, "{count} accounts", &[("count", &found.accounts)]));
-        let small = font(ui, 10.5);
+        let small = bold_font(ui, 10.5);
         let muted = look.muted;
         let trailing = |ui: &Ui, label: &str| {
             let label = shortened(ui, label, small.clone(), muted, 130.0);
@@ -659,7 +665,7 @@ impl View {
 
         let bar = row(48.0, 10.0);
         card(ui, bar, 13.0, look);
-        let label = RichText::new(text(ui, Text::ColorAccent)).size(11.5);
+        let label = bold(ui, text(ui, Text::ColorAccent)).size(11.5);
         let inside = bar.shrink2(vec2(15.0, 0.0));
         let line = Layout::left_to_right(Align::Center);
         within(
@@ -781,7 +787,7 @@ fn switch_card(
         ui.add_enabled_ui(offered, |ui| {
             let label = phrase(ui, label);
             let width = ui.available_width() - 42.0;
-            let text = Label::new(RichText::new(label).size(12.5)).selectable(false);
+            let text = Label::new(bold(ui, label).size(12.5)).selectable(false);
             ui.scope(|ui| {
                 ui.set_max_width(width);
                 ui.add(text.truncate());
@@ -890,7 +896,7 @@ fn ghost(ui: &mut Ui, look: Look, at: egui::Pos2, side: Align2, name: &str) -> b
     let label = phrase(ui, name);
     let text = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), font(ui, 12.5), look.muted);
+        .layout_no_wrap(label.to_owned(), bold_font(ui, 12.5), look.muted);
     let place = side.anchor_size(at, vec2(text.size().x + 22.0, 30.0));
     let button = press(ui, place, name, label, Role::Button, None);
     let color = if button.hovered() {
@@ -910,7 +916,7 @@ fn ghost(ui: &mut Ui, look: Look, at: egui::Pos2, side: Align2, name: &str) -> b
 fn thumbs(ui: &mut Ui, place: Rect, name: &str, look: Look) -> [Rect; 3] {
     card(ui, place, 14.0, look);
     let inside = place.shrink(13.0);
-    let label = RichText::new(phrase(ui, name)).size(11.5).color(look.muted);
+    let label = bold(ui, phrase(ui, name)).size(11.5).color(look.muted);
     let line = Layout::left_to_right(Align::Center);
     within(ui, inside.with_max_y(inside.top() + 16.0), line, label);
     let width = (inside.width() - 16.0) / 3.0;
@@ -944,12 +950,8 @@ fn thumb(
     let line = place.with_min_y(picture.bottom() + 4.0);
     let color = if on { look.text } else { look.muted };
     let label = |size, wrap| {
-        let font = if on {
-            bold_font(ui, size)
-        } else {
-            font(ui, size)
-        };
-        let text = WidgetText::from(RichText::new(name).font(font).color(color));
+        let text = RichText::new(name).font(bold_font(ui, size)).color(color);
+        let text = WidgetText::from(text);
         text.into_galley(ui, Some(wrap), line.width(), TextStyle::Body)
     };
     let mut fitted = label(11.5, TextWrapMode::Truncate);
@@ -1011,7 +1013,7 @@ fn picker(
     let inside = tile(ui, place.shrink2(vec2(13.0, 0.0)), icon, look);
     let line = Layout::right_to_left(Align::Center);
     let title = ui.painter();
-    let title = title.layout_no_wrap(name.to_owned(), font(ui, 12.5), look.text);
+    let title = title.layout_no_wrap(name.to_owned(), bold_font(ui, 12.5), look.text);
     // Without what the menu has around its text.
     let room = inside.width() - title.size().x - 54.0;
     ui.scope_builder(UiBuilder::new().max_rect(inside).layout(line), |ui| {
@@ -1028,7 +1030,7 @@ fn picker(
             menu.show_ui(ui, list).response
         });
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            let name = RichText::new(name).size(12.5).color(look.text);
+            let name = bold(ui, name).size(12.5).color(look.text);
             let name = ui.add(Label::new(name).selectable(false).truncate());
             menu.inner.labelled_by(name.id);
         });

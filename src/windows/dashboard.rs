@@ -1231,7 +1231,7 @@ fn usage_card(
             if let Some(count) = total.filter(|value| *value >= 1000) {
                 let units = detail_tokens::Mode::read(ui);
                 let text = format!("≈ {}", units.compact_count(count, language));
-                let text = RichText::new(text)
+                let text = bold(ui, text)
                     .size(scaled(ui, 13.0))
                     .color(palette.secondary);
                 let galley = egui::WidgetText::from(text).into_galley(
