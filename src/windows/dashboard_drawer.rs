@@ -721,7 +721,7 @@ pub(super) fn summary(
         .inner_margin(egui::Margin {
             left: 16,
             right: 16,
-            top: 15,
+            top: 13,
             bottom: 14,
         })
         .show(ui, |ui| {
@@ -746,7 +746,7 @@ pub(super) fn summary(
                 (icons::LAYERS, Text::DashboardActivityTokens, tokens),
                 (icons::COINS, Text::DashboardActivityCost, cost),
             ];
-            let rect = pair(ui, 51.0, &mut |ui, cell| {
+            let rect = pair(ui, 53.0, &mut |ui, cell| {
                 let (icon, label, value) = totals[cell];
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -757,7 +757,7 @@ pub(super) fn summary(
                     let label = bold(ui, language.text(label)).size(scaled(ui, 12.0));
                     ui.label(label.color(palette.text.gamma_multiply(0.73)));
                 });
-                ui.add_space(7.0 - ui.spacing().item_spacing.y);
+                ui.add_space(5.0 - ui.spacing().item_spacing.y);
                 let size = if value.chars().count() > 10 {
                     18.0
                 } else {

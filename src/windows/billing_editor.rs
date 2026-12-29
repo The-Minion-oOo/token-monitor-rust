@@ -658,7 +658,7 @@ impl Editor {
             if listed.is_empty() {
                 continue;
             }
-            ui.add_space(if signed_in { 3.0 } else { 5.0 });
+            ui.add_space(if signed_in { 1.0 } else { 5.0 });
             let heading = language.phrase(heading).to_uppercase();
             ui.label(bold(ui, heading).size(scaled(ui, 9.0)).color(look.muted));
             ui.add_space(5.0);
