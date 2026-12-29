@@ -4,7 +4,7 @@ This is the development matrix for milestone 11. Usage, limits, and session deta
 
 The reference is Javis’s v0.108.0 at `ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4`. Its published matrix has 56 rows, with 44 usage rows, 34 limits rows and 10 session-detail rows. Twelve rows cover limits alone. The source catalogs register 45 usage IDs and 35 limits IDs. Qoder and Qoder CN share a usage row. Z.ai and GLM Team share the ZCode / GLM limits row. [Reference matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#supported-tools-in-detail) · [Usage catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/clientCatalog.js) · [Limits catalog](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/limits/providers.js)
 
-Rust registers all 45 usage IDs, and also Raven and Augment Code from v0.113.0. The Windows fixtures cover all 44 usage rows, 10 session-detail rows and all 34 quota rows. These counts cover generated inputs, including a local TypeSafe billing import. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
+Rust registers all 45 usage IDs, and also Raven and Augment Code from v0.112.0. It has the limits of Hermes Agent and the Gemini app from v0.110.0 too, so the tables below have more rows than the reference. The Windows fixtures cover all 44 usage rows, 10 session-detail rows and all 34 quota rows of the reference, and these four additions. These counts cover generated inputs, including a local TypeSafe billing import. Live accounts, alternate sign-in methods and other host paths still need separate checks. [Provider acceptance issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112)
 
 ## Usage and session sources
 
@@ -13,7 +13,7 @@ The IDs come from the reference catalogs. The Details column follows the publish
 | Tool | Primary usage source | Usage IDs | Limits IDs | Details | Checklist step | Windows evidence |
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `~/.claude/projects/` and `~/.claude/transcripts/` | `claude` | `claude` | Yes | 7.5, 10.2 | [Usage](WINDOWS_SESSION_DETAILS.md) · [Turns](WINDOWS_SESSION_DETAILS.md) · [Limits](WINDOWS_CLAUDE_LIMITS.md) |
-| Codex | `~/.codex/sessions/` and `~/.codex/archived_sessions/` | `codex` | `codex` | Yes | 7.5, 10.1 | [Usage](WINDOWS_SESSION_DETAILS.md) · [Turns](WINDOWS_SESSION_DETAILS.md) · [Limits](WINDOWS_CODEX_LIMITS.md) |
+| Codex | `~/.codex/sessions/` and `~/.codex/archived_sessions/`, and opt-in ChatGPT and Codex cloud tasks started on this computer | `codex` | `codex` | Yes | 7.5, 10.1 | [Usage](WINDOWS_SESSION_DETAILS.md) · [Turns](WINDOWS_SESSION_DETAILS.md) · [Limits](WINDOWS_CODEX_LIMITS.md) |
 | OpenCode | `~/.local/share/opencode/` SQLite and `storage/message/`, and the accounts Orca keeps | `opencode` | `opencode` | Yes | 11.2, 11.11 | [Usage](WINDOWS_DATABASE_SOURCES.md) · [Turns](WINDOWS_DATABASE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | Hermes Agent | `~/.hermes/state.db` | `hermes` | `hermes` | — | 11.2, 11.11 | [Usage](WINDOWS_DATABASE_SOURCES.md) · [Limits](WINDOWS_TOOL_QUOTAS.md) |
 | OpenClaw | `~/.openclaw/agents/` | `openclaw` | — | — | 11.6 | [Usage](WINDOWS_AGENT_SESSIONS.md) |
@@ -65,7 +65,7 @@ These registrations check an account allowance, balance, or provider estimate. D
 
 Windows has fixture results for OpenRouter key and credit checks, Ollama Cloud API balances, Volcengine plan quotas through Ark CLI and New API, Sub2API and custom balance requests. [Cloud quota evidence](WINDOWS_CLOUD_QUOTAS.md)
 
-Web and desktop account fixtures cover explicit sessions for Hark, Manus, Trae CN, StepFun, Notion AI, OpenDesign and Ollama and the Alibaba Personal plan commands. [Web quota evidence](WINDOWS_WEB_QUOTAS.md)
+Web and desktop account fixtures cover explicit sessions for Hark, Manus, Trae CN, StepFun, Notion AI, OpenDesign, the Gemini app and Ollama, and the Alibaba plan commands. [Web quota evidence](WINDOWS_WEB_QUOTAS.md)
 
 | Tool | Reference account source | Usage IDs | Limits IDs | Details | Checklist step | Windows evidence |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -87,7 +87,7 @@ Web and desktop account fixtures cover explicit sessions for Hark, Manus, Trae C
 
 - Resolve the user and app-data roots for the host platform, including the reference’s documented overrides. CatPaw is opt-in in the reference and its desktop memory database discovery covers macOS and Windows. MiMo Desktop and WorkBuddy’s local app quota have macOS and Windows paths. Manual or managed browser methods have their own coverage. [CatPaw](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/catpaw.md) · [MiMo](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/mimo.md) · [WorkBuddy](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/workbuddy.md)
 - In 11.14, check WSL separately on Windows. Reference discovery is opt-in and uses running distributions. The WSL usage marker set covers 41 of the 45 catalog IDs. Cursor, CatPaw, Reasonix and Cherry Studio have no WSL marker there. SQLite collection can require a headless agent in the distribution. The WSL session-detail fallback lists Claude Code, CodeBuddy, Codex, DeepSeek Harness, Oh My Pi, Pi, OmO Native and WorkBuddy. [WSL registration](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/clientSourceRegistration.js) · [WSL session detail](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/sessionDetailResolver.js)
-- Rust has WSL2 fixture results for 13 sources, including Codex and Claude logs and a closed Hermes SQLite export. The cached-session replay showed the stopped-distribution message without waking WSL. Additional layouts and databases remain open. [WSL results](WINDOWS_WSL_USAGE.md)
+- Rust has WSL2 fixture results for 14 sources, including Codex and Claude logs and a closed Hermes SQLite export. The cached-session replay showed the stopped-distribution message without waking WSL. The databases of 17 tools match the pinned scanner on a generated Linux home. Live databases and more layouts in WSL2 remain open. [WSL results](WINDOWS_WSL_USAGE.md)
 
 ## Acceptance evidence
 

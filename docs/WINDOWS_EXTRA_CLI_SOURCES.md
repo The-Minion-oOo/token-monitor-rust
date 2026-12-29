@@ -4,7 +4,7 @@ Windows usage includes MiniMax Code, Mistral Vibe, Prime Agent, Jcode, Junie, Op
 
 ## Raven and Augment Code
 
-Both came with Javis v0.113.0 and Tokscale 4.27.1. They are tracked by default, also inside WSL.
+Both came with Javis v0.112.0 and Tokscale 4.27.1. They are tracked by default, also inside WSL.
 
 | Tool | Generated records | Tokens |
 | --- | --- | ---: |

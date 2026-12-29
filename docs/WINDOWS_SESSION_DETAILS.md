@@ -46,7 +46,7 @@ Open **Session totals** for the selected date range and the all-dates token cate
 
 [Current list, compact window, and keyboard capture](WINDOWS_SESSIONS_VISUAL.md)
 
-Turns show input, output, and cache reads. Claude Code also shows cache writes when present. Codex reasoning is included in output. If the local JSONL transcript is missing or only partly available, the session summary still shows the totals reported by Tokscale. Titles and turns stay on Windows.
+Turns show input, output, and cache reads. Claude Code also shows cache writes when present. Codex reasoning is included in output. If the local JSONL transcript is missing or only partly available, the session summary still shows the totals reported by Tokscale. Turns, prompts and replies stay on this computer. Titles do too, unless I turn on [**Session titles**](WINDOWS_SAVED_HUBS.md#share-local-usage) for a Hub that allows them.
 
 ## Compare with Javis
 

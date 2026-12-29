@@ -1,6 +1,6 @@
 # Android Hub snapshot
 
-The Windows app can share its usage totals with the existing Token Monitor Android app. The Hub is off by default. [Android v0.108.0 r1](https://github.com/The-Minion-oOo/token-monitor-android/releases/tag/android-v0.108.0-r1)
+The Windows app can share its usage totals and limits with the existing Token Monitor Android app. The Hub is off by default. [Android v0.108.0 r1](https://github.com/The-Minion-oOo/token-monitor-android/releases/tag/android-v0.108.0-r1)
 
 [Current Windows settings](assets/windows-settings-sync.jpg)
 

@@ -28,7 +28,7 @@ I compared against Javis v0.108.0 on the same Windows desktop and synthetic logs
 
 Drag the rail to the left or right edge and it docks there. Dropped farther inside, it floats where I left it, with round corners on both sides, and stays on that spot after a restart. A floating rail is always shown. Javis moves between the two shapes with a short animation and Rust changes them at once.
 
-The placement tests cover a display that goes and comes back, a changed main display, mixed scaling and mirrored displays without a second monitor. Dragging with a pointer on real displays still needs a check.
+The placement tests cover a display that goes and comes back, a changed main display, mixed scaling and mirrored displays without a second monitor. I also compared the docks on two real displays with Javis. [Edge Dock on two displays](WINDOWS_MATCHED_PARITY.md#edge-dock-on-two-displays) Dragging with a pointer on real displays still needs a check.
 
 The Rust dock covers the configurable rail, left, right and floating placement, the three visibility modes, and sizes. It doesn't offer plugin items or the glass style of Javis's dock.
 
@@ -81,7 +81,7 @@ A new dock starts with up to three connected limits, in the order of AI Tool Lim
 | Item | Rail | Card | Options |
 | --- | --- | --- | --- |
 | Usage for any Home period | Tokens and cost | The total, the cost, and each tool or model with its tokens, share and bar | Show cost on the rail |
-| Live rate | Tokens per second or minute | Both rates, whether it is live, the recent curve, and the rate of each model | Rate |
+| Live rate | Tokens per second or minute | Both rates, whether it is live, the recent curve, and the rate of each model | Rate, device source |
 | Sessions | A count, with the logos of the working tools or the live rate below | Every active session, and recent ones up to six in all, the latest first | Running only, group by tool, what the rail shows |
 | Cache hit rate | Today's rate | The rate with its bar, hits and misses, and today's sessions with the most input | None |
 | Limits for a provider | Its mark in a ring of what is left, and the percentage | The plan, when it was read, each window with its reset and history, credits and resets, up to three sessions, and usage | Quota window, rail value for Codex, usage, sessions |

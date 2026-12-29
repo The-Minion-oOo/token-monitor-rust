@@ -1,6 +1,6 @@
 # Desktop parity with Token Monitor
 
-I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The links below lead to the tested workflows and their remaining checks. The [project checklist](PARITY_CHECKLIST.md) tracks each development step and the separate Windows visual pass. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0)
+I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The releases up to v0.114.0 have [their own list](PARITY_CHECKLIST.md#javis-v01090-to-v01140). The links below lead to the tested workflows and their remaining checks. The [project checklist](PARITY_CHECKLIST.md) tracks each development step and the separate Windows visual pass. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0)
 
 ## Verified workflows
 
@@ -8,14 +8,17 @@ I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The link
 | --- | --- |
 | Windows usage and history | Local collection, date ranges, usage and costs by model, projects, activity, session search, and per-turn details. [History](WINDOWS_HISTORY.md) · [Dashboard](WINDOWS_DASHBOARD.md) · [Session details](WINDOWS_SESSION_DETAILS.md) |
 | Windows settings and surfaces | Source selection, pricing and aliases, currency, manual and scheduled exports, tray, shortcuts, Edge Dock, floating bubble, and desktop acceptance. [Collection](WINDOWS_COLLECTION.md) · [Exports](WINDOWS_MANUAL_EXPORTS.md) · [Scheduled exports](WINDOWS_SCHEDULED_EXPORTS.md) · [Desktop acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md) |
-| Quotas and provider coverage | One **Limits** page shows every provider that is turned on, including Codex and Claude Code. The Windows fixture matrix lists 44 usage rows, 34 quota rows, and 10 session-detail rows. Each row links the evidence and any missing host or sign-in path. [Codex](WINDOWS_CODEX_LIMITS.md) · [Claude Code](WINDOWS_CLAUDE_LIMITS.md) · [Provider coverage](PROVIDER_COVERAGE.md) |
-| Hub and Android | Desktop Hub connections, shared history and sessions, standalone collection, Node and Cloudflare Worker compatibility, and Android emulator pairing and reconnect. [Hub client](WINDOWS_DESKTOP_HUB_CLIENT.md) · [Hub interoperability](WINDOWS_HUB_UPLOADS.md) · [Android](ANDROID_HUB.md) |
+| Quotas and provider coverage | One **Limits** page shows every provider that is turned on, including Codex and Claude Code. The Windows fixture matrix covers the 44 usage rows, 34 quota rows, and 10 session-detail rows of the reference. Raven, Augment Code, the Gemini app and Hermes limits came with later releases. Each row links the evidence and any missing host or sign-in path. [Codex](WINDOWS_CODEX_LIMITS.md) · [Claude Code](WINDOWS_CLAUDE_LIMITS.md) · [Provider coverage](PROVIDER_COVERAGE.md) |
+| Yearly recap | Every scene and the card, side by side with Javis v0.114.0 on the same generated year. [Recap](WINDOWS_RECAP.md) · [Comparison](WINDOWS_MATCHED_PARITY.md#yearly-recap) |
+| Hub and Android | Desktop Hub connections, shared history and sessions, usage and limits of every device, one list of subscriptions, a Hub build check, standalone collection, Node and Cloudflare Worker compatibility, and Android emulator pairing and reconnect. [Hub client](WINDOWS_DESKTOP_HUB_CLIENT.md) · [Limits of every device](WINDOWS_HUB_DEVICES.md#limits-of-every-device) · [Subscriptions](WINDOWS_SUBSCRIPTIONS.md#one-list-on-every-device) · [Hub interoperability](WINDOWS_HUB_UPLOADS.md) · [Android](ANDROID_HUB.md) · [PR #573](https://github.com/The-Minion-oOo/token-monitor-rust/pull/573) · [PR #608](https://github.com/The-Minion-oOo/token-monitor-rust/pull/608) |
 | macOS | Hosted Apple silicon and Intel builds opened Home, Dashboard, menu bar, Settings, and overlay controls. The acceptance issue tracks physical use. [macOS checks](PARITY_CHECKLIST.md#14-macos-desktop) |
 | Linux | The x64 AppImage ran in hosted X11 and Wayland desktops. The replays checked usage, tray behavior, Settings, keyring, and launch entry changes. [Linux checks](PARITY_CHECKLIST.md#15-linux-desktop) |
-| Integrations and plugins | Provider status ran on three desktops. Quota alerts mounts native settings and sends quota alerts of every provider as notifications in the Windows app. Model Intelligence adds its page to the Windows Dashboard, and its comparison on screen is open. OpenAI API Credits adds the balance of an OpenAI account to the limits in the Windows app. The placement fixture can be reviewed. Plugins with their own code don't run. [Integrations](PARITY_CHECKLIST.md#16-platform-and-opt-in-integrations) · [Plugin compatibility](PLUGIN_COMPATIBILITY.md) |
+| Integrations and plugins | Provider status ran on three desktops. Quota alerts mounts native settings and sends quota alerts of every provider as notifications in the Windows app. Model Intelligence adds its page to the Windows Dashboard, and I compared it with Javis on screen. OpenAI API Credits adds the balance of an OpenAI account to the limits in the Windows app. The placement fixture can be reviewed. Plugins with their own code don't run. [Integrations](PARITY_CHECKLIST.md#16-platform-and-opt-in-integrations) · [Plugin compatibility](PLUGIN_COMPATIBILITY.md) |
 | Migration | Replayed shared workspace language selection and imported language, display size, and archived daily tokens into separate profiles. The rollback replay preserved Windows archived history and restored preferences on both Mac builds and Linux X11. [Localization PR #207](https://github.com/The-Minion-oOo/token-monitor-rust/pull/207) · [Import PR #209](https://github.com/The-Minion-oOo/token-monitor-rust/pull/209) · [Rollback PR #213](https://github.com/The-Minion-oOo/token-monitor-rust/pull/213) |
 
 ## Collection on macOS and Linux
+
+The macOS and Linux apps are much smaller than the Windows app today. They show the usage of all supported tools that have a version for that system, but have no Sessions, Projects, Activity, Trends, Limits, first setup, recap, Hub sync, export or currency pages.
 
 Both apps use the collector of the Windows app, so every tool counts there too. It watches the files of the tools and reads them again when something changes, on a new day and after Refresh. This Month and All Time follow Today between their own scans. A scan that keeps failing is repeated less often each time. These are the parts:
 
@@ -40,29 +43,31 @@ A saved credential is encrypted with a key that only the keyring of the system h
 
 ## First setup on Windows
 
-The setup follows Javis v0.113.0: the same four steps, choices, wording and first values. These parts differ:
+The setup follows Javis v0.114.0: the same four steps, choices, wording and first values. These parts differ:
 
 - The language and the look change while I choose them. The tray icon and the Edge Dock wait for the last step.
 - Replay setup only changes what I pick in it. Colors that I set myself stay.
 - The accents have tooltips and translated names for screen readers.
 - If a choice can't be saved, the window stays open and says so.
 
-My tests check that every step fits the window in every language, that a finished or skipped setup stays away, and that an earlier profile never opens it. I haven't compared the window with Javis on screen yet. The macOS and Linux apps don't have the setup.
+My tests check that every step fits the window in every language, that a finished or skipped setup stays away, and that an earlier profile never opens it. I also compared every step with Javis v0.114.0 on screen. [First setup side by side](WINDOWS_MATCHED_PARITY.md#first-setup) The macOS and Linux apps don't have the setup.
 
 ## In the terminal
 
-`token-monitor-agent` does what the `tm` command of Javis v0.113.0 does: the setup for an agent, a Hub or both, and a dashboard with the same views, keys, colors and layout. These parts differ:
+`token-monitor-agent` does what the `tm` command of Javis v0.114.0 does: the setup for an agent, a Hub or both, and a dashboard with the same views, keys, colors and layout. These parts differ:
 
 - It is the agent that was already there, so there is no second program to install. Its options work as before.
 - Setup, `status` and the dashboard are in the seven languages of the app, and wide characters keep the columns straight.
 - `status` takes the place of `doctor`. To change a choice, I run `setup` again.
+- Setup can also ask for numbers line by line, for a screen reader.
 - The colors get darker on a light background.
+- It downloads no price lists. It uses the ones that the desktop app has saved.
 - The secret is encrypted on Windows, and a Hub listens on one address that I choose instead of all of them.
 - Limits are off until I turn them on in setup, where Javis has them on. The agent uses only the sign-ins and keys that are already on the computer, and the small Linux build has no limits.
 - It has no reasoning effort and no context left, because the agent doesn’t collect them. It doesn’t update itself.
 - It counts a computer once. If the app or another agent already sends the usage of this computer to the same Hub, it says so and doesn’t start. With both roles, the Hub starts and the agent waits for its turn.
 
-My tests draw every size from 12 to 200 columns in every language into a buffer. On Windows I also ran it in a pseudo console with generated logs. I haven’t looked at it in Windows Terminal, the old console, or a terminal on Linux or macOS yet. [How to use it](HEADLESS_AGENT.md)
+My tests draw every size from 12 to 200 columns in every language into a buffer. On Windows I also ran it in a pseudo console with generated logs. I haven’t looked at it in Windows Terminal, the old console, or a terminal on Linux or macOS yet. [How to use it](HEADLESS_AGENT.md) · [Side by side](WINDOWS_MATCHED_PARITY.md#terminal-dashboard-and-setup)
 
 ## Notch and iCloud on macOS
 
@@ -99,10 +104,11 @@ The Intel and Apple silicon package replays render the small, medium, and large 
 | --- | --- |
 | 11.11 and 11.13–11.15 | Real provider accounts, remaining sign-in methods, WSL layouts and databases, and other host paths. [Tool quotas #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Web quotas #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [WSL #110](https://github.com/The-Minion-oOo/token-monitor-rust/issues/110) · [Provider acceptance #112](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112) |
 | 12.7 | Matching and ordering for the remaining shared quota cards. [Shared settings #126](https://github.com/The-Minion-oOo/token-monitor-rust/issues/126) |
-| 13.6 | Pair and reconnect on a physical Android phone over a private route. [Physical phone #165](https://github.com/The-Minion-oOo/token-monitor-rust/issues/165) |
+| Newer releases | Cursor sync, ChatGPT and Codex cloud tasks with real accounts, pairing through a real HTTPS proxy, the Edge Dock on several displays, windows at 125% to 175%, and matched captures. [List by release](PARITY_CHECKLIST.md#javis-v01090-to-v01140) |
+| 13.6 | Pair and reconnect on a physical Android phone over a private route, and see the limits and subscriptions there. [Physical phone #165](https://github.com/The-Minion-oOo/token-monitor-rust/issues/165) |
 | 14.6 and 15.5 | Physical Mac VoiceOver, keyboard and pointer, sign-in, displays and fullscreen. Physical Linux FUSE launch and sign-in. [macOS #176](https://github.com/The-Minion-oOo/token-monitor-rust/issues/176) · [Linux #186](https://github.com/The-Minion-oOo/token-monitor-rust/issues/186) |
 | 16.1, 16.2 and 16.4 | WidgetKit gallery and live refresh on a signed install, actual iCloud delivery, and activity in a signed-in Discord client. [WidgetKit #188](https://github.com/The-Minion-oOo/token-monitor-rust/issues/188) · [iCloud #190](https://github.com/The-Minion-oOo/token-monitor-rust/issues/190) · [Discord #194](https://github.com/The-Minion-oOo/token-monitor-rust/issues/194) |
 | 18.3 | Verify publisher-signed packages and macOS notarization. [Package signing #210](https://github.com/The-Minion-oOo/token-monitor-rust/issues/210) |
-| V2–V17 | Compare the remaining Windows screens and overlays using matched inputs and window settings. [Windows visual checks](PARITY_CHECKLIST.md#windows-visual-parity-open) |
+| V5 and V7–V17 | Compare the remaining Windows screens and overlays using matched inputs and window settings, and check the tray menu and its notification on a real taskbar. [Windows visual checks](PARITY_CHECKLIST.md#windows-visual-parity-open) |
 
 Preview 5 packages and Windows, macOS, and Linux measurements are linked in the release notes. [Preview 5 results](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5)

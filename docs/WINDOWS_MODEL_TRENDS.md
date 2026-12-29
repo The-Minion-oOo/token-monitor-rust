@@ -1,6 +1,6 @@
 # Windows model trends and weekly ranges
 
-Choose **Dashboard** at the end of the view menu. In the window that opens, go to **Trends** and choose **By model** to see which Codex and Claude Code models contributed to each daily bar. The legend lists every model with its total and share, largest first. Hover over a day to read its model counts. Saved tokens without a reliable model breakdown appear as **Model unavailable**. When you filter by model, each day adds up the models you chose.
+Choose **Dashboard** at the end of the view menu. In the window that opens, go to **Trends** and choose **By model** to see which models contributed to each daily bar. The legend lists every model with its total and share, largest first. Hover over a day to read its model counts. Saved tokens without a reliable model breakdown appear as **Model unavailable**. When you filter by model, each day adds up the models you chose.
 
 ![Dashboard Trends by model on the current two-session fixture.](assets/windows-final-model-trends.jpg)
 

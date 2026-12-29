@@ -1,6 +1,6 @@
 # Windows activity calendar
 
-Open **Dashboard → Activity** to see the last 370 local dates, including today. Each square represents a day. Brighter squares mean more tokens. Select a date to see its total and how much came from Codex and Claude Code.
+Open **Overview** in the main window and choose **Activity** to see the last 370 local dates, including today. Each square represents a day. Brighter squares mean more tokens. Select a date to see its total and how much came from each tool.
 
 The current streak counts consecutive days with recorded tokens through today. It shows zero when today has no usage. The longest streak covers the dates on the calendar. Activity checks the source logs when the tab is open and also reads the totals saved by earlier scans.
 

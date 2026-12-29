@@ -16,7 +16,7 @@ The fixture includes duplicate, unknown and unused rows. I checked that Windows 
 
 [Fixture input](../benchmarks/clinepass_quota_fixture.json) · [Javis replay](../benchmarks/clinepass_quota_reference.cjs) · [Javis results](../benchmarks/clinepass_quota_reference_results.json) · [Rust checks](../src/windows/tool_limits/coding_tests.rs)
 
-The route follows Javis’s ClinePass reader. Live ClinePass accounts, balance and spend requests, and local Cline sign-in remain open. [Reference provider notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/cline.md) · [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
+The route follows Javis’s ClinePass reader. The credit balance and the paid spend of the month came later. [PR #600](https://github.com/The-Minion-oOo/token-monitor-rust/pull/600) Live ClinePass accounts and local Cline sign-in remain open. [Reference provider notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/cline.md) · [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
 
 ## Large Windows benchmark
 

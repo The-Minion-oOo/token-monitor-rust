@@ -6,7 +6,7 @@ In a new profile the app also reads Codex limits in the background at that inter
 
 A percentage stops showing at the window’s reset. Without a newer reading, it also stops one minute after the next timed read was due, and never sooner than five minutes. A timed read keeps the last numbers on screen until it finishes, and a failed read clears them. If Codex omits a reset time, the row follows the same time limit. A fresh reading with no windows has its own message.
 
-The page uses the installed Codex executable and its account limits request. Native `codex.exe` on PATH and the standard Windows npm install are supported. The existing Codex sign-in supplies the account. Quota readings stay in the desktop view. [Javis Codex provider notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/codex.md#collection-sources)
+The page uses the installed Codex executable and its account limits request. Native `codex.exe` on PATH and the standard Windows npm install are supported. The existing Codex sign-in supplies the account. A Hub gets the readings when this computer hosts it or shares its usage there, without the sign-in or the email address. [What is sent](WINDOWS_HUB_DEVICES.md#limits-of-every-device) [Javis Codex provider notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/codex.md#collection-sources)
 
 To read another sign-in, open Codex under **Settings → AI Tool Limits** to check and confirm an existing Codex profile. [Profile setup](WINDOWS_CODEX_PROFILES.md)
 

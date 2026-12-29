@@ -95,7 +95,7 @@ Rust Overview measures the live rate while it is open, including when the footer
 
 At 1110 × 740, both apps put velocity and limits beside the main cards. In Rust, selecting Limits opened the Codex Limits view. [Wide Javis window](assets/windows-dashboard-overview/javis-dashboard-overview-large.jpg) · [Wide Rust window](assets/windows-dashboard-overview/rust-dashboard-overview-large.jpg)
 
-The earlier Rust capture shows unavailable values for Messages and Active time. The separate Dashboard window, extra summary panels, and alternate topology layouts remain open. [Current activity by date range](#dashboard-activity-by-date-range) [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225)
+The earlier Rust capture shows unavailable values for Messages and Active time. The separate Dashboard window, summary panels, and Live Flow came later. [Current activity by date range](#dashboard-activity-by-date-range) [Issue #225](https://github.com/The-Minion-oOo/token-monitor-rust/issues/225)
 
 ### Day and Month activity
 
@@ -107,7 +107,7 @@ Rust uses the local scanner counters when each day matches the selected usage. B
 
 The generated 530-token fixture assigns 240 tokens to Codex and 290 to Claude Code. The Javis v0.109.0 graph connected each tool to its model. The Rust check returned the same model totals for Yesterday, then exercised a Week with additional rows and a gap in the model data.
 
-Rust shows the tool and model totals in rows. It keeps a tool’s daily total when model details are unavailable and leaves those tokens unassigned. The graph layout, separate window, and shared devices remain open. [Tool and model reconciliation](../src/windows/dashboard.rs)
+Rust shows the tool and model totals in rows. It keeps a tool’s daily total when model details are unavailable and leaves those tokens unassigned. The separate window, Live Flow, and device scopes came later. [Tool and model reconciliation](../src/windows/dashboard.rs)
 
 ## Dashboard Trends token charts
 
@@ -174,7 +174,7 @@ flowchart LR
 
 I replayed the same generated workspaces and custom prices with Javis v0.109.0 and Rust. Both Day views reported 11,200 Codex tokens at $0.1056 and 16,800 Claude Code tokens at $0.1248. Rust also checked the estimates after switching to 7D, Month, and 30D. The grouped-row regression covers two workspaces with the same name, a partial estimate, and an unassigned row with unavailable pricing.
 
-Local project estimates use workspace data from the source logs. Cross-device project grouping and the updated Light and Dark captures remain open. [Project replay](../benchmarks/windows_dashboard_projects.py)
+Local project estimates use workspace data from the source logs. Cross-device project grouping came later. The updated Light and Dark captures remain open. [Project replay](../benchmarks/windows_dashboard_projects.py)
 
 ### Cross-device project groups
 
@@ -224,7 +224,7 @@ I checked the cache labels from Javis v0.109.0 against the Rust Sessions row wit
 | No cache reads, writes, or explicit miss report | No share shown |
 | All input came from cache | 100% |
 
-The Rust row check covered source and retained sessions and verified that their totals stayed the same. Javis can also show 0% when a provider explicitly reports a cache miss. Rust leaves the share blank when a native total does not include an input denominator. Call counts, live activity, and a matched window capture remain open. [Rust row checks](../src/windows/sessions.rs)
+The Rust row check covered source and retained sessions and verified that their totals stayed the same. Javis can also show 0% when a provider explicitly reports a cache miss. Rust leaves the share blank when a native total does not include an input denominator. Call counts and live activity came later. A matched window capture remains open. [Rust row checks](../src/windows/sessions.rs)
 
 ## Session call counts
 
@@ -266,7 +266,7 @@ The Rust replay found the name in the native SQLite index, picked up a rename fr
 
 For existing local Claude Code rows, Windows can use Running, Waiting, or Idle from a registry record after it verifies the process ID and creation time. An Idle reading can override recent transcript activity. The transcript state returns when the registry reading expires or the process is gone.
 
-The Rust tests used a controlled Windows process and temporary registry. They checked termination, a mismatched creation time, lease expiry, and a registry behind a junction. The Javis v0.109.0 comparison used generated registry records and supplied process start times to its reader. Native Claude installations and the other process activity providers remain open.
+The Rust tests used a controlled Windows process and temporary registry. They checked termination, a mismatched creation time, lease expiry, and a registry behind a junction. The Javis v0.109.0 comparison used generated registry records and supplied process start times to its reader. Native Claude installations remain open. Running sessions of other tools came later, from their own files.
 
 ## Session prompt groups
 
@@ -386,7 +386,7 @@ Models uses the same rows as Tools, with the logo of the model's vendor. The sea
 
 Home, Limits, Sessions, the Dashboard, Subscriptions, Devices, Status, the tool and provider lists, the Edge Dock, the tray icon, the bubble, and the Hub’s sessions use the same logos. Where I found no clear terms for using a logo, as for Factory Droid and Zed, Rust shows the first letter. A model from an unknown company keeps its color. The generated Qwen session has 120 reasoning tokens that Javis leaves out of its total.
 
-The date-control comparison and native keyboard checks remain open.
+The date controls were compared later. Native keyboard checks remain open.
 
 ## Saved Models ranking
 
@@ -415,7 +415,7 @@ I replayed the same generated Codex and Claude Code logs on Javis v0.109.0 and R
 
 I opened Overview after Home had collected the initial totals. A new reply in Last 30 days brought the Rust view to 1,470 tokens, 8 messages, and 9m. I removed one prior-month log and refreshed. Rust kept the 1,470 retained tokens and left Messages and Active time blank because the logs no longer accounted for all retained tokens. The calendar test also checks a Sunday at the start of a month and the 30-day cutoff.
 
-The separate Dashboard window and matched native captures remain open.
+The separate Dashboard window came later. Matched native captures remain open.
 
 ## All Time Dashboard activity
 
@@ -425,7 +425,7 @@ I used the small replay fixture, added a second Codex reply two minutes before t
 
 Rust reused the lifetime scanner graph. A new reply brought the counters to 1,890 tokens, 10 messages, and 9m. After I removed an older log, All Time covered the available logs and showed 1,680 tokens, 9 messages, and 9m. Last 30 days kept 1,470 retained tokens and left the activity counters blank. [Existing All Time coverage](WINDOWS_MODEL_PRICING.md#compare-with-javis)
 
-The separate Dashboard window, extra summary panels, alternate topology views, and matched native captures remain open.
+The separate Dashboard window, summary panels, and Live Flow came later. Matched native captures remain open.
 
 ## Recent Tools costs and model rows
 
@@ -442,7 +442,7 @@ The fixture uses the existing Windows Tools pricing example plus one further Cla
 
 After I removed yesterday's Claude Code log, Rust kept the 920 archived tokens in Last 30 Days and left costs and model rows unavailable. Restoring the file and refreshing brought the same rows and prices back. The scanner's existing recent model scan reads the four additional windows in the same batch. A range needs matching dated source data before Tools shows its details.
 
-The remembered middle date tab, native layout, and keyboard checks still need work.
+The remembered middle date tab came later. Native layout and keyboard checks still need work.
 
 ## Shared usage date tabs
 
@@ -501,7 +501,7 @@ Open the view switcher and choose **Open Dashboard window**. The Overview has it
 
 I used one generated Codex session and Claude Code sessions from Today and yesterday. Javis v0.109.0 and Rust both showed 350 tokens for Today and 560 for Week. A new Codex reply brought Week to 700 in both apps. The Rust test kept the widget hidden while the separate Dashboard was minimized, restored, and updated. Closing the Dashboard left Today at 490 when the widget was shown again.
 
-The separate Trends and Subscriptions tabs, Dashboard settings, native taskbar input, Narrator, and matching window captures remain open. The window placement test covers the saved normal bounds and a monitor with a negative horizontal coordinate.
+The separate Trends and Subscriptions tabs and Dashboard settings came later. Native taskbar input, Narrator, and matching window captures remain open. The window placement test covers the saved normal bounds and a monitor with a negative horizontal coordinate.
 
 ## Separate Windows Dashboard Trends
 
@@ -509,7 +509,7 @@ Click the Home activity chart or press Enter or Space on it to open **Trends** i
 
 I compared the actual Trends chart and daily breakdown with Javis v0.109.0 on Windows. The generated Codex and Claude Code sessions covered four dates across the 7D, 30D, and 90D ranges. Both apps showed 840, 1,400, and 2,030 tokens respectively. The Codex tool filter showed 980 tokens, and the Claude Sonnet model filter showed 1,050. The 90D K-line used the same generated prices and the ledger totaled $0.01704. After reopening Trends and refreshing, both apps showed 2,170 tokens with the existing selection.
 
-Matched native window captures, Narrator, and the separate Subscriptions tab remain open.
+The separate Subscriptions tab came later. Matched native window captures and Narrator remain open.
 
 ### Separate Windows Dashboard Subscriptions
 
@@ -526,7 +526,7 @@ Both apps read the same generated usage, prices, and payment dates. The $240 ann
 
 I changed the current top-up to $30 in the widget. The separate Dashboard updated to $90 and kept it after closing the window and restarting the app. The next-month replay showed $60 in active plans and cleared the prior month's API cost.
 
-The separate billing calendar, year-to-date and lifetime cashflow, and native layout captures are still open.
+The billing calendar and the cashflow history came later. Native layout captures are still open.
 
 ### Separate Windows Dashboard Live Velocity
 
@@ -642,7 +642,7 @@ In Overview, choose **2D** for a rolling year of local activity or **Live Flow**
 | Displayed daily cost average | $0.0016 | $0.0016 |
 | Peak caption, with higher usage before the grid | 1,140 tokens | 1,140 tokens |
 
-The replay checked both color scales, selecting the first recorded day, changing the Overview period, returning to Live Flow, and reopening 2D with the saved metric after restart. The higher lifetime peak stays out of the grid's color scale. Rust tests cover the 370-day data window, a recorded zero, a missing day, partial pricing, and opening a day through AccessKit and restoring focus with Escape. The 3D view, device-scoped history and matched native captures remain open.
+The replay checked both color scales, selecting the first recorded day, changing the Overview period, returning to Live Flow, and reopening 2D with the saved metric after restart. The higher lifetime peak stays out of the grid's color scale. Rust tests cover the 370-day data window, a recorded zero, a missing day, partial pricing, and opening a day through AccessKit and restoring focus with Escape. The 3D view and device-scoped history came later. Matched native captures remain open.
 
 ### Separate Windows Dashboard 3D Activity
 
@@ -656,7 +656,7 @@ Choose **3D** in the separate Dashboard to show activity as a skyline. Tower hei
 | After a 32-point horizontal and 20-point vertical drag | 0.084 · 0.636 rad | 0.084 · 0.636 rad |
 | After panning right and zooming in | 18 points · 1.15× | 18 points · 1.15× |
 
-The replay checks day selection, returning to 3D from Flow and restarting with the saved metric. Camera and coloring return to their defaults after opening a new Dashboard window. The projection, pointer selection and ordinary wheel routing also have Rust tests. Animated camera easing, matched native captures, and device-scoped history remain open.
+The replay checks day selection, returning to 3D from Flow and restarting with the saved metric. Camera and coloring return to their defaults after opening a new Dashboard window. The projection, pointer selection and ordinary wheel routing also have Rust tests. Animated camera easing and device-scoped history came later. Matched native captures remain open.
 
 ### Retained token categories in the separate Windows Dashboard
 
@@ -701,7 +701,7 @@ I opened Javis v0.109.0 and Rust with the same generated Codex and Claude Code l
 | Last 7 Days cost | Claude Sonnet 4.6 | $0.0031 | 54.2% |
 | Last 7 Days cost | GPT-5.4 | $0.0026 | 45.8% |
 
-The Rust tests also check that unpriced usage clears cost shares and that retained tool counts survive when the period report no longer matches. Combining independently verified model and price rows across live and retained days, opening date-scoped sessions from a row, and matched native captures remain open.
+The Rust tests also check that unpriced usage clears cost shares and that retained tool counts survive when the period report no longer matches. Combining independently verified model and price rows across live and retained days, and matched native captures remain open. Opening sessions from a row came later.
 
 ### Work views in the separate Windows Dashboard
 
@@ -839,7 +839,7 @@ I opened the same running Codex session in both apps, in Dark at 1180 × 900 and
 These parts of the drawer are still different:
 
 - The drawer has a plain background with a fainter outline. Javis blurs the page behind it.
-- Rust has no icons beside **Tokens** and **Cost**.
+- In these captures Rust has no icons beside **Tokens** and **Cost**. It has them now.
 - Rust writes **This device** where Javis writes the computer’s name.
 
 ## Windows Dashboard Overview
@@ -858,7 +858,7 @@ These parts are still different:
 - Active cards in Live Flow have a fainter outline. Javis adds a soft glow around them.
 - Rust writes **≈** before the cost of a workspace with unpriced tokens, and **—** for a session without any price. Javis shows $0.0000 there.
 - An information icon beside **Total cost** says that some tokens have no price.
-- Rust writes **Claude Code** where Javis writes **Claude**.
+- In these captures Rust writes **Claude Code** where Javis writes **Claude**. It writes **Claude** now.
 - The selected tab of a switch has no outline.
 - The cards are up to five pixels higher or lower.
 
@@ -945,7 +945,7 @@ Switching to a second peer with History disabled left the period unavailable. Th
 
 The hosted All devices replay kept 290 Yesterday tokens and the same price (USD 0.25135) with a verified idle peer. All 290 tokens had prices. Disabling History for that peer made the derived total unavailable.
 
-Device-scoped Trends remains open.
+Device-scoped Trends came later.
 
 ## Dashboard device Trends
 
@@ -999,7 +999,7 @@ Both charts show 5.8M Codex tokens (58.1%) and 4.2M Claude Code tokens (41.9%). 
 These parts are still different:
 
 - Rust puts ≈ before the cost of a day when some of its tokens have no price. Javis shows the same amount without a mark.
-- Rust writes the full names Codex and Claude Code. Javis writes codex and claude in the legend and Claude in the breakdown.
+- In these captures Rust writes Codex and Claude Code, and it writes Claude now. Javis writes codex and claude in the legend and Claude in the breakdown.
 - The last visible day fades out at the bottom of the list.
 - Text in the header, buttons, and column titles is lighter, so the button groups are a few pixels narrower.
 - The window buttons in the header have no background, and their icons are larger.
@@ -1388,11 +1388,11 @@ I compared every control in the four tabs with the Javis v0.108.0 source. Change
 | Tab | Matches Javis | Still different in Rust |
 | --- | --- | --- |
 | Main Window | Floating, Normal, and Desktop Pinned, shortcut recording and Clear | Starts in Normal. **Keep above taskbar** also covers the bubble. Windows-key shortcuts and F12 aren't accepted |
-| Edge Dock | Three visibility modes, trigger area, screen edge, rail and detail sizes, low-limit colours, a dock on every display | No running indicator or glass style. Low-limit colours apply to the Quota value |
+| Edge Dock | Three visibility modes, trigger area, screen edge, **Show on all displays**, rail and detail sizes, low-limit colours, the arc while a tool works and the circle while it waits | No glass style. Low-limit colours apply to the Quota value |
 | Floating bubble | Click or hover, icon, tokens, cost, limits, live rate, or a custom layout, hidden in tray-only and Desktop Pinned | A partial cost shows as **--** |
 | Tray | Show or hide the icon, the display choices, a custom icon, tray-only mode, Hide taskbar icon | No Token Monitor badge on provider icons. The rows of the tooltip and menu have their own choices |
 
-Rust also keeps its display picker, **Hide during fullscreen**, **Reset position**, and local Codex quota rows. The new labels are in English. Existing settings files load with their previous choices.
+Rust also keeps its display picker, **Hide during fullscreen**, **Reset position**, and local Codex quota rows. Existing settings files load with their previous choices.
 
 ### Custom layouts
 
@@ -1407,7 +1407,7 @@ I used the same generated usage and the same six items in both apps, in Dark at 
 These parts are still different:
 
 - **Token Monitor icon** is the Σ of each app. Mine is a folded one in white and blue on a dark tile, and Javis draws a plain one in a frame.
-- MiniMax and Xiaomi MiMo show a letter in a small tray icon, where their logos can’t be read. Zed, Factory Droid, TypeSafe, Hark, and OpenDesign always show one.
+- MiniMax and Xiaomi MiMo show a letter in a small tray icon, where their logos can’t be read. Zed, Factory Droid, TypeSafe, Hark, and OpenDesign have their logos now.
 - Kimi’s white K turns black on a light taskbar. The bubble’s logos have no glow around them.
 - Antigravity is one blue in the tray and the bubble, where Javis draws it in several colors.
 - The icon has no room to mark a partial cost, so Rust shows **--** there. Javis shows the priced amount.
@@ -1575,9 +1575,9 @@ I compared the Appearance code in Javis v0.108.0 with Rust. Rust now uses the sa
 
 Follow system uses Light or Dark with its own saved changes. If Windows reports no theme, Rust uses the manual palette, which starts as Classic. A saved color must be `#` and six HEX digits. Rust ignores invalid colors and unknown names. A manual palette that matches a preset selects that preset.
 
-`TM1` theme codes leave out the default chart color. `TM2` codes include a custom one. Both apps accept the same codes. Vendor colors stay in the profile. The list matches Javis except for Moonshot, which has no use in Rust yet.
+`TM1` theme codes leave out the default chart color. `TM2` codes include a custom one. Both apps accept the same codes. Vendor colors stay in the profile. The list matches Javis except for Moonshot, which I left out.
 
-The order and visibility of tool rows moved from here to **Settings → Collection**, and a saved choice is copied once. Interface and display fonts, Motion, plugin skins, and the Advanced display options are still open. Zoom changes when the slider is released, because resizing the window during the drag would move the slider away from the pointer.
+The order and visibility of tool rows moved from here to **Settings → Collection**, and a saved choice is copied once. Interface and display fonts, Motion, and the Advanced display options came after these captures. Plugin skins are left out. Zoom changes when the slider is released, because resizing the window during the drag would move the slider away from the pointer.
 
 Tests cover the preset values, invalid colors, separate Light and Dark changes, reset, reopening, the missing system theme, theme codes, typed percentages, held arrow keys, a theme switch during a drag, and a failed settings read or save. A layout test draws the section at 320 logical pixels in every language, text size, and both themes. Native pointer and keyboard checks remain open. A matched Dark capture is under [Windows Settings look](#windows-settings-look). The benchmark build opens this section with `settings-appearance`. `settings-appearance-colors` also opens both color groups, and `settings-appearance-vendors` scrolls to **Vendor Colors**.
 
@@ -1612,7 +1612,7 @@ Rust keeps its extra source folders and a range for each export. These parts of 
 
 - A tracked tool shows a green dot once it has usage. Without usage it says **Waiting for data** when a source folder exists and **Not installed** when none does. A tool that isn't tracked says **Has data**, **Detected**, or nothing. Rust checks the folders when this section opens and after each scan. Cursor and Antigravity always wait for data, because Rust reads copies of their usage and can't tell whether they are signed in or open. Javis asks for the sign-in or the open app there. It can also open a tool to show its sources and last output.
 - A tool with records that can’t be read says **Needs review**. Rust leaves those records out. Javis counts a number that it can’t read as 0.
-- The header names what the section holds, where Javis counts healthy tools and tools to review.
+- In these captures the header names what the section holds. It now counts healthy tools and tools to review, as in Javis.
 - Rust starts with its own tool order. Javis puts Qoder and Qoder CN in one row, so it counts one tool less.
 - **Collect trend data** has no switch in Rust, and I left it out on purpose. Javis reads This Month on its own, so only Trends and the longer ranges go away there. Rust adds This Month up from the saved days, and keeps those days when a tool deletes its logs. Without them, This Month, the other ranges, the exports and Hub sync would be empty.
 - **WSL detection** has the same states and tools as Javis, and also names stopped distributions. Rust leaves out the note about SQLite tools, because it reads their databases. [WSL usage](WINDOWS_WSL_USAGE.md#detected-distributions-and-tools)
@@ -1677,7 +1677,7 @@ I used the same generated usage and limits in both apps, in Dark at 460 × 1000 
 
 These parts are still different:
 
-- Zed, Factory Droid, TypeSafe, Hark, and OpenDesign show a letter instead of their logo. Xiaomi MiMo does too, because its logo can’t be read at this size.
+- In these captures Zed, Factory Droid, TypeSafe, Hark, OpenDesign, and Xiaomi MiMo show a letter. They have their logos now.
 - Rust leaves out the Claude plan here, because the readings from the Claude Code status line don't name it.
 
 Home shows the same limits and draws them again only when a countdown changes. No provider was contacted for these captures.
@@ -1721,7 +1721,7 @@ I used the same generated plans, top-ups, and usage in both apps, in Dark at 100
 
 These parts are still different:
 
-- A few services, such as Factory Droid and Zed, show their first letter instead of a logo.
+- In these captures a few services, such as Factory Droid and Zed, show their first letter. They have their logos now.
 - Rust adds **(partial)** and **≥** when some usage has no price, and writes **<0.1×** where Javis rounds to 0.0×.
 - The page behind the drawer isn’t blurred, and dates in the form are written as year, month, and day.
 - **Change** appears beside the account only when there is another account to choose.
@@ -1776,10 +1776,10 @@ Open **Settings → Multi-device Sync**. **Sync method** chooses between **Local
 | Hub secret | Required, and hidden until you choose **Show** | Optional for a client, shown in the host panel |
 | Local usage | Off for each saved Hub until you turn it on | Sent while connected |
 | Session usage | Off until you turn it on, and its times, models and costs are a second choice | Sent while connected |
-| Model aliases and custom pricing | Read and published by hand under **Shared settings** | Synced automatically once enabled |
+| Model aliases and custom pricing | By hand under **Shared settings**, or kept in step once I choose which values win | Synced automatically once enabled |
 | iCloud Drive | Unavailable on Windows | Unavailable on Windows |
 
-Javis also has device icons and Hub version notices. Those are open in Rust. A profile that already hosted a Hub and connected to another one shows **Host hub on this device** and keeps both until you choose another method.
+Device icons and a Hub build check came after this comparison. Rust checks the build when I ask. [PR #608](https://github.com/The-Minion-oOo/token-monitor-rust/pull/608) A profile that already hosted a Hub and connected to another one shows **Host hub on this device** and keeps both until you choose another method.
 
 ## Windows Plugins settings
 
@@ -1834,8 +1834,8 @@ These parts are still different:
 
 - Rows without a price show a dash, where Javis shows $0.0000.
 - Javis repeats the first date under a trend with two days of usage. Rust leaves the middle date out.
-- The Rust view menu also has **Overview**, a page for each kind of limit, Plugins and Top-ups.
-- The live rate covers this device only.
+- The Rust view menu also has **Overview**, **Plugins** and **Top-ups**.
+- In these captures the live rate covers this device only. It can now include the other devices on a Hub.
 
 ## Windows Home sections
 
@@ -1850,12 +1850,12 @@ Home has every section that Javis v0.109.0 has: **Limits**, **Tools**, **Models*
 - Tools, Models, Sessions and Devices each have their own row count, from 1 to 50. The heading and rows open the matching view.
 - **Subscriptions** shows the next charges and plan ends, and takes no space until there is a record.
 - **Main → Sessions view** and **Main → Home** have the compact or detailed session display, the session titles switch, and used or remaining context. [Home settings](WINDOWS_HOME.md)
-- Headings, rows and the space between sections have the same height as in Javis. The Limits rows start 2 px lower in Rust, and every section after them stays 2 or 3 px lower.
+- Headings, rows and the space between sections have the same height as in Javis. In these captures the Limits rows start 2 px lower in Rust, and so does everything after them. I have corrected the heading and the top of Home since.
 - With no session running, I counted no frames in 100 seconds, with every section shown and with every section hidden. With the window hidden there were none in 60 seconds.
 
 These parts are still different:
 
-- Rust writes **Claude Code** where Javis writes **Claude**, and shows the number of unpriced tokens beside the cost.
+- Rust shows the number of unpriced tokens beside the cost. In these captures it still writes **Claude Code** where both apps now say **Claude**.
 - Turning session titles off in Rust also stops sending them to a Hub. Javis has a separate choice for that. Titles that a Hub already has stay there until they are removed on the Hub.
 
 Both apps ran without a network and show the same generated limits. Rust read them from the generated Codex sessions, and Javis from a stand-in for the Codex command.
@@ -1885,11 +1885,11 @@ The device name and the provider statuses in these captures are generated. Each 
 These parts are still different:
 
 - Projects marks a cost as **(partial)** when some of its tokens have no price, and shows the number of unpriced tokens beside the total. Javis shows only the priced amount. Rust also has a search button there.
-- A device uses its computer name, or the **Device ID** chosen in Rust. Only Windows has its own mark in Rust, and other systems show a monitor.
+- A device uses its computer name, or the **Device ID** chosen in Rust. Windows, macOS, and Linux have their own marks.
 - Usage from other devices on the Hub this PC hosts can appear up to 30 seconds late. Refresh shows it at once, and asks a connected Hub again as in Javis.
 - A device without a reading isn’t in the total. Rust says so under the total, as in the Dashboard.
 - Trends goes back 12 whole months at most, and puts the number of unpriced tokens beside the cost.
-- Factory Droid and Zed show a letter instead of their logo. The age in Status reads **just now** or minutes and hours, where Javis counts seconds.
+- The age in Status reads **just now** or minutes and hours, where Javis counts seconds.
 - **Degraded** is orange in Rust and yellow in Javis, where it is hard to read in Light.
 - For a provider without an incident, the Status headline names the first affected part. Javis shows the page’s own summary there.
 
@@ -1904,7 +1904,7 @@ I compared the first setup with Javis v0.114.0. Both apps started with an empty 
 The steps, texts, choices, places and sizes are the same. These parts are still different:
 
 - The app icon is my own.
-- Factory Droid shows a letter instead of its logo.
+- In this picture Factory Droid shows a letter. It has its logo now.
 - **Launch at login** is gray in the picture, because a generated profile doesn’t touch Windows startup. An installed app can change it.
 - In Light mode, the light behind the drawn main window and dock is white here and has a gray edge in Javis.
 
@@ -1950,6 +1950,7 @@ Both setups ask for the role, who can connect, the port, the secret and the name
 
 - Both let you choose the role, who can connect and the secret with the arrow keys. In Rust a number works too, and `setup --plain` asks for numbers line by line, as in the picture. Yes, no and the language are typed, in the seven languages of the app. Javis also marks each step in color.
 - A Hub in Rust always has a secret. In Javis it is optional when only this computer can connect.
+- Javis downloads price lists every hour for its costs. Rust uses the lists that the desktop app has saved and downloads none. [Prices](HEADLESS_AGENT.md#prices)
 - Rust asks for the Tokscale program and the time between updates. Javis brings its own scanner and has a choice for the default tools.
 
 ## Windows Settings look
@@ -1976,15 +1977,14 @@ I compared Settings and the main window with the Javis v0.108.0 styles and with 
 
 These parts are still different:
 
-- The tools in Collection have no details to open or health summary.
 - Main follows the Javis order. Rust has an extra **Overview** and keeps a separate page for top-ups.
-- Appearance has no interface or display font choice. Its sliders show a percent sign, where Javis shows only the number.
-- General has no automatic download or update status, and About has no star button.
+- Appearance sliders show a percent sign, where Javis shows only the number.
+- General has no automatic download of updates.
 - **Import** is a separate section at the end, because Javis has nothing like it. The provider status choices are in **Main → Status**, as in Javis. The window also has a maximize button.
-- Multi-device Sync shows a dot for each device instead of an icon, and lists every device without a disclosure. An empty **Device ID** gives a random ID in Rust and the computer name in Javis. **Share local usage with this Hub** and **Address** are only in Rust.
+- Multi-device Sync lists every device without a disclosure. An empty **Device ID** gives a random ID in Rust and the computer name in Javis. **Share local usage with this Hub** and **Address** are only in Rust.
 - Plugins has no **Discover** tab or **Build a plugin** guide, and a plugin’s settings open without the tabs above them.
 
-Settings text follows the chosen language. I reused the Javis wording in all seven languages where the text is the same, and wrote the rest. Home, Sessions and the Codex accounts follow the language too. The tray menu, its hover text, and some scan errors are still in English. Tests draw the sections in every language at the largest text size inside a 340-point window. They leave out Tray, shortcuts, exports, and hosting a Hub, so I checked those in Japanese and Spanish captures.
+Settings text follows the chosen language. I reused the Javis wording in all seven languages where the text is the same, and wrote the rest. Home, Sessions, the Codex accounts, the Edge Dock, the tray menu and its hover text follow the language too. Tests draw the sections in every language at the largest text size inside a 340-point window. They leave out Tray, shortcuts, exports, and hosting a Hub, so I checked those in Japanese and Spanish captures.
 
 The ring beside a running session moves ten steps a second, where Javis moves it 30. It turns only while the window has focus and the row is on screen, because each step draws the whole window again. It holds still in the background, when Settings covers it, and when Windows animations are off.
 
