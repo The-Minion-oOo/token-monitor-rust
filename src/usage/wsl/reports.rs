@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::snapshots::Snapshot;
 use super::{COPY_INTERVAL, FILE_ROOTS, Roots, Tool, folder_client, merge::merge, safe_folder};
-use crate::usage::{Config, read_bytes, read_scanner};
+use crate::usage::{Config, ScanMode, UNREADABLE_OUTPUT, read_bytes, read_scanner};
 
 /// A failed scan that took this long isn't tried again until the next copy.
 const SLOW: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
@@ -146,7 +146,31 @@ impl Part<'_> {
         prices: &[PriceFile],
         limit: u64,
         cancelled: &impl Fn() -> bool,
+        mode: ScanMode,
     ) -> Result<Option<Value>, &'static str> {
+        let scan = || {
+            let mut command = Command::new(&config.scanner);
+            command
+                .args(arguments)
+                .args(["--client", &self.clients, "--home"])
+                .arg(self.home);
+            read_scanner(
+                config,
+                command,
+                &Roots::default(),
+                limit,
+                read_bytes,
+                cancelled,
+                mode,
+            )
+        };
+        // A cached result can have a different client scope or predate the timeout.
+        if mode == ScanMode::Isolated {
+            let json = scan()?.map_err(|_| UNREADABLE_OUTPUT)?;
+            return serde_json::from_slice(&json)
+                .map(Some)
+                .map_err(|_| UNREADABLE_OUTPUT);
+        }
         let today = Local::now().date_naive();
         let wait = {
             let mut saved = self.reports.lock();
@@ -165,13 +189,7 @@ impl Part<'_> {
         };
         if !wait {
             let start = Instant::now();
-            let mut command = Command::new(&config.scanner);
-            command
-                .args(arguments)
-                .args(["--client", &self.clients, "--home"])
-                .arg(self.home);
-            let roots = Roots::default();
-            let scanned = read_scanner(config, command, &roots, limit, read_bytes, cancelled);
+            let scanned = scan();
             if cancelled() {
                 return Err("The scanner stopped before returning a report.");
             }
@@ -217,6 +235,7 @@ pub(in crate::usage) fn add_homes(
     report: Vec<u8>,
     limit: u64,
     cancelled: &impl Fn() -> bool,
+    mode: ScanMode,
 ) -> Result<Vec<u8>, &'static str> {
     let copies = wsl.copies.iter().map(|copy| Part {
         home: copy.snapshot.path(),
@@ -240,7 +259,7 @@ pub(in crate::usage) fn add_homes(
     let prices = price_files(&config.cache);
     let mut merged = None;
     for part in parts {
-        let Some(copied) = part.report(config, arguments, &prices, limit, cancelled)? else {
+        let Some(copied) = part.report(config, arguments, &prices, limit, cancelled, mode)? else {
             #[cfg(windows)]
             if config.agent_archive.is_some() {
                 return Err("The scanner could not finish reading the staged WSL usage.");
@@ -254,7 +273,9 @@ pub(in crate::usage) fn add_homes(
         }
         if let Some(merged) = &mut merged {
             #[cfg(windows)]
-            if config.agent_archive.is_some() && !super::merge::same_report(merged, &copied) {
+            if (config.agent_archive.is_some() || mode == ScanMode::Isolated)
+                && !super::merge::same_report(merged, &copied)
+            {
                 return Err("Tokscale returned incomplete WSL usage ranges.");
             }
             merge(merged, copied);

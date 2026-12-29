@@ -3203,6 +3203,7 @@ mod tests {
                 &fixture.calendar,
                 Tool::Claude,
                 &AtomicBool::new(false),
+                true,
             )
             .unwrap()
         };

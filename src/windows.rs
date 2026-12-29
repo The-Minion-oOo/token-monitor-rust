@@ -4996,6 +4996,7 @@ impl eframe::App for TrayApp {
                 Update::Data {
                     snapshot,
                     partial,
+                    isolated,
                     refresh,
                     sequence,
                     models,
@@ -5007,7 +5008,7 @@ impl eframe::App for TrayApp {
                     self.live_models = models
                         .filter(|(prices, _)| self.collector.is_current_price(*prices))
                         .map(|(_, models)| models);
-                    if !partial {
+                    if !partial || isolated {
                         self.follow_today();
                     }
                     if let Some(rate) = rate
@@ -6485,6 +6486,7 @@ mod tests {
                 Update::Data {
                     snapshot,
                     partial: false,
+                    isolated: false,
                     refresh: 0,
                     sequence: 1,
                     models: Some((0, Box::new(models()))),
