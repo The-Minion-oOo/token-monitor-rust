@@ -345,7 +345,7 @@ impl View {
             ui.add_space(if index == 0 { 10.0 } else { 14.0 });
             let heading =
                 capitals(ui, language.text(heading), 10.0, 0.06).font(heavy_font(ui, 10.0));
-            ui.label(heading.color(palette.secondary));
+            ui.label(heading.color(palette.readable()));
             ui.add_space(3.0);
             ui.spacing_mut().item_spacing.y = 2.0;
             if rows.is_empty() && frame.total != Some(0) {

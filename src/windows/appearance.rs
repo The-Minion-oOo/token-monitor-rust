@@ -48,6 +48,15 @@ fn palette_id(theme: Theme) -> egui::Id {
 }
 
 impl Palette {
+    /// The secondary color of labels that stand on their own, a step towards the text.
+    pub(super) fn readable(self) -> Color32 {
+        let [quiet, text] = [self.secondary, self.text].map(|color| color.to_array());
+        let mix = |part: usize| {
+            (f32::from(quiet[part]) * 0.78 + f32::from(text[part]) * 0.22).round() as u8
+        };
+        Color32::from_rgb(mix(0), mix(1), mix(2))
+    }
+
     fn new(colors: theme::Colors, vendors: [Color32; theme::VENDOR_COUNT]) -> Self {
         let background = colors[theme::BACKGROUND];
         let accent = colors[theme::ACCENT];
@@ -249,9 +258,6 @@ impl TextSize {
     pub(super) fn apply(self, ctx: &Context) {
         crate::desktop_look::set_text_scale(ctx, self.factor());
         ctx.all_styles_mut(|style| {
-            // Hinting moves the edges of letters onto whole pixels. Without it small text is as
-            // soft as in Javis.
-            style.visuals.text_options.font_hinting = false;
             for (kind, font) in &mut style.text_styles {
                 let size = match kind {
                     egui::TextStyle::Small => 10.0,

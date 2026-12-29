@@ -218,7 +218,7 @@ impl Ribbon {
         };
         let item = |ui: &mut Ui, label: &str, value: String| {
             if self.standalone {
-                ui.label(size(RichText::new(label)).color(palette.secondary));
+                ui.label(size(RichText::new(label)).color(palette.readable()));
                 ui.label(size(bold(ui, value)))
             } else {
                 ui.small(format!("{label} {value}"))
@@ -258,7 +258,7 @@ impl Ribbon {
                 let share = cache_share([input, read, write, output]);
                 if let Some(value) = share {
                     let text = format!("{} {value}%", language.text(Text::RibbonCacheHit));
-                    ui.small(RichText::new(text).color(palette.secondary));
+                    ui.small(RichText::new(text).color(palette.readable()));
                 }
                 return;
             }
@@ -269,9 +269,9 @@ impl Ribbon {
             let icon = |ui: &mut Ui| {
                 let (mark, _) =
                     ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
-                icons::paint(ui.painter(), icons::BOLT, mark, palette.secondary);
+                icons::paint(ui.painter(), icons::BOLT, mark, palette.readable());
             };
-            let label = size(RichText::new(label)).color(palette.secondary);
+            let label = size(RichText::new(label)).color(palette.readable());
             let value = size(bold(ui, value));
             if ui.layout().prefer_right_to_left() {
                 ui.label(value);

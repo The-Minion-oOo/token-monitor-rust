@@ -522,7 +522,7 @@ fn draw_month_labels(
     buckets: &[Month],
 ) {
     let language = desktop_locale::language(ui);
-    let (small, color) = (font(ui, 10.0), Look::of(ui).muted);
+    let (small, color) = (font(ui, 10.0), Look::of(ui).text.gamma_multiply(0.56));
     let slot = plot.width() / buckets.len() as f32;
     let span_years = buckets
         .first()

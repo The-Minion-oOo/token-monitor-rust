@@ -1257,7 +1257,7 @@ fn usage_card(
         ui.label(
             RichText::new(cost)
                 .size(scaled(ui, 12.0))
-                .color(palette.secondary),
+                .color(palette.readable()),
         );
     };
     let details = |ui: &mut Ui| {
@@ -1505,7 +1505,7 @@ impl Overview {
     ) -> Option<(Tool, String)> {
         let palette = Palette::workspace(ui);
         if let Some(status) = status {
-            ui.small(RichText::new(status).color(palette.secondary));
+            ui.small(RichText::new(status).color(palette.readable()));
         }
         let projects = report.map_or(&[][..], |report| report.rows.as_slice());
         let mut open = None;
@@ -1606,9 +1606,9 @@ fn show_sessions(ui: &mut Ui, project: &Project, names: &[HomeSession]) -> Optio
 fn stage_label(ui: &mut Ui, label: &str, count: usize) {
     let palette = Palette::workspace(ui);
     ui.horizontal(|ui| {
-        ui.small(RichText::new(label).color(palette.secondary));
+        ui.small(RichText::new(label).color(palette.readable()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.small(RichText::new(count.to_string()).color(palette.secondary));
+            ui.small(RichText::new(count.to_string()).color(palette.readable()));
         });
     });
 }

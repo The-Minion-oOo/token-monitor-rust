@@ -237,7 +237,7 @@ pub(super) fn draw(
         {
             palette.text.gamma_multiply(0.82)
         } else {
-            palette.secondary
+            palette.readable()
         };
         let at = pos2(inner.right(), line);
         let width = inner.width();
@@ -269,7 +269,7 @@ pub(super) fn draw(
     let color = if strong {
         palette.text.gamma_multiply(0.9)
     } else {
-        palette.secondary
+        palette.readable()
     };
     let width = end.left() - 6.0 - x;
     drawer::text(
@@ -414,7 +414,7 @@ pub(super) fn details(ui: &mut Ui, graph: &Graph, node: &Node, data: &Data<'_>) 
     let palette = Palette::workspace(ui);
     let points = scaled(ui, 11.0);
     let small = |text: &str| RichText::new(text).size(points);
-    let muted = |text: &str| small(text).color(palette.secondary);
+    let muted = |text: &str| small(text).color(palette.readable());
     ui.set_width(236.0);
     ui.label(bold(ui, &node.label).size(scaled(ui, 13.0)));
     let device = (graph.devices().len() == 1).then(|| graph.devices()[0].label.clone());

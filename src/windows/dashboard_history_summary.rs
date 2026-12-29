@@ -134,11 +134,11 @@ impl Summary {
             ui.columns(columns, |cells| {
                 for (index, (ui, (label, value))) in cells.iter_mut().zip(rows).enumerate() {
                     let cell = ui.max_rect();
-                    ui.spacing_mut().item_spacing.y = 6.5;
+                    ui.spacing_mut().item_spacing.y = 3.5;
                     self.value(ui, *label, value.as_deref().unwrap_or("—"), display);
                     ui.vertical_centered(|ui| {
                         let name = RichText::new(language.text(*label)).size(scaled(ui, 10.5));
-                        ui.add(egui::Label::new(name.color(palette.secondary)).truncate());
+                        ui.add(egui::Label::new(name.color(palette.readable())).truncate());
                     });
                     if index > 0 {
                         let middle = (cell.top() + ui.min_rect().bottom()) * 0.5;
