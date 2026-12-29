@@ -1851,7 +1851,6 @@ impl State {
             return Err(super::STOPPED);
         }
 
-        // From here on nothing can fail any more.
         let mut gained = Vec::new();
         if !missing.is_empty() {
             for (key, kept) in &live {
@@ -1867,6 +1866,17 @@ impl State {
             begun.entry(key.0).or_default().extend(start);
         }
         let sources = Sources::of(scan.config, tools);
+        let antigravity_forks = if self.sources.away(&sources, Tool::Antigravity) {
+            Vec::new()
+        } else if tools.contains(&Tool::Antigravity) {
+            self.antigravity_fork_rows(scan, &missing, &live)
+        } else {
+            Vec::new()
+        };
+        if (scan.cancelled)() {
+            return Err(super::STOPPED);
+        }
+        // From here on nothing can fail any more.
         for (tool, id) in missing {
             let superseded = id.len() >= 16 && elsewhere(&id);
             let Some(sessions) = self.sessions.get_mut(&tool) else {
@@ -1885,7 +1895,7 @@ impl State {
             }
             kept.gone = true;
             // Its log can still be there, so no other session took over its messages.
-            if self.sources.away(&sources, tool) {
+            if tool == Tool::Antigravity || self.sources.away(&sources, tool) {
                 continue;
             }
             // One other log can have a copy of these messages, which counts there from now on.
@@ -1903,6 +1913,16 @@ impl State {
                 }
             }
         }
+        if let Some(sessions) = self.sessions.get_mut(&Tool::Antigravity) {
+            for (id, rows) in antigravity_forks {
+                if let Some(kept) = sessions.get_mut(&id).filter(|kept| kept.gone) {
+                    kept.rows = rows;
+                    if kept.rows.is_empty() {
+                        sessions.remove(&id);
+                    }
+                }
+            }
+        }
         for ((tool, id), kept) in live {
             self.sessions.entry(tool).or_default().insert(id, kept);
         }
@@ -1914,6 +1934,63 @@ impl State {
         self.zone = scan.zone.to_owned();
         self.through = Some(today);
         Ok(())
+    }
+
+    fn antigravity_fork_rows(
+        &self,
+        scan: &Scan<'_, impl Fn() -> bool>,
+        missing: &[Key],
+        live: &BTreeMap<Key, Kept>,
+    ) -> Vec<(String, Vec<Row>)> {
+        let tool = Tool::Antigravity;
+        let Some(saved) = self.sessions.get(&tool) else {
+            return Vec::new();
+        };
+        let live: BTreeMap<_, _> = live
+            .iter()
+            .filter(|((client, _), _)| *client == tool)
+            .map(|((_, id), session)| (id.as_str(), session))
+            .collect();
+        let missing: BTreeSet<_> = missing
+            .iter()
+            .filter(|(client, _)| *client == tool)
+            .map(|(_, id)| id.as_str())
+            .collect();
+        if live.is_empty() {
+            return Vec::new();
+        }
+        let archived: Vec<_> = saved
+            .iter()
+            .filter(|(id, old)| {
+                !live.contains_key(id.as_str()) && (old.gone || missing.contains(id.as_str()))
+            })
+            .collect();
+        if archived.is_empty() {
+            return Vec::new();
+        }
+        let archived_ids: Vec<_> = archived.iter().map(|(id, _)| id.as_str()).collect();
+        let live_ids: Vec<_> = live.keys().copied().collect();
+        let matches = crate::transcripts::archive_fork_candidates(
+            scan.config,
+            &archived_ids,
+            &live_ids,
+            scan.cancelled,
+        );
+        archived
+            .into_iter()
+            .filter_map(|(id, old)| {
+                let remaining = matches
+                    .get(id.as_str())?
+                    .iter()
+                    .filter_map(|id| old.without_covered_days(live.get(id)?))
+                    .min_by_key(|rows| {
+                        rows.iter()
+                            .map(|row| u128::from(row.tokens.total()))
+                            .sum::<u128>()
+                    })?;
+                Some((id.clone(), remaining))
+            })
+            .collect()
     }
 
     /// Which of these sessions only WSL has a log of. Only those that nothing is known about yet
@@ -2182,6 +2259,39 @@ impl State {
 }
 
 impl Kept {
+    /// Whole day and model groups can move to a proven fork once its live report covers them.
+    /// Keep groups outside that report, such as earlier days during a Today scan.
+    fn without_covered_days(&self, fork: &Self) -> Option<Vec<Row>> {
+        fn totals(rows: &[Row]) -> Option<BTreeMap<(Option<NaiveDate>, &str), Tokens>> {
+            let mut totals = BTreeMap::<_, Tokens>::new();
+            for row in rows {
+                totals
+                    .entry((row.day, row.model.as_ref()))
+                    .or_default()
+                    .add(row.tokens)
+                    .ok()?;
+            }
+            Some(totals)
+        }
+
+        let live = totals(&fork.rows)?;
+        let covered: BTreeSet<_> = totals(&self.rows)?
+            .into_iter()
+            .filter(|(group, expected)| {
+                live.get(group)
+                    .is_some_and(|actual| actual.checked_sub(*expected).is_some())
+            })
+            .map(|(group, _)| group)
+            .collect();
+        (!covered.is_empty()).then(|| {
+            self.rows
+                .iter()
+                .filter(|row| !covered.contains(&(row.day, row.model.as_ref())))
+                .cloned()
+                .collect()
+        })
+    }
+
     /// Puts all usage of a model on the last day.
     fn fold(&mut self) {
         let mut models = BTreeMap::<Arc<str>, Row>::new();
@@ -2731,6 +2841,7 @@ mod tests {
     use super::*;
     use crate::projects::ProjectRange;
     use chrono::{Days, TimeZone};
+    use std::fs;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct Fixture {
@@ -3278,6 +3389,159 @@ mod tests {
             fixture.save();
             assert_eq!(fixture.all().0, before.0 + twice);
         }
+    }
+
+    const AGY_PARENT: &str = "cd1e0000-0000-4000-8000-000000000001";
+    const AGY_FORK: &str = "ad870000-0000-4000-8000-000000000002";
+
+    fn antigravity_fixture() -> (Fixture, std::path::PathBuf) {
+        let mut fixture = Fixture::new();
+        fixture.restart(|config| config.antigravity_cache_ready = true);
+        let conversations = fixture
+            .config
+            .scanner_home
+            .join(".gemini/antigravity/conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        (fixture, conversations)
+    }
+
+    fn antigravity_db(folder: &Path, id: &str, responses: &[u8]) -> std::path::PathBuf {
+        let path = folder.join(format!("{id}.db"));
+        let rows: Vec<_> = responses
+            .iter()
+            .enumerate()
+            .map(|(index, response)| {
+                format!(
+                    "INSERT INTO gen_metadata VALUES ({index}, X'0a082206100a5a0272{response:02x}')"
+                )
+            })
+            .collect();
+        let statements: Vec<_> =
+            std::iter::once("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+                .chain(rows.iter().map(String::as_str))
+                .collect();
+        crate::transcripts::write_fixture(&path, &statements);
+        path
+    }
+
+    fn antigravity_log(fixture: &Fixture, id: &'static str, ago: u64, count: u64) -> Log {
+        Log {
+            tool: Tool::Antigravity,
+            model: "fixture-gemini",
+            at: Some(600),
+            ..fixture.log(id, ago, count, 0.0)
+        }
+    }
+
+    #[test]
+    fn antigravity_retains_a_removed_conversation_until_its_responses_are_covered() {
+        let transition = |known_parent, shared_response, same_workspace| {
+            let (mut fixture, conversations) = antigravity_fixture();
+            if known_parent {
+                antigravity_db(&conversations, AGY_PARENT, b"1");
+            }
+            fixture.set(vec![antigravity_log(&fixture, AGY_PARENT, 0, 100)]);
+            fixture.save();
+            assert_eq!(fixture.all().0, 100);
+
+            let fork = antigravity_db(
+                &conversations,
+                AGY_FORK,
+                if shared_response { b"13" } else { b"23" },
+            );
+            fixture.set(vec![Log {
+                project: if same_workspace { "shop" } else { "blog" },
+                ..antigravity_log(&fixture, AGY_FORK, 0, 150)
+            }]);
+            fixture.save();
+            let during = fixture.sums().map(|sum| sum.0);
+            if known_parent {
+                fs::remove_file(conversations.join(format!("{AGY_PARENT}.db"))).unwrap();
+            }
+            fs::remove_file(fork).unwrap();
+            fixture.set(Vec::new());
+            fixture.restart(|_| {});
+            fixture.save();
+            (during, fixture.sums().map(|sum| sum.0))
+        };
+        let transitions = [
+            transition(true, true, false),
+            transition(true, false, true),
+            transition(false, false, true),
+        ];
+        assert_eq!(
+            transitions,
+            [
+                ([150; 3], [150; 3]),
+                ([250; 3], [250; 3]),
+                ([250; 3], [250; 3])
+            ]
+        );
+    }
+
+    #[test]
+    fn antigravity_keeps_earlier_days_the_fork_report_did_not_read() {
+        let (mut fixture, conversations) = antigravity_fixture();
+        let parent = antigravity_db(&conversations, AGY_PARENT, b"12");
+        fixture.set(vec![
+            antigravity_log(&fixture, AGY_PARENT, 40, 70),
+            antigravity_log(&fixture, AGY_PARENT, 0, 30),
+        ]);
+        fixture.save();
+
+        let fork = antigravity_db(&conversations, AGY_FORK, b"123");
+        fixture.set(vec![antigravity_log(&fixture, AGY_FORK, 0, 50)]);
+        fixture.save();
+        assert_eq!(fixture.sums().map(|sum| sum.0), [50, 50, 120]);
+        fs::remove_file(parent).unwrap();
+        fs::remove_file(fork).unwrap();
+        fixture.set(Vec::new());
+        fixture.restart(|_| {});
+        fixture.save();
+        assert_eq!(fixture.sums().map(|sum| sum.0), [50, 50, 120]);
+    }
+
+    #[test]
+    fn antigravity_counts_a_chain_of_forks_once_after_the_files_are_removed() {
+        const NEWER: &str = "1a000000-0000-4000-8000-000000000003";
+        let (mut fixture, conversations) = antigravity_fixture();
+        let parent = antigravity_db(&conversations, AGY_PARENT, b"12");
+        fixture.set(vec![antigravity_log(&fixture, AGY_PARENT, 0, 100)]);
+        fixture.save();
+        let fork = antigravity_db(&conversations, AGY_FORK, b"123");
+        fixture.set(vec![antigravity_log(&fixture, AGY_FORK, 0, 150)]);
+        fixture.save();
+        assert_eq!(fixture.all().0, 150);
+        fs::remove_file(parent).unwrap();
+        let newer = antigravity_db(&conversations, NEWER, b"1234");
+        fixture.set(vec![antigravity_log(&fixture, NEWER, 0, 180)]);
+        fixture.save();
+        assert_eq!(fixture.all().0, 180);
+        fs::remove_file(fork).unwrap();
+        fs::remove_file(newer).unwrap();
+        fixture.set(Vec::new());
+        fixture.restart(|_| {});
+        fixture.save();
+        assert_eq!(fixture.sums().map(|sum| sum.0), [180; 3]);
+    }
+
+    #[test]
+    fn antigravity_retries_when_the_parent_database_becomes_readable() {
+        let (mut fixture, conversations) = antigravity_fixture();
+        let parent = conversations.join(format!("{AGY_PARENT}.db"));
+        fs::write(&parent, b"unreadable database").unwrap();
+        fixture.set(vec![antigravity_log(&fixture, AGY_PARENT, 0, 100)]);
+        fixture.save();
+        antigravity_db(&conversations, AGY_FORK, b"123");
+        fixture.set(vec![antigravity_log(&fixture, AGY_FORK, 0, 150)]);
+        fixture.save();
+        assert_eq!(fixture.all().0, 250);
+
+        fs::remove_file(parent).unwrap();
+        antigravity_db(&conversations, AGY_PARENT, b"12");
+        fixture.restart(|_| {});
+        fixture.save();
+        assert_eq!(fixture.sums().map(|sum| sum.0), [150; 3]);
     }
 
     #[test]

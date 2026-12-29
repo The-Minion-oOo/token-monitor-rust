@@ -6,7 +6,7 @@ use super::{
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Session, Tool, shared_model_label};
 use chrono::{DateTime, Utc};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -301,6 +301,125 @@ fn generation(data: &[u8]) -> Option<Generation> {
             .or_else(|| varint(&mut root.bytes(2)?).filter(|step| *step < 1 << 53)),
         turn,
     })
+}
+
+/// Each archived conversation requires a full response-ID match in a single live conversation.
+pub(crate) fn archive_fork_candidates<'a>(
+    config: &Config,
+    archived: &[&'a str],
+    live: &[&'a str],
+    cancelled: &impl Fn() -> bool,
+) -> BTreeMap<&'a str, Vec<&'a str>> {
+    let folders = config.antigravity_conversations(&RunningDistributions::default());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let stop = || cancelled() || Instant::now() >= deadline;
+    let mut remaining_bytes = LINE_LIMIT as usize;
+    let mut read = |id: &str| {
+        if stop() || remaining_bytes == 0 || !is_conversation_uuid(id) {
+            return None;
+        }
+        let name = format!("{id}.db");
+        let mut responses = BTreeSet::new();
+        let complete = folders.iter().all(|folder| {
+            let path = folder.join(&name);
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() && ordinary(&meta) => {
+                    read_response_ids(&path, &stop, &mut remaining_bytes, &mut responses)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                _ => false,
+            }
+        });
+        (complete && !responses.is_empty()).then_some(responses)
+    };
+    let archived: Vec<_> = archived
+        .iter()
+        .take_while(|_| !stop())
+        .filter_map(|&id| Some((id, read(id)?)))
+        .collect();
+    if archived.is_empty() {
+        return BTreeMap::new();
+    }
+    let live: Vec<_> = live
+        .iter()
+        .take_while(|_| !stop())
+        .filter_map(|&id| Some((id, read(id)?)))
+        .collect();
+    archived
+        .into_iter()
+        .take_while(|_| !stop())
+        .filter_map(|(id, responses)| {
+            let forks: Vec<_> = live
+                .iter()
+                .take_while(|_| !stop())
+                .filter(|(_, held)| {
+                    responses
+                        .iter()
+                        .all(|response| !stop() && held.contains(response))
+                })
+                .map(|(fork, _)| *fork)
+                .collect();
+            (!forks.is_empty()).then_some((id, forks))
+        })
+        .collect()
+}
+
+fn read_response_ids(
+    path: &Path,
+    stop: &impl Fn() -> bool,
+    remaining_bytes: &mut usize,
+    responses: &mut BTreeSet<String>,
+) -> bool {
+    let Some(db) = Database::open(path).filter(Database::begin) else {
+        return false;
+    };
+    let Some(mut rows) =
+        db.prepare(c"SELECT CASE WHEN length(data) <= 16777216 THEN data END FROM gen_metadata")
+    else {
+        return false;
+    };
+    db.with_progress(stop, || {
+        rows.rows(|row| {
+            let Some(bytes) = row.blob(0).filter(|_| !stop()) else {
+                return false;
+            };
+            match usage_response_id(bytes) {
+                None => return false,
+                Some(None) => (),
+                Some(Some(response)) if !responses.contains(response) => {
+                    let Some(left) =
+                        remaining_bytes.checked_sub(response.len() + size_of::<String>())
+                    else {
+                        return false;
+                    };
+                    responses.insert(response.to_owned());
+                    *remaining_bytes = left;
+                }
+                Some(Some(_)) => (),
+            }
+            true
+        })
+    })
+}
+
+/// `None` means the data cannot establish identity. An ordinary row without usage has no ID.
+fn usage_response_id(bytes: &[u8]) -> Option<Option<&str>> {
+    let event = Fields::parse(bytes)?;
+    let Some(model) = event.bytes(1) else {
+        return Some(None);
+    };
+    let Some(usage) = Fields::parse(model)?.bytes(4) else {
+        return Some(None);
+    };
+    let usage = Fields::parse(usage)?;
+    if [2, 3, 4, 5, 9, 10]
+        .iter()
+        .all(|field| usage.count(*field) == 0)
+    {
+        return Some(None);
+    }
+    let id = std::str::from_utf8(usage.bytes(11)?).ok()?;
+    (!id.trim().is_empty()).then_some(Some(id))
 }
 
 /// The generations, and how the steps find them.
