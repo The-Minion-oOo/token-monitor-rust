@@ -29,7 +29,7 @@
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/story/looks-dark.webp"><img src="docs/assets/story/looks-light.webp" width="100%" alt="The same Home view in the Dark, Light and Classic themes."></picture>
 
-<p align="center"><sub>These pictures use sample data and show the Windows app. The macOS and Linux apps are smaller for now, and the same pages are <b>coming soon</b> to them.</sub></p>
+<p align="center"><sub>These pictures use sample data and show the Windows app. macOS and Linux get the same pages with the next preview.</sub></p>
 
 ## Performance
 
@@ -137,7 +137,7 @@ Pick your file from the [desktop releases](https://github.com/The-Minion-oOo/tok
 You don’t need an account. The preview packages are unsigned, so Windows or macOS may warn you on first launch. [Package details and checksums](docs/DESKTOP_PACKAGES.md)
 
 > [!NOTE]
-> **This is a preview.** Windows has the most features, and you can try it on macOS and Linux too. The pictures show the Windows app. It keeps its own data, so you can run it next to [Javis’s original Token Monitor](https://github.com/Javis603/token-monitor).
+> **This is a preview.** The macOS and Linux apps in Preview 6 are smaller than the Windows app. The next preview has the same app on all three systems. It keeps its own data, so you can run it next to [Javis’s original Token Monitor](https://github.com/Javis603/token-monitor).
 
 ## Documentation
 
