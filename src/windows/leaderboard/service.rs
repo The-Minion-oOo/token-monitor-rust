@@ -68,6 +68,8 @@ pub(super) enum Sort {
 }
 
 impl Sort {
+    pub(super) const ALL: [Self; 2] = [Self::Tokens, Self::Cost];
+
     pub(super) fn other(self) -> Self {
         match self {
             Self::Tokens => Self::Cost,

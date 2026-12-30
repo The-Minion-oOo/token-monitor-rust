@@ -143,6 +143,7 @@ pub(crate) const EXTERNAL_LINK: Icon =
     line("M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6");
 pub(crate) const ARROW_LEFT: Icon = line("m12 19-7-7 7-7M19 12H5");
 pub(crate) const SORT: Icon = line("m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16");
+pub(crate) const BOTH_WAYS: Icon = line("M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4");
 /// One line with an arrow at both ends.
 pub(crate) const SORT_LINE: Icon = line("M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4");
 /// The bolt of the live rate, from Basil Icons.
@@ -489,6 +490,7 @@ mod tests {
             EXTERNAL_LINK,
             ARROW_LEFT,
             SORT,
+            BOTH_WAYS,
             SEARCH,
             CHEVRON_LEFT,
             CHEVRON_RIGHT,
