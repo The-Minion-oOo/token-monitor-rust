@@ -326,7 +326,7 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
             });
         });
     }
-    ui.add_space(7.0);
+    ui.add_space(if counted.len() > 1 { 13.0 } else { 7.0 });
     let left = super::value_now(language, window, false, now);
     let title = super::window_title(language, account.provider, window, windows);
     let reading = format!("{title} · {left}");

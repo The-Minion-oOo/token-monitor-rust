@@ -355,7 +355,6 @@ impl<'a> Panel<'a> {
         let mut lines = Vec::new();
         if classic {
             // Two beside each other, and one alone as wide as the card.
-            fixed(ui, 2.0);
             let (indent, gap) = if bars { (0.0, 10.0) } else { (INDENT, 16.0) };
             for (index, pair) in rows.chunks(2).enumerate() {
                 if index > 0 {

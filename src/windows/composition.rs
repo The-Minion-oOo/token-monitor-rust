@@ -765,7 +765,9 @@ pub(super) fn preview(
     let parts = if parts.is_empty() { &icon[..] } else { parts };
     if let Some((texture, size)) = texture(ui, (salt, "preview"), parts, 26.0, draw, look) {
         ordered_rows::strip(ui, |ui| {
-            let image = ui.add(egui::Image::new((texture, size)).shrink_to_fit());
+            // A picture wider than the strip gets smaller. None gets larger.
+            let fits = (ui.available_width() / size.x).min(1.0);
+            let image = ui.add(egui::Image::new((texture, size)).fit_to_exact_size(size * fits));
             let share = |text: &Text| text.text.ends_with('%');
             let limits = parts.iter().any(|part| match part {
                 Part::Bars { .. } => true,
