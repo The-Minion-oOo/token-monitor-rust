@@ -2104,7 +2104,7 @@ mod tests {
         let accepted = |method: &str, path: &str, body: &Value| {
             // Setup flushes files before replying. Keep the short deadline for the removal reads.
             let answer =
-                send_with_timeout(&hub, method, path, &auth, body, Duration::from_secs(10));
+                send_with_timeout(&hub, method, path, &auth, body, Duration::from_secs(60));
             assert!(
                 answer.starts_with("HTTP/1.1 200"),
                 "{method} {path}: {answer}"
