@@ -165,7 +165,8 @@ pub(super) fn draw(
                 f32::INFINITY,
                 egui::TextStyle::Body,
             );
-        (text.size().x + 2.0 * ui.spacing().button_padding.x + 2.0)
+        // With the icon, the arrow and the room at both ends.
+        (text.size().x + 50.0)
             .ceil()
             .clamp(60.0, if narrow { 132.0 } else { 240.0 })
             .min((ui.available_width() - 350.0).max(60.0))

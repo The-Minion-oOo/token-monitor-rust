@@ -1,10 +1,13 @@
 use super::{Period, Text, desktop_locale};
+use crate::desktop_look::icons;
+use crate::device_kind::Kind;
 use crate::hub::history::dashboard::trends::TrendDays;
 use crate::hub::history::dashboard::{DerivedRange, DeviceHistories};
 use crate::hub::{AggregatePeriod, DeviceAccounting, DeviceReport, DeviceSummary};
 use crate::live_rate::{Rate, RateUnit};
 use crate::usage::{ByTool, OverviewCounts};
 use crate::windows::appearance::Palette;
+use crate::windows::device_icons;
 use crate::windows::usage_query::Answer;
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use eframe::egui::{self, Rect, Ui};
@@ -204,34 +207,25 @@ pub(in crate::windows) struct Picker {
 }
 
 impl Picker {
-    fn detail(&self, ui: &Ui, tokens: Option<u128>, rate: Option<(Rate, Instant)>) -> String {
+    /// The tokens of a device and its share of all.
+    fn amounts(&self, ui: &Ui, tokens: Option<u128>) -> [String; 2] {
         let language = desktop_locale::language(ui);
         let units = crate::windows::detail_tokens::Mode::read(ui);
-        let amount = tokens.map_or_else(
-            || "—".to_owned(),
-            |tokens| units.compact_count(tokens, language),
-        );
         let share = tokens
             .zip(self.total.filter(|&total| total > 0 && !self.partial))
             .map(|(tokens, total)| format!("{:.0}%", tokens as f64 * 100.0 / total as f64));
-        let now = Instant::now();
-        let rate = rate
-            .filter(|(_, expiry)| now < *expiry)
-            .map(|(rate, expiry)| {
-                ui.ctx()
-                    .request_repaint_after(expiry.saturating_duration_since(now));
-                let unit = RateUnit::TokensPerSecond;
-                format!(
-                    "{} {}",
-                    crate::windows::token_rate::amount(ui, rate.value(unit)),
-                    unit.label()
-                )
-            });
-        [Some(amount), share, rate]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ")
+        let amount = tokens.map(|tokens| units.compact_count(tokens, language));
+        [amount, share].map(|text| text.unwrap_or_else(|| "—".to_owned()))
+    }
+
+    /// How fast a device writes, while that is known.
+    fn rate(&self, ui: &Ui, id: &str) -> Option<String> {
+        let (rate, expiry) = self.rates.get(id)?;
+        let left = expiry.checked_duration_since(Instant::now())?;
+        ui.ctx().request_repaint_after(left);
+        let unit = RateUnit::TokensPerSecond;
+        let rate = crate::windows::token_rate::amount(ui, rate.value(unit));
+        Some(format!("{rate} {}", unit.label()))
     }
 }
 
@@ -761,16 +755,45 @@ impl State {
             return (Rect::ZERO, None, false);
         };
         let title = language.text(Text::DashboardDevices);
-        let trigger = ui
-            .add_sized(
-                [width, 26.0],
-                egui::Button::new(egui::RichText::new(label).font(font)).truncate(),
-            )
-            .on_hover_text(label);
+        let (_, trigger) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::click());
+        let trigger = trigger.on_hover_text(label);
+        let kind = match &self.scope {
+            Scope::All => None,
+            Scope::Local => Some(device_icons::this(ui.ctx())),
+            Scope::Peer(id) => self
+                .peer(id)
+                .map(|peer| device_icons::peer(ui.ctx(), id, peer.kind)),
+        };
+        let look = crate::desktop_look::Look::of(ui);
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&trigger));
+        if open || trigger.hovered() || trigger.has_focus() {
+            ui.painter()
+                .rect_filled(trigger.rect, 6, look.overlay(0.09));
+        }
+        let (left, right) = (trigger.rect.left() + 7.0, trigger.rect.right() - 7.0);
+        let middle = trigger.rect.center().y;
+        device_sign(ui, kind, egui::pos2(left + 6.0, middle), look.text);
+        crate::windows::dashboard_drawer::text(
+            ui,
+            egui::pos2(left + 18.0, middle),
+            egui::Align2::LEFT_CENTER,
+            label,
+            font,
+            look.text,
+            (right - left - 34.0).max(1.0),
+        );
+        let arrow =
+            Rect::from_center_size(egui::pos2(right - 5.0, middle), egui::Vec2::splat(10.0));
+        let icon = if open {
+            icons::CHEVRON_UP
+        } else {
+            icons::CHEVRON_DOWN
+        };
+        icons::paint(ui.painter(), icon, arrow, look.text.gamma_multiply(0.65));
         trigger.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title}, {label}"))
         });
-        let width = (ui.ctx().viewport_rect().width() - 16.0).clamp(1.0, 296.0);
+        let width = (ui.ctx().viewport_rect().width() - 16.0).clamp(1.0, 250.0);
         let height = (ui.ctx().viewport_rect().height() - 70.0).max(1.0);
         let palette = Palette::workspace(ui);
         let picker =
@@ -797,7 +820,16 @@ impl State {
                             (1, Scope::Local, crate::windows::devices::computer_name()),
                         ] {
                             let selected = self.scope == key;
-                            let text = if index == 0 {
+                            let tokens = |picker: &Picker| {
+                                let tokens = if index == 0 {
+                                    picker.total
+                                } else {
+                                    picker.local
+                                };
+                                picker.amounts(ui, tokens)
+                            };
+                            let amounts = picker.map(tokens);
+                            let (kind, sub) = if index == 0 {
                                 let (online, total) = self.feed.as_ref().map_or((1, 1), |feed| {
                                     let online = feed
                                         .peers()
@@ -810,23 +842,17 @@ impl State {
                                     .phrase("{online}/{total} online")
                                     .replace("{online}", &language.count(online as u128))
                                     .replace("{total}", &language.count(total as u128));
-                                let first = format!("{name} · {availability}");
-                                match picker {
-                                    Some(picker) => format!(
-                                        "{first}\n{}",
-                                        picker.detail(ui, picker.total, None)
-                                    ),
-                                    None => first,
-                                }
+                                (None, availability)
                             } else {
-                                picker.map_or_else(
-                                    || name.to_owned(),
-                                    |picker| {
-                                        format!("{name}\n{}", picker.detail(ui, picker.local, None))
-                                    },
-                                )
+                                let you = language.text(Text::DashboardYou);
+                                let system = crate::this_system::release().0;
+                                let kind = device_icons::this(ui.ctx());
+                                (Some(kind), format!("{you} · {system}"))
                             };
-                            let response = row(ui, &text, selected);
+                            let response = row(ui, kind, [name, &sub], amounts, selected);
+                            if index == 0 {
+                                ui.separator();
+                            }
                             if selected {
                                 selected_index = index;
                             }
@@ -836,7 +862,6 @@ impl State {
                             controls.push(response);
                         }
                         if let Some(feed) = &self.feed {
-                            ui.separator();
                             let key = match period {
                                 Period::Today => Some("today"),
                                 Period::Month => Some("month"),
@@ -848,35 +873,29 @@ impl State {
                                 ui.push_id(&device.id, |ui| {
                                     let selected =
                                         matches!(&self.scope, Scope::Peer(id) if *id == device.id);
-                                    let amount = key
-                                        .filter(|_| feed.ready)
-                                        .and_then(|key| device.accounting(key, now));
-                                    let label = amount.map_or_else(
-                                        || device.name.clone(),
-                                        |amount| {
-                                            format!(
-                                                "{}  {}",
-                                                device.name,
-                                                language.count(amount.tokens)
-                                            )
-                                        },
-                                    );
-                                    let detail = picker.map(|picker| {
-                                        picker.detail(
-                                            ui,
-                                            picker.peers.get(&device.id).copied().flatten(),
-                                            picker.rates.get(&device.id).copied(),
-                                        )
-                                    });
-                                    let name = if device.stale {
-                                        format!("{} · {}", device.name, language.phrase("Stale"))
-                                    } else {
-                                        device.name.clone()
+                                    let amounts = match picker {
+                                        Some(picker) => {
+                                            let tokens = picker.peers.get(&device.id);
+                                            Some(picker.amounts(ui, tokens.copied().flatten()))
+                                        }
+                                        None => key
+                                            .filter(|_| feed.ready)
+                                            .and_then(|key| device.accounting(key, now))
+                                            .map(|amount| {
+                                                [language.count(amount.tokens), String::new()]
+                                            }),
                                     };
-                                    let label =
-                                        detail.map_or(label, |detail| format!("{name}\n{detail}"));
-                                    let response =
-                                        row(ui, &label, selected).on_hover_text(&device.name);
+                                    let sub = if device.stale {
+                                        language.phrase("Stale").to_owned()
+                                    } else {
+                                        picker
+                                            .and_then(|picker| picker.rate(ui, &device.id))
+                                            .unwrap_or_else(|| device.system.clone())
+                                    };
+                                    let kind =
+                                        device_icons::peer(ui.ctx(), &device.id, device.kind);
+                                    let names = [device.name.as_str(), &sub];
+                                    let response = row(ui, Some(kind), names, amounts, selected);
                                     if selected {
                                         selected_index = index + 2;
                                     }
@@ -935,39 +954,71 @@ impl State {
     }
 }
 
-fn row(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    let Some((name, detail)) = label.split_once('\n') else {
-        return ui.add_sized(
-            [ui.available_width(), 26.0],
-            egui::Button::selectable(selected, label).truncate(),
-        );
-    };
-    let height = crate::desktop_look::scaled(ui, 40.0);
-    let button = ui.add_sized(
-        [ui.available_width(), height],
-        egui::Button::selectable(selected, ""),
-    );
+/// The icon of a device, or the one for all of them.
+fn device_sign(ui: &Ui, kind: Option<Kind>, center: egui::Pos2, color: egui::Color32) {
+    match kind {
+        Some(kind) => device_icons::paint(ui, kind, center, 12.0, color),
+        None => {
+            crate::desktop_look::marks::paint_named(ui, "system-fleet", center, 12.0, color);
+        }
+    }
+}
+
+/// A device with its name above what it is or does, and at the end its tokens and their share.
+fn row(
+    ui: &mut Ui,
+    kind: Option<Kind>,
+    [name, sub]: [&str; 2],
+    amounts: Option<[String; 2]>,
+    selected: bool,
+) -> egui::Response {
+    use crate::desktop_look::{font, scaled};
+    use egui::{Align2, pos2};
+
+    let size = [ui.available_width(), scaled(ui, 40.0)];
+    let button = ui.add_sized(size, egui::Button::selectable(selected, ""));
     let palette = Palette::workspace(ui);
-    let width = (button.rect.width() - 16.0).max(1.0);
-    for (text, y, size, color) in [
-        (name, -8.0, 11.5, palette.text),
-        (detail, 8.0, 10.0, palette.secondary),
-    ] {
-        crate::windows::dashboard_drawer::text(
-            ui,
-            egui::pos2(
-                button.rect.left() + 8.0,
-                button.rect.center().y + crate::desktop_look::scaled(ui, y),
-            ),
-            egui::Align2::LEFT_CENTER,
-            text,
-            crate::desktop_look::font(ui, size),
+    let ink = if selected {
+        palette.accent
+    } else {
+        palette.text
+    };
+    let quiet = palette.secondary;
+    let middle = button.rect.center().y;
+    device_sign(ui, kind, pos2(button.rect.left() + 16.0, middle), ink);
+    let write = |x: f32, down: f32, align, words: &str, size: f32, color, room: f32| {
+        let at = pos2(x, middle + scaled(ui, down));
+        let font = font(ui, size);
+        crate::windows::dashboard_drawer::text(ui, at, align, words, font, color, room.max(1.0))
+    };
+    let mut right = button.rect.right() - 8.0;
+    if let Some([amount, share]) = &amounts {
+        if !share.is_empty() {
+            write(right, 0.0, Align2::RIGHT_CENTER, share, 10.0, quiet, 60.0);
+            right -= scaled(ui, 28.0) + 8.0;
+        }
+        let ink = ink.gamma_multiply(0.9);
+        let taken = write(right, 0.0, Align2::RIGHT_CENTER, amount, 11.0, ink, 110.0);
+        right = taken.left() - 8.0;
+    }
+    let left = button.rect.left() + 32.0;
+    for (words, down, size, color) in [(name, -8.0, 11.5, ink), (sub, 8.0, 10.0, quiet)] {
+        write(
+            left,
+            down,
+            Align2::LEFT_CENTER,
+            words,
+            size,
             color,
-            width,
+            right - left,
         );
     }
-    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
-    button.on_hover_text(label)
+    let [amount, share] = amounts.unwrap_or_default();
+    let label = [name, sub, &amount, &share];
+    let label: Vec<_> = label.into_iter().filter(|part| !part.is_empty()).collect();
+    let label = label.join(", ");
+    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &label));
+    button.on_hover_text(name)
 }
 
 #[cfg(test)]

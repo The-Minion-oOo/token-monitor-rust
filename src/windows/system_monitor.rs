@@ -509,7 +509,7 @@ impl Page {
         } else {
             next.x -= 4.0;
         }
-        let rect = Rect::from_x_y_ranges(at.x - 5.0..=next.x + 17.0, at.y - 11.0..=at.y + 11.0);
+        let rect = Rect::from_x_y_ranges(at.x - 5.0..=next.x + 15.0, at.y - 11.0..=at.y + 11.0);
         let trigger = ui.interact(rect, ui.scope_id().with("sessions"), Sense::click());
         let name = format!("{} {}", phrase(ui, "Sessions"), machine.sessions);
         trigger.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
@@ -520,7 +520,7 @@ impl Page {
             ui.painter().set(behind, fill);
         }
         focus_ring(ui, &trigger, rect, 6);
-        let arrow = Rect::from_center_size(next + vec2(6.0, 0.0), Vec2::splat(12.0));
+        let arrow = Rect::from_center_size(next + vec2(5.0, 0.0), Vec2::splat(10.0));
         let icon = if open {
             icons::CHEVRON_UP
         } else {
@@ -973,7 +973,7 @@ fn card(
     let look = Look::of(ui);
     let dark = ui.visuals().dark_mode;
     let window = ui.ctx().viewport_rect().width();
-    let height = if reading.is_some() { 165.0 } else { 67.0 };
+    let height = if reading.is_some() { 183.0 } else { 67.0 };
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
     let name = machine.map_or(id, |machine| &machine.name);
     let id = ui.scope_id().with(("device", id));
@@ -992,7 +992,7 @@ fn card(
     };
     bordered(ui.painter(), rect, 17, fill, line);
     focus_ring(ui, &pressed, rect, 17);
-    let down = if reading.is_some() { 19.0 } else { 14.0 };
+    let down = if reading.is_some() { 20.5 } else { 14.0 };
     let inner = rect.shrink2(vec2(23.0, down));
     let quiet = look.readable();
     let text = if reading.is_some() { look.text } else { quiet };
@@ -1001,7 +1001,8 @@ fn card(
     let kind = machine.map_or(Kind::Desktop, |machine| machine.kind);
     device_icons::paint(ui, kind, pos2(inner.left() + 11.5, middle), 23.0, text);
     let mut right = inner.right();
-    if let Some(rate) = machine.and_then(|machine| machine.rate) {
+    if let Some(machine) = machine.filter(|machine| !machine.stale) {
+        let rate = machine.rate.unwrap_or(0.0);
         let unit = cut(ui, " tok/s", font(ui, 12.0), quiet, 100.0);
         right = put(ui, pos2(right, middle + 1.0), Align2::RIGHT_CENTER, unit).left();
         let ink = if rate.round() > 0.0 { text } else { quiet };
