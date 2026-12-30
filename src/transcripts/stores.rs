@@ -2,7 +2,7 @@
 //! started a subagent, and how full the context window is.
 
 use super::sqlite::{Statement, beside, read_store};
-use super::{SessionSource, Sources, clean_title, open_local, ordinary, t3};
+use super::{SessionSource, Sources, antigravity, clean_title, open_local, ordinary, t3};
 use crate::session_activity::{Context, complete_lines, read_tail};
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Tool, session_stores, t3_databases};
@@ -143,7 +143,13 @@ impl Stores {
         wanted.retain(|tool, _| contexts || !only_contexts(*tool));
         let mut found = Vec::new();
         let mut roots = BTreeMap::<Tool, Vec<PathBuf>>::new();
-        for (tool, path) in session_stores(config) {
+        let mut stores = session_stores(config);
+        if wanted.contains_key(&Tool::Antigravity) {
+            let folders = config.antigravity_conversations(running).into_iter();
+            let lists = folders.map(|folder| folder.with_file_name(antigravity::LIST));
+            stores.extend(lists.map(|path| (Tool::Antigravity, path)));
+        }
+        for (tool, path) in stores {
             let Some(ids) = wanted.get(&tool).filter(|_| running.reaches(&path)) else {
                 continue;
             };
@@ -194,6 +200,7 @@ impl Stores {
                 source.title = source.title.take().or(fact.title);
                 source.parent = source.parent.take().or(fact.parent);
                 source.context = source.context.or(fact.context);
+                source.ended = source.ended.or(fact.ended);
             }
         }
         #[cfg(windows)]
@@ -489,6 +496,13 @@ fn database(
     ids: &BTreeSet<&str>,
     stop: impl Fn() -> bool,
 ) -> Option<Facts> {
+    if tool == Tool::Antigravity {
+        let folder = path.parent().and_then(Path::file_name);
+        let current = folder.is_none_or(|name| name != "antigravity-backup");
+        return read_store(path, &antigravity::LIST_TABLES, stop, |db| {
+            antigravity::listed(db, ids, current)
+        });
+    }
     #[cfg(windows)]
     if tool == Tool::OpenCode {
         return ["session_v2", "session"].into_iter().find_map(|table| {

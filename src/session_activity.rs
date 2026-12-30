@@ -26,6 +26,7 @@ const MAX_ROLLOUTS: usize = 24;
 #[cfg(any(target_os = "macos", test))]
 const RESUMED_CHECK: TimeDelta = TimeDelta::seconds(30);
 const TAIL_BYTES: u64 = 1024 * 1024;
+const LAST_LINES: u64 = 64 * 1024;
 const MAX_PENDING: usize = 32;
 
 #[cfg(any(target_os = "macos", test))]
@@ -424,12 +425,29 @@ fn read_codex_tail(file: File, len: u64, now: DateTime<Utc>) -> io::Result<Turn>
     Ok(turn)
 }
 
-pub(crate) fn read_tail(mut file: File, len: u64) -> io::Result<(Vec<u8>, bool)> {
-    let offset = len.saturating_sub(TAIL_BYTES);
+pub(crate) fn read_tail(file: File, len: u64) -> io::Result<(Vec<u8>, bool)> {
+    read_end(file, len, TAIL_BYTES)
+}
+
+fn read_end(mut file: File, len: u64, most: u64) -> io::Result<(Vec<u8>, bool)> {
+    let offset = len.saturating_sub(most);
     file.seek(SeekFrom::Start(offset.saturating_sub(1)))?;
     let mut bytes = Vec::new();
-    file.take(TAIL_BYTES + 1).read_to_end(&mut bytes)?;
+    file.take(most + 1).read_to_end(&mut bytes)?;
     Ok((bytes, offset > 0))
+}
+
+/// The time of the last line that has one. The scanner only knows when the last reply began.
+pub(crate) fn last_time(file: File, len: u64) -> Option<i64> {
+    let (bytes, partial) = read_end(file, len, LAST_LINES).ok()?;
+    let lines: Vec<_> = complete_lines(&bytes, partial).collect();
+    lines.into_iter().rev().find_map(|line| {
+        let entry: Value = serde_json::from_slice(line).ok()?;
+        let time = &entry["timestamp"];
+        let text = time.as_str().and_then(|text| text.parse().ok());
+        text.map(|at: DateTime<Utc>| at.timestamp_millis())
+            .or_else(|| time.as_i64())
+    })
 }
 
 pub(crate) fn complete_lines(bytes: &[u8], partial: bool) -> impl Iterator<Item = &[u8]> {

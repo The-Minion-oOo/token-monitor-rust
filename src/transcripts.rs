@@ -12,7 +12,7 @@ pub(crate) mod t3;
 
 pub(crate) use crate::platform::ordinary;
 use crate::platform::{is_at, open_ordinary, same_directory};
-use crate::session_activity::{Context, Reading, Setup, claude_setup, effort};
+use crate::session_activity::{Context, Reading, Setup, claude_setup, effort, last_time};
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Session, Tokens, Tool, buddy_roots, codex_work, shared_model_label};
 pub(crate) use antigravity::archive_fork_candidates;
@@ -207,6 +207,8 @@ pub struct SessionSource {
     pub(crate) context: Option<Context>,
     /// Whether the last turn is over, for a tool that writes it down.
     pub(crate) ended: Option<bool>,
+    /// The time of the last line of a log that names itself.
+    pub(crate) last_ms: Option<i64>,
 }
 
 pub type Sources = BTreeMap<(Tool, String), SessionSource>;
@@ -229,6 +231,7 @@ struct ClaudeTitle {
     generated: Option<String>,
     setup: Setup,
     progress: dsh::Progress,
+    last_ms: Option<i64>,
 }
 
 impl ClaudeTitle {
@@ -240,6 +243,7 @@ impl ClaudeTitle {
     fn fill(&self, source: &mut SessionSource) {
         source.title = self.custom.clone().or_else(|| self.generated.clone());
         source.setup = self.setup.clone();
+        source.last_ms = self.last_ms;
         // An earlier part of the log says nothing about now.
         if self.done {
             source.context = self.progress.context();
@@ -948,6 +952,12 @@ impl TitleCache {
                     false
                 }
             };
+            if state.done
+                && names_logs(source.tool)
+                && let Ok(file) = source.open()
+            {
+                state.last_ms = last_time(file, source.len);
+            }
         }
         state
     }
@@ -2332,6 +2342,7 @@ mod tests {
         let sources = &cache.sources;
         let source = &sources[&key];
         assert_eq!(source.title.as_deref(), Some("Inventory aisle review"));
+        assert_eq!(source.last_ms, Some(1_797_433_200_000));
         let turns = read_turns(source.transcript.as_ref().unwrap(), || false).unwrap();
         assert!(turns.complete);
         assert!(turns.rows.is_empty());

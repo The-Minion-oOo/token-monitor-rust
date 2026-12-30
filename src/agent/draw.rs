@@ -150,13 +150,18 @@ impl Look {
         if count < 1_000 {
             return count.to_string();
         }
-        let units = [(1_000, "K"), (1_000_000, "M"), (1_000_000_000, "B")];
+        let units = [
+            (1_000, "K"),
+            (1_000_000, "M"),
+            (1_000_000_000, "B"),
+            (1_000_000_000_000, "T"),
+        ];
         let tenths = |unit: u64| fixed(count as f64 / unit as f64, 10);
         // What would round to 1000 K is 1 M.
         let unit = units
             .iter()
             .find(|(unit, _)| tenths(*unit) < 10_000)
-            .unwrap_or(&units[2]);
+            .unwrap_or(&units[3]);
         let tenths = tenths(unit.0);
         let decimal = match tenths % 10 {
             0 => String::new(),
@@ -787,7 +792,7 @@ mod tests {
             (999_949, "999.9K"),
             (999_950, "1M"),
             (12_300_000_000, "12.3B"),
-            (5_000_000_000_000, "5000B"),
+            (5_000_000_000_000, "5T"),
         ] {
             assert_eq!(LOOK.compact(count), text);
             #[cfg(windows)]

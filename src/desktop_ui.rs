@@ -83,12 +83,12 @@ pub(crate) enum Units {
 }
 
 impl Units {
-    pub(crate) fn localized_suffixes(language: Language) -> Option<[&'static str; 2]> {
+    pub(crate) fn localized_suffixes(language: Language) -> Option<[&'static str; 3]> {
         match language {
-            Language::SimplifiedChinese => Some(["万", "亿"]),
-            Language::TraditionalChinese => Some(["萬", "億"]),
-            Language::Japanese => Some(["万", "億"]),
-            Language::Korean => Some(["만", "억"]),
+            Language::SimplifiedChinese => Some(["万", "亿", "万亿"]),
+            Language::TraditionalChinese => Some(["萬", "億", "兆"]),
+            Language::Japanese => Some(["万", "億", "兆"]),
+            Language::Korean => Some(["만", "억", "조"]),
             _ => None,
         }
     }
@@ -149,9 +149,19 @@ impl Compact {
         if !amount.is_finite() {
             return None;
         }
-        let western = [(1_000, "K"), (1_000_000, "M"), (1_000_000_000, "B")];
-        let localized = Units::localized_suffixes(self.language)
-            .map(|[small, large]| [(10_000, small), (100_000_000, large)]);
+        let western = [
+            (1_000_u64, "K"),
+            (1_000_000, "M"),
+            (1_000_000_000, "B"),
+            (1_000_000_000_000, "T"),
+        ];
+        let localized = Units::localized_suffixes(self.language).map(|[small, large, most]| {
+            [
+                (10_000_u64, small),
+                (100_000_000, large),
+                (1_000_000_000_000, most),
+            ]
+        });
         let localized = localized
             .as_ref()
             .filter(|_| self.units == Units::Localized);
@@ -164,7 +174,7 @@ impl Compact {
         loop {
             let (divisor, suffix) = table[index];
             let scaled = amount / divisor as f64;
-            let two = localized.is_some() && scaled < 10.0 || tray && suffix == "B";
+            let two = localized.is_some() && scaled < 10.0 || tray && index >= 2;
             let digits = decimals.map_or(if two { 2 } else { 1 }, u32::from);
             let power = 10_u128.pow(digits);
             let rounded = fixed(scaled, power);
@@ -207,7 +217,8 @@ mod tests {
             (1_250_000, "1.3M", "1.3M"),
             (999_950_000, "1B", "1.00B"),
             (1_254_000_000, "1.3B", "1.25B"),
-            (1_000_000_000_000, "1000B", "1000.00B"),
+            (999_949_000_000, "999.9B", "999.95B"),
+            (1_000_000_000_000, "1T", "1.00T"),
         ] {
             assert_eq!(western.count(tokens), short, "{tokens}");
             assert_eq!(western.tray_count(tokens), tray, "{tokens}");
@@ -231,7 +242,17 @@ mod tests {
             language: Language::Japanese,
         };
         assert_eq!(japanese.tray_count(20_000_u32), "2万");
-        assert!(western.count(u128::MAX).ends_with('B'));
+        for (language, trillions) in [
+            (Language::SimplifiedChinese, "1.25万亿"),
+            (Language::TraditionalChinese, "1.25兆"),
+            (Language::Japanese, "1.25兆"),
+            (Language::Korean, "1.25조"),
+        ] {
+            let units = Units::Localized;
+            let compact = Compact { units, language };
+            assert_eq!(compact.count(1_250_000_000_000_u64), trillions);
+        }
+        assert!(western.count(u128::MAX).ends_with('T'));
     }
 
     #[test]
