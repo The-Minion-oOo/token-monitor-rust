@@ -380,7 +380,9 @@ pub(crate) fn hero(ui: &mut Ui, title: &str, intro: &str, summary: &str, enabled
             });
             note(ui, if *enabled { summary } else { intro });
         });
-        let middle = text.response.rect.center().y;
+        // A long intro leaves the switch at its first lines.
+        let text = text.response.rect;
+        let middle = text.center().y.min(text.top() + 16.0);
         let place = Rect::from_center_size(egui::pos2(right - 20.0, middle), vec2(40.0, 24.0));
         let end = Layout::right_to_left(Align::Center);
         let mut end = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(end));
@@ -888,7 +890,10 @@ pub(crate) fn choices_with_reset<T: Copy + PartialEq>(
         }
         (pills(ui, value, options), reset)
     };
-    of_height(ui, SWITCH_ROW, |ui| ui.horizontal_wrapped(row).inner)
+    // Above its options the label takes less room than beside them.
+    let beside = text_width(ui, phrase(ui, label)) + width < ui.available_width();
+    let height = if beside { SWITCH_ROW } else { SWITCH_ROW - 8.0 };
+    of_height(ui, height, |ui| ui.horizontal_wrapped(row).inner)
 }
 
 fn pills<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
@@ -1426,7 +1431,7 @@ pub(crate) fn disclosure(
     let left = rect.left() + indent;
     let title_width = title.size().x;
     place(title, left);
-    let badge = (!badge.is_empty()).then(|| tag(ui, badge, room - title_width - 20.0));
+    let badge = (!badge.is_empty()).then(|| tag(ui, badge, room - title_width - 17.0));
     if let Some(badge) = badge.filter(|badge| badge.size().x > 0.0) {
         let left = left + title_width + 14.0;
         let rect = Rect::from_min_max(

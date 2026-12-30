@@ -1065,9 +1065,14 @@ fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect
         let origin = account
             .details()
             .and_then(|account| account.origin.as_ref());
+        let own = match account.provider {
+            // Its own program answers, whatever the way to ask it is called.
+            Provider::CODEX => "CLI",
+            provider => provider.source(),
+        };
         // An old reading only says which device it is from.
         let source = origin
-            .map_or(Some(account.provider.source()), |origin| origin.source)
+            .map_or(Some(own), |origin| origin.source)
             .filter(|_| !stale);
         let device = origin.and_then(|origin| origin.device.as_deref());
         for part in source

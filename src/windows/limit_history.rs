@@ -213,6 +213,7 @@ pub(super) mod tests {
         let chart = Chart::new(&other, &other.windows[0], now).unwrap();
         assert_eq!((chart.lines.len(), chart.cycle), (1, false));
         assert_eq!(chart.today(), None);
-        assert!(chart.is_empty());
+        // One reading is a start, so nothing asks for the first.
+        assert!(!chart.is_empty());
     }
 }

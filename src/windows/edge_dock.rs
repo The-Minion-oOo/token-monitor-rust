@@ -22,7 +22,7 @@ use super::{
 };
 use crate::desktop_locale::{self, Language, Text, language, language_of, phrase};
 use crate::desktop_look::rows::{
-    card, fold_row, hero, menu, note, slider, surface, undo, undo_choices, undo_menu, undo_switch,
+    card, hero, menu, note, slider, surface, undo, undo_choices, undo_menu, undo_switch,
 };
 use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, OFFSET, Place, Scales, rail_length};
@@ -689,12 +689,10 @@ impl Dock {
                     let (scale, first) = (&mut next.detail_custom_scale, first.detail_custom_scale);
                     dragging |= scale_row(ui, "Custom detail size", scale, first);
                 }
-                fold_row(ui, "More options", "", None, |ui| {
-                    let language = language(ui);
-                    let name = |glass: GlassStyle| language.text(glass.label());
-                    let glass = &mut next.glass;
-                    undo_menu(ui, "Glass style", glass, GlassStyle::ALL, name, first.glass);
-                });
+                let language = language(ui);
+                let name = |glass: GlassStyle| language.text(glass.label());
+                let glass = &mut next.glass;
+                undo_menu(ui, "Glass style", glass, GlassStyle::ALL, name, first.glass);
             });
         });
         let changed = next != self.saved || (self.unreadable && chosen);

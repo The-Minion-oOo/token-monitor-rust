@@ -11,7 +11,7 @@ use crate::windows::appearance::Palette;
 use crate::windows::display_options::{Options as Display, vendor_ink};
 use crate::windows::home::usage_lines::heading_line;
 use crate::windows::home::{LimitDisplay, fading_line, jump_mark, section_open, text_column};
-use crate::windows::limit_readings::{AntigravityLane, End, Status, Window};
+use crate::windows::limit_readings::{AntigravityLane, End, Kind, Status, Window};
 use crate::windows::limit_settings;
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, RichText, Sense, Ui, vec2};
@@ -151,6 +151,10 @@ struct Row {
     pace: Option<f32>,
     /// How long the text of the row stays.
     lasts: Option<Duration>,
+    /// The reset in words, for the two earlier layouts.
+    ends: String,
+    /// Whether the window is so short that its meter stands out.
+    strong: bool,
 }
 
 impl Row {
@@ -179,12 +183,21 @@ impl Row {
             show_meter: window.shows_meter(),
             pace,
             lasts: left.map(next_countdown),
+            ends: window.reset.map_or_else(String::new, |reset| {
+                super::reset_text(language(ui), window.end, reset, now)
+            }),
+            strong: matches!(window.kind, Kind::Session | Kind::Daily),
         }
     }
 
     fn group_period(&mut self, ui: &Ui, window: &Window, group: &str) {
         let period = phrase(ui, antigravity::period(window));
         self.name = group.into();
+        self.ends = if self.ends.is_empty() {
+            period.into()
+        } else {
+            format!("{period} · {}", self.ends)
+        };
         if self.reset.is_empty() {
             self.reset = period.into();
         } else {
@@ -337,21 +350,37 @@ impl<'a> Panel<'a> {
             ui.allocate_exact_size(size, Sense::hover()).0
         };
         fixed(ui, 6.0);
-        let stacked = self.options.display == LimitDisplay::Bars;
-        let height = if stacked { 22.0 } else { 16.0 };
+        let classic = self.options.display != LimitDisplay::Default;
+        let bars = self.options.display == LimitDisplay::Bars;
         let mut lines = Vec::new();
-        for index in 0..rows.len() {
-            if index > 0 {
-                fixed(ui, 3.0);
+        if classic {
+            // Two beside each other, and one alone as wide as the card.
+            fixed(ui, 2.0);
+            let (indent, gap) = if bars { (0.0, 10.0) } else { (INDENT, 16.0) };
+            for (index, pair) in rows.chunks(2).enumerate() {
+                if index > 0 {
+                    fixed(ui, gap);
+                }
+                let ends = pair.iter().any(|row| !row.ends.is_empty());
+                let height = 11.0 + if bars { 10.0 } else { 0.0 } + if ends { 14.0 } else { 0.0 };
+                let line = super::line(ui, height).with_min_x(ui.min_rect().left() + indent);
+                let count = if rows.len() == 1 { 1.0 } else { 2.0 };
+                let width = (line.width() - gap * (count - 1.0)) / count;
+                lines.extend((0..pair.len()).map(|index| {
+                    let left = line.left() + (width + gap) * index as f32;
+                    Rect::from_min_size(egui::pos2(left, line.top()), vec2(width, line.height()))
+                }));
             }
-            // One line of any text size fits in its height.
-            let line = if stacked {
-                super::line(ui, height)
-            } else {
-                fixed(ui, height)
-            };
-            // Each one reaches the middle of the space between them.
-            lines.push(line.expand2(vec2(0.0, 1.5 * line.height() / height)));
+        } else {
+            for index in 0..rows.len() {
+                if index > 0 {
+                    fixed(ui, 3.0);
+                }
+                // One line of any text size fits in its height.
+                let line = fixed(ui, 16.0);
+                // Each one reaches the middle of the space between them.
+                lines.push(line.expand2(vec2(0.0, 1.5)));
+            }
         }
         let whole = lines.iter().fold(head, |all, line| all.union(*line));
         let hovered = ui.rect_contains_pointer(whole);
@@ -415,8 +444,60 @@ impl<'a> Panel<'a> {
             );
             focus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, &row.spoken));
             let lit = hovered || outlined(&focus);
-            self.row(ui, account, row, rect, [small, tiny], widths, lit);
+            if classic {
+                self.classic(ui, account, row, rect, [small, tiny]);
+            } else {
+                self.row(ui, account, row, rect, [small, tiny], widths, lit);
+            }
         }
+    }
+
+    /// A window as the two earlier layouts show it: its name and reading, a meter and when it
+    /// resets.
+    fn classic(
+        &self,
+        ui: &mut Ui,
+        account: &Account,
+        row: &Row,
+        rect: Rect,
+        [small, tiny]: [&FontId; 2],
+    ) {
+        let look = Look::of(ui);
+        let stale = super::is_stale(account);
+        let color = match warning(row.left, self.options.highlight) {
+            _ if stale => look.muted,
+            Warning::None => look.text,
+            Warning::Low => look.text.lerp_to_gamma(LOW, 0.62),
+            Warning::Exhausted => ui.visuals().error_fg_color,
+        };
+        let head = rect.with_max_y(rect.top() + 11.0);
+        let texts = [
+            (row.name.as_str(), small, look.muted),
+            (row.reading.as_str(), small, color),
+        ];
+        super::ends(ui, head, 0.0, texts);
+        let mut top = head.bottom() + 4.0;
+        if self.options.display == LimitDisplay::Bars {
+            let bar = Rect::from_min_size(egui::pos2(rect.left(), top), vec2(rect.width(), 6.0));
+            if row.show_meter {
+                let fill = super::limit_color(ui, account.provider);
+                let faded = if stale { 0.45 } else { 1.0 };
+                let strength = if row.strong { 0.95 } else { 0.68 } * faded;
+                let painter = ui.painter();
+                painter.rect_filled(bar, 3, look.tint(fill, 0.16));
+                let used = bar.with_max_x(bar.left() + bar.width() * row.share);
+                if row.share > 0.0 {
+                    painter.rect_filled(used, 3, look.tint(fill, strength));
+                }
+            }
+            top = bar.bottom() + 4.0;
+        }
+        let foot = Rect::from_min_max(egui::pos2(rect.left(), top), rect.right_bottom());
+        let texts = [
+            (row.ends.as_str(), tiny, look.muted),
+            ("", tiny, look.muted),
+        ];
+        super::ends(ui, foot, 0.0, texts);
     }
 
     #[allow(clippy::too_many_arguments)] // One row and the columns it shares.
@@ -442,13 +523,7 @@ impl<'a> Panel<'a> {
             Warning::Low => look.text.lerp_to_gamma(LOW, 0.62),
             Warning::Exhausted => ui.visuals().error_fg_color,
         };
-        let stacked = self.options.display == LimitDisplay::Bars;
-        let height = if stacked {
-            rect.height() - 7.0
-        } else {
-            rect.height()
-        };
-        let text = Rect::from_min_size(rect.min, vec2(rect.width(), height));
+        let text = rect;
         let left = rect.left() + INDENT;
         let value = rect.right() - reading.min(rect.width());
         let space = (value - GAP - left).max(0.0);
@@ -482,18 +557,13 @@ impl<'a> Panel<'a> {
             color,
             Align::Max,
         );
-        let track = if stacked {
-            let top = text.bottom() + 1.0;
-            Rect::from_min_max(egui::pos2(left, top), egui::pos2(rect.right(), top + 4.0))
-        } else {
-            let middle = rect.center().y;
-            let from = left + name + reset + 2.0 * GAP;
-            Rect::from_min_max(
-                egui::pos2(from, middle - 2.0),
-                egui::pos2(value - GAP, middle + 2.0),
-            )
-        };
-        if !row.show_meter || self.options.display == LimitDisplay::Text || !track.is_positive() {
+        let middle = rect.center().y;
+        let from = left + name + reset + 2.0 * GAP;
+        let track = Rect::from_min_max(
+            egui::pos2(from, middle - 2.0),
+            egui::pos2(value - GAP, middle + 2.0),
+        );
+        if !row.show_meter || !track.is_positive() {
             return;
         }
         let opacity = match (stale, untouched) {
@@ -522,7 +592,7 @@ impl<'a> Panel<'a> {
             painter.rect_filled(bar, 2, look.tint(fill, 0.72 * opacity));
             lit_end(ui, bar, look.tint(fill, opacity));
         }
-        if let Some(pace) = row.pace.filter(|_| lit && !stacked) {
+        if let Some(pace) = row.pace.filter(|_| lit) {
             let x = track.left() + track.width() * pace;
             let line = egui::Stroke::new(1.0, look.muted);
             ui.painter()

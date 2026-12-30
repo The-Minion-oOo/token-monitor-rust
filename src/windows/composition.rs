@@ -751,9 +751,19 @@ pub(super) fn preview(
     parts: &[Part],
     draw: Draw,
     look: fn(Palette) -> Look,
-) {
-    ui.label(phrase(ui, title));
-    if let Some((texture, size)) = texture(ui, (salt, "preview"), parts, 24.0, draw, look) {
+) -> bool {
+    let mut custom = false;
+    ui.horizontal(|ui| {
+        ui.label(phrase(ui, title));
+        let text = phrase(ui, "Custom…");
+        rows::row_end(ui, rows::text_width(ui, text) + 14.0, |ui| {
+            custom = ui.button(egui::RichText::new(text).small()).clicked();
+        });
+    });
+    // Without another choice it is the icon of the app.
+    let icon = [Part::Icon(Mark::App)];
+    let parts = if parts.is_empty() { &icon[..] } else { parts };
+    if let Some((texture, size)) = texture(ui, (salt, "preview"), parts, 26.0, draw, look) {
         ordered_rows::strip(ui, |ui| {
             let image = ui.add(egui::Image::new((texture, size)).shrink_to_fit());
             let share = |text: &Text| text.text.ends_with('%');
@@ -769,6 +779,7 @@ pub(super) fn preview(
             }
         });
     }
+    custom
 }
 
 /// Something to draw. Equal parts draw the same picture.

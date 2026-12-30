@@ -1540,10 +1540,8 @@ fn a_meter_shows_its_history_under_the_pointer() {
     };
     let mut fresh = past.clone();
     fresh.quota.as_mut().unwrap().history = Default::default();
-    for (state, text) in [
-        (past, "Daily quota usage"),
-        (fresh, "History starts with successful readings."),
-    ] {
+    for state in [past, fresh] {
+        let text = "Daily quota usage";
         let accounts = accounts(vec![state], |_, _| (None, None));
         let mut screen = Screen::new(400.0);
         let draw = |ui: &mut Ui| assert!(page(ui, &accounts, Beside::default()).is_none());
@@ -1555,6 +1553,8 @@ fn a_meter_shows_its_history_under_the_pointer() {
             screen.frame(Vec::new(), draw);
         }
         assert!(screen.text.contains(text), "{}", screen.text);
+        // The reading of now is the first one.
+        assert!(!screen.text.contains("History starts"));
     }
 }
 
