@@ -928,6 +928,14 @@ mod tests {
         }
     }
 
+    /// A second loopback address stands in for a LAN one. A Mac only has the first.
+    fn second_address() -> Ipv4Addr {
+        let own = system::addresses().unwrap_or_default();
+        let own = own.into_iter().find(|address| !address.is_loopback());
+        own.filter(|_| cfg!(target_os = "macos"))
+            .unwrap_or(Ipv4Addr::new(127, 0, 0, 2))
+    }
+
     #[test]
     fn pairing_survives_restart_and_persists_only_a_protected_secret() {
         let profile = profile();
@@ -1082,8 +1090,7 @@ mod tests {
     fn choosing_host_never_reopens_a_wider_address_and_a_blank_port_is_forgotten() {
         let profile = profile();
         let path = profile.0.join("android-sync.json");
-        // A second loopback address stands in for a LAN one.
-        let wider = Ipv4Addr::new(127, 0, 0, 2);
+        let wider = second_address();
         let port = free_port();
         pairing(false, wider, port).save(&path).unwrap();
         let (mut sync, mut hub) = AndroidSync::open(&profile.0);
@@ -1157,8 +1164,7 @@ mod tests {
 
         let profile = profile();
         let path = profile.0.join("android-sync.json");
-        // A second loopback address stands in for a LAN one.
-        let wider = Ipv4Addr::new(127, 0, 0, 2);
+        let wider = second_address();
         let port = free_port();
         pairing(true, wider, port).save(&path).unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains("https"));
@@ -1241,11 +1247,8 @@ mod tests {
 
         let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let busy = taken.local_addr().unwrap().port();
-        let same_port = TcpListener::bind((Ipv4Addr::new(127, 0, 0, 3), port)).unwrap();
-        for (ip, port) in [
-            (Ipv4Addr::LOCALHOST, busy),
-            (Ipv4Addr::new(127, 0, 0, 3), port),
-        ] {
+        let same_port = TcpListener::bind((second_address(), port)).unwrap();
+        for (ip, port) in [(Ipv4Addr::LOCALHOST, busy), (second_address(), port)] {
             sync.address = Some(ip);
             sync.port = port.to_string();
             sync.save(&mut hub);
@@ -1263,7 +1266,7 @@ mod tests {
 
         sync.save(&mut hub);
         let moved = hub.as_ref().unwrap().address;
-        assert_eq!(moved, (Ipv4Addr::new(127, 0, 0, 3), port).into());
+        assert_eq!(moved, (second_address(), port).into());
         assert!(answers(moved) && !answers(first) && sync.message.is_none());
     }
 

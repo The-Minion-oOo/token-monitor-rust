@@ -2,12 +2,14 @@
 
 use crate::desktop_look::fonts;
 use eframe::egui::FontData;
+use objc2::msg_send;
+use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
     NSFontDescriptor, NSFontFamilyAttribute, NSFontSlantTrait, NSFontTraitsAttribute,
     NSFontWeightTrait,
 };
-use objc2_foundation::{NSDictionary, NSNumber, NSSet, NSString, NSURL, ns_string};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSSet, NSString, NSURL, ns_string};
 use skrifa::raw::{FileRef, TableProvider};
 use std::sync::Arc;
 
@@ -51,7 +53,10 @@ fn file(family: &str, weight: u32) -> Option<(String, String)> {
     // The dictionary has the name of a family, as this key asks for.
     let wanted = unsafe { NSFontDescriptor::fontDescriptorWithFontAttributes(Some(&wanted)) };
     let needed = NSSet::from_slice(&[family_key]);
-    let faces = wanted.matchingFontDescriptorsWithMandatoryKeys(Some(&needed));
+    // AppKit says that it always answers with a list, but for a font that isn't installed there is
+    // none.
+    let faces: Option<Retained<NSArray<NSFontDescriptor>>> =
+        unsafe { msg_send![&wanted, matchingFontDescriptorsWithMandatoryKeys: &*needed] };
     // Regular counts as 0 here and bold as 0.4.
     let target = if weight >= 600 { 0.4 } else { 0.0 };
     let distance = |face: &NSFontDescriptor| {
@@ -64,7 +69,7 @@ fn file(family: &str, weight: u32) -> Option<(String, String)> {
         let slant = read(slant_key).unwrap_or(0.0).abs();
         Some((read(weight_key).unwrap_or(0.0) - target).abs() + slant)
     };
-    let faces = faces.to_vec();
+    let faces = faces?.to_vec();
     let face = faces.iter().min_by(|a, b| {
         let [a, b] = [a, b].map(|face| distance(face).unwrap_or(f64::MAX));
         a.total_cmp(&b)

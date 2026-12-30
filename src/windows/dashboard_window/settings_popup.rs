@@ -591,7 +591,10 @@ mod tests {
             ("AI tools", "Token types"),
             ("Synchronized", "Staggered"),
             ("Normal window", "Floating above apps"),
-            ("Same as widget", "Acrylic"),
+            (
+                "Same as widget",
+                crate::desktop_locale::Language::English.text(Background::Acrylic.label()),
+            ),
         ] {
             frame = click(&mut content, text_center(&frame, selected));
             assert!(content.settings_popup.open && Popup::is_any_open(&ctx));

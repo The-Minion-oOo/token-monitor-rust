@@ -594,19 +594,38 @@ impl Label {
     }
 }
 
+/// A menu inside the menu. macOS makes them only on the main thread, where no test runs, so its
+/// tests go without.
+struct Group(Option<Submenu>);
+
+impl Group {
+    fn new(text: &str) -> Self {
+        let made = cfg!(not(all(test, target_os = "macos")));
+        Self(made.then(|| Submenu::new(text, true)))
+    }
+
+    fn append(&self, item: &dyn IsMenuItem) -> tray_icon::menu::Result<()> {
+        self.0.as_ref().map_or(Ok(()), |menu| menu.append(item))
+    }
+
+    fn join(&self, menu: &Menu) -> tray_icon::menu::Result<()> {
+        self.0.as_ref().map_or(Ok(()), |own| menu.append(own))
+    }
+}
+
 struct MenuCommands {
     labels: Vec<(MenuItemKind, Label)>,
     refresh: MenuItem,
-    views: Submenu,
+    views: Group,
     /// Shown for a season, with the year.
     dashboard: MenuItem,
     recap: (MenuItem, Option<i32>),
-    display: Submenu,
+    display: Group,
     displays: Vec<CheckMenuItem>,
-    window: Submenu,
+    window: Group,
     /// `None` is the tray-only window.
     window_checks: Vec<(CheckMenuItem, Option<WindowMode>)>,
-    dock: Submenu,
+    dock: Group,
     dock_checks: Vec<(CheckMenuItem, edge_dock::Shortcut)>,
     version: MenuItem,
     settings: MenuItem,
@@ -671,8 +690,8 @@ impl MenuCommands {
             item(Page(Text::Status), || Action::ProviderStatus),
         ];
         let mut submenu = |label: Label| {
-            let menu = Submenu::new(label.text(Language::English), true);
-            labels.push((menu.kind(), label));
+            let menu = Group::new(label.text(Language::English));
+            labels.extend(menu.0.as_ref().map(|menu| (menu.kind(), label)));
             menu
         };
         let mut commands = Self {
@@ -696,7 +715,7 @@ impl MenuCommands {
         for page in &pages {
             commands.views.append(page)?;
         }
-        let mut check = |menu: &Submenu, label, action| {
+        let mut check = |menu: &Group, label, action| {
             let check = CheckMenuItem::new(label, true, false, None);
             menu.append(&check)?;
             callbacks.push((check.id().clone(), action));
@@ -803,16 +822,16 @@ impl MenuCommands {
     fn menu(&self, rows: &[MenuItem]) -> tray_icon::menu::Result<Menu> {
         let menu = Menu::new();
         menu.append(&self.refresh)?;
-        menu.append(&self.views)?;
+        self.views.join(&menu)?;
         menu.append(&self.dashboard)?;
         if self.recap.1.is_some() {
             menu.append(&self.recap.0)?;
         }
         menu.append(&PredefinedMenuItem::separator())?;
-        menu.append(&self.display)?;
-        menu.append(&self.window)?;
+        self.display.join(&menu)?;
+        self.window.join(&menu)?;
         if crate::windows::system::has_small_windows() {
-            menu.append(&self.dock)?;
+            self.dock.join(&menu)?;
         }
         menu.append(&PredefinedMenuItem::separator())?;
         for row in rows {
@@ -1439,7 +1458,7 @@ mod tests {
         assert_eq!(version, format!("Version {}", env!("CARGO_PKG_VERSION")));
 
         let mut names = Vec::new();
-        for item in commands.views.items() {
+        for item in commands.views.0.as_ref().unwrap().items() {
             let MenuItemKind::MenuItem(item) = item else {
                 panic!("Expected a working tray command");
             };
