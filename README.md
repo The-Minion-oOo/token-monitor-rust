@@ -33,9 +33,9 @@
 
 ## Performance
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/story/speed-dark.webp"><img src="docs/assets/story/speed-light.webp" width="100%" alt="Rust compared with the original on Windows. Memory in use: 156 and 567 MiB. Time to reopen: 0.2 and 2.0 seconds. CPU in the first minute: 5.8 and 0.5 seconds."></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/story/speed-dark.webp"><img src="docs/assets/story/speed-light.webp" width="100%" alt="Rust compared with the original on Windows. Memory in use: 156 and 567 MiB. Time to reopen: 0.2 and 2.0 seconds. CPU in the first minute: 7.1 and 11.2 seconds."></picture>
 
-<p align="center"><sub>Lower is better, and each chart has its own scale. Original v0.114.0 and the December 26, 2026 Rust build, on the same PC with 3,160 sample sessions.</sub></p>
+<p align="center"><sub>Lower is better, and each chart has its own scale. Measured in December 2026 on the same PC with 3,160 sample sessions. The CPU chart compares newer versions of both apps than the other two.</sub></p>
 
 <details open>
 <summary><b>All Windows measurements and test conditions</b></summary>
@@ -47,12 +47,18 @@
 | Reopen to today’s total | 2.0 s | **0.2 s** |
 | First launch to today’s total | 5.0 s | **4.5 s** |
 | New reply to updated total | 2.5 s | **1.8 s** |
-| CPU time per minute with window hidden | 0.86 s | **under 0.02 s** |
-| CPU time in the first minute | **0.5 s** | 5.8 s |
 
-I measured each kind of launch three times and used the median. The update test covered two replies. Each memory and CPU measurement covered one minute, with Home open in Rust and Dashboard open in the original for the visible-window test.
+I used the December 26 Rust build, measured each kind of launch three times and took the median. The update test covered two replies. Each memory measurement covered one minute, with Home open in Rust and Dashboard open in the original for the visible-window test. Raw measurements for [Token Monitor](benchmarks/windows_december_2026_javis.json) and [Rust](benchmarks/windows_december_2026_rust.json).
 
-Raw measurements for [Token Monitor](benchmarks/windows_december_2026_javis.json) and [Rust](benchmarks/windows_december_2026_rust.json).
+| CPU time per minute, scanner included | Original v0.115.0 | Rust development build |
+| --- | ---: | ---: |
+| First minute after starting the app | 11.2 s | **7.1 s** |
+| Window open | **0.17 s** | 0.19 s |
+| Window hidden | 0.28 s | **0.02 s** |
+
+These are December 30 builds, with three starts each, a new profile every time and Home open in both apps. Each number is the median. [Raw CPU measurements](benchmarks/windows_december_2026_start_cpu.json)
+
+**An earlier version of this page said 5.8 s for Rust and 0.5 s for the original in the first minute.** I had only started counting once today’s total was on screen, and by then the original had finished most of its work. The new numbers count from the moment each app starts.
 
 </details>
 

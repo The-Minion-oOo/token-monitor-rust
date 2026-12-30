@@ -1,0 +1,160 @@
+{
+ "about": "Processor time of the app with its scanner, counted from the start of the program. Three starts each with a fresh profile and 3,160 generated sessions on the same Windows PC. Other work ran on the PC during some of the starts, so the start times are not a comparison.",
+ "original": "v0.115.0",
+ "apps": {
+  "rust": [
+   {
+    "exe_sha256": "c5ecf2bb642dd56d05d868929ac00211c77419053ccb1b9cb681396f68830ba8",
+    "scanner_sha256": "0d04c11f7cef1871675a4710372a3c5a0007a6bd1beb2ea172832367732d1bc0",
+    "startup_ms": 6328,
+    "first_minute": {
+     "sampled_seconds": 59.948,
+     "app_cpu_s_per_min": 1.11,
+     "scanner_cpu_s_per_min": 5.427,
+     "observed_scanner_launches": 5
+    },
+    "settled_home": {
+     "sampled_seconds": 59.949,
+     "app_cpu_s_per_min": 0.203,
+     "scanner_cpu_s_per_min": 0.0,
+     "observed_scanner_launches": 0
+    },
+    "settled_hidden": {
+     "sampled_seconds": 59.911,
+     "app_cpu_s_per_min": 0.016,
+     "scanner_cpu_s_per_min": 0.0,
+     "observed_scanner_launches": 0
+    }
+   },
+   {
+    "exe_sha256": "73b72fda56fefd9e5e62923394160e384e8ffc3e68adb59b8d50755fc21dfbd8",
+    "scanner_sha256": "0d04c11f7cef1871675a4710372a3c5a0007a6bd1beb2ea172832367732d1bc0",
+    "startup_ms": 6360,
+    "first_minute": {
+     "sampled_seconds": 59.803,
+     "app_cpu_s_per_min": 1.16,
+     "scanner_cpu_s_per_min": 6.49,
+     "observed_scanner_launches": 5
+    },
+    "settled_home": {
+     "sampled_seconds": 59.942,
+     "app_cpu_s_per_min": 0.188,
+     "scanner_cpu_s_per_min": 0.0,
+     "observed_scanner_launches": 0
+    },
+    "settled_hidden": {
+     "sampled_seconds": 59.95,
+     "app_cpu_s_per_min": 0.016,
+     "scanner_cpu_s_per_min": 0.0,
+     "observed_scanner_launches": 0
+    }
+   },
+   {
+    "exe_sha256": "73b72fda56fefd9e5e62923394160e384e8ffc3e68adb59b8d50755fc21dfbd8",
+    "scanner_sha256": "0d04c11f7cef1871675a4710372a3c5a0007a6bd1beb2ea172832367732d1bc0",
+    "startup_ms": 4279,
+    "first_minute": {
+     "sampled_seconds": 59.969,
+     "app_cpu_s_per_min": 1.141,
+     "scanner_cpu_s_per_min": 5.988,
+     "observed_scanner_launches": 5
+    },
+    "settled_home": {
+     "sampled_seconds": 59.928,
+     "app_cpu_s_per_min": 0.188,
+     "scanner_cpu_s_per_min": 0.0,
+     "observed_scanner_launches": 0
+    },
+    "settled_hidden": {
+     "sampled_seconds": 59.955,
+     "app_cpu_s_per_min": 0.016,
+     "scanner_cpu_s_per_min": 0.0,
+     "observed_scanner_launches": 0
+    }
+   }
+  ],
+  "javis": [
+   {
+    "exe_sha256": "fd54aef41d96b53b211696010c98e288c4e2aa776c28020092a09995e92daa40",
+    "scanner_sha256": "0d04c11f7cef1871675a4710372a3c5a0007a6bd1beb2ea172832367732d1bc0",
+    "startup_ms": 5847,
+    "first_minute": {
+     "sampled_seconds": 59.938,
+     "app_cpu_s_per_min": 8.837,
+     "scanner_cpu_s_per_min": 2.987,
+     "observed_scanner_launches": 2
+    },
+    "settled_home": {
+     "sampled_seconds": 59.972,
+     "app_cpu_s_per_min": 0.172,
+     "scanner_cpu_s_per_min": 0.0,
+     "observed_scanner_launches": 0
+    },
+    "settled_hidden": {
+     "sampled_seconds": 59.915,
+     "app_cpu_s_per_min": 0.297,
+     "scanner_cpu_s_per_min": 0.0,
+     "observed_scanner_launches": 0
+    }
+   },
+   {
+    "exe_sha256": "fd54aef41d96b53b211696010c98e288c4e2aa776c28020092a09995e92daa40",
+    "scanner_sha256": "0d04c11f7cef1871675a4710372a3c5a0007a6bd1beb2ea172832367732d1bc0",
+    "startup_ms": 6947,
+    "first_minute": {
+     "sampled_seconds": 59.854,
+     "app_cpu_s_per_min": 8.333,
+     "scanner_cpu_s_per_min": 2.898,
+     "observed_scanner_launches": 2
+    },
+    "settled_home": {
+     "sampled_seconds": 59.905,
+     "app_cpu_s_per_min": 0.141,
+     "scanner_cpu_s_per_min": 0.0,
+     "observed_scanner_launches": 0
+    },
+    "settled_hidden": {
+     "sampled_seconds": 59.843,
+     "app_cpu_s_per_min": 0.204,
+     "scanner_cpu_s_per_min": 0.0,
+     "observed_scanner_launches": 0
+    }
+   },
+   {
+    "exe_sha256": "fd54aef41d96b53b211696010c98e288c4e2aa776c28020092a09995e92daa40",
+    "scanner_sha256": "0d04c11f7cef1871675a4710372a3c5a0007a6bd1beb2ea172832367732d1bc0",
+    "startup_ms": 5236,
+    "first_minute": {
+     "sampled_seconds": 59.931,
+     "app_cpu_s_per_min": 7.759,
+     "scanner_cpu_s_per_min": 3.176,
+     "observed_scanner_launches": 2
+    },
+    "settled_home": {
+     "sampled_seconds": 59.991,
+     "app_cpu_s_per_min": 0.172,
+     "scanner_cpu_s_per_min": 0.0,
+     "observed_scanner_launches": 0
+    },
+    "settled_hidden": {
+     "sampled_seconds": 59.93,
+     "app_cpu_s_per_min": 0.282,
+     "scanner_cpu_s_per_min": 0.0,
+     "observed_scanner_launches": 0
+    }
+   }
+  ]
+ },
+ "median_cpu_s_per_min": {
+  "rust": {
+   "first_minute": 7.129,
+   "settled_home": 0.188,
+   "settled_hidden": 0.016
+  },
+  "javis": {
+   "first_minute": 11.231,
+   "settled_home": 0.172,
+   "settled_hidden": 0.282
+  }
+ }
+}
