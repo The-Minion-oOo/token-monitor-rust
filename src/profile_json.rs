@@ -1,4 +1,3 @@
-#[cfg(desktop)]
 use crate::atomic_file;
 use serde::{Serialize, de::DeserializeOwned};
 #[cfg(desktop)]
@@ -247,10 +246,7 @@ pub(crate) fn write_bytes(path: &Path, bytes: Vec<u8>, limit: u64) -> io::Result
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    #[cfg(desktop)]
-    {
-        atomic_file::write(path, &bytes)
-    }
+    atomic_file::write(path, &bytes)
 }
 
 /// Settings that are saved as soon as one of them changes.

@@ -40,7 +40,7 @@ mod discord_presence;
 mod edge_geometry;
 #[cfg(any(target_os = "macos", test))]
 mod icloud_device;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(all(desktop, any(target_os = "macos", test)))]
 mod icloud_subscriptions;
 #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 mod linux;
@@ -66,7 +66,7 @@ mod small_app;
 )]
 mod source_stamp;
 
-#[cfg(desktop)]
+#[cfg_attr(not(desktop), allow(dead_code))]
 #[path = "windows/atomic_file.rs"]
 mod atomic_file;
 #[cfg(desktop)]
