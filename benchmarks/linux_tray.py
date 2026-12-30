@@ -149,10 +149,12 @@ def replay(exe, scanner, backend, root):
 
         wait(event='render', tokens=350)
         with watcher(False):
-            # Without a panel nothing would bring the window back.
-            command('hide')
-            time.sleep(1)
-            mapped(True)
+            # Without a panel nothing would bring the window back, so it is only minimized. Wayland
+            # then draws nothing until somebody opens it again.
+            if x11:
+                command('hide')
+                time.sleep(1)
+                mapped(True)
         with watcher(True) as service:
             desktop(wait, visible=True, tray=True)
             item = bus.get_object(service, '/StatusNotifierItem')
@@ -176,8 +178,8 @@ def replay(exe, scanner, backend, root):
                 desktop(wait, visible=False, tray=True)
                 choose(bus, service, 'Dashboard')
                 desktop(wait, visible=True, tray=True)
-            command('hide')
             if x11:
+                command('hide')
                 desktop(wait, visible=False, tray=True)
             host = dbus.Interface(bus.get_object(WATCHER, '/StatusNotifierWatcher'), WATCHER)
             host.TestSetHostRegistered(False)
@@ -185,8 +187,8 @@ def replay(exe, scanner, backend, root):
             mapped(True)
             host.TestSetHostRegistered(True)
             desktop(wait, visible=True, tray=True)
-            command('hide')
             if x11:
+                command('hide')
                 desktop(wait, visible=False, tray=True)
         desktop(wait, visible=True, tray=False)
         mapped(True)
