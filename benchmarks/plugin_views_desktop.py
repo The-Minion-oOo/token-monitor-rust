@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from native_desktop import WHOLE_APP, isolated_usage_profile, running
+from native_desktop import isolated_usage_profile, running
 
 FIXTURES = {
     'quota-alerts': ('plugins/quota-alerts', dict(
@@ -59,7 +59,6 @@ def replay(exe, scanner, root, reference):
     modified = {**stock, 'files': {**stock['files']}}
     code = base64.b64decode(modified['files']['backend.cjs']) + b'\n'
     modified['files']['backend.cjs'] = base64.b64encode(code).decode('ascii')
-    profile = None if WHOLE_APP else directory
     selection = directory / 'plugin-review.tmplugin'
     settings = directory / 'plugins-fixture.json'
 
@@ -67,9 +66,7 @@ def replay(exe, scanner, root, reference):
         selection.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
 
     def observe(wait, **fields):
-        if WHOLE_APP:
-            return wait(event='plugins', status=fields)['status']
-        return wait(plugins=fields)['plugins']
+        return wait(event='plugins', status=fields)['status']
 
     def add(command, wait, preferences):
         write_package(stock)
@@ -83,7 +80,7 @@ def replay(exe, scanner, root, reference):
 
     defaults = {'threshold': 10, 'lowQuota': False, 'recovery': False}
     changed = {'threshold': 22, 'lowQuota': True, 'recovery': True}
-    with running(exe, profile, env, root / 'plugin.log', scanner=scanner) as (command, wait):
+    with running(exe, None, env, root / 'plugin.log', scanner=scanner) as (command, wait):
         command('plugins')
         observe(wait, installed=False, settingsMounted=False)
         add(command, wait, defaults)
@@ -108,12 +105,11 @@ def replay(exe, scanner, root, reference):
 
         write_package(credits)
         command('plugin-review')
-        observe(wait, package='openai-api-credit', packageVersion='0.1.0', supported=WHOLE_APP,
+        observe(wait, package='openai-api-credit', packageVersion='0.1.0', supported=True,
                 installed=False, pending=False, **FIXTURES['openai-api-credit'][1])
-        for action in ('plugin-settings',) if WHOLE_APP else ('plugin-add', 'plugin-settings'):
-            command(action)
-            observe(wait, package='openai-api-credit', installed=False, settingsMounted=False,
-                    revision=removed['revision'])
+        command('plugin-settings')
+        observe(wait, package='openai-api-credit', installed=False, settingsMounted=False,
+                revision=removed['revision'])
 
         write_package(foreign)
         command('plugin-review')
@@ -131,7 +127,7 @@ def replay(exe, scanner, root, reference):
         add(command, wait, changed)
 
     selection.unlink()
-    with running(exe, profile, env, root / 'restart.log', scanner=scanner) as (command, wait):
+    with running(exe, None, env, root / 'restart.log', scanner=scanner) as (command, wait):
         command('plugins')
         observe(wait, installed=True, settingsMounted=False, preferences=changed)
         command('plugin-settings')
@@ -140,7 +136,7 @@ def replay(exe, scanner, root, reference):
         observe(wait, installed=True, settingsMounted=False)
         write_package(credits)
         command('plugin-review')
-        observe(wait, package='openai-api-credit', pending=False, supported=WHOLE_APP,
+        observe(wait, package='openai-api-credit', pending=False, supported=True,
                 installed=True, settingsMounted=False, preferences=changed)
         command('plugin-remove')
         observe(wait, installed=False, settingsMounted=False, preferences=changed)

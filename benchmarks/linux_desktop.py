@@ -14,7 +14,7 @@ import time
 import zlib
 
 from headless_agent import write_claude, write_codex
-from native_desktop import running
+from native_desktop import every_page, picture, pictures, running
 
 
 def isolated_env(root):
@@ -25,20 +25,6 @@ def isolated_env(root):
                 TOKSCALE_PRICING_CACHE_ONLY='1',
                 XDG_CONFIG_HOME=str(root / 'config'), XDG_DATA_HOME=str(root / 'data'),
                 XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
-
-
-def picture(command, wait, backend, name, kind='capture'):
-    """Saves the app's own frame beside the package, where the workflow keeps it."""
-    folder = os.environ.get('RUNNER_TEMP')
-    if folder is None:
-        return
-    folder = Path(folder) / 'linux-dist' / 'pictures'
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f'{backend}-{name}.png'
-    path.unlink(missing_ok=True)
-    command(f'{kind} {path}')
-    size = wait(event='captured')['size']
-    assert size and min(size) >= 200 and path.stat().st_size > 2000, (name, size)
 
 
 def small_windows(exe, scanner, backend, env, root):
@@ -73,7 +59,7 @@ class XImage(ctypes.Structure):
 
 def screen(backend, name):
     """Saves the whole X11 screen as a PNG file beside the package."""
-    folder = os.environ.get('RUNNER_TEMP')
+    folder = pictures()
     if folder is None:
         return
     x11 = ctypes.CDLL('libX11.so.6')
@@ -99,8 +85,7 @@ def screen(backend, name):
     def part(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
 
-    path = Path(folder) / 'linux-dist' / 'pictures' / f'{backend}-{name}.png'
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = folder / f'{backend}-{name}.png'
     path.write_bytes(b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
                      + part(b'IDAT', zlib.compress(bytes(rows))) + part(b'IEND', b''))
 
@@ -119,7 +104,7 @@ def replay(exe, scanner, backend, root):
     with running(exe, profile, env, root / 'desktop.log', scanner=copy) as (command, wait):
         wait(event='desktop', backend=backend, visible=True)
         wait.all({'event': 'render', 'tokens': 350}, {'event': 'history', 'yesterday': 140, 'month': month})
-        picture(command, wait, backend, 'home')
+        picture(command, wait, f'{backend}-home')
         write_codex(home, now, 2, codex)
         command('refresh')
         wait(event='render', tokens=490)
@@ -130,24 +115,12 @@ def replay(exe, scanner, backend, root):
             write_codex(home, now, 3, codex)
             command('refresh')
             # The total stays while nothing can count again.
-            picture(command, wait, backend, 'home-without-scanner')
+            picture(command, wait, f'{backend}-home-without-scanner')
         finally:
             parked.rename(copy)
         command('refresh')
         wait(event='render', tokens=630)
-        for page in ('sessions', 'tools', 'models', 'projects-today', 'activity', 'devices', 'trends',
-                     'codex-limits', 'provider-status', 'subscriptions', 'plugins', 'settings-general',
-                     'settings-main', 'settings-window', 'settings-tray', 'settings-appearance',
-                     'settings-collection', 'settings-sync', 'settings-limits'):
-            command(page)
-            picture(command, wait, backend, page)
-        command('dashboard-window')
-        wait(event='separatedashboard', open=True, native=True)
-        picture(command, wait, backend, 'dashboard', 'capture-dashboard')
-        for page in ('subscriptions', 'trends'):
-            command(f'dashboard-window-{page}')
-            picture(command, wait, backend, f'dashboard-{page}', 'capture-dashboard')
-        command('dashboard-window-close')
+        every_page(command, wait, f'{backend}-')
 
     assert (profile / 'tokscale').is_dir() and not default_cache.exists()
     with running(exe, None, env, root / 'restart.log') as (command, wait):

@@ -171,6 +171,7 @@ pub(crate) fn user_home() -> Option<PathBuf> {
 }
 
 /// The home folder of the user that runs this, whatever `HOME` says.
+#[cfg(target_os = "linux")]
 pub(crate) fn own_home() -> Option<PathBuf> {
     let users = std::fs::read_to_string("/etc/passwd").ok()?;
     let own = rustix::process::getuid().as_raw().to_string();
@@ -181,6 +182,31 @@ pub(crate) fn own_home() -> Option<PathBuf> {
     // A user from a directory service isn't in the file.
     let home = user.map_or_else(user_home, |home| Some(home.into()));
     home.filter(|home| home.is_absolute())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn own_home() -> Option<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+
+    let mut user = std::mem::MaybeUninit::<libc::passwd>::zeroed();
+    let mut found = std::ptr::null_mut();
+    let mut text = [0; 4096];
+    // The user points into the text, which both live until the folder is copied.
+    let home = unsafe {
+        let own = rustix::process::getuid().as_raw();
+        let failed = libc::getpwuid_r(
+            own,
+            user.as_mut_ptr(),
+            text.as_mut_ptr(),
+            text.len(),
+            &mut found,
+        );
+        if failed != 0 || found.is_null() || (*found).pw_dir.is_null() {
+            return user_home();
+        }
+        CStr::from_ptr((*found).pw_dir).to_bytes().to_vec()
+    };
+    Some(PathBuf::from(OsStr::from_bytes(&home))).filter(|home| home.is_absolute())
 }
 
 /// The variable with the home folder of the user.

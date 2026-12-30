@@ -4,6 +4,7 @@ from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
 from queue import Empty, Queue
 import signal
 import subprocess
@@ -14,8 +15,45 @@ import time
 from headless_agent import write_claude, write_codex
 
 
-# macOS still has a smaller app, which reports whole frames instead of single events.
-WHOLE_APP = sys.platform != 'darwin'
+PAGES = ('sessions', 'tools', 'models', 'projects-today', 'activity', 'devices', 'trends', 'codex-limits',
+         'provider-status', 'subscriptions', 'plugins', 'settings-general', 'settings-main', 'settings-window',
+         'settings-tray', 'settings-appearance', 'settings-collection', 'settings-sync', 'settings-limits')
+
+
+def pictures():
+    """The folder beside the package that the workflow keeps, or nothing outside of one."""
+    folder = os.environ.get('RUNNER_TEMP')
+    if folder is None:
+        return None
+    folder = Path(folder) / ('macos' if sys.platform == 'darwin' else 'linux-dist') / 'pictures'
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def picture(command, wait, name, kind='capture'):
+    """Saves the app's own frame."""
+    folder = pictures()
+    if folder is None:
+        return
+    path = folder / f'{name}.png'
+    path.unlink(missing_ok=True)
+    command(f'{kind} {path}')
+    size = wait(event='captured')['size']
+    assert size and min(size) >= 200 and path.stat().st_size > 2000, (name, size)
+
+
+def every_page(command, wait, prefix):
+    """Draws every page and the separate Dashboard."""
+    for page in PAGES:
+        command(page)
+        picture(command, wait, prefix + page)
+    command('dashboard-window')
+    wait(event='separatedashboard', open=True, native=True)
+    picture(command, wait, prefix + 'dashboard', 'capture-dashboard')
+    for page in ('subscriptions', 'trends'):
+        command(f'dashboard-window-{page}')
+        picture(command, wait, f'{prefix}dashboard-{page}', 'capture-dashboard')
+    command('dashboard-window-close')
 
 
 def isolated_usage_profile(root):
@@ -42,7 +80,7 @@ def isolated_usage_profile(root):
         zed = root / 'data' / 'zed' / 'threads' / 'threads.db'
         zed.parent.mkdir(parents=True)
         zed.touch()
-    directory = root / ('usage' if WHOLE_APP else 'profile')
+    directory = root / 'usage'
     directory.mkdir()
     now = datetime.now(timezone.utc)
     codex = write_codex(home, now, 1)
@@ -77,7 +115,7 @@ def running(exe, profile, env, log, *, launch_args=(), scanner=None, stop_by_com
             args,
             env=env, text=True, encoding='utf-8', stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
             start_new_session=os.name != 'nt') as process:
-        frames = Queue()
+        frames, seen = Queue(), {}
         leak = Event()
         reader = Thread(target=read_frames, args=(process, frames, forbidden, leak), daemon=True)
         reader.start()
@@ -100,6 +138,7 @@ def running(exe, profile, env, log, *, launch_args=(), scanner=None, stop_by_com
                     for value in forbidden:
                         diagnostic = diagnostic.replace(value, '[redacted]')
                     raise RuntimeError(f'The native app exited early. {diagnostic}')
+                seen[data.get('event')] = data
                 if contains(data, expected):
                     return data
                 last = data
@@ -107,18 +146,24 @@ def running(exe, profile, env, log, *, launch_args=(), scanner=None, stop_by_com
 
         def wait_all(*expected):
             """Waits for several frames that can come in any order."""
-            missing, seen = list(expected), []
+            missing, before = list(expected), []
             deadline = time.monotonic() + 55
             while missing:
                 try:
                     data = frames.get(timeout=max(0, deadline - time.monotonic()))
                 except Empty:
-                    raise TimeoutError(f'Missing frames {missing}, the last ones were {seen[-3:]}') from None
+                    raise TimeoutError(f'Missing frames {missing}, the last ones were {before[-3:]}') from None
                 assert data is not None, 'The native app exited early.'
                 missing = [fields for fields in missing if not contains(data, fields)]
-                seen.append(data)
+                seen[data.get('event')] = data
+                before.append(data)
 
-        wait.all = wait_all
+        def wait_state(event, **expected):
+            """Like `wait` for an event that only comes after a change, which can be here already."""
+            known = seen.get(event)
+            return known if known and contains(known, expected) else wait(event=event, **expected)
+
+        wait.all, wait.state = wait_all, wait_state
         try:
             yield command, wait
             if stop_by_command:

@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from headless_agent import write_claude, write_codex
-from native_desktop import running
+from native_desktop import every_page, picture, pictures, running
 
 
 def activity_row(path, kind, stamp=None, **fields):
@@ -35,155 +35,52 @@ def notch_replay(home, identity, scanner, command, wait):
     running = folder / 'rollout-benchmark-running.jsonl'
     waiting = folder / 'rollout-benchmark-waiting.jsonl'
     expired = folder / 'rollout-benchmark-expired.jsonl'
+
+    def notch(**expected):
+        return wait.state('mac', notch=expected)['notch']
+
     activity_row(primary, 'task_complete')
     activity_row(expired, 'task_started', datetime.now(timezone.utc) - timedelta(minutes=11))
     activity_row(running, 'task_started')
     activity_row(waiting, 'task_started')
     activity_row(waiting, 'function_call', name='request_user_input', call_id='generated-input')
-    command('notch-auto')
     active = {'running': 1, 'waiting': 1}
-    panel = wait(notch_mode='auto', notch={'activity': active, 'pose': 'closed', 'visible': True, 'key_window': False})
-    assert panel['notch']['frame']['width'] > 0 and panel['notch']['frame']['height'] > 0
+    command('notch-auto')
+    panel = notch(activity=active, pose='closed', visible=True, key_window=False)
+    assert panel['frame']['width'] > 0 and panel['frame']['height'] > 0
     command('notch-pill')
-    wait(notch_mode='pill', notch={'activity': active, 'attached': False, 'visible': True})
+    wait.state('mac', notch_mode='pill', notch={'activity': active, 'attached': False, 'visible': True})
     command('notch-enter')
-    wait(notch={'pose': 'peek', 'visible': True})
+    notch(pose='peek', visible=True)
     command('notch-click')
-    expanded = wait(notch={'pose': 'open', 'visible': True, 'key_window': False, 'today': 490})
-    assert expanded['notch']['frame']['height'] > panel['notch']['frame']['height']
+    expanded = notch(pose='open', visible=True, key_window=False, today=490)
+    assert expanded['frame']['height'] > panel['frame']['height']
     disabled = scanner.with_name('tokscale.disabled')
     scanner.rename(disabled)
     try:
         command('refresh')
-        wait(stale=True, notch={'pose': 'open', 'visible': True, 'today': None})
+        notch(pose='open', visible=True, today=None)
     finally:
         disabled.rename(scanner)
     command('refresh')
-    wait(stale=False, notch={'pose': 'open', 'today': 490})
+    notch(pose='open', today=490)
     command('notch-leave')
-    closed = wait(notch={'pose': 'closed', 'visible': True})
-    check_accessible_button(closed['notch'], 'Toggle Codex activity in the Notch Panel')
+    closed = notch(pose='closed', visible=True)
+    check_accessible_button(closed, 'Toggle Codex activity in the Notch Panel')
     command('notch-press')
-    wait(notch={'pose': 'open', 'today': 490, 'key_window': False})
-    time.sleep(0.25)
-    command('today')
-    wait(notch={'pose': 'open', 'today': 490})
+    notch(pose='open', today=490, key_window=False)
     command('notch-press')
-    wait(notch={'pose': 'closed', 'visible': True})
-    command('toggle')
-    wait(visible=False, notch={'activity': active, 'visible': True, 'key_window': False})
-    activity_row(waiting, 'function_call_output', call_id='unrelated-result')
+    notch(pose='closed', visible=True)
+    # The panel stays while the window of the app is hidden.
+    command('hide')
+    wait(event='hidden')
     running.unlink()
-    wait(visible=False, notch={'activity': {'running': 0, 'waiting': 1}, 'visible': True})
+    notch(activity={'running': 0, 'waiting': 1}, visible=True)
     activity_row(waiting, 'function_call_output', call_id='generated-input')
-    wait(visible=False, notch={'activity': {'running': 1, 'waiting': 0}, 'visible': True})
+    notch(activity={'running': 1, 'waiting': 0}, visible=True)
     activity_row(waiting, 'turn_aborted')
-    wait(visible=False, notch={'activity': {'running': 0, 'waiting': 0}, 'visible': False, 'frame': None})
-
-
-def edge_dock_replay(home, identity, stamp, scanner, command, wait):
-    command('toggle')
-    wait(visible=False)
-    command('dock-test-display')
-    command('dock-auto')
-    handle = wait(dock_mode='autoHide', visible=False,
-                  dock={'visible': True, 'expanded': False, 'preferred_display': True, 'key_window': False})
-    assert handle['dock']['frame']['width'] == 10.0
-    check_accessible_button(handle['dock'], 'Open Home from the Edge Dock')
-    command('dock-press')
-    wait(page='Home', visible=True, dock={'expanded': False, 'key_window': False})
-    command('toggle')
-    wait(visible=False, dock={'expanded': False})
-    command('dock-enter')
-    rail = wait(dock={'visible': True, 'expanded': True, 'today': 490, 'key_window': False})
-    assert rail['dock']['frame']['width'] == 64.0
-    command('dock-display-disconnected')
-    primary = wait(dock={'preferred_display': False, 'expanded': True})
-    assert primary['dock']['frame']['x'] > rail['dock']['frame']['x']
-    command('dock-display-returned')
-    returned = wait(dock={'preferred_display': True, 'expanded': True})
-    assert returned['dock']['frame'] == rail['dock']['frame']
-    command('dock-left')
-    left = wait(dock_edge='left', dock={'expanded': True})
-    assert left['dock']['frame']['x'] < returned['dock']['frame']['x']
-    command('dock-leave')
-    wait(dock={'visible': True, 'expanded': False})
-    command('dock-fullscreen-mode')
-    command('dock-fullscreen-off')
-    wait(dock_mode='fullscreenAutoHide', dock={'fullscreen': False, 'expanded': True})
-    command('dock-fullscreen-on')
-    wait(dock={'fullscreen': True, 'visible': True, 'expanded': False})
-    command('dock-enter')
-    wait(dock={'fullscreen': True, 'expanded': True, 'key_window': False})
-
-    command('dock-always')
-    wait(dock_mode='always', dock={'expanded': True, 'today': 490})
-    write_codex(home, stamp, 3, identity)
-    command('refresh')
-    wait(visible=False, dock={'expanded': True, 'today': 630})
-    disabled = scanner.with_name('tokscale.disabled')
-    scanner.rename(disabled)
-    try:
-        command('refresh')
-        wait(stale=True, visible=False, dock={'expanded': True, 'today': None})
-    finally:
-        disabled.rename(scanner)
-    command('refresh')
-    wait(stale=False, visible=False, dock={'today': 630})
-    command('dock-click')
-    wait(page='Home', visible=True, dock={'today': 630, 'key_window': False})
-
-
-def floating_surfaces_replay(home, identity, stamp, scanner, command, wait):
-    def check_menu(frame):
-        tokens, unpriced, cost = frame['tokens'], frame['unpriced'], frame['cost']
-        if unpriced and unpriced >= tokens and cost == 0:
-            label = '—'
-        else:
-            label = f'${cost:.2f}' + (' + ?' if unpriced else '')
-        expected = f'{label} · {tokens}'
-        assert frame['menu_title'] == expected, (frame['menu_title'], expected, unpriced)
-
-    command('bubble-on')
-    icon = wait(visible=False, bubble_enabled=True,
-                bubble={'visible': True, 'key_window': False, 'text': '◉'})
-    assert icon['bubble']['frame']['width'] == 18.0
-    check_accessible_button(icon['bubble'], 'Open Home from the floating bubble')
-    command('bubble-today')
-    initial = wait(visible=False, bubble={'text': '630', 'key_window': False})
-    assert initial['bubble']['frame']['width'] == 78.0
-    command('menu-all-time')
-    command('all-time')
-    totals = wait(period='All Time', tokens=770, visible=False)
-    check_menu(totals)
-
-    command('bubble-drag')
-    during = wait(visible=False, bubble={'text': '630', 'moving': True})
-    assert during['bubble']['frame']['x'] < initial['bubble']['frame']['x']
-    command('bubble-drop')
-    moved = wait(visible=False, bubble={'text': '630', 'moving': False})
-    assert moved['bubble']['frame']['x'] < during['bubble']['frame']['x']
-
-    write_codex(home, stamp, 4, identity)
-    command('refresh')
-    updated = wait(visible=False, tokens=910, stale=False, bubble={'text': '770'})
-    check_menu(updated)
-    disabled = scanner.with_name('tokscale.disabled')
-    scanner.rename(disabled)
-    try:
-        command('refresh')
-        wait(stale=True, visible=False, menu_title='— · —', bubble={'text': '—'})
-    finally:
-        disabled.rename(scanner)
-    command('refresh')
-    wait(stale=False, visible=False, menu_title=updated['menu_title'], bubble={'text': '770'})
-    command('bubble-click')
-    wait(page='Home', visible=True, bubble={'text': '770', 'key_window': False})
-    command('toggle')
-    wait(visible=False)
-    command('bubble-press')
-    wait(page='Home', visible=True, bubble={'text': '770', 'key_window': False})
-    return moved['bubble']['frame'], updated['menu_title']
+    notch(activity={'running': 0, 'waiting': 0}, visible=False, frame=None)
+    command('show')
 
 
 def widget_snapshot(path, today, all_time, stale=False):
@@ -210,165 +107,109 @@ def widget_snapshot(path, today, all_time, stale=False):
     raise AssertionError('The widget did not receive its expected usage state')
 
 
-def replay(bundle, root, widget_fixture=None):
-    home = root / 'home'
-    applications = home / 'Applications'
+def install(bundle, root):
+    """Copies the app to where macOS expects one, and returns its program and its scanner."""
+    applications = root / 'home/Applications'
     applications.mkdir(parents=True)
     installed = applications / 'Token Monitor Rust.app'
     subprocess.run(['ditto', str(bundle), str(installed)], check=True)
-    bundle = installed
-    subprocess.run(['codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
-    exe = bundle / 'Contents/MacOS/token-monitor-rust'
-    scanner = bundle / 'Contents/Resources/tokscale'
-    profile = root / 'profile'
+    subprocess.run(['codesign', '--verify', '--deep', '--strict', str(installed)], check=True)
+    return installed / 'Contents/MacOS/token-monitor-rust', installed / 'Contents/Resources/tokscale'
+
+
+def widgets_replay(root, widget_fixture, env, widget_file, month, command, wait):
+    assert wait.state('mac', widgets_available=True, widget_sharing=False) and not widget_file.exists()
+    command('widgets-on')
+    wait.state('mac', widget_sharing=True)
+    snapshot = widget_snapshot(widget_file, 350, 490)
+    assert snapshot['today']['codex']['tokens'] == '140'
+    assert snapshot['today']['claude']['tokens'] == '210'
+    assert snapshot['month']['combined']['tokens'] == str(month)
+    render_mode = '--render-quartz' if platform.machine() == 'x86_64' else '--render'
+    result = subprocess.check_output([str(widget_fixture), str(widget_file), render_mode], env=env, text=True, timeout=30)
+    sizes = 'small, medium, large'
+    assert json.loads(result) == {'widgetSizesChecked': sizes, 'renderedWidgetSizes': sizes,
+                                  'todayTokens': '350', 'allTimeTokens': '490'}
+
+
+def small_windows(exe, env, root):
+    """Opens the Edge Dock and the floating bubble."""
+    profile = root / 'small windows'
+    settings = profile / 'usage'
+    settings.mkdir(parents=True)
+    for name, saved in (('edge-dock.json', {'enabled': True, 'mode': 'always'}),
+                        ('floating-bubble.json', {'enabled': True})):
+        (settings / name).write_text(json.dumps(saved), encoding='utf-8')
+    with running(exe, profile, env, root / 'small-windows.log') as (command, wait):
+        wait(event='render', tokens=490)
+        time.sleep(3)
+        folder = pictures()
+        if folder is not None:
+            subprocess.run(['screencapture', '-x', str(folder / 'small-windows.png')], check=False)
+
+
+def replay(bundle, root, widget_fixture=None):
+    exe, scanner = install(bundle, root)
+    home, profile = root / 'home', root / 'profile'
     widget_file = profile / 'widget-fixture' / 'widget-usage.json'
-    widget_sizes = ['small', 'medium', 'large'] if widget_fixture else []
-    widget_rendered = widget_sizes
     now = datetime.now(timezone.utc)
     codex = write_codex(home, now, 1)
     write_claude(home, now)
     write_codex(home, now - timedelta(days=1), 1)
-    month_extra = 140 if now.day > 1 else 0
-    env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home), TZ='UTC',
+    month = 490 if now.day > 1 else 350
+    env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home), TZ='UTC', TOKSCALE_PRICING_CACHE_ONLY='1',
                CODEX_HOME=str(home / '.codex'), CLAUDE_CONFIG_DIR=str(home / '.claude'))
     with running(exe, profile, env, root / 'app.log') as (command, wait):
-        initial = wait(page='Home', period='Today', tokens=350, visible=True, menu=True, stale=False)
-        assert 0 < initial['cost'] < 0.01
-        assert initial['window']['level'] == 3 and initial['window']['resizable']
-        assert initial['notch_mode'] == 'off' and not initial['notch']['visible']
-        assert initial['menu_title'] == '350' and not initial['bubble']['visible']
+        wait.all({'event': 'desktop', 'backend': 'appkit', 'visible': True, 'tray': True},
+                 {'event': 'render', 'tokens': 350},
+                 {'event': 'history', 'yesterday': 140, 'month': month})
+        picture(command, wait, 'home')
         if widget_fixture:
-            assert initial['widgets_available'] and not initial['widget_sharing'] and not widget_file.exists()
-            command('widgets-on')
-            wait(widget_sharing=True)
-            snapshot = widget_snapshot(widget_file, 350, 490)
-            assert snapshot['today']['combined']['estimatedUsd'] == initial['cost']
-            assert snapshot['today']['codex']['tokens'] == '140'
-            assert snapshot['today']['claude']['tokens'] == '210'
-            assert snapshot['month']['combined']['tokens'] == str(350 + month_extra)
-            render_mode = '--render-quartz' if platform.machine() == 'x86_64' else '--render'
-            fixture_args = [str(widget_fixture), str(widget_file), render_mode]
-            result = subprocess.check_output(fixture_args, env=env, text=True, timeout=30)
-            assert json.loads(result) == {'widgetSizesChecked': ', '.join(widget_sizes),
-                                          'renderedWidgetSizes': ', '.join(widget_rendered),
-                                          'todayTokens': '350', 'allTimeTokens': '490'}
-        command('dashboard')
-        dashboard = wait(page='Dashboard', period='Today', tokens=350, visible=True, menu=True)
-        assert dashboard['window']['level'] == 0 and dashboard['window']['movable']
-        command('month')
-        month = wait(page='Dashboard', period='This Month', tokens=350 + month_extra)
-        command('all-time')
-        wait(page='Dashboard', period='All Time', tokens=490)
-        command('toggle')
-        wait(visible=False, tokens=490)
+            widgets_replay(root, widget_fixture, env, widget_file, month, command, wait)
         write_codex(home, now, 2, codex)
         command('refresh')
-        wait(visible=False, tokens=630, stale=False)
-        if widget_fixture:
-            updated = widget_snapshot(widget_file, 490, 630)
-        command('home')
-        wait(page='Home', visible=True, period='All Time', tokens=630)
-
+        wait(event='render', tokens=490)
         parked = scanner.with_name('tokscale.disabled')
-        scanner.rename(parked)
-        try:
-            command('refresh')
-            wait(page='Home', visible=True, tokens=630, stale=True)
-            if widget_fixture:
-                retained = widget_snapshot(widget_file, 490, 630, stale=True)
-                # The refresh can bring more than one report before the scanner is gone.
-                assert retained['updatedAt'] >= updated['updatedAt']
-        finally:
-            parked.rename(scanner)
-        command('today')
-        wait(page='Home', visible=True, period='Today', tokens=490, stale=True)
-        command('refresh')
-        wait(page='Home', visible=True, period='Today', tokens=490, stale=False)
         if widget_fixture:
             widget_snapshot(widget_file, 490, 630)
-
-        command('settings')
-        settings = wait(page='Settings', visible=True)
-        assert settings['login'] in ('off', 'unavailable', 'on', 'needsApproval')
-        assert not settings['login_changes_allowed']
-        command('theme-light')
-        wait(page='Settings', theme='light')
-        command('zoom-in')
-        wait(page='Settings', zoom=110)
-        command('zoom-reset')
-        wait(page='Settings', zoom=100)
-        command('zoom-in')
-        wait(page='Settings', zoom=110)
-        command('home-desktop')
-        command('home')
-        mode = wait(page='Home', visible=True)['window']
-        assert (mode['level'], mode['movable'], mode['resizable']) == (0, False, False)
-        command('dashboard-floating')
-        command('dashboard')
-        mode = wait(page='Dashboard', visible=True)['window']
-        assert (mode['level'], mode['movable'], mode['resizable']) == (3, True, True)
-        command('shortcut Command+Control+Shift+F8')
-        shortcut = wait(page='Dashboard', shortcut_active=True, settings_error=False)['shortcut']
-        assert isinstance(shortcut, int)
-        command('shortcut-conflict Command+Control+Shift+F9')
-        wait(shortcut=shortcut, settings_error=True)
-        command(f'shortcut-press {shortcut}')
-        wait(visible=False, shortcut=shortcut)
-        command('dashboard')
-        wait(page='Dashboard', visible=True, shortcut=shortcut)
-        command('start-hidden')
-        wait(start_hidden=True, shortcut=shortcut)
+            scanner.rename(parked)
+            try:
+                command('refresh')
+                widget_snapshot(widget_file, 490, 630, stale=True)
+            finally:
+                parked.rename(scanner)
+            command('refresh')
+            widget_snapshot(widget_file, 490, 630)
+        every_page(command, wait, '')
         notch_replay(home, codex, scanner, command, wait)
 
     with running(exe, profile, env, root / 'restart.log') as (command, wait):
-        persisted = wait(page='Home', visible=False, tokens=490, zoom=110, theme='light', shortcut=shortcut)
+        wait(event='render', tokens=490)
+        wait.state('mac', notch_mode='pill', widget_sharing=bool(widget_fixture))
         if widget_fixture:
-            assert persisted['widget_sharing']
             widget_snapshot(widget_file, 490, 630)
             widget_file.rename(root / 'retained-widget-fixture.json')
             widget_file.mkdir()
             try:
                 command('widgets-off')
-                wait(widget_sharing=False, widget_error=True)
+                wait.state('mac', widget_sharing=False, widget_error=True)
             finally:
                 widget_file.rmdir()
-            wait(widget_sharing=False, widget_error=False)
+            wait.state('mac', widget_sharing=False, widget_error=False)
             widget_snapshot(widget_file, None, None)
-        assert persisted['window']['level'] == 0 and not persisted['window']['resizable']
-        assert not persisted['window']['visible']
-        assert persisted['notch_mode'] == 'pill' and not persisted['notch']['visible']
-        command('dashboard')
-        persisted = wait(page='Dashboard', visible=True, tokens=490, settings_error=False)
-        assert persisted['window']['level'] == 3
-        command('clear-shortcut')
-        wait(page='Dashboard', shortcut=None, settings_error=False)
         command('notch-off')
-        wait(notch_mode='off', notch={'visible': False})
-        edge_dock_replay(home, codex, now, scanner, command, wait)
+        wait.state('mac', notch_mode='off', notch={'visible': False})
 
-    with running(exe, profile, env, root / 'dock-restart.log') as (command, wait):
-        wait(visible=False, dock_mode='always', dock_edge='left',
-             dock={'visible': True, 'expanded': True, 'today': 630, 'preferred_display': False})
-        command('dock-off')
-        wait(dock_mode='off', dock={'visible': False})
-        bubble_frame, menu_title = floating_surfaces_replay(home, codex, now, scanner, command, wait)
-
-    with running(exe, profile, env, root / 'floating-restart.log') as (command, wait):
-        wait(visible=False, tokens=770, bubble_enabled=True, menu_title=menu_title,
-             bubble={'visible': True, 'text': '770', 'frame': bubble_frame})
-        command('menu-icon')
-        wait(menu=True, menu_title='', bubble={'visible': True, 'text': '770'})
-        command('bubble-off')
-        wait(bubble_enabled=False, bubble={'visible': False}, menu=True, menu_title='')
-
-    return {'today_first': initial['tokens'], 'month_first': month['tokens'], 'lifetime_first': 490,
-            'today_after_edit': 490, 'lifetime_after_edit': 630, 'menu_created': True,
-            'hidden_refresh': True, 'retained_on_failure': True, 'appearance_persisted': True,
-            'shortcut_conflict_preserved_binding': True, 'login_status': settings['login'],
-            'notch_activity_and_pill_verified': True, 'edge_dock_verified': True,
-            'floating_surfaces_verified': True, 'accessible_controls_verified': True,
-            'widget_sizes_checked': widget_sizes, 'widget_sizes_rendered': widget_rendered,
-            'widget_retention_and_opt_out_verified': bool(widget_fixture)}
+    # Without a profile of its own the app opens in the usual folder of this generated home.
+    usual = home / 'Library/Application Support/Token Monitor Rust'
+    assert not usual.exists()
+    with running(exe, None, env, root / 'usual.log') as (command, wait):
+        wait(event='render', tokens=490)
+    assert (usual / 'tokscale').is_dir()
+    small_windows(exe, env, root)
+    return {'today_first': 350, 'month_first': month, 'today_after_edit': 490, 'every_page_drawn': True,
+            'separate_dashboard': True, 'notch_activity_and_pill_verified': True,
+            'accessible_controls_verified': True, 'widget_retention_and_opt_out_verified': bool(widget_fixture)}
 
 
 def main():

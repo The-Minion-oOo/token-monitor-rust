@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from native_desktop import WHOLE_APP, isolated_usage_profile, running
+from native_desktop import isolated_usage_profile, running
 
 
 DATES = {
@@ -40,15 +40,11 @@ console.log(JSON.stringify({locales, dates}));
 
 def replay(exe, scanner, root):
     directory, env, _, _ = isolated_usage_profile(root)
-    profile = None if WHOLE_APP else directory
-    if WHOLE_APP:
-        env['TOKEN_MONITOR_BENCHMARK_VIEWPORT'] = '[100, 100, 340, 390]'
+    env['TOKEN_MONITOR_BENCHMARK_VIEWPORT'] = '[100, 100, 340, 390]'
     saved = directory / 'desktop-language-fixture.json'
 
     def observe(wait, **fields):
-        if WHOLE_APP:
-            return wait(event='desktoplanguage', status=fields)['status']
-        return wait(language=fields)['language']
+        return wait(event='desktoplanguage', status=fields)['status']
 
     def expect(wait, tag):
         localized = tag in ('es', 'pt-BR')
@@ -56,8 +52,8 @@ def replay(exe, scanner, root):
                        controlsFit=True, count='1.234.567' if localized else '1,234,567',
                        value='0,000073' if localized else '0.000073')
 
-    with running(exe, profile, env, root / 'language.log', scanner=scanner) as (command, wait):
-        command('settings-general' if WHOLE_APP else 'settings')
+    with running(exe, None, env, root / 'language.log', scanner=scanner) as (command, wait):
+        command('settings-general')
         expect(wait, 'en')
         for tag in DATES:
             if tag != 'en':
@@ -65,8 +61,8 @@ def replay(exe, scanner, root):
                 expect(wait, tag)
         assert json.loads(saved.read_text(encoding='utf-8'))['language'] == 'es'
 
-    with running(exe, profile, env, root / 'restart.log', scanner=scanner) as (command, wait):
-        command('settings-general' if WHOLE_APP else 'settings')
+    with running(exe, None, env, root / 'restart.log', scanner=scanner) as (command, wait):
+        command('settings-general')
         expect(wait, 'es')
         command('language en')
         expect(wait, 'en')

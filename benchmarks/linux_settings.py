@@ -11,8 +11,8 @@ import time
 
 import dbus
 
-from linux_desktop import isolated_env, picture
-from native_desktop import running
+from linux_desktop import isolated_env
+from native_desktop import picture, running
 from standalone_hub import service
 
 
@@ -89,7 +89,7 @@ def replay(exe, hub, scanner, backend, root):
             wait(event='appearance', dark=False, zoom=120)
             save(command, address, token)
             client(wait, 'connected')
-            picture(command, wait, backend, 'connected')
+            picture(command, wait, f'{backend}-connected')
         check_profile(profile, forbidden)
 
         with running(exe, profile, env, root / 'restart.log', scanner=scanner, forbidden=forbidden) as (command, wait):

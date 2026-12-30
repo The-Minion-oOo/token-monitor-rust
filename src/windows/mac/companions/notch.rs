@@ -144,11 +144,7 @@ impl Panel {
         )));
         if next.pose == Pose::Open {
             let total = next.today.map_or_else(
-                || {
-                    language
-                        .phrase("Today\u{2019}s usage is unavailable")
-                        .to_owned()
-                },
+                || language.phrase("Today’s usage is unavailable.").to_owned(),
                 |total| {
                     language.fill(
                         "{tokens} tokens today",

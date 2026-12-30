@@ -14,7 +14,7 @@ import time
 import uuid
 
 from headless_agent import write_codex
-from native_desktop import WHOLE_APP, isolated_usage_profile, running
+from native_desktop import isolated_usage_profile, running
 
 
 CLIENT_ID = 1000000000000000001
@@ -160,7 +160,6 @@ def replay(exe, scanner, root):
     directory, env, now, identity = isolated_usage_profile(root)
     endpoint = uuid.uuid4()
     env['TOKEN_MONITOR_DISCORD_FIXTURE'] = str(endpoint)
-    profile = None if WHOLE_APP else directory
     settings = directory / 'discord-presence-fixture.json'
     settings.write_text(json.dumps({'application': CLIENT_ID, 'includeTool': True, 'includeApp': True}), encoding='utf-8')
     events = Queue()
@@ -190,13 +189,10 @@ def replay(exe, scanner, root):
         assert actual == details
         return received, started
 
-    with running(exe, profile, env, root / 'discord.log', scanner=scanner,
+    with running(exe, None, env, root / 'discord.log', scanner=scanner,
                  stop_by_command=False, forbidden=(PRIVATE_CANARY,)) as (command, wait):
         def total(value):
-            if WHOLE_APP:
-                wait(event='render', tokens=value)
-            else:
-                wait(tokens=value)
+            wait(event='render', tokens=value)
 
         def edit(turns):
             write_codex(Path(env['HOME']), now, turns, identity)
