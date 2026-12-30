@@ -1279,6 +1279,10 @@ mod tests {
         let rows = |page: &Leaderboard| page.replay_rows();
         assert_eq!(rows(&page).len(), 50);
         page.view.replay = Some(replay::Replay::new(rows(&page), Span::Month, Sort::Tokens));
+        // It plays at once, and a slow computer may be past the first day by now.
+        let first_day = |replay: &mut Option<replay::Replay>| replay.as_mut().unwrap().seek(0.0);
+        draw(&ctx, &mut page);
+        first_day(&mut page.view.replay);
         let texts = draw(&ctx, &mut page);
         assert!(has(&texts, "UTC") && has(&texts, "Person 1"), "{texts:?}");
         // The whole list, where every rank is there once.
@@ -1298,6 +1302,8 @@ mod tests {
         std::mem::swap(&mut page.view, &mut page.other);
         page.view.replay = Some(replay::Replay::new(rows(&page), Span::Month, Sort::Tokens));
         std::mem::swap(&mut page.view, &mut page.other);
+        wide(&mut page);
+        first_day(&mut page.other.replay);
         let texts = wide(&mut page);
         assert!(
             has(&texts, "Users · UTC") && has(&texts, "@user-1"),

@@ -287,7 +287,7 @@ impl Replay {
         }
     }
 
-    fn seek(&mut self, day: f64) {
+    pub(super) fn seek(&mut self, day: f64) {
         self.position = day.round().clamp(0.0, self.last() as f64);
         self.pause();
     }
