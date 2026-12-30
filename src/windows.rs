@@ -2322,7 +2322,7 @@ impl SessionView {
                     let active = self
                         .selected
                         .and_then(|place| index.rows[place].session.last_active_ms)
-                        .and_then(|time| DateTime::from_timestamp_millis(time.try_into().ok()?))
+                        .and_then(DateTime::from_timestamp_millis)
                         .map(|time| time.with_timezone(&Local).date_naive());
                     let today = Local::now().date_naive();
                     if active.is_some() && self.home_range.includes(today, active) {
