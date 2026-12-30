@@ -88,6 +88,15 @@ fn with<R>(window: HWND, look: impl FnOnce(&mut Shown) -> R) -> Option<R> {
     HOST.with_borrow_mut(|host| host.windows.get_mut(&window).map(look))
 }
 
+/// The panel of a window. AppKit can call back while it changes one, so nothing is borrowed then.
+fn panel_of(window: HWND) -> Option<Retained<NSPanel>> {
+    with(window, |shown| shown.panel.clone())
+}
+
+fn put(panel: &NSPanel, at: Rect) {
+    panel.setFrame_display(to_points(at), true);
+}
+
 fn tell(window: HWND, message: Message) {
     if let Some(tell) = with(window, |shown| shown.tell.clone()) {
         tell(message);
@@ -413,16 +422,21 @@ fn listen() {
 /// of a window to that window.
 fn follow() {
     let Some(at) = pointer() else { return };
-    let held = button_held();
-    HOST.with_borrow(|host| {
-        for shown in host.windows.values() {
-            let through = !shown.can_be_seen(at);
-            // A drag stays with the window where it began.
-            if !held && shown.panel.ignoresMouseEvents() != through {
-                shown.panel.setIgnoresMouseEvents(through);
-            }
-        }
+    // A drag stays with the window where it began.
+    if button_held() {
+        return;
+    }
+    let known: Vec<_> = HOST.with_borrow(|host| {
+        let windows = host.windows.values();
+        windows
+            .map(|shown| (shown.panel.clone(), !shown.can_be_seen(at)))
+            .collect()
     });
+    for (panel, through) in known {
+        if panel.ignoresMouseEvents() != through {
+            panel.setIgnoresMouseEvents(through);
+        }
+    }
 }
 
 impl Shown {
@@ -432,10 +446,6 @@ impl Shown {
             (at.y - self.at.y) as i64 * i64::from(self.at.width) + (at.x - self.at.x) as i64;
         let seen = |index: usize| self.seen.get(index).is_none_or(|seen| *seen);
         inside && usize::try_from(index).is_ok_and(seen)
-    }
-
-    fn put(&self) {
-        self.panel.setFrame_display(to_points(self.at), true);
     }
 }
 
@@ -449,21 +459,21 @@ impl Canvas {
         let Some(image) = image(pixels, width, height) else {
             return false;
         };
-        let shown = with(window, |shown| {
+        let known = with(window, |shown| {
             let moved = std::mem::replace(&mut shown.at, at) != at;
             shown.seen = seen;
-            if moved {
-                shown.put();
-            }
-            let Some(layer) = shown.view.layer() else {
-                return false;
-            };
-            // A layer takes an image of Core Graphics as its contents.
-            unsafe { layer.setContents(Some(image.as_ref())) };
-            true
+            (shown.panel.clone(), shown.view.layer(), moved)
         });
+        let Some((panel, Some(layer), moved)) = known else {
+            return false;
+        };
+        if moved {
+            put(&panel, at);
+        }
+        // A layer takes an image of Core Graphics as its contents.
+        unsafe { layer.setContents(Some(image.as_ref())) };
         follow();
-        shown == Some(true)
+        true
     }
 }
 
@@ -505,9 +515,9 @@ pub(in crate::windows) fn invalidate(window: HWND) {
 /// Updates the name of this window.
 pub(in crate::windows) fn label_window(window: HWND, title: &str, scope: Option<&str>) {
     let title = scope.map_or_else(|| title.to_owned(), |scope| format!("{title} · {scope}"));
-    with(window, |shown| {
-        shown.panel.setTitle(&NSString::from_str(&title));
-    });
+    if let Some(panel) = panel_of(window) {
+        panel.setTitle(&NSString::from_str(&title));
+    }
 }
 
 pub(in crate::windows) fn set_timer(window: HWND, number: usize, milliseconds: u32) {
@@ -561,21 +571,20 @@ pub(in crate::windows) fn focus() -> HWND {
 /// Puts the window above the others without the focus. A hidden one stays hidden, and is above them
 /// once it shows.
 pub(in crate::windows) fn raise(window: HWND) -> bool {
-    let raise = |shown: &mut Shown| {
-        if shown.panel.isVisible() {
-            shown.panel.orderFrontRegardless();
-        }
+    let Some(panel) = panel_of(window) else {
+        return false;
     };
-    with(window, raise).is_some()
+    if panel.isVisible() {
+        panel.orderFrontRegardless();
+    }
+    true
 }
 
 /// Moves and sizes the window above the others without the focus.
 pub(in crate::windows) fn place(window: HWND, at: Rect) -> bool {
-    let put = |shown: &mut Shown| {
-        shown.at = at;
-        shown.put();
-    };
-    with(window, put).is_some()
+    with(window, |shown| shown.at = at);
+    let panel = panel_of(window);
+    panel.inspect(|panel| put(panel, at)).is_some()
 }
 
 /// Has [`paint`] round the corners off.
@@ -588,7 +597,7 @@ pub(in crate::windows) fn hide(window: HWND) {
 }
 
 pub(in crate::windows) fn is_shown(window: HWND) -> bool {
-    with(window, |shown| shown.panel.isVisible()) == Some(true)
+    panel_of(window).is_some_and(|panel| panel.isVisible())
 }
 
 /// macOS keeps the pointer for a view by itself while a button is held.
@@ -690,18 +699,16 @@ pub(in crate::windows) mod fullscreen {
     /// Returns whether the focus stayed where it was, or nothing if there was no change.
     pub(in crate::windows) fn show(window: HWND, visible: bool) -> Option<bool> {
         let before = focus();
-        with(window, |shown| {
-            if shown.panel.isVisible() == visible {
-                return None;
-            }
-            if visible {
-                shown.put();
-                shown.panel.orderFrontRegardless();
-            } else {
-                shown.panel.orderOut(None);
-            }
-            Some(())
-        })??;
+        let (panel, at) = with(window, |shown| (shown.panel.clone(), shown.at))?;
+        if panel.isVisible() == visible {
+            return None;
+        }
+        if visible {
+            put(&panel, at);
+            panel.orderFrontRegardless();
+        } else {
+            panel.orderOut(None);
+        }
         Some(before == focus())
     }
 }
