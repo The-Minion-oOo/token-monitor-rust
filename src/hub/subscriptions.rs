@@ -3,9 +3,9 @@
 //! A Hub checks each record again instead of trusting it. The desktop app checks its own records
 //! the same way before it sends them, so both see the same record.
 
-use super::shared_settings::{Refusal, edit, trim};
+use super::shared_settings::{Refusal, WAIT, edit, trim};
 use super::{ServerState, authorized, no_store, reply, unauthorized};
-use axum::extract::{Request, State};
+use axum::extract::{FromRequest, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, body::Bytes};
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -521,10 +521,12 @@ pub(super) async fn get(State(state): State<ServerState>, headers: HeaderMap) ->
 }
 
 /// A device from before version 2 would write every record back without its newer fields.
-pub(super) async fn outdated(State(state): State<ServerState>, headers: HeaderMap) -> Response {
-    if !authorized(&headers, &state.latest.borrow().secret) {
+pub(super) async fn outdated(State(state): State<ServerState>, request: Request) -> Response {
+    if !authorized(request.headers(), &state.latest.borrow().secret) {
         return unauthorized();
     }
+    // Closing with the list unread can cut the connection before the answer arrives.
+    let _ = tokio::time::timeout(WAIT, Bytes::from_request(request, &state)).await;
     reply(
         StatusCode::UPGRADE_REQUIRED,
         json!({"error":"client_outdated",

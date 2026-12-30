@@ -15,7 +15,7 @@ use unicode_normalization::UnicodeNormalization;
 
 const MAX_REVISION: u64 = (1 << 53) - 1;
 const MAX_ENTRIES: usize = 4096;
-const WAIT: Duration = Duration::from_secs(15);
+pub(super) const WAIT: Duration = Duration::from_secs(15);
 pub(crate) const FILE: &str = "hub-shared-settings.json";
 
 pub(crate) const PROVIDERS: &[&str] = &[
