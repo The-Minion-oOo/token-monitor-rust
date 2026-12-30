@@ -290,7 +290,13 @@ fn draw_grid(
     let view = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
     let visible = ui.is_rect_visible(view);
     let mut selected = None;
-    let last = ui.data(|data| data.get_temp::<Place>(Place::id()));
+    let mut last = ui.data(|data| data.get_temp::<Place>(Place::id()));
+    // Elsewhere on the page it is another scroll area, which begins at its left end.
+    let name = "home-activity-grid";
+    let known = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(name)).is_some();
+    if let Some(last) = last.as_mut().filter(|_| !known) {
+        last.limit = f32::NAN;
+    }
     let (mut place, changed) = Place::restore(last, (width - view.width()).max(0.0));
     let mut area = egui::ScrollArea::horizontal();
     let rubber_band = ui.spacing().scroll.kinetic.rubber_band;
@@ -300,102 +306,96 @@ fn draw_grid(
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
     }
     let area = area
+        .id_salt(name)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false])
         .max_height(height);
-    // One place for the grid, wherever the page draws it. Another would begin at its left end.
-    let own = egui::UiBuilder::new().scope_id(egui::Id::unique("home-activity-grid"));
-    let output = ui.scope_builder(own, |ui| {
-        area.show(ui, |ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-            if !visible {
-                return;
-            }
-            let layout = ui.interact(
-                ui.clip_rect().intersect(rect),
-                ui.scope_id().with("activity-region"),
-                egui::Sense::click(),
+    let output = area.show(ui, |ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        if !visible {
+            return;
+        }
+        let layout = ui.interact(
+            ui.clip_rect().intersect(rect),
+            ui.scope_id().with("activity-region"),
+            egui::Sense::click(),
+        );
+        layout.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Region,
+                true,
+                language.phrase("Activity over the last 12 calendar months"),
+            )
+        });
+        if layout.has_focus() {
+            ui.painter().rect_stroke(
+                layout.rect,
+                2.0,
+                (1.0, palette.secondary),
+                egui::StrokeKind::Inside,
             );
-            layout.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Region,
-                    true,
-                    language.phrase("Activity over the last 12 calendar months"),
-                )
-            });
-            if layout.has_focus() {
-                ui.painter().rect_stroke(
-                    layout.rect,
+            if let Some(delta) = grid_key_scroll(ui, layout.id, width) {
+                ui.scroll_with_delta(egui::vec2(delta, 0.0));
+            }
+        }
+        let look = Look::of(ui);
+        let (empty, month) = (look.overlay(0.03), look.line(0.5));
+        let paint = ui.painter();
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        let clicked_at = layout
+            .clicked()
+            .then(|| layout.interact_pointer_pos())
+            .flatten();
+        for (index, day) in days.iter().enumerate() {
+            let offset = index + lead;
+            let left = rect.left() + (offset / 7) as f32 * PITCH;
+            if left + 35.0 <= ui.clip_rect().left() || left >= ui.clip_rect().right() {
+                continue;
+            }
+            if day.date.day() == 1 && left >= ui.clip_rect().left() {
+                paint.text(
+                    egui::pos2(left, rect.top() + GRID_HEIGHT + 15.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    language.short_month(day.date),
+                    desktop_look::font(ui, 9.0),
+                    month,
+                );
+            }
+            let cell = Rect::from_min_size(
+                egui::pos2(left, rect.top() + (offset % 7) as f32 * PITCH),
+                egui::Vec2::splat(TILE),
+            );
+            let total = day.total().unwrap_or(0);
+            let level = match metric {
+                CalendarMetric::Cost(_) if priced => cost_tile_level(metric.cost(day), peak_cost),
+                _ => tile_level(total, peak_tokens),
+            };
+            let color = match level {
+                0 => empty,
+                _ => palette.activity(level),
+            };
+            paint.rect_filled(cell, 2.0, color);
+            if clicked_at.is_some_and(|pos| cell.contains(pos)) {
+                selected = Some(day.date);
+            }
+            if let Some(pointer) = pointer
+                && cell.contains(pointer)
+                && ui.rect_contains_pointer(cell)
+            {
+                let id = ui.scope_id().with(day.date);
+                let response = ui.interact(cell, id, egui::Sense::hover());
+                chart_tooltip(&response, cell.center_top(), |ui| {
+                    day_tooltip(ui, day.date, total, None, false);
+                });
+                paint.rect_stroke(
+                    cell,
                     2.0,
                     (1.0, palette.secondary),
                     egui::StrokeKind::Inside,
                 );
-                if let Some(delta) = grid_key_scroll(ui, layout.id, width) {
-                    ui.scroll_with_delta(egui::vec2(delta, 0.0));
-                }
             }
-            let look = Look::of(ui);
-            let (empty, month) = (look.overlay(0.03), look.line(0.5));
-            let paint = ui.painter();
-            let pointer = ui.input(|input| input.pointer.hover_pos());
-            let clicked_at = layout
-                .clicked()
-                .then(|| layout.interact_pointer_pos())
-                .flatten();
-            for (index, day) in days.iter().enumerate() {
-                let offset = index + lead;
-                let left = rect.left() + (offset / 7) as f32 * PITCH;
-                if left + 35.0 <= ui.clip_rect().left() || left >= ui.clip_rect().right() {
-                    continue;
-                }
-                if day.date.day() == 1 && left >= ui.clip_rect().left() {
-                    paint.text(
-                        egui::pos2(left, rect.top() + GRID_HEIGHT + 15.0),
-                        egui::Align2::LEFT_BOTTOM,
-                        language.short_month(day.date),
-                        desktop_look::font(ui, 9.0),
-                        month,
-                    );
-                }
-                let cell = Rect::from_min_size(
-                    egui::pos2(left, rect.top() + (offset % 7) as f32 * PITCH),
-                    egui::Vec2::splat(TILE),
-                );
-                let total = day.total().unwrap_or(0);
-                let level = match metric {
-                    CalendarMetric::Cost(_) if priced => {
-                        cost_tile_level(metric.cost(day), peak_cost)
-                    }
-                    _ => tile_level(total, peak_tokens),
-                };
-                let color = match level {
-                    0 => empty,
-                    _ => palette.activity(level),
-                };
-                paint.rect_filled(cell, 2.0, color);
-                if clicked_at.is_some_and(|pos| cell.contains(pos)) {
-                    selected = Some(day.date);
-                }
-                if let Some(pointer) = pointer
-                    && cell.contains(pointer)
-                    && ui.rect_contains_pointer(cell)
-                {
-                    let id = ui.scope_id().with(day.date);
-                    let response = ui.interact(cell, id, egui::Sense::hover());
-                    chart_tooltip(&response, cell.center_top(), |ui| {
-                        day_tooltip(ui, day.date, total, None, false);
-                    });
-                    paint.rect_stroke(
-                        cell,
-                        2.0,
-                        (1.0, palette.secondary),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-            }
-        })
+        }
     });
-    let output = output.inner;
     ui.spacing_mut().scroll.kinetic.rubber_band = rubber_band;
     if !place.settled {
         ui.request_repaint();

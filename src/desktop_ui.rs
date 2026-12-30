@@ -52,7 +52,8 @@ impl ThemeChoice {
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn token_total(ui: &mut Ui, total: u128, text: Color32, secondary: Color32) {
     let language = desktop_locale::language(ui);
-    let body = egui::TextStyle::Body.resolve(ui.style()).size;
+    // It keeps its size when the other texts grow.
+    let body = 11.0;
     let size = body * ((ui.available_width() + 28.0) / 100.0).clamp(30.0 / 11.0, 46.0 / 11.0);
     ui.label(RichText::new(language.text(Text::TotalTokens)).color(secondary));
     let total = display(ui, language.count(total)).size(size);

@@ -1,3 +1,4 @@
+use super::amp_sync;
 use super::cursor_sync::Sync;
 use super::display_options::Options;
 use super::installed_tools::Finder;
@@ -151,6 +152,9 @@ struct Profile {
     /// Whether Cursor may be asked. What came before counts either way.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     cursor_sync: bool,
+    /// Whether Amp's program may be asked for the threads of its account.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    amp_sync: bool,
     /// The folder of the synced usage. After deleting it another one begins, because the
     /// archive keeps the days of each folder apart.
     #[serde(skip_serializing_if = "is_zero")]
@@ -190,6 +194,7 @@ impl Default for Profile {
             hide_codex_work: false,
             cursor_source: CursorSource::default(),
             cursor_sync: false,
+            amp_sync: false,
             cursor_folder: 0,
         }
     }
@@ -232,6 +237,7 @@ pub(super) struct Settings {
     base: Config,
     saved: Stored<Profile>,
     cursor: Sync,
+    amp: amp_sync::Sync,
     /// Why Cursor isn't collected.
     cursor_error: Option<&'static str>,
     /// Some synced usage couldn't be deleted.
@@ -287,6 +293,7 @@ impl Settings {
         remove_deleted(&base, saved.value.cursor_folder);
         Self {
             cursor: Sync::open(base.scanner.clone(), base.state_root()),
+            amp: amp_sync::Sync::default(),
             cursor_error: base.cursor_error,
             cursor_kept: false,
             saved,
@@ -372,6 +379,22 @@ impl Settings {
             && !saved.untracked().contains(&Tool::Cursor);
         let folder = synced_folder(&self.base, saved.cursor_folder);
         self.cursor.poll(on, &folder, credentials, Utc::now(), wake)
+    }
+
+    /// Gets the threads of Amp's account when that is turned on and due. Returns when to look
+    /// again and whether new ones came.
+    pub(super) fn sync_amp(
+        &mut self,
+        allowed: bool,
+        wake: impl Fn() + Send + 'static,
+    ) -> (Option<Duration>, bool) {
+        let saved = &self.saved.value;
+        let on = allowed && saved.amp_sync && !saved.untracked().contains(&Tool::Amp);
+        self.amp.poll(on, &self.base, wake)
+    }
+
+    pub(super) fn refresh_amp(&mut self) {
+        self.amp.refresh();
     }
 
     /// Asks Cursor again at the next look, if that is turned on.
@@ -748,6 +771,16 @@ impl Settings {
                 }
             });
         }
+        if !next.untracked().contains(&Tool::Amp) {
+            card(ui, "Amp usage", |ui| {
+                switch_row(ui, "Ask Amp for its threads", &mut next.amp_sync);
+                note(
+                    ui,
+                    "Amp keeps threads in its account and not on this computer. Once an hour, its own program gets them with the sign-in it has, and a copy stays on this computer.",
+                );
+                self.amp.ui(ui);
+            });
+        }
         card(ui, "WSL", |ui| {
             switch_row(ui, "Scan tools inside WSL", &mut next.scan_wsl);
             note(
@@ -781,6 +814,7 @@ impl Settings {
             // Whether Cursor is asked is nothing the collector knows.
             let collected = Profile {
                 cursor_sync: before.cursor_sync,
+                amp_sync: before.amp_sync,
                 ..self.saved.value.clone()
             };
             if collected != before {

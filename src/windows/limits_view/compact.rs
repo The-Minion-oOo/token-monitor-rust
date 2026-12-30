@@ -332,15 +332,24 @@ impl<'a> Panel<'a> {
     ) {
         let look = Look::of(ui);
         let head = super::line(ui, 13.2);
-        super::line(ui, 6.0);
+        let fixed = |ui: &mut Ui, height| {
+            let size = vec2(ui.available_width(), height);
+            ui.allocate_exact_size(size, Sense::hover()).0
+        };
+        fixed(ui, 6.0);
         let stacked = self.options.display == LimitDisplay::Bars;
         let height = if stacked { 22.0 } else { 16.0 };
         let mut lines = Vec::new();
         for index in 0..rows.len() {
             if index > 0 {
-                super::line(ui, 3.0);
+                fixed(ui, 3.0);
             }
-            let line = super::line(ui, height);
+            // One line of any text size fits in its height.
+            let line = if stacked {
+                super::line(ui, height)
+            } else {
+                fixed(ui, height)
+            };
             // Each one reaches the middle of the space between them.
             lines.push(line.expand2(vec2(0.0, 1.5 * line.height() / height)));
         }

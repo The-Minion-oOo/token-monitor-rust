@@ -4,6 +4,7 @@ mod activity_stage;
 mod advanced_settings;
 pub(crate) mod agent_limits;
 mod all_devices;
+mod amp_sync;
 mod android_sync;
 mod appearance;
 mod background_image;
@@ -3383,6 +3384,7 @@ impl TrayApp {
         self.message = None;
         self.refresh_button.usage = self.collector.refresh();
         self.collection_settings.refresh_cursor();
+        self.collection_settings.refresh_amp();
         self.refresh_limits();
     }
 
@@ -5088,6 +5090,18 @@ impl eframe::App for TrayApp {
         );
         if let Some(wait) = next_sync {
             ctx.request_repaint_after(wait);
+        }
+        let wake = ctx.clone();
+        let (next_sync, came) =
+            self.collection_settings
+                .sync_amp(!self.benchmark && !self.quitting, move || {
+                    wake.request_repaint_of(egui::ViewportId::ROOT);
+                });
+        if let Some(wait) = next_sync {
+            ctx.request_repaint_after(wait);
+        }
+        if came {
+            self.collector.refresh();
         }
         self.retry_session_settings(ctx);
         self.release_check.poll(ctx);
