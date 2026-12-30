@@ -630,8 +630,16 @@ mod tests {
     use notify::{EventHandler, RecursiveMode, Watcher, WatcherKind};
     use std::io::Write;
 
+    /// Polls until the round is finished. A slow computer needs more than one slice for it.
     fn tick(poller: &mut Poller) -> Vec<PathBuf> {
-        poller.poll(poller.next().unwrap())
+        let mut changes = poller.poll(poller.next().unwrap());
+        while poller.discovery.walk.is_some()
+            || poller.fallback.walk.is_some()
+            || poller.cursor.is_some()
+        {
+            changes.extend(poller.poll(poller.next().unwrap()));
+        }
+        changes
     }
 
     #[test]
