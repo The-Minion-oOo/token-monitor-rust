@@ -431,7 +431,8 @@ pub(crate) fn font(ui: &Ui, size: f32) -> FontId {
     FontId::new(scaled(ui, size), TextStyle::Body.resolve(ui.style()).family)
 }
 
-fn is_sans(ui: &Ui) -> bool {
+/// Whether the window uses the sans face of the system, as the Dashboard does.
+pub(crate) fn is_sans(ui: &Ui) -> bool {
     let family = TextStyle::Body.resolve(ui.style()).family;
     matches!(family, FontFamily::Name(name) if &*name == SANS)
 }

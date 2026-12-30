@@ -3,7 +3,7 @@ use super::{
     appearance::Palette, currency, dashboard::duration_label, detail_tokens, model_settings,
 };
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{self, Look, heavy_font, icons, scaled};
+use crate::desktop_look::{self, Look, bold, heavy_font, icons, scaled};
 use crate::usage::{LifetimeOverview, ModelReport};
 use eframe::egui::{self, RichText, Ui};
 use serde::Serialize;
@@ -123,7 +123,7 @@ impl Summary {
             .iter()
             .map(|(label, _)| {
                 let name = language.text(*label).to_owned();
-                let font = desktop_look::font(ui, 10.5);
+                let font = desktop_look::bold_font(ui, 10.5);
                 let name = ui.painter().layout_no_wrap(name, font, palette.secondary);
                 name.size().x + 14.0
             })
@@ -137,7 +137,7 @@ impl Summary {
                     ui.spacing_mut().item_spacing.y = 3.5;
                     self.value(ui, *label, value.as_deref().unwrap_or("—"), display);
                     ui.vertical_centered(|ui| {
-                        let name = RichText::new(language.text(*label)).size(scaled(ui, 10.5));
+                        let name = bold(ui, language.text(*label)).size(scaled(ui, 10.5));
                         ui.add(egui::Label::new(name.color(palette.readable())).truncate());
                     });
                     if index > 0 {

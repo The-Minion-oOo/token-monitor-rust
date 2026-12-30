@@ -15,7 +15,7 @@ use super::{currency, dashboard_drawer as drawer, file_picker, limit_settings, s
 use crate::desktop_locale::{self, Language, phrase};
 use crate::desktop_look::icons::{self, Icon};
 use crate::desktop_look::rows::{self, note};
-use crate::desktop_look::{Look, bold, bold_font, font, outlined, paint, scaled};
+use crate::desktop_look::{Look, bold, bold_font, font, is_sans, outlined, paint, scaled};
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use std::ops::RangeInclusive;
@@ -649,7 +649,7 @@ impl Editor {
         found.push((CUSTOM, language.phrase("Custom"), 0));
         let palette = Palette::workspace(ui);
         const GAP: f32 = 6.0;
-        const HEIGHT: f32 = 62.0;
+        const HEIGHT: f32 = 64.0;
         for (heading, signed_in) in [("Signed-in accounts", true), ("All services", false)] {
             let listed: Vec<_> = found
                 .iter()
@@ -658,7 +658,7 @@ impl Editor {
             if listed.is_empty() {
                 continue;
             }
-            ui.add_space(5.0);
+            ui.add_space(if signed_in { 1.0 } else { 5.0 });
             let heading = language.phrase(heading).to_uppercase();
             ui.label(bold(ui, heading).size(scaled(ui, 9.0)).color(look.muted));
             ui.add_space(5.0);
@@ -689,7 +689,7 @@ impl Editor {
                 let small = |size| font(ui, size);
                 let middle = rect.center_bottom() - vec2(0.0, 13.0);
                 let (center, room) = (Align2::CENTER_CENTER, tile - 6.0);
-                let ink = if lit { look.text } else { look.muted };
+                let ink = if lit { look.text } else { look.readable() };
                 drawer::text(ui, middle, center, name, small(9.0), ink, room);
                 if count > 0 {
                     let corner = rect.right_top() + vec2(-6.0, 5.0);
@@ -1444,7 +1444,7 @@ impl Editor {
         }
         style(ui);
         ui.spacing_mut().interact_size.y = 26.0;
-        let small = font(ui, 10.0);
+        let small = font(ui, if is_sans(ui) { 11.5 } else { 10.0 });
         ui.style_mut()
             .text_styles
             .insert(egui::TextStyle::Button, small.clone());
@@ -1716,7 +1716,8 @@ fn account_row(
 /// The settings look, with rows as tall as Javis gives a form.
 fn style(ui: &mut Ui) {
     rows::style(ui);
-    ui.spacing_mut().interact_size.y = 29.0;
+    // The drawer of the Dashboard has a little more room.
+    ui.spacing_mut().interact_size.y = if is_sans(ui) { 31.0 } else { 29.0 };
 }
 
 fn title(ui: &mut Ui, text: &str) {
@@ -1726,10 +1727,10 @@ fn title(ui: &mut Ui, text: &str) {
 }
 
 fn link(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
-    let color = Look::of(ui).muted;
+    let color = Look::of(ui).readable();
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = 20.0;
-        let small = font(ui, 10.0);
+        let small = font(ui, if is_sans(ui) { 11.5 } else { 10.0 });
         ui.style_mut()
             .text_styles
             .insert(egui::TextStyle::Body, small);
