@@ -8,6 +8,7 @@ use super::stack::{self, Head, Side, Stack};
 use super::{Event, Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
 use crate::desktop_locale::Language;
 use crate::desktop_look::marks::Mark;
+use crate::live_rate::RateUnit;
 use crate::session_activity::State as Activity;
 use crate::usage::Tool;
 use crate::windows::{
@@ -1646,6 +1647,18 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
         }
         Head::Plain => {
             head.right = ending(&small, head, &cell.note, quiet) - px(8.0);
+            if let Some(live) = cell.live {
+                let side = px(5.0 * zoom);
+                let mut dot = Picture::new(side, side);
+                let (tone, strength) = match live {
+                    true => (palette.success(), 1.0),
+                    false => (quiet, 0.5),
+                };
+                dot.line(&[[side as f32 / 2.0; 2]], side as f32, tone, strength);
+                let top = (head.top + head.bottom - side) / 2;
+                dot.paint(dc, head.right - px(2.0), top, palette.panel);
+                head.right -= px(8.0);
+            }
             write(&plain, head, &cell.title, quiet);
         }
         Head::Provider => {
@@ -1693,8 +1706,12 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
         if top + spot.height < 0.0 || top > room + stack::BOTTOM as f32 {
             continue;
         }
-        // Two boxes stand closer together than two limits.
-        let apart = if line.kind == Kind::Tile { 4.0 } else { 6.0 };
+        // Boxes stand closer together than limits.
+        let apart = match line.kind {
+            Kind::Tile => 4.0,
+            Kind::Reading => 8.0,
+            _ => 6.0,
+        };
         let mut across = match spot.side {
             Side::Whole => [0.0, width],
             Side::Left => [0.0, width / 2.0 - apart],
@@ -1704,10 +1721,6 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
             across[0] += 16.0;
         }
         let part = |down: f32, height: f32| place(across, top + down * zoom, height * zoom);
-        if !line.curve.is_empty() {
-            paint_curve(dc, part(0.0, 56.0), &line.curve, color, palette);
-            continue;
-        }
         let (name, end) = (line.label(language, now), line.end(language, now));
         let meter = |down: f32| {
             if let Some(meter) = line.meter {
@@ -1760,7 +1773,65 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
                 let mut bounds = part(0.0, 31.5);
                 bounds.right = ending(&small, bounds, &end, quiet) - gap;
                 write(&figure, bounds, &name, ink);
-                meter(40.5);
+                if let Some(meter) = line.meter {
+                    paint_meter(dc, part(43.5, 5.0), meter, color, palette, false);
+                }
+            }
+            Kind::Reading => {
+                let mut bounds = part(0.0, 12.0);
+                let side = px(5.0 * zoom);
+                let mut dot = Picture::new(side, side);
+                let (tone, strength) = match line.gauge {
+                    Some(_) => (color, 1.0),
+                    None => (ink, 0.22),
+                };
+                let middle = [side as f32 / 2.0; 2];
+                dot.line(&[middle], side as f32, tone, strength);
+                let top = (bounds.top + bounds.bottom - side) / 2;
+                dot.paint(dc, bounds.left, top, palette.panel);
+                bounds.left += px(11.0 * zoom);
+                write(&small, bounds, &name, quiet);
+                write(&title, part(16.0, 14.0), &end, ink);
+            }
+            Kind::Rate => {
+                let live = cell.live == Some(true);
+                let tone = if live { ink } else { quiet };
+                let minutes = line.note == RateUnit::TokensPerMinute.label();
+                // A rate per minute has more digits.
+                let (size, below) = if minutes { (24.0, 11.0) } else { (30.0, 13.0) };
+                let figure = shown(size, 600).spaced(-px(1.0));
+                let curve = part(0.0, 52.0);
+                let curve = RECT {
+                    left: curve.right - (curve.right - curve.left) * 42 / 100,
+                    ..curve
+                };
+                let bounds = RECT {
+                    right: curve.left - px(12.0),
+                    ..part(1.0, 31.5)
+                };
+                write(&figure, bounds, &name, tone);
+                let left = bounds.left + figure.measure_width(&name).unwrap_or(0);
+                let unit = RECT {
+                    left: left + px(3.0),
+                    top: bounds.top + px(11.0 * zoom),
+                    ..bounds
+                };
+                write(&font(below, 600), unit, &line.note, quiet);
+                let other = RECT {
+                    right: curve.left - px(6.0),
+                    ..part(38.0, 13.0)
+                };
+                write(&plain, other, &end, quiet);
+                let tone = ink.lerp_to_gamma(palette.accent, 0.35);
+                if line.curve.is_empty() {
+                    let base = RECT {
+                        top: curve.bottom - px(1.0),
+                        ..curve
+                    };
+                    fill(dc, base, palette.panel.blend(ink.gamma_multiply(0.14)));
+                } else {
+                    paint_curve(dc, curve, &line.curve, tone, palette);
+                }
             }
             Kind::Section | Kind::Caption => {
                 let mut bounds = part(0.0, 12.0);
@@ -2729,12 +2800,14 @@ mod tests {
                 Kind::Section => (&strong, &small, 252),
                 Kind::Window => (&small, &small, 120),
                 Kind::Tile => (&tiny, &tiny, 104),
+                Kind::Reading => (&small, &small, 118 - 11),
+                Kind::Rate => (&figure, &small, 134),
                 Kind::Below => (&tiny, &tiny, 252 - 13),
             };
             let now = Utc::now();
             let (text, value) = (line.label(language, now), line.end(language, now));
             let mut width = font.measure_width(&text).unwrap();
-            if line.kind != Kind::Tile && !value.is_empty() {
+            if !matches!(line.kind, Kind::Tile | Kind::Rate) && !value.is_empty() {
                 width += 4 + end.measure_width(&value).unwrap();
             }
             fits(language, width, room, &line.whole());

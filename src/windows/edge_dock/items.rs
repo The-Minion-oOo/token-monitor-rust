@@ -16,7 +16,6 @@ use crate::windows::{
     limit_history::Chart,
     limit_readings::{self, Choice, Provider, Quota},
     limit_settings, limits_view, ordered_rows,
-    sessions::cache_hit_label,
     surface_facts::{self, Facts, period_name},
 };
 use chrono::{DateTime, Utc};
@@ -405,6 +404,8 @@ pub(super) struct Cell {
     pub(super) stale: bool,
     /// It has the picture of a button in place of a value.
     pub(super) button: bool,
+    /// Whether the rate is live, which the dot in front of the note shows.
+    pub(super) live: Option<bool>,
     pub(super) title: String,
     /// What stands at the end of the title.
     pub(super) note: String,
@@ -494,6 +495,7 @@ impl Item {
             waiting: false,
             stale: false,
             button: false,
+            live: None,
             title: language.phrase(self.name()).into(),
             note: String::new(),
             hint: language.phrase("Click to open Home"),
@@ -562,11 +564,8 @@ impl Item {
                 };
                 let (state, rows, until) = cards::live_rate(facts, unit, all_devices);
                 cell.rows = rows;
-                if cell.rows.is_empty() {
-                    cell.rows.push(language.phrase(state).to_owned().into());
-                } else {
-                    cell.note = language.phrase(state).into();
-                }
+                cell.note = language.phrase(state).into();
+                cell.live = Some(state == "Live");
                 let rate = reading.map(|reading| reading.expires);
                 expiry = [until, rate].into_iter().flatten().min();
             }
@@ -623,12 +622,13 @@ impl Item {
                 }
             }
             Self::CacheHit => {
-                cell.title = language.phrase("Today's cache hit rate").into();
+                cell.title = language.phrase("Cache hit rate").into();
+                cell.note = language.text(Text::Today).into();
                 let mut read = crate::usage::Tokens::default();
                 let summed = snapshot.is_some_and(|snapshot| {
                     snapshot.tools.values().all(|row| read.add(*row).is_ok())
                 });
-                if let Some(rate) = cache_hit_label(read).filter(|_| summed) {
+                if let Some(rate) = cards::cache_rate(language, read).filter(|_| summed) {
                     cell.rows = cards::cache(facts, read, &rate);
                     cell.value = rate;
                     let total = u128::from(read.input)
@@ -1234,11 +1234,8 @@ pub(super) mod tests {
             ("—", Some("—"))
         );
         let cache = cell(Item::CacheHit);
-        assert_eq!(cache.value, "75%");
-        assert_eq!(
-            texts(&cache),
-            ["75%", "Hit · 300 tokens", "Miss · 100 tokens"]
-        );
+        assert_eq!(cache.value, "75.0%");
+        assert_eq!(texts(&cache), ["75.0%", "Hit · 300", "Miss · 100"]);
 
         let sessions = |running_only, by_tool, detail| {
             let item = Item::Sessions {
@@ -1281,7 +1278,11 @@ pub(super) mod tests {
             .cell(facts, &style(false, false), Utc::now())
         });
         assert_eq!((active.label, active.value.as_str()), ("TPM", "12.3K"));
-        assert_eq!(texts(&active), ["Waiting for activity"]);
+        assert_eq!(texts(&active), ["— · TPM"]);
+        assert_eq!(
+            (active.note.as_str(), active.live),
+            ("Waiting for activity", Some(false))
+        );
         assert_eq!(expiry, Some(reading.expires));
     }
 

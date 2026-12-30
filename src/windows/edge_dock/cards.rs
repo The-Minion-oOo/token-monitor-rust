@@ -23,7 +23,7 @@ use crate::windows::{
     limit_history::Chart,
     limit_readings::End,
     model_settings, rate_chart,
-    sessions::{cache_hit_label, context_color},
+    sessions::context_color,
     surface_facts::Facts,
 };
 use chrono::{DateTime, Utc};
@@ -31,7 +31,6 @@ use eframe::egui::{Color32, Pos2};
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::fmt::Display;
 use std::time::{Duration, Instant};
 
 /// One row of a card.
@@ -95,6 +94,10 @@ pub(super) enum Kind {
     Section,
     /// The usage of a provider in a range, in a box beside another one.
     Tile,
+    /// The live rate with its unit, the other unit below it and its curve beside it.
+    Rate,
+    /// A dot with a name above an amount, beside another one.
+    Reading,
 }
 
 /// `left` is what remains of a quota, and `shown` the share to fill.
@@ -185,11 +188,6 @@ fn joined(parts: &[impl AsRef<str>]) -> String {
     let parts = parts.iter().map(AsRef::as_ref);
     let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
     parts.join(" · ")
-}
-
-pub(super) fn tokens(language: Language, count: impl Display) -> String {
-    let count = language.count(count);
-    language.fill("{count} tokens", &[("count", &count)])
 }
 
 /// A session or a main session with its subagents, as the cards show it.
@@ -507,7 +505,7 @@ pub(super) fn live_rate(
             .fleet_rate
             .or_else(|| history.back().map(|(_, sample)| *sample));
         let Some(sample) = sample else {
-            return ("Waiting for activity", Vec::new(), None);
+            return ("Waiting for activity", vec![no_rate(unit)], None);
         };
         let value = |sample, rate_unit| match rate_unit {
             RateUnit::TokensPerSecond => facts.format_rate(Some(sample), false),
@@ -527,17 +525,15 @@ pub(super) fn live_rate(
                 (*at, number)
             })
             .collect();
-        let figure = Line {
-            kind: Kind::Figure,
+        let (shown, suffix) = value(sample, unit);
+        let rows = vec![Line {
+            kind: Kind::Rate,
             value: format!("≈ {}", text(sample, unit.other())),
+            note: suffix.into(),
             switches: true,
-            ..text(sample, unit).into()
-        };
-        let curve = Line {
             curve: rate_chart::still(&samples),
-            ..Line::default()
-        };
-        let rows = vec![figure, curve];
+            ..shown.into()
+        }];
         return match facts.fleet_rate {
             Some(live) => ("Live", rows, Some(live.expires)),
             None => ("Idle", rows, None),
@@ -545,25 +541,22 @@ pub(super) fn live_rate(
     }
     let (rates, now) = (facts.details.rates, Instant::now());
     let Some(latest) = rates.latest(now) else {
-        return ("Waiting for activity", Vec::new(), None);
+        return ("Waiting for activity", vec![no_rate(unit)], None);
     };
     let read = |usage, unit: RateUnit| {
         let rate = facts.compact.rate(unit.of(usage));
         format!("{rate} {}", unit.label())
     };
-    let figure = Line {
-        kind: Kind::Figure,
-        value: format!("≈ {}", read(latest.usage, unit.other())),
-        switches: true,
-        ..read(latest.usage, unit).into()
-    };
     let history = rates.history(now);
     let history: Vec<_> = history.map(|(at, usage)| (at, unit.of(usage))).collect();
-    let curve = Line {
+    let mut rows = vec![Line {
+        kind: Kind::Rate,
+        value: format!("≈ {}", read(latest.usage, unit.other())),
+        note: unit.label().into(),
+        switches: true,
         curve: rate_chart::still(&history),
-        ..Line::default()
-    };
-    let mut rows = vec![figure, curve];
+        ..facts.compact.rate(unit.of(latest.usage)).into()
+    }];
     let mut models = latest.models;
     models.sort_by(|a, b| unit.of(b.2).total_cmp(&unit.of(a.2)));
     let models = models.into_iter().map(|(tool, model, usage)| Line {
@@ -574,6 +567,29 @@ pub(super) fn live_rate(
     rows.extend(models);
     let state = if latest.idle { "Idle" } else { "Live" };
     (state, rows, Some(latest.until))
+}
+
+fn no_rate(unit: RateUnit) -> Line {
+    Line {
+        kind: Kind::Rate,
+        note: unit.label().into(),
+        ..String::from("—").into()
+    }
+}
+
+/// The share of the input from the cache, with one decimal.
+pub(super) fn cache_rate(language: Language, read: Tokens) -> Option<String> {
+    let [hit, miss] = cache_split(read);
+    if read.cache_read == 0 && read.cache_write == 0 {
+        return None;
+    }
+    let share = hit as f64 / (hit + miss).max(1) as f64 * 100.0;
+    let text = |share: f64| language.decimal(format!("{share:.1}"));
+    Some(if share > 0.0 && share < 0.1 {
+        format!("<{}%", text(0.1))
+    } else {
+        format!("{}%", text(share))
+    })
 }
 
 fn cache_split(read: Tokens) -> [u128; 2] {
@@ -601,7 +617,10 @@ pub(super) fn cache(facts: &Facts<'_>, read: Tokens, rate: &str) -> Vec<Line> {
     for (name, count) in [("Hit", hit), ("Miss", miss)] {
         let text = language.phrase(name).to_owned();
         rows.push(Line {
-            value: tokens(language, count),
+            kind: Kind::Reading,
+            value: facts.compact.count(count),
+            // The dot of the hits has the color of the bar.
+            gauge: (name == "Hit").then_some((100, None)),
             ..text.into()
         });
     }
@@ -609,7 +628,7 @@ pub(super) fn cache(facts: &Facts<'_>, read: Tokens, rate: &str) -> Vec<Line> {
     let today = today.flat_map(|snapshot| &snapshot.sessions);
     let mut today: Vec<_> = today
         .filter(|session| session.usage_available() && session.native_total.is_none())
-        .filter_map(|session| Some((session, cache_hit_label(session.tokens)?)))
+        .filter_map(|session| Some((session, cache_rate(language, session.tokens)?)))
         .collect();
     if today.is_empty() {
         return rows;
@@ -617,7 +636,7 @@ pub(super) fn cache(facts: &Facts<'_>, read: Tokens, rate: &str) -> Vec<Line> {
     today.sort_by_key(|(row, _)| Reverse(cache_split(row.tokens).into_iter().sum::<u128>()));
     let title = language.text(Text::Sessions).to_owned();
     rows.push(Line::section(title, today.len().to_string()));
-    for (session, rate) in today.into_iter().take(HOME_MAX_ROWS.into()) {
+    for (session, rate) in today.into_iter().take(6) {
         let mut known = facts.details.sessions.iter();
         let known = known.find(|row| row.key.0 == session.tool && row.key.1 == session.id);
         let name = known.map_or_else(|| session_name(&plain(facts, session)), session_name);
@@ -910,8 +929,8 @@ mod tests {
         let rows: Vec<_> = cell.rows.iter().map(Line::whole).collect();
         // The session with the most input comes first.
         assert_eq!(rows[3], "Sessions · 2");
-        assert!(rows[4].starts_with("fixture-300 · 25%"), "{rows:?}");
-        assert_eq!(rows[6..8], ["fixture-1 · 75%", "Hit 180 · Miss 60"]);
+        assert!(rows[4].starts_with("fixture-300 · 25.0%"), "{rows:?}");
+        assert_eq!(rows[6..8], ["fixture-1 · 75.0%", "Hit 180 · Miss 60"]);
         assert_eq!(cell.rows[0].meter.unwrap().shown, 75.0);
     }
 
@@ -944,11 +963,11 @@ mod tests {
                 item.cell(&facts, &style(false, false), Utc::now()).0
             });
             assert_eq!(cell.note, "Live");
-            let units = ["tok/s", "TPM"].map(|unit| cell.rows[0].text.contains(unit));
+            let units = ["tok/s", "TPM"].map(|unit| cell.rows[0].note == unit);
             assert_eq!(units, [!per_minute, per_minute]);
             assert!(cell.rows[0].value.starts_with("≈ ") && cell.rows[0].switches);
-            assert!(!cell.rows[1].curve.is_empty());
-            let models = &cell.rows[2..];
+            assert!(!cell.rows[0].curve.is_empty());
+            let models = &cell.rows[1..];
             assert_eq!(models.len(), 2);
             assert!(
                 models

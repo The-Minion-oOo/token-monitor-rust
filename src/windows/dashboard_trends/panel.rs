@@ -601,13 +601,24 @@ impl Panel {
             0,
             ink.gamma_multiply(0.08),
         );
-        response.on_hover_ui_at_pointer(|ui| match graph {
-            Graph::Bars => self.bar_tip(ui, &self.days[slot]),
-            Graph::Candles => {
-                let end = self.days.len() - (slots - 1 - slot) * geometry.stride;
-                let days = &self.days[end.saturating_sub(geometry.stride)..end];
-                self.candle_tip(ui, days, geometry.candles[slot].as_ref());
-            }
+        let Some(pointer) = response.hover_pos() else {
+            return;
+        };
+        const ROOM: egui::Margin = egui::Margin::symmetric(11, 8);
+        let mut tip = egui::Tooltip::for_widget(&response);
+        let anchor = Rect::from_center_size(pointer, egui::Vec2::splat(1.0));
+        tip.popup = tip.popup.anchor(anchor).gap(12.0);
+        tip.popup = tip.popup.align(egui::RectAlign::TOP);
+        tip.popup = tip.popup.frame(egui::Frame::new().inner_margin(ROOM));
+        tip.show(|ui| {
+            drawer::glass_hint_with(ui, ROOM, 11, 0.78, |ui| match graph {
+                Graph::Bars => self.bar_tip(ui, &self.days[slot]),
+                Graph::Candles => {
+                    let end = self.days.len() - (slots - 1 - slot) * geometry.stride;
+                    let days = &self.days[end.saturating_sub(geometry.stride)..end];
+                    self.candle_tip(ui, days, geometry.candles[slot].as_ref());
+                }
+            })
         });
     }
 
@@ -617,10 +628,15 @@ impl Panel {
             ui.label(bold(ui, format!("{date} · {}", phrase(ui, NO_RECORD))));
             return;
         };
-        ui.label(bold(ui, format!("{date} · {}", self.exact(usage))));
+        let mode = detail_tokens::Mode::read(ui);
+        let short = |amount: &TrendAmount| match self.query.pricing {
+            true => self.exact(amount),
+            false => mode.compact_count(amount.tokens, self.look.language),
+        };
+        ui.label(bold(ui, format!("{date} · {}", short(usage))));
         let rows = day.series.iter().rev().map(|(index, amount)| {
             let series = &self.series[*index];
-            let value = self.exact(amount);
+            let value = short(amount);
             (Some(series.color), series.label.as_str(), value)
         });
         tip_rows(ui, rows.collect());

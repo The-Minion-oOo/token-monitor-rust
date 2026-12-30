@@ -71,10 +71,9 @@ pub(super) struct Stack {
 }
 
 fn height(line: &Line) -> f32 {
-    if !line.curve.is_empty() {
-        return 56.0;
-    }
     match line.kind {
+        Kind::Rate => 52.0,
+        Kind::Reading => 30.0,
         Kind::Total if line.note.is_empty() => 31.5,
         Kind::Total => 50.7,
         Kind::Part => 25.2,
@@ -84,7 +83,7 @@ fn height(line: &Line) -> f32 {
         Kind::Section | Kind::Caption => 12.0,
         Kind::Below => 10.0,
         Kind::Plain => 13.0,
-        Kind::Figure if line.meter.is_some() => 46.5,
+        Kind::Figure if line.meter.is_some() => 48.5,
         Kind::Figure => 31.5,
     }
 }
@@ -95,6 +94,7 @@ fn gap(head: Head, above: Option<&Line>, line: &Line) -> (f32, bool) {
     let Some(above) = above else {
         return match head {
             Head::Switch => (8.0, false),
+            Head::Plain if line.kind == Kind::Figure => (8.0, false),
             Head::Provider if line.moment.is_some() => (2.0, false),
             Head::Plain if session => (2.0 * RULE, true),
             _ => (10.0, false),
@@ -104,6 +104,7 @@ fn gap(head: Head, above: Option<&Line>, line: &Line) -> (f32, bool) {
         (_, Kind::Section) => (2.0 * RULE, true),
         (_, Kind::Below) => (2.0, false),
         (Kind::Total, _) | (Kind::Part, Kind::Part) => (12.0, false),
+        (Kind::Rate, _) => (12.0, false),
         (_, Kind::Tile) | (_, Kind::Window) if above.kind != line.kind => (10.0, false),
         (Kind::Window, Kind::Window) => (9.0, false),
         (_, Kind::Caption) if line.mark.is_some() => (12.0, false),
@@ -114,7 +115,7 @@ fn gap(head: Head, above: Option<&Line>, line: &Line) -> (f32, bool) {
 
 /// Two short rows of a kind can stand side by side.
 fn pairs(line: &Line) -> bool {
-    matches!(line.kind, Kind::Window | Kind::Tile)
+    matches!(line.kind, Kind::Window | Kind::Tile | Kind::Reading)
 }
 
 impl Stack {

@@ -522,26 +522,36 @@ pub(super) const HINT: egui::Margin = egui::Margin::symmetric(9, 6);
 
 /// Puts glass behind the text of a hint in a frame with only the margin [`HINT`].
 pub(super) fn glass_hint<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    const CORNER: u8 = 8;
+    glass_hint_with(ui, HINT, 8, 0.58, add)
+}
+
+/// The same with this margin, corner and strength.
+pub(super) fn glass_hint_with<R>(
+    ui: &mut Ui,
+    margin: egui::Margin,
+    corner: u8,
+    strength: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let back = ui.painter().add(egui::Shape::Noop);
     let result = add(ui);
-    let rect = ui.min_rect() + HINT;
+    let rect = ui.min_rect() + margin;
     let look = Look::of(ui);
     let panel = Palette::workspace(ui).panel;
     let glass = Glass {
-        tint: panel.gamma_multiply(0.58),
+        tint: panel.gamma_multiply(strength),
         light: look.overlay(1.0),
         shine: [0.0, 0.0],
-        radius: f32::from(CORNER),
+        radius: f32::from(corner),
     };
     let pane = ui.data_mut(|data| {
         let id = egui::Id::unique("glass-hint");
         data.get_temp_mut_or_default::<Pane>(id).clone()
     });
     let glass = pane.paint(ui.ctx(), rect, glass);
-    let glass = glass.unwrap_or_else(|| egui::Shape::rect_filled(rect, CORNER, panel));
+    let glass = glass.unwrap_or_else(|| egui::Shape::rect_filled(rect, corner, panel));
     let edge = egui::Stroke::new(1.0, look.line(0.16));
-    let edge = egui::epaint::RectShape::stroke(rect, CORNER, edge, egui::StrokeKind::Inside);
+    let edge = egui::epaint::RectShape::stroke(rect, corner, edge, egui::StrokeKind::Inside);
     let back_of = vec![glass, edge.into()];
     ui.painter().set(back, egui::Shape::Vec(back_of));
     let shadow = egui::Shadow {
@@ -550,7 +560,7 @@ pub(super) fn glass_hint<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         spread: 0,
         color: Color32::from_black_alpha(46),
     };
-    shadow_beside(ui, rect, CORNER, shadow);
+    shadow_beside(ui, rect, corner, shadow);
     result
 }
 
