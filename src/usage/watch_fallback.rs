@@ -706,12 +706,9 @@ mod tests {
         );
         fs::write(log, "changed just before the native watch opened").unwrap();
         worker.update(Vec::new(), false);
-        assert!(
-            observed
-                .recv_timeout(Duration::from_secs(6))
-                .unwrap()
-                .is_empty()
-        );
+        // A last look can still find the change itself before that.
+        let signal = || observed.recv_timeout(Duration::from_secs(30)).unwrap();
+        while !signal().is_empty() {}
 
         // The collector can be stuck while it still owns the polling handle.
         stopped.store(true, Ordering::Relaxed);

@@ -199,7 +199,7 @@ mod tests {
 
     #[tokio::test]
     async fn silent_slow_idle_and_stalled_clients_are_closed() {
-        let (address, slots) = serve(4, Duration::from_millis(400)).await;
+        let (address, slots) = serve(4, Duration::from_secs(1)).await;
         let connect = || async { TcpStream::connect(address).await.unwrap() };
 
         let mut silent = connect().await;

@@ -43,7 +43,16 @@ impl ChildJob {
 impl Drop for ChildJob {
     fn drop(&mut self) {
         // The group keeps its number for as long as one of its processes runs.
-        let _ = kill_process_group(self.0, Signal::KILL);
+        let _ended = kill_process_group(self.0, Signal::KILL);
+        // macOS misses a process that is just being started, which then holds on to the output.
+        // With what started it gone, nothing new comes, so this ends it.
+        #[cfg(target_os = "macos")]
+        for _ in 0..5 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            if kill_process_group(self.0, Signal::KILL).is_err() {
+                break;
+            }
+        }
     }
 }
 
