@@ -504,16 +504,7 @@ impl TrayApp {
                 let rates = self.currency.billing_rates();
                 let mut billing = self.billing.lock().expect("Billing");
                 billing.settings_ui(ui, rates);
-                drop(billing);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button(phrase(ui, "Open subscriptions")).clicked() {
-                        self.set_page(Page::Subscriptions, ui.ctx());
-                    }
-                    if ui.button(phrase(ui, "Open top-ups and balances")).clicked() {
-                        self.set_page(Page::TopUps, ui.ctx());
-                    }
-                });
-                ui.add_space(5.0);
+                ui.add_space(8.0);
             }
         }
     }

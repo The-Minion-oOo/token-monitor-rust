@@ -789,8 +789,9 @@ impl Settings {
 
     /// Returns whether a code was applied.
     fn code_ui(&mut self, ui: &mut Ui, language: Language, colors: theme::Colors) -> bool {
-        ui.add_space(4.0);
-        let label = ui.label(language.text(Text::ThemeCode));
+        ui.add_space(9.0);
+        let muted = Look::of(ui).muted;
+        let label = ui.colored_label(muted, language.text(Text::ThemeCode));
         let mut code = self
             .code
             .edited
@@ -801,13 +802,13 @@ impl Settings {
             let copy = language.text(Text::ThemeCodeCopy);
             let paste = language.text(Text::ThemeCodeApply);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let pasted = rows::icon_button(ui, icons::PASTE, paste).clicked();
+                let pasted = rows::field_button(ui, icons::PASTE, paste).clicked();
                 if pasted {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                     self.code.pasting = 3;
                 }
-                let copied = rows::icon_button(ui, icons::COPY, copy).clicked();
+                let copied = rows::field_button(ui, icons::COPY, copy).clicked();
                 if copied {
                     ui.ctx().copy_text(code.clone());
                     self.code.status = Some((Text::ThemeCodeCopied, true));
@@ -1104,6 +1105,7 @@ fn color_row(
     let pressed = row(ui, name, undo, 32.0, |ui, _| {
         edited = color_picker::swatch(ui, name, color);
     });
+    ui.add_space(-4.0);
     if pressed { Some(base) } else { edited }
 }
 

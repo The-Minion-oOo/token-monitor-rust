@@ -1173,7 +1173,7 @@ pub(crate) fn text_edit(text: &mut String) -> egui::TextEdit<'_> {
 
 /// A labeled text field across the whole card.
 pub(crate) fn field(ui: &mut Ui, label: &str, text: egui::TextEdit<'_>) -> Response {
-    let title = ui.label(phrase(ui, label));
+    let title = ui.colored_label(Look::of(ui).muted, phrase(ui, label));
     ui.add(text.desired_width(f32::INFINITY))
         .labelled_by(title.id)
 }

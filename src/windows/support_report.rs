@@ -593,7 +593,7 @@ impl Panel {
         let muted = muted(ui);
         let small = |key| RichText::new(language.text(key)).small();
         let busy = self.pending.is_some();
-        ui.add_space(4.0);
+        crate::desktop_look::rows::rule(ui);
         ui.label(bold(ui, language.text(Text::SupportTitle)));
         ui.label(small(Text::SupportDescription).color(muted));
         let mut generate = false;

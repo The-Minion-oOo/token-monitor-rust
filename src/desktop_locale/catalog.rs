@@ -1403,7 +1403,6 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Open sign-in page", "開啟登入頁面", "打开登录页面", "로그인 페이지 열기", "サインインページを開く", "Abrir página de login", "Abrir página de inicio de sesión"],
     ["Open subscriptions", "開啟訂閱", "打开订阅", "구독 열기", "サブスクリプションを開く", "Abrir assinaturas", "Abrir suscripciones"],
     ["Open tool usage", "開啟工具用量", "打开工具用量", "도구 사용량 열기", "ツールの使用量を開く", "Abrir o uso por ferramenta", "Abrir el uso por herramienta"],
-    ["Open top-ups and balances", "開啟儲值與餘額", "打开充值与余额", "충전 및 잔액 열기", "チャージと残高を開く", "Abrir recargas e saldos", "Abrir recargas y saldos"],
     ["Open with the last page and date range", "開啟時回到上次的頁面與日期範圍", "打开时回到上次的页面和日期范围", "마지막 페이지와 날짜 범위로 열기", "前回のページと期間で開く", "Abrir na última página e período", "Abrir con la última página y el último periodo"],
     ["Open {name} status page", "開啟 {name} status 頁", "打开 {name} status 页", "{name} 상태 페이지 열기", "{name}のステータスページを開く", "Abrir a página de status de {name}", "Abrir página de estado de {name}"],
     ["OpenAI Platform Authorization value", "OpenAI 平台 Authorization 值", "OpenAI 平台 Authorization 值", "OpenAI 플랫폼 Authorization 값", "OpenAI プラットフォームの Authorization 値", "Valor Authorization da plataforma OpenAI", "Valor Authorization de la plataforma OpenAI"],

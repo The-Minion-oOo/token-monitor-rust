@@ -26,7 +26,11 @@ enum Ask {
 
 impl Billing {
     pub(in crate::windows) fn settings_ui(&mut self, ui: &mut Ui, rates: currency::BillingRates) {
-        note(ui, "Record what you actually pay for each AI account.");
+        if self.records().is_empty() {
+            note(ui, "Record what you actually pay for each AI account.");
+        } else {
+            ui.add_space(8.0);
+        }
         self.banner(ui);
         let ctx = ui.ctx().clone();
         let today = self.today();
@@ -67,8 +71,9 @@ impl Billing {
                 note(ui, "No subscriptions yet");
             }
         } else {
-            ui.add_space(6.0);
+            ui.add_space(12.0);
             ask = ask.or(self.settings_list(ui, &held, free));
+            ui.add_space(6.0);
             let total = self.monthly(rates, desktop_locale::language(ui)).1;
             let total = fill(ui, "Total {total} / month", &[("total", &total)]);
             let total = RichText::new(total).font(font(ui, 11.0));
