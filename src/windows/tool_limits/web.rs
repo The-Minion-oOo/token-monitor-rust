@@ -184,8 +184,7 @@ impl Provider {
         cancel: &AtomicBool,
     ) -> Result<Snapshot, Error> {
         if self == Self::Claude {
-            let read = claude::check(credential, workspace, cancel);
-            return read.map(|(snapshot, _)| snapshot);
+            return claude::check(credential, workspace, cancel).0;
         }
         if self == Self::Muse {
             let session = session(self, credential).ok_or(Error::Unauthorized)?;

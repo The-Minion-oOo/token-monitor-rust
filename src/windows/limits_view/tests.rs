@@ -1600,6 +1600,12 @@ fn a_history_opens_on_a_click_and_shows_the_window_chosen_in_it() {
     limit_settings::set_history_window(&screen.ctx, "codex", &short);
     screen.frame(Vec::new(), draw);
     assert!(screen.text.contains("Last 14 days · remaining"));
+    // It doesn't come back by itself with the page.
+    screen.frame(Vec::new(), |_| ());
+    for _ in 0..60 {
+        screen.frame(Vec::new(), draw);
+    }
+    assert!(!screen.text.contains("Last 14 days"));
 }
 
 #[test]

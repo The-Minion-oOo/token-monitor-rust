@@ -480,10 +480,12 @@ impl State {
         // The handle is a plain line in the colour of the accent.
         let open = self.hover.view != View::Peek && unsafe { IsWindowVisible(window) } != 0;
         if let Some(glass) = &mut self.glass {
-            if open {
-                glass.place(window, geometry.window, outlines);
-            } else {
+            if !open {
                 glass.hide();
+            } else if !glass.place(window, geometry.window, outlines) {
+                // Without it the background has to carry the text.
+                self.glass = None;
+                return self.draw(window, geometry);
             }
         }
         true

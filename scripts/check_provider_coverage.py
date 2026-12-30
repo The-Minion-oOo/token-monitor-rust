@@ -16,6 +16,7 @@ QUOTA_STEPS = {"10.1", "10.2", "11.11", "11.12", "11.13"}
 LATER_USAGE = {"Raven": "raven", "Augment Code": "augment"}
 LATER_LIMITS = {"Gemini app": "gemini", "Hermes Agent": "hermes"}
 QUOTA_ALIASES = {
+    "claude-web": "claude",
     "alibaba-token": "alibaba",
     "alibaba-token-cn": "alibaba",
     "alibaba-token-international": "alibaba",

@@ -7,6 +7,7 @@ use crate::desktop_look::rows::note;
 use crate::usage::Config;
 use eframe::egui::Ui;
 use serde::Deserialize;
+use std::cell::Cell;
 use std::env;
 use std::io::Read;
 use std::os::windows::io::AsRawHandle;
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
+const LOOK_AGAIN: Duration = Duration::from_secs(10);
 /// The scanner ends by itself after this many seconds.
 const TIME_LIMIT: &str = "300";
 const OUTPUT_LIMIT: u64 = 64 * 1024;
@@ -73,6 +75,8 @@ pub(super) struct Sync {
     running: Option<Running>,
     next: Option<Instant>,
     last: Option<Outcome>,
+    /// Whether Amp's program was there at the last look, for the page.
+    found: Cell<Option<(Instant, bool)>>,
 }
 
 impl Sync {
@@ -85,7 +89,10 @@ impl Sync {
         wake: impl Fn() + Send + 'static,
     ) -> (Option<Duration>, bool) {
         if !on {
-            *self = Self::default();
+            *self = Self {
+                found: self.found.take().into(),
+                ..Self::default()
+            };
             return (None, false);
         }
         let mut came = false;
@@ -119,13 +126,22 @@ impl Sync {
         self.next = None;
     }
 
+    /// Looks through every folder of the PATH, so not in each frame.
+    fn found(&self) -> bool {
+        let last = self.found.get();
+        let last = last.filter(|(at, _)| at.elapsed() < LOOK_AGAIN);
+        let look = last.unwrap_or_else(|| (Instant::now(), installed()));
+        self.found.set(Some(look));
+        look.1
+    }
+
     pub(super) fn ui(&self, ui: &mut Ui) {
         let text = match self.last {
             _ if self.running.is_some() => "Asking Amp for threads…",
             Some(Outcome::Synced) => "The threads of the account are here.",
             Some(Outcome::SignedOut) => "Amp isn’t signed in. Run amp login.",
             Some(Outcome::Failed) => "Amp didn’t answer. The app tries again within an hour.",
-            None if installed() => return,
+            None if self.found() => return,
             None => "Amp’s program isn’t on this computer.",
         };
         note(ui, text);

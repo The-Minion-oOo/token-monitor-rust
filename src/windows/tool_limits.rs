@@ -250,7 +250,7 @@ pub(super) fn try_out(
         return (credential, Err(Status::Unavailable));
     };
     let read = |credential: &Credential| source.check(credential, cancelled);
-    let (credential, result) = renew::try_out(*source, credential, read);
+    let (credential, result) = renew::try_out(*source, credential, cancelled, read);
     let result = result.map(|_| ());
     (
         credential,

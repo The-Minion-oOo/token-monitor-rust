@@ -10,14 +10,19 @@ use crate::windows::profile_json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::env;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const INPUT_LIMIT: u64 = 256 * 1024;
 const SNAPSHOT_LIMIT: u64 = 4096;
 const PROFILE_LIMIT: u64 = 16 * 1024 * 1024;
+/// A new sign-in of Claude Code is noticed after this.
+const MAX_AGE_OF_KEY: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize, Serialize)]
 struct Saved {
@@ -77,8 +82,50 @@ impl DashboardQuota {
     }
 }
 
-/// Which account Claude Code is signed in to, by the key its session of claude.ai has too.
-pub(super) fn account_key(home: &Path) -> Option<String> {
+/// The account Claude Code is signed in to, read again after a while.
+#[derive(Default)]
+pub(super) struct OwnKey {
+    read: Option<Instant>,
+    key: Arc<Mutex<Option<String>>>,
+}
+
+impl OwnKey {
+    pub(super) fn current(&mut self, home: &Path) -> Option<String> {
+        if self.read.is_none_or(|at| at.elapsed() >= MAX_AGE_OF_KEY) {
+            let first = self.read.replace(Instant::now()).is_none();
+            let (home, key) = (home.to_owned(), Arc::clone(&self.key));
+            let read = move || {
+                let own = account_key(&account_file(&home, env::home_dir()));
+                *key.lock().unwrap_or_else(PoisonError::into_inner) = own;
+            };
+            // Only the first answer is waited for, so that no second card shows up.
+            if first {
+                read();
+            } else {
+                let _ = thread::Builder::new()
+                    .name("claude-account".into())
+                    .spawn(read);
+            }
+        }
+        self.key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// The file is beside the usual folder, and inside one that was chosen.
+fn account_file(home: &Path, user: Option<PathBuf>) -> PathBuf {
+    let name = ".claude.json";
+    if user.is_some_and(|user| user.join(".claude") == home) {
+        home.with_file_name(name)
+    } else {
+        home.join(name)
+    }
+}
+
+/// Which account the file names, by the key its session of claude.ai has too.
+fn account_key(file: &Path) -> Option<String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Profile {
@@ -90,13 +137,8 @@ pub(super) fn account_key(home: &Path) -> Option<String> {
         account_uuid: String,
         organization_uuid: String,
     }
-    // The file is beside the usual folder, and inside one that was chosen.
-    let name = ".claude.json";
-    let mut files = [home.join(name), home.with_file_name(name)].into_iter();
-    let own: Names = files.find_map(|file| {
-        let profile = profile_json::read_limited::<Profile>(&file, PROFILE_LIMIT);
-        profile.ok().map(|profile| profile.oauth_account)
-    })?;
+    let profile: Profile = profile_json::read_limited(file, PROFILE_LIMIT).ok()?;
+    let own = profile.oauth_account;
     let (person, place) = (own.account_uuid, own.organization_uuid);
     let parts = format!("account:{person}:organization:{place}");
     Some(AccountIdentity::from_verified_parts(AccountProvider::Claude, &[&parts]).key)
@@ -223,7 +265,8 @@ fn status_line(home: &Path) -> Result<Snapshot, Error> {
 #[cfg(test)]
 mod tests {
     use super::command::Command;
-    use super::{Error, Utc, dashboard_quota, path, profile_json, read, record};
+    use super::{Error, OwnKey, Path, Utc, account_file};
+    use super::{dashboard_quota, path, profile_json, read, record};
     use chrono::{DateTime, TimeDelta};
     use serde_json::json;
 
@@ -308,6 +351,25 @@ mod tests {
                 .collect::<Vec<_>>(),
             [100.0, 40.0]
         );
+    }
+
+    #[test]
+    fn the_account_comes_from_the_file_of_the_folder_in_use() {
+        let user = tempfile::tempdir().unwrap();
+        let [usual, chosen] = [".claude", "work"].map(|name| user.path().join(name));
+        let own = |home: &Path| account_file(home, Some(user.path().to_owned()));
+        assert_eq!(own(&usual), user.path().join(".claude.json"));
+        assert_eq!(own(&chosen), chosen.join(".claude.json"));
+
+        std::fs::create_dir(&chosen).unwrap();
+        let mut key = OwnKey::default();
+        // A file beside a chosen folder is of another sign-in.
+        let account = json!({"oauthAccount": {"accountUuid": "a", "organizationUuid": "o"}});
+        profile_json::write(&own(&usual), &account).unwrap();
+        assert!(key.current(&chosen).is_none());
+        profile_json::write(&own(&chosen), &account).unwrap();
+        assert!(key.current(&chosen).is_none());
+        assert!(OwnKey::default().current(&chosen).is_some());
     }
 
     #[test]

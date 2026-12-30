@@ -4,6 +4,7 @@ use super::{Call, Error};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::w;
 use zeroize::Zeroizing;
@@ -166,9 +167,10 @@ pub(super) fn send(call: &Call<'_>, access: WINHTTP_ACCESS_TYPE) -> Result<Vec<u
         if let Some(cookies) = cookies {
             // Each call moves the index to the next header of this name.
             let mut index = 0;
+            let mut text = Zeroizing::new(vec![0_u16; 4096]);
             loop {
-                let mut text = Zeroizing::new([0_u16; 4096]);
-                let mut length = size_of_val(&*text) as u32;
+                let room = size_of_val(&**text) as u32;
+                let mut length = room;
                 let found = WinHttpQueryHeaders(
                     request.0,
                     WINHTTP_QUERY_SET_COOKIE,
@@ -178,6 +180,11 @@ pub(super) fn send(call: &Call<'_>, access: WINHTTP_ACCESS_TYPE) -> Result<Vec<u
                     &mut index,
                 );
                 if found == 0 {
+                    // A longer one says how much room it needs.
+                    if GetLastError() == ERROR_INSUFFICIENT_BUFFER && length > room {
+                        text = Zeroizing::new(vec![0; length as usize / 2 + 1]);
+                        continue;
+                    }
                     break;
                 }
                 let text = String::from_utf16_lossy(&text[..length as usize / 2]);

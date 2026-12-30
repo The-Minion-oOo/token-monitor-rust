@@ -25,7 +25,7 @@ Under **Settings → AI Tool Limits → Claude**, choose **Add Claude account**,
 
 - The app asks claude.ai for the organizations of that sign-in, for the account and for the usage of each organization. Who the account is stays known for an hour. The prepaid balance is asked for every ten minutes, or once an hour while nothing was ever paid.
 - It shows the five-hour and weekly windows, the week of Fable, usage credits, the prepaid balance and saved resets.
-- Every organization has its own card. Enter a name or an ID under **Organization** to see only that one. One that is only for the API is left out.
+- Every organization has its own card, up to eight. Enter a name or an ID under **Organization** to see only that one. One that is only for the API is left out.
 - When claude.ai gives the session a new key, the app keeps the new one.
 - The key is encrypted for my Windows account and is sent only to claude.ai.
 - An account that Claude Code also reports appears once, with what claude.ai says. For that, the app reads the account and organization IDs in `.claude.json`. They stay on this computer.

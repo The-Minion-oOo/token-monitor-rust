@@ -36,6 +36,8 @@ struct Open {
     height: f32,
     /// When the pointer left the account and the card.
     left: Option<f64>,
+    /// The frame that showed it last.
+    seen: u64,
 }
 
 /// How high the card was drawn last.
@@ -67,9 +69,8 @@ fn beside(app: Rect, row: f32, size: Vec2, work: Rect) -> Rect {
     Rect::from_min_size(min, size)
 }
 
-/// The app and the part of its display that windows may use, in the points of the app.
-fn places(ui: &Ui) -> Option<[Rect; 2]> {
-    let app = ui.input(|input| input.viewport().inner_rect)?;
+/// The part of the app's display that windows may use, in the points of the app.
+fn work_area(ui: &Ui, app: Rect) -> Option<Rect> {
     let scale = ui.pixels_per_point();
     let (x, y) = (
         (app.center().x * scale) as i32,
@@ -79,11 +80,10 @@ fn places(ui: &Ui) -> Option<[Rect; 2]> {
     let own = displays.iter().find(|own| own.bounds.contains(x, y));
     let work = own.or(displays.first())?.work;
     let at = |x: i32, y: i32| pos2(x as f32, y as f32) / scale;
-    let work = Rect::from_min_max(
+    Some(Rect::from_min_max(
         at(work.x, work.y),
         at(work.x + work.width, work.y + work.height),
-    );
-    Some([app, work])
+    ))
 }
 
 /// Opens the card from `area`, where the meters of the account are.
@@ -112,7 +112,10 @@ pub(super) fn attach(ui: &Ui, area: Rect, account: &Account, windows: &[Window],
     }
 
     let now = ui.input(|input| input.time);
+    let frame = ui.cumulative_frame_nr();
     let shown: Option<Open> = ui.data(|data| data.get_temp(open_id()));
+    // One that the last frame didn't show was left behind with its page.
+    let shown = shown.filter(|open| open.seen + 1 >= frame);
     let own = shown.filter(|open| open.account == id);
     let start = if click {
         response.clicked() && own.is_none()
@@ -120,20 +123,27 @@ pub(super) fn attach(ui: &Ui, area: Rect, account: &Account, windows: &[Window],
         // Another card changes at once.
         own.is_none() && rested(ui, id, response.hovered(), now, shown.is_some())
     };
-    let [app, work] = places(ui).unwrap_or([ui.content_rect(); 2]);
+    let place = ui.input(|input| input.viewport().inner_rect);
+    let app = place.unwrap_or(ui.content_rect());
     let mut open = match own {
         Some(open) if click && closes(ui, &response) || open.app != app => {
             ui.data_mut(|data| data.remove::<Open>(open_id()));
             return;
         }
         Some(open) => open,
-        None if start => Open {
-            account: id,
-            app,
-            work,
-            height: FIRST_HEIGHT,
-            left: None,
-        },
+        None if start => {
+            // The last card can have had another height.
+            ui.data_mut(|data| data.remove::<Height>(open_id()));
+            let work = place.and_then(|app| work_area(ui, app));
+            Open {
+                account: id,
+                app,
+                work: work.unwrap_or(app),
+                height: FIRST_HEIGHT,
+                left: None,
+                seen: frame,
+            }
+        }
         None => return,
     };
     let row = app.top() + area.top();
@@ -166,14 +176,22 @@ pub(super) fn attach(ui: &Ui, area: Rect, account: &Account, windows: &[Window],
             ui.data_mut(|data| data.insert_temp(open_id(), height));
             ui.request_repaint_of(ViewportId::ROOT);
         }
+        // The app doesn't get the keys of this window.
+        if click && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            ui.data_mut(|data| data.remove::<Open>(open_id()));
+            ui.request_repaint_of(ViewportId::ROOT);
+        }
     });
     if let Some(Height(height)) = ui.data(|data| data.get_temp(open_id())) {
         open.height = height.min(open.work.height() - 2.0 * GAP);
     }
     let on = click || response.hovered() || on_the_way(ui, app, area, place);
     open.left = open.left.filter(|_| !on).or((!on).then_some(now));
-    // Nothing tells the app where the pointer is between the two windows.
-    ui.request_repaint_after(Duration::from_millis(100));
+    open.seen = frame;
+    if !click {
+        // Nothing tells the app where the pointer is between the two windows.
+        ui.request_repaint_after(Duration::from_millis(100));
+    }
     let gone = open.left.is_some_and(|left| now - left > STAY);
     ui.data_mut(|data| {
         if gone {

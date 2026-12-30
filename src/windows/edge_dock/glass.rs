@@ -106,6 +106,7 @@ impl Glass {
             })
             .ok();
             let compositor = Compositor::new()?;
+            let factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let window = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP
                     | WS_EX_NOACTIVATE
@@ -129,7 +130,7 @@ impl Glass {
             Ok(Self {
                 window,
                 visual,
-                factory: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                factory,
                 compositor,
                 outlines: Vec::new(),
                 size: [0; 2],

@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 const MAX_AGE: TimeDelta = TimeDelta::minutes(5);
 
@@ -60,9 +60,6 @@ enum Latest {
     OtherAccount,
 }
 
-/// A new sign-in of Claude Code is noticed after this.
-const MAX_AGE_OF_KEY: Duration = Duration::from_secs(600);
-
 pub(super) struct Limits {
     source: Source,
     home: PathBuf,
@@ -74,7 +71,7 @@ pub(super) struct Limits {
     polling: Option<Request>,
     attempted: Option<Instant>,
     /// The key of the account Claude Code uses, and when it was read.
-    account_key: RefCell<Option<(Instant, Option<String>)>>,
+    account_key: RefCell<claude::OwnKey>,
     timing: Timing,
     /// Keep checking while the page is closed.
     background: bool,
@@ -880,16 +877,12 @@ impl Limits {
         if quotas.is_empty() {
             return;
         }
-        let mut read = self.account_key.borrow_mut();
-        if !matches!(&*read, Some((at, _)) if at.elapsed() < MAX_AGE_OF_KEY) {
-            *read = Some((Instant::now(), claude::account_key(&self.home)));
-        }
-        let Some((_, Some(own))) = &*read else {
+        let Some(own) = self.account_key.borrow_mut().current(&self.home) else {
             return;
         };
         let accounts = quotas.iter().flat_map(|quota| &quota.accounts);
         let mut keys = accounts.filter_map(|account| account.key.as_ref());
-        if keys.any(|account| account.key == *own) {
+        if keys.any(|account| account.key == own) {
             states.retain(|state| state.provider != self.provider());
         }
     }

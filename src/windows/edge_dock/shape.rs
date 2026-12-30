@@ -104,7 +104,8 @@ impl Tint {
         }
         let gone = (1.0 - ink.min(1.0)) * (1.0 - self.alpha);
         let [blue, green, red] = std::array::from_fn(|at| (own[at] - base[at] * gone).max(0.0));
-        [blue, green, red, 1.0 - gone]
+        // Windows sends a click through a pixel without any alpha to the app below.
+        [blue, green, red, (1.0 - gone).max(1.0 / 255.0)]
     }
 }
 
@@ -264,6 +265,17 @@ mod tests {
         assert!(span(60.0)[1] > 290.0);
         assert_eq!(span(100.0), [0.0, 280.0]);
         assert!(span(0.0)[0] > 17.0 && span(200.0)[1] < 263.0);
+    }
+
+    #[test]
+    fn clear_glass_still_takes_the_clicks() {
+        let tint = Tint {
+            base: Color32::from_rgb(20, 30, 40),
+            alpha: 0.0,
+        };
+        let [colors @ .., alpha] = tint.clear([40, 30, 20, 255]);
+        assert_eq!(colors, [0.0; 3]);
+        assert_eq!((alpha * 255.0).round(), 1.0);
     }
 
     #[test]

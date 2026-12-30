@@ -75,12 +75,13 @@ pub(super) fn organization(input: &str) -> bool {
     input.len() <= 128 && !input.chars().any(char::is_control)
 }
 
-/// The reading, and the session if the website gave it a new key.
+/// The reading, and the session if the website gave it a new key, which it can also do before a
+/// reading fails.
 pub(in crate::windows::tool_limits) fn check(
     raw: &str,
     chosen: &str,
     cancel: &AtomicBool,
-) -> Result<(Snapshot, Option<Zeroizing<String>>), Error> {
+) -> (Result<Snapshot, Error>, Option<Zeroizing<String>>) {
     let limit = http::RESPONSE_LIMIT;
     check_with(raw, chosen, cancel, &MEMORY, |route, headers, cookies| {
         http::request_session(HOST, route, headers, limit, SIGNS, cookies)
@@ -97,11 +98,30 @@ fn check_with(
         &[(&str, &str)],
         &RefCell<Vec<Zeroizing<String>>>,
     ) -> Result<Vec<u8>, http::Error>,
-) -> Result<(Snapshot, Option<Zeroizing<String>>), Error> {
-    let first = session_key(raw).ok_or(Error::Unauthorized)?;
-    let chosen = chosen.trim();
-    let deadline = Instant::now() + DEADLINE;
+) -> (Result<Snapshot, Error>, Option<Zeroizing<String>>) {
+    let Some(first) = session_key(raw) else {
+        return (Err(Error::Unauthorized), None);
+    };
     let key = RefCell::new(Zeroizing::new(first.to_owned()));
+    let snapshot = read(first, &key, chosen.trim(), cancel, memory, send);
+    let last = key.into_inner();
+    (snapshot, (*last != first).then_some(last))
+}
+
+/// Reads every organization. `key` starts as `first` and becomes what the website sets.
+fn read(
+    first: &str,
+    key: &RefCell<Zeroizing<String>>,
+    chosen: &str,
+    cancel: &AtomicBool,
+    memory: &Mutex<Memory>,
+    send: impl Fn(
+        &str,
+        &[(&str, &str)],
+        &RefCell<Vec<Zeroizing<String>>>,
+    ) -> Result<Vec<u8>, http::Error>,
+) -> Result<Snapshot, Error> {
+    let deadline = Instant::now() + DEADLINE;
     let get = |route: &str| -> Result<Value, Error> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Unavailable);
@@ -160,8 +180,9 @@ fn check_with(
     for place in &places {
         // The query also asks for the saved resets.
         let route = format!("/api/organizations/{}/usage?cedar_ember=1", place.id);
-        let usage = match get(&route) {
-            Ok(usage) => usage,
+        let usage = get(&route).and_then(|usage| Ok((windows(&usage)?, usage)));
+        let (mut own, usage) = match usage {
+            Ok(read) => read,
             // One organization that doesn't answer doesn't hide the others.
             Err(error) => {
                 failed = failed.or(Some(error));
@@ -169,7 +190,6 @@ fn check_with(
             }
         };
         let credits = uses_credits(&usage);
-        let mut own = windows(&usage)?;
         own.extend(credits.then(|| spending(&usage)).flatten());
         own.extend(pool(place, credits, memory, &get));
         let mut account = place.account.clone();
@@ -178,26 +198,24 @@ fn check_with(
         accounts.push(account);
     }
 
-    let last = key.into_inner();
     let mut memory = memory.lock().expect("Claude accounts");
     if memory.places.len() >= KEPT {
         memory.places.clear();
     }
     memory.places.remove(&mark(first));
-    memory.places.insert(mark(&last), (at, places));
+    memory.places.insert(mark(&key.borrow()), (at, places));
     drop(memory);
     if rows.is_empty() {
         return Err(failed.unwrap_or(Error::Unavailable));
     }
-    let snapshot = Snapshot {
+    Ok(Snapshot {
         rows,
         observed: Utc::now(),
         spending_enabled: None,
         plan: None,
         notices: Vec::new(),
         accounts,
-    };
-    Ok((snapshot, (*last != first).then_some(last)))
+    })
 }
 
 fn id(organization: &Value) -> Option<&str> {
@@ -475,12 +493,13 @@ mod tests {
 
     const KEY: &str = "sk-ant-sid01-synthetic";
 
-    type Read = Result<(Snapshot, Option<Zeroizing<String>>), Error>;
+    type Read = Result<Snapshot, Error>;
+    type Renewed = Option<Zeroizing<String>>;
 
     /// Answers like the website and writes down what it was asked for.
-    fn site(answers: Value, chosen: &str, memory: &Mutex<Memory>) -> (Read, Vec<String>) {
+    fn site(answers: Value, chosen: &str, memory: &Mutex<Memory>) -> (Read, Renewed, Vec<String>) {
         let asked = RefCell::new(Vec::new());
-        let read = check_with(
+        let (read, renewed) = check_with(
             &format!("sessionKey={KEY}"),
             chosen,
             &AtomicBool::new(false),
@@ -498,7 +517,7 @@ mod tests {
                 }
             },
         );
-        (read, asked.into_inner())
+        (read, renewed, asked.into_inner())
     }
 
     fn answers() -> Value {
@@ -538,8 +557,8 @@ mod tests {
     fn a_session_shows_the_limits_of_each_organization() {
         let memory = Mutex::default();
         let answers = answers();
-        let (read, asked) = site(answers.clone(), "", &memory);
-        let (snapshot, renewed) = read.unwrap();
+        let (read, renewed, asked) = site(answers.clone(), "", &memory);
+        let snapshot = read.unwrap();
         assert!(renewed.is_none());
         assert_eq!(asked.len(), 6);
         let quota = snapshot.quota("claude-web", chrono::TimeDelta::minutes(5));
@@ -570,17 +589,17 @@ mod tests {
         assert_eq!(key.key, format!("sha256:{:x}", hash.finalize()));
 
         // Who the accounts are and the money paid ahead aren't asked for each time.
-        let (read, asked) = site(answers, "", &memory);
-        assert_eq!(read.unwrap().0.rows, snapshot.rows);
+        let (read, _, asked) = site(answers, "", &memory);
+        assert_eq!(read.unwrap().rows, snapshot.rows);
         assert_eq!(asked.len(), 2);
     }
 
     #[test]
     fn one_organization_can_be_chosen_by_its_name() {
-        let (read, asked) = site(answers(), " company ", &Mutex::default());
-        assert_eq!(read.unwrap().0.accounts.len(), 1);
+        let (read, _, asked) = site(answers(), " company ", &Mutex::default());
+        assert_eq!(read.unwrap().accounts.len(), 1);
         assert!(asked.iter().all(|route| !route.contains("org-1")));
-        let (read, _) = site(answers(), "Nobody", &Mutex::default());
+        let (read, ..) = site(answers(), "Nobody", &Mutex::default());
         assert_eq!(read.unwrap_err(), Error::NotFound);
     }
 
@@ -589,21 +608,29 @@ mod tests {
         let mut answers = answers();
         let cookie = "sessionKey=sk-ant-sid01-next; Domain=claude.ai; Secure";
         answers["/api/organizations"]["cookie"] = cookie.into();
-        let (read, _) = site(answers, "Company", &Mutex::default());
-        assert_eq!(*read.unwrap().1.unwrap(), "sk-ant-sid01-next");
+        let (_, renewed, _) = site(answers.clone(), "Company", &Mutex::default());
+        assert_eq!(*renewed.unwrap(), "sk-ant-sid01-next");
+        // The website doesn't give it again when the limits come later.
+        answers["/api/organizations/org-2/usage?cedar_ember=1"] = json!({"status": 500});
+        let (read, renewed, _) = site(answers, "Company", &Mutex::default());
+        assert_eq!(read.unwrap_err(), Error::Unavailable);
+        assert_eq!(*renewed.unwrap(), "sk-ant-sid01-next");
     }
 
     #[test]
     fn a_failed_organization_does_not_hide_the_others() {
         let mut answers = answers();
         let route = "/api/organizations/org-1/usage?cedar_ember=1";
-        answers[route] = json!({"status": 500});
-        let (read, _) = site(answers.clone(), "", &Mutex::default());
-        assert_eq!(read.unwrap().0.accounts.len(), 1);
-        let (read, _) = site(answers.clone(), "Ada", &Mutex::default());
+        let unreadable = json!({"body": {"five_hour": {"utilization": 1.0, "resets_at": "soon"}}});
+        for failure in [unreadable, json!({"status": 500})] {
+            answers[route] = failure;
+            let (read, ..) = site(answers.clone(), "", &Mutex::default());
+            assert_eq!(read.unwrap().accounts.len(), 1);
+        }
+        let (read, ..) = site(answers.clone(), "Ada", &Mutex::default());
         assert!(read.is_err());
         answers["/api/organizations"] = json!({"status": 403});
-        let (read, _) = site(answers, "", &Mutex::default());
+        let (read, ..) = site(answers, "", &Mutex::default());
         assert_eq!(read.unwrap_err(), Error::Forbidden);
     }
 
