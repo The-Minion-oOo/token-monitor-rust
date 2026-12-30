@@ -171,7 +171,6 @@ pub(crate) fn user_home() -> Option<PathBuf> {
 }
 
 /// The home folder of the user that runs this, whatever `HOME` says.
-#[cfg(app)]
 pub(crate) fn own_home() -> Option<PathBuf> {
     let users = std::fs::read_to_string("/etc/passwd").ok()?;
     let own = rustix::process::getuid().as_raw().to_string();

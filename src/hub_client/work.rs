@@ -310,7 +310,7 @@ fn untitled(sessions: &Map<String, Value>) -> BTreeMap<String, Value> {
     rows.collect()
 }
 
-#[cfg(all(test, app))]
+#[cfg(all(test, desktop))]
 pub(crate) mod tests {
     use super::*;
     use crate::history::{DailyTotal, SessionCount, SessionDay, SessionFacts, SharedDays};

@@ -316,7 +316,6 @@ impl LifetimeOverview {
         }
         self.today = current;
         let tokens = self.today.into_iter().map(u128::from).sum();
-        #[cfg(app)]
         if self.date_tokens.get(&day) != Some(&tokens) {
             Arc::make_mut(&mut self.date_tokens).insert(day, tokens);
         }
@@ -539,16 +538,13 @@ mod tests {
             counts: OverviewCounts::ZERO,
             peak_tokens: 300,
             active_dates: dates.map(|date| date.parse().unwrap()).into(),
-            #[cfg(app)]
             dates_complete: true,
-            #[cfg(app)]
             date_tokens: Default::default(),
             current_streak: 0,
             favorite_model: None,
             activity_prices: BTreeMap::new(),
             year: Some(YearUsage::new(BTreeMap::new())),
             days: None,
-            #[cfg(app)]
             archive: None,
             recap_note: None,
         };

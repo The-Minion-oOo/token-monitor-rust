@@ -313,7 +313,6 @@ pub(super) fn in_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut Comm
         .env_remove("CODEX_ACCESS_TOKEN")
 }
 
-#[cfg(app)]
 pub(super) fn in_managed_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
     in_home(command, home).args(["-c", "cli_auth_credentials_store=\"file\""])
 }

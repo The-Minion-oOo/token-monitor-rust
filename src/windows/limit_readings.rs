@@ -1,7 +1,6 @@
 //! The limit readings the app already has, in one shape for Home, the Dashboard, the
 //! Edge Dock, the floating bubble and the tray. Nothing here starts a request.
 
-#[cfg(app)]
 use super::appearance::Palette;
 use super::codex_limits::history::Sample;
 use super::currency::written;
@@ -76,7 +75,6 @@ impl Provider {
         self.entry().color
     }
 
-    #[cfg(app)]
     pub(super) fn color(self, palette: Palette) -> eframe::egui::Color32 {
         palette.vendor(self.vendor())
     }

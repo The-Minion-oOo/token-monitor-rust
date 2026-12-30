@@ -446,7 +446,7 @@ pub(crate) struct Rows<T> {
     left_out: BTreeSet<Option<Tool>>,
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 impl<T: Serialize> Serialize for Rows<T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.rows.serialize(serializer)
@@ -575,12 +575,12 @@ impl LeftOut {
         self.lock().values().flatten().copied().collect()
     }
 
-    #[cfg(app)]
+    #[cfg(desktop)]
     pub(crate) fn has(&self, tool: Option<Tool>) -> bool {
         self.lock().values().any(|tools| tools.contains(&tool))
     }
 
-    #[cfg(app)]
+    #[cfg(desktop)]
     pub(crate) fn clear(&self) {
         self.lock().clear();
     }
@@ -736,7 +736,7 @@ pub(crate) struct ScannerClient {
     pub(crate) id: &'static str,
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 impl Serialize for ScannerClient {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.id)
@@ -819,7 +819,6 @@ pub struct ModelReport {
     pub tools: BTreeMap<Tool, ModelUsage>,
     pub models: BTreeMap<Tool, BTreeMap<String, ModelUsage>>,
     /// The part of the usage that has a duration, or `None` when it wasn't read.
-    #[cfg_attr(not(app), allow(dead_code))]
     pub timing: Option<Counters>,
     #[cfg_attr(not(desktop), allow(dead_code))]
     pub unsorted: Unsorted,
@@ -1045,14 +1044,14 @@ fn limit_models(models: &mut BTreeMap<String, ModelUsage>) -> Result<(), &'stati
 pub(crate) struct ScannerModelReport {
     pub(crate) group_by: String,
     pub(crate) entries: Rows<ScannerRow>,
-    #[cfg(app)]
+    #[cfg(desktop)]
     #[serde(default)]
     pub(crate) retained_partial: bool,
 }
 
 /// The usage of one model, session or workspace, as the report groups it.
 #[derive(Deserialize)]
-#[cfg_attr(app, derive(Serialize))]
+#[cfg_attr(desktop, derive(Serialize))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScannerRow {
     pub(crate) client: ScannerClient,
@@ -1131,7 +1130,7 @@ impl Row for ScannerRow {
 
 /// When a session was used, and what its log says about it.
 #[derive(Deserialize)]
-#[cfg_attr(app, derive(Serialize))]
+#[cfg_attr(desktop, derive(Serialize))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionTime {
     pub(crate) client: ScannerClient,
@@ -1140,7 +1139,7 @@ pub(crate) struct SessionTime {
     pub(crate) first_active_ms: Option<i64>,
     pub(crate) last_active_ms: Option<i64>,
     #[cfg(desktop)]
-    #[cfg_attr(app, serde(skip_serializing))]
+    #[cfg_attr(desktop, serde(skip_serializing))]
     pub(crate) title: Option<String>,
     #[cfg(desktop)]
     pub(crate) parent_session_id: Option<String>,

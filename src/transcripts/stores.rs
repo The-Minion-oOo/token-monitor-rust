@@ -203,14 +203,12 @@ impl Stores {
                 source.ended = source.ended.or(fact.ended);
             }
         }
-        #[cfg(app)]
         if config.scan_wsl && !config.hides_titles() {
             self.add_wsl_titles(config, sources, cancelled);
         }
         self.files.complete()
     }
 
-    #[cfg(app)]
     fn add_wsl_titles(
         &mut self,
         config: &Config,
@@ -503,7 +501,6 @@ fn database(
             antigravity::listed(db, ids, current)
         });
     }
-    #[cfg(app)]
     if tool == Tool::OpenCode {
         return ["session_v2", "session"].into_iter().find_map(|table| {
             read_store(path, &[table], &stop, |db| {

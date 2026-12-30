@@ -202,7 +202,6 @@ fn fixed_watch_roots(config: &Config) -> impl Iterator<Item = (Tool, PathBuf)> +
         .chain(caches)
 }
 
-#[cfg(app)]
 pub(super) fn windows_wal_roots(config: &Config) -> Vec<super::watch_fallback::Root> {
     use super::watch_fallback::{Root, append_wal, database_wal, is_wal};
 
@@ -712,7 +711,6 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 /// The variables that say where a tool keeps its data.
-#[cfg(app)]
 const DATA_VARIABLES: [&str; 43] = [
     "APPDATA",
     "BB_DATA_DIR",
@@ -761,7 +759,6 @@ const DATA_VARIABLES: [&str; 43] = [
 
 /// Whether the environment or one of these paths leads to where the signed-in Windows user
 /// keeps data, whatever USERPROFILE says.
-#[cfg(app)]
 pub(crate) fn personal<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> bool {
     let set = DATA_VARIABLES.into_iter().filter_map(nonblank_path);
     paths.into_iter().any(|path| own_data(path)) || set.into_iter().any(|path| own_data(&path))
@@ -782,7 +779,7 @@ fn app_data(home: &Path, generated: Option<&Path>) -> [PathBuf; 2] {
 }
 
 /// They are folders with a dot here. The variables that move them can lead to a generated profile.
-#[cfg(all(app, not(windows)))]
+#[cfg(all(desktop, not(windows)))]
 fn app_data(home: &Path, _generated: Option<&Path>) -> [PathBuf; 2] {
     [
         crate::platform::LOCAL_FOLDER,
@@ -792,7 +789,6 @@ fn app_data(home: &Path, _generated: Option<&Path>) -> [PathBuf; 2] {
 }
 
 /// The home folder itself, its folders with a dot, and the app data without its Temp folder.
-#[cfg(app)]
 fn own_data(path: &Path) -> bool {
     let Some(home) = crate::platform::own_home().map(|home| resolved(&home)) else {
         return true;
@@ -814,7 +810,6 @@ fn own_data(path: &Path) -> bool {
 }
 
 /// The path as Windows knows it, in lower case. Its last folders may not exist yet.
-#[cfg(app)]
 fn resolved(path: &Path) -> PathBuf {
     let path = absolute(path).unwrap_or_else(|_| path.into());
     let known = path.ancestors().find_map(|known| {
@@ -1034,7 +1029,8 @@ fn ide_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
         .into_iter()
         .filter_map(nonblank_path)
         .collect();
-    antigravity.extend(["antigravity-cli", "antigravity-acp"].map(|app| command_line.join(app)));
+    antigravity
+        .extend(["antigravity-cli", "antigravity-acp"].map(|app| command_line.join(app)));
     for gemini in std::iter::once(&gemini).chain(&own) {
         let apps = [
             "antigravity",

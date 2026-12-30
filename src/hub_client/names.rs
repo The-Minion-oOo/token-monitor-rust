@@ -143,7 +143,7 @@ fn has_names(device: &Value) -> bool {
     device.as_object().is_some_and(|all| all.iter().any(named))
 }
 
-#[cfg(all(test, app))]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::*;
     use crate::hub::{Hub, HubSettings};

@@ -1,17 +1,17 @@
 use crate::calendar::activity_start;
-#[cfg(app)]
+#[cfg(desktop)]
 use crate::history::{DailyTotal, History};
-#[cfg(app)]
+#[cfg(desktop)]
 use crate::hub::{LOCAL_DEVICE_ID, Published};
 use crate::scanner_report::{
     ByTool, Graph, ModelReport, ModelUsage, Tokens, Tool, empty_tool_counts,
 };
-#[cfg(app)]
+#[cfg(desktop)]
 use crate::this_system::{os, platform};
-#[cfg(app)]
+#[cfg(desktop)]
 use crate::usage::{DailyUsage, RecentModelReports, Snapshot, YearDays, month_start};
 use axum::body::Bytes;
-#[cfg(app)]
+#[cfg(desktop)]
 use chrono::SecondsFormat;
 use chrono::{DateTime, Datelike, Days, Local, MappedLocalTime, Months, NaiveDate, TimeZone, Utc};
 use serde_json::{Map, Value, json};
@@ -49,7 +49,7 @@ fn clients<T: Default + PartialEq + serde::Serialize>(values: ByTool<T>) -> Valu
 }
 
 impl Breakdown {
-    #[cfg(any(test, app))]
+    #[cfg(any(test, desktop))]
     fn unpriced(totals: ByTool<u64>, components: Option<ByTool<Tokens>>) -> Self {
         Self {
             totals,
@@ -71,7 +71,7 @@ impl Breakdown {
 
     /// Takes the costs of the tools whose tokens are the same in `day`, and the kinds of tokens if
     /// all are.
-    #[cfg(app)]
+    #[cfg(desktop)]
     fn add_costs(&mut self, day: &BTreeMap<Tool, ModelUsage>) {
         let known = Self::priced(&usage_by_tool(day));
         for i in 0..self.totals.len() {
@@ -278,7 +278,7 @@ pub(crate) struct ArchiveHistory {
     prior: Value,
     today: Option<ArchiveDay>,
     prior_tokens: ByTool<Tokens>,
-    #[cfg(app)]
+    #[cfg(desktop)]
     retained: BTreeMap<NaiveDate, ByTool<u64>>,
     active_ms: Option<u64>,
 }
@@ -379,7 +379,7 @@ impl ArchiveHistory {
         let recent = day - Days::new(COMPONENT_DAYS - 1);
         let first = days.keys().next().copied().unwrap_or(day).with_day(1)?;
         let today = days.remove(&day);
-        #[cfg(app)]
+        #[cfg(desktop)]
         let retained = days
             .iter()
             .map(|(&date, row)| (date, row.tools.map(|usage| usage.tokens.total())))
@@ -409,7 +409,7 @@ impl ArchiveHistory {
             prior,
             today,
             prior_tokens,
-            #[cfg(app)]
+            #[cfg(desktop)]
             retained,
             active_ms: graph.reported_active_ms(),
         })
@@ -466,7 +466,7 @@ impl ArchiveHistory {
         history_within(wire, day, MAX_HISTORY_BYTES)
     }
 
-    #[cfg(app)]
+    #[cfg(desktop)]
     fn covers_retained(&self, live: &BTreeMap<NaiveDate, Breakdown>, today: NaiveDate) -> bool {
         live.range(..today).all(|(date, row)| {
             self.retained
@@ -606,7 +606,7 @@ pub(crate) fn model_period(report: &ModelReport) -> Option<Value> {
 }
 
 /// What the app knows of the usage of this computer.
-#[cfg(app)]
+#[cfg(desktop)]
 #[derive(Clone, Copy)]
 pub(crate) struct Usage<'a> {
     pub snapshot: &'a Snapshot,
@@ -674,7 +674,7 @@ pub(crate) async fn small_hub(
     (address, received)
 }
 
-#[cfg(all(test, app))]
+#[cfg(all(test, desktop))]
 impl<'a> Usage<'a> {
     pub(crate) fn of(snapshot: &'a Snapshot) -> Self {
         Self {
@@ -688,7 +688,7 @@ impl<'a> Usage<'a> {
     }
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) fn snapshot(usage: Usage<'_>, observed: DateTime<Utc>) -> Published {
     let day = usage.snapshot.day;
     let LocalReport { mut device, days } = local_report(LOCAL_DEVICE_ID, usage, observed);
@@ -715,7 +715,7 @@ pub(crate) fn snapshot(usage: Usage<'_>, observed: DateTime<Utc>) -> Published {
 }
 
 /// The periods and the days of this computer for a file, with the models of each day.
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) fn export(usage: Usage<'_>, models: Option<&DailyUsage>) -> [Value; 2] {
     let mut costs = YearDays::new();
     for (&date, rows) in models.into_iter().flatten() {
@@ -757,7 +757,7 @@ pub(crate) fn export(usage: Usage<'_>, models: Option<&DailyUsage>) -> [Value; 2
 }
 
 /// Adds what another device used to a period of `export`.
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) fn add_device(period: &mut Value, day: NaiveDate, more: &crate::hub::DeviceReport) {
     let cost = period["costUsd"].as_f64().unwrap_or_default() + more.price.0;
     let unpriced = u128::from(period["unpricedTokens"].as_u64().unwrap_or_default()) + more.price.1;
@@ -813,7 +813,7 @@ pub(crate) fn add_device(period: &mut Value, day: NaiveDate, more: &crate::hub::
 }
 
 /// A history row for an export, from a device's current period report.
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) fn export_device_day(
     day: NaiveDate,
     report: &crate::hub::DeviceReport,
@@ -869,7 +869,7 @@ pub(crate) fn export_device_day(
 }
 
 /// Adds every number, and keeps a capability only if both have it.
-#[cfg(app)]
+#[cfg(desktop)]
 fn add(sum: &mut Value, more: &Value) {
     match (sum, more) {
         (Value::Object(sum), Value::Object(more)) => {
@@ -919,7 +919,7 @@ fn history_model(row: ModelUsage, components: bool) -> Value {
     point
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) fn sender_device(
     id: &str,
     usage: Usage<'_>,
@@ -943,7 +943,7 @@ pub(crate) fn sender_device(
     device
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 impl Usage<'_> {
     fn archived(&self, days: &BTreeMap<NaiveDate, Breakdown>) -> Option<Value> {
         let archive = self.archive?;
@@ -960,7 +960,7 @@ impl Usage<'_> {
     }
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) fn sender_periods(
     id: &str,
     usage: Usage<'_>,
@@ -972,7 +972,7 @@ pub(crate) fn sender_periods(
     device
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 fn add_interval(device: &mut Value, interval: std::time::Duration) {
     device["syncUploadIntervalMs"] = json!(match interval.as_secs() {
         0..=300 => 0,
@@ -1003,13 +1003,13 @@ pub(crate) fn name_tracked(device: &mut Value, tracks: impl Fn(Tool) -> bool) {
 }
 
 /// The names of projects have to fit beside the history, the limits and the totals.
-#[cfg(app)]
+#[cfg(desktop)]
 const MAX_PROJECT_BYTES: usize = 192 * 1024;
 
 /// Adds the projects of all time, with the most used first if not all of them fit. The Hub works
 /// out those of today and the month from the sessions. Without the details of sessions, only the
 /// tokens are sent.
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) fn add_projects(
     device: &mut Value,
     projects: Option<&crate::hub::projects::ProjectReport>,
@@ -1036,7 +1036,7 @@ pub(crate) fn add_agent_projects(
     }
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 fn add_project_period(
     device: &mut Value,
     key: &str,
@@ -1084,13 +1084,13 @@ fn add_project_period(
     }
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 struct LocalReport {
     device: Value,
     days: BTreeMap<NaiveDate, Breakdown>,
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 fn local_report(id: &str, usage: Usage<'_>, observed: DateTime<Utc>) -> LocalReport {
     let Usage {
         snapshot,
@@ -1256,7 +1256,7 @@ fn day_start<Z: TimeZone>(zone: &Z, day: NaiveDate) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(start, 0)
 }
 
-#[cfg(all(test, app))]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::*;
 
@@ -1393,7 +1393,7 @@ mod tests {
         let last = sent["dailyTotals"].as_array().unwrap().last().unwrap();
         assert_eq!(last["tokens"], 81);
         assert!(last.get("activeTimeMs").is_none());
-        #[cfg(app)]
+        #[cfg(desktop)]
         {
             let previous = day.pred_opt().unwrap();
             let archive = Arc::new(ArchiveHistory::read(&graph, &all).unwrap());
@@ -1980,7 +1980,7 @@ mod tests {
         };
         let observed = "2027-01-01T15:00:00Z".parse().unwrap();
         let stale = RecentModelReports {
-            #[cfg(app)]
+            #[cfg(desktop)]
             graph_matched: true,
             ranges: Vec::new(),
             overview: Default::default(),
@@ -2004,7 +2004,7 @@ mod tests {
         assert_eq!(fallback.history["daily"][0]["tokens"], 900);
 
         let mut recent = RecentModelReports {
-            #[cfg(app)]
+            #[cfg(desktop)]
             graph_matched: true,
             ranges: Vec::new(),
             overview: Default::default(),

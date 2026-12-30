@@ -64,7 +64,6 @@ mod installed {
         Some(font_data(Arc::new(bytes), &face))
     }
 }
-#[cfg(app)]
 pub(super) use installed::bold_font;
 
 #[cfg(target_os = "macos")]
@@ -234,7 +233,7 @@ impl Fallback {
     }
 
     /// The first installed font that has this letter.
-    #[cfg(all(app, not(windows)))]
+    #[cfg(all(desktop, not(windows)))]
     pub(super) fn with(&self, letter: char) -> Option<FontData> {
         let mut fonts = (0..self.fonts.len()).filter_map(|index| self.font(index));
         fonts

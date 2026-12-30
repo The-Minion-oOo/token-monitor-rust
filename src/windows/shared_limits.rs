@@ -11,7 +11,6 @@ use super::limit_readings::{
 use super::tool_limits::OPENCODE_LOCAL;
 use crate::hub::limits::{SharedLimits, instant};
 use crate::hub::shared_settings::has_address;
-#[cfg(app)]
 use crate::hub::{Hub, LOCAL_DEVICE_ID};
 use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -156,7 +155,6 @@ impl Shared {
     }
 
     /// Gives them to the Hub of this app when they changed or it needs them again.
-    #[cfg(app)]
     pub(super) fn host(&mut self, hub: Option<&mut Hub>, changed: bool, spend: bool) {
         let changed = std::mem::replace(&mut self.hosted_spend, spend) != spend || changed;
         let due = |hub: &Hub| hub.limits_at.is_none_or(|at| at.elapsed() >= AGAIN);
@@ -169,7 +167,6 @@ impl Shared {
     }
 
     /// Adds the accounts of the other computers. `states` are this computer's.
-    #[cfg(app)]
     pub(super) fn add_others(
         &mut self,
         states: Vec<State>,
@@ -185,7 +182,6 @@ impl Shared {
         combine(states, others, Utc::now())
     }
 
-    #[cfg(app)]
     pub(super) fn dashboard_states(
         &self,
         scope: &super::dashboard_window::DeviceState,
@@ -215,7 +211,6 @@ impl Shared {
     }
 
     /// The other computers with readings of a provider.
-    #[cfg(app)]
     pub(super) fn devices(&self, id: &str) -> Vec<&str> {
         let others = self.hosted.rows.iter().chain(&self.connected.rows);
         let own = others.filter(|state| state.provider.entry().id == id);
@@ -227,7 +222,6 @@ impl Shared {
             .collect()
     }
 
-    #[cfg(app)]
     pub(super) fn notices(&self) -> Vec<&Notice> {
         let mut notices: Vec<_> = self
             .hosted
@@ -1758,7 +1752,6 @@ mod tests {
         assert_eq!(read(&limits, &[PC]).len(), 2);
     }
 
-    #[cfg(app)]
     #[test]
     fn dashboard_peer_limits_only_use_the_selected_device() {
         use crate::windows::dashboard_window::{DeviceFeed, DeviceSource, DeviceState};

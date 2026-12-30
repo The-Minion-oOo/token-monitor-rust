@@ -8,7 +8,7 @@ pub(crate) enum Edge {
     Right,
 }
 
-#[cfg(any(app, target_os = "macos"))]
+#[cfg(any(desktop, target_os = "macos"))]
 impl Edge {
     pub(crate) fn label(self) -> &'static str {
         match self {

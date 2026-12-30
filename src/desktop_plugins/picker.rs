@@ -61,7 +61,6 @@ fn open_local(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-#[cfg(app)]
 pub(crate) fn choose(owner: crate::windows::HWND) -> Option<std::path::PathBuf> {
     crate::windows::file_picker::choose(
         owner,

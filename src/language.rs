@@ -5,7 +5,7 @@ mod system;
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) use system::first_weekday;
 pub(crate) use system::preferred_languages;
 

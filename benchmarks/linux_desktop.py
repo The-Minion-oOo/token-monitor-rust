@@ -118,8 +118,7 @@ def replay(exe, scanner, backend, root):
     month = 490 if now.day > 1 else 350
     with running(exe, profile, env, root / 'desktop.log', scanner=copy) as (command, wait):
         wait(event='desktop', backend=backend, visible=True)
-        wait(event='render', tokens=350)
-        wait(event='history', yesterday=140, month=month)
+        wait.all({'event': 'render', 'tokens': 350}, {'event': 'history', 'yesterday': 140, 'month': month})
         picture(command, wait, backend, 'home')
         write_codex(home, now, 2, codex)
         command('refresh')

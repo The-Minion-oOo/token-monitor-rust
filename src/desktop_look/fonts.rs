@@ -6,13 +6,12 @@ use eframe::egui::epaint::text::{Blob, VariationCoords};
 use eframe::egui::{
     Context, FontData, FontDefinitions, FontFamily, FontId, RichText, Style, TextStyle, Ui,
 };
-#[cfg(app)]
 use eframe::egui::{Pos2, pos2};
 use skrifa::MetadataProvider;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-#[cfg(all(app, not(windows)))]
+#[cfg(all(desktop, not(windows)))]
 use std::sync::OnceLock;
 
 const BOLD: &str = "bold";
@@ -94,7 +93,6 @@ const FACES: [(&str, &[Face]); 4] = [
 ];
 
 /// The font that someone chose for the text or for the large totals.
-#[cfg_attr(not(app), allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum Source {
     /// The one that this app was designed with.
@@ -182,7 +180,6 @@ fn chosen_id() -> eframe::egui::Id {
 type Installed = (Option<&'static [u8]>, Arc<[Language]>);
 
 /// Shows the text in other fonts.
-#[cfg(app)]
 pub(crate) fn choose(ctx: &Context, chosen: Chosen) {
     if *Chosen::of(ctx) == chosen {
         return;
@@ -218,7 +215,7 @@ fn read(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// The installed face that the app itself uses for its text, for drawing outside of egui.
-#[cfg(all(app, not(windows)))]
+#[cfg(all(desktop, not(windows)))]
 pub(crate) fn plain_face(bold: bool, mono: bool) -> FontData {
     let wanted = match (mono, bold) {
         (true, false) => "interface",
@@ -270,7 +267,7 @@ fn preferred(name: &str) -> Option<FontData> {
 }
 
 /// Other fonts that have this letter, for the same drawing.
-#[cfg(all(app, not(windows)))]
+#[cfg(all(desktop, not(windows)))]
 pub(crate) fn others_with(letter: char) -> Option<Arc<FontData>> {
     static EMBEDDED: OnceLock<Vec<Arc<FontData>>> = OnceLock::new();
     static INSTALLED: OnceLock<super::fallback::Fallback> = OnceLock::new();
@@ -353,7 +350,6 @@ pub(crate) fn own(file: Blob, names: &[u8], weight: f32) -> Option<FontData> {
 }
 
 /// The font at `index` of its whole `file`, at this weight if it has several.
-#[cfg(app)]
 pub(crate) fn own_face(file: Blob, index: u32, weight: f32) -> Option<FontData> {
     use skrifa::Tag;
 
@@ -381,7 +377,6 @@ pub(crate) fn install(ctx: &Context, translations: Option<&'static [u8]>, langua
     if has(ctx, SANS) {
         add_sans(&mut fonts, &folder, &chosen);
     }
-    #[cfg(app)]
     if let (Some(_), Some(language)) = (translations, languages.first())
         && let Some(font) = super::fallback::bold_font(&folder, *language)
     {
@@ -531,7 +526,6 @@ pub(crate) fn bold_font(ui: &Ui, size: f32) -> FontId {
 }
 
 /// [`bold_font`], or the heavier face in a window that has it.
-#[cfg(app)]
 pub(crate) fn heavy_font(ui: &Ui, size: f32) -> FontId {
     let bold = bold_font(ui, size);
     if is_sans(ui) && has(ui, HEAVY) {
@@ -543,7 +537,6 @@ pub(crate) fn heavy_font(ui: &Ui, size: f32) -> FontId {
 
 /// Lets go of the picture with every glyph drawn so far and draws those still in use again. It
 /// only grows, so after large text it would keep its size.
-#[cfg(app)]
 pub(crate) fn draw_glyphs_anew(ctx: &Context) {
     const TURN: &str = "turn";
     let mut fonts = ctx.fonts(|fonts| fonts.definitions().clone());
@@ -557,7 +550,6 @@ pub(crate) fn draw_glyphs_anew(ctx: &Context) {
 }
 
 /// The bold face that also draws the app's mark.
-#[cfg(app)]
 pub(crate) fn mark_font(ctx: &Context) -> FontFamily {
     named(ctx, BOLD)
 }
@@ -595,7 +587,6 @@ pub(crate) fn bold(ui: &Ui, text: impl Into<String>) -> RichText {
 }
 
 /// A small heading in capitals. `spacing` is a part of the size, as in CSS.
-#[cfg(app)]
 pub(crate) fn capitals(ui: &Ui, text: &str, size: f32, spacing: f32) -> RichText {
     RichText::new(text.to_uppercase())
         .font(bold_font(ui, size))
@@ -611,7 +602,6 @@ pub(crate) fn display(ui: &Ui, text: impl Into<String>) -> RichText {
 
 /// The outline of `text` in the face of large totals as straight lines, for a font size of 1 with
 /// the baseline at 0, and how wide the text is.
-#[cfg(app)]
 pub(crate) fn outline(ctx: &Context, text: &str) -> (Vec<[Pos2; 2]>, f32) {
     use skrifa::instance::{LocationRef, Size};
     use skrifa::outline::{DrawSettings, OutlinePen};

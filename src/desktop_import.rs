@@ -43,12 +43,9 @@ struct SourceSettings {
     language: Option<String>,
     text_size: Option<String>,
     zoom_factor: Option<f64>,
-    #[cfg(app)]
     detail_tokens_use_compact_units: Option<bool>,
-    #[cfg(app)]
     compact_token_units: Option<String>,
     /// Everything else. Only what a window knows is taken from it.
-    #[cfg(app)]
     #[serde(flatten)]
     rest: serde_json::Map<String, serde_json::Value>,
 }
@@ -57,11 +54,8 @@ struct Preferences {
     language: Option<Language>,
     text_size: Option<TextSize>,
     zoom: Option<u8>,
-    #[cfg(app)]
     detail_tokens_use_compact_units: Option<bool>,
-    #[cfg(app)]
     compact_token_units: Option<&'static str>,
-    #[cfg(app)]
     window: crate::windows::imported::Settings,
 }
 
@@ -82,15 +76,12 @@ impl From<SourceSettings> for Preferences {
             language,
             text_size,
             zoom,
-            #[cfg(app)]
             detail_tokens_use_compact_units: settings.detail_tokens_use_compact_units,
-            #[cfg(app)]
             compact_token_units: match settings.compact_token_units.as_deref() {
                 Some("western") => Some("western"),
                 Some("localized") => Some("localized"),
                 _ => None,
             },
-            #[cfg(app)]
             window: crate::windows::imported::Settings::read(&settings.rest),
         }
     }
@@ -98,7 +89,6 @@ impl From<SourceSettings> for Preferences {
 
 impl Preferences {
     fn supported(&self) -> bool {
-        #[cfg(app)]
         if self.text_size.is_some()
             || self.detail_tokens_use_compact_units.is_some()
             || self.compact_token_units.is_some()
@@ -116,9 +106,7 @@ impl Preferences {
                 &json!({ "language": language }),
             )?;
         }
-        #[cfg(app)]
         self.window.write(profile)?;
-        #[cfg(app)]
         if self.text_size.is_some()
             || self.window.theme.is_some()
             || self.zoom.is_some()
@@ -142,15 +130,6 @@ impl Preferences {
                 appearance.insert("compactTokenUnits".into(), json!(units));
             }
             profile_json::write(&profile.join("appearance.json"), &appearance)?;
-        }
-        #[cfg(not(app))]
-        if let Some(zoom) = self.zoom {
-            let file = if cfg!(target_os = "macos") {
-                "appearance.json"
-            } else {
-                "settings.json"
-            };
-            profile_json::write(&profile.join(file), &json!({ "zoom": zoom }))?;
         }
         Ok(())
     }
@@ -454,10 +433,7 @@ impl Preview {
             destination,
             [&self.sources.settings, &self.sources.archive],
             |profile| {
-                #[cfg(app)]
                 let root = profile.join("usage");
-                #[cfg(not(app))]
-                let root = profile.to_path_buf();
                 std::fs::create_dir_all(&root)?;
                 self.settings.write(&root)?;
                 if let Some(history) = &self.history {
@@ -506,7 +482,7 @@ mod tests {
         assert!(!destination.exists());
         let next = Preview::read(sources, today).unwrap();
         next.import(&destination).unwrap();
-        let data = if cfg!(app) {
+        let data = if cfg!(desktop) {
             destination.join("usage")
         } else {
             destination.clone()

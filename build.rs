@@ -12,12 +12,10 @@ fn main() {
     let target = |name| env::var(name).unwrap_or_default();
     let system = target("CARGO_CFG_TARGET_OS");
     println!("cargo:rustc-check-cfg=cfg(desktop)");
-    println!("cargo:rustc-check-cfg=cfg(app)");
     if matches!(system.as_str(), "windows" | "macos")
         || (system == "linux" && env::var_os("CARGO_FEATURE_LINUX_DESKTOP").is_some())
     {
         println!("cargo:rustc-cfg=desktop");
-        println!("cargo:rustc-cfg=app");
     }
     if system != "windows" || target("CARGO_CFG_TARGET_ENV") != "msvc" {
         return;

@@ -82,7 +82,7 @@ pub(crate) struct DeviceHistory {
     /// The same days with the costs of their tools and models.
     reports: BTreeMap<NaiveDate, DeviceReport>,
     /// The rows of the history for a file. Few people need them, so they are packed.
-    #[cfg(app)]
+    #[cfg(desktop)]
     packed: Vec<u8>,
     missing_detail: Arc<[NaiveDate]>,
     snapshot_day: Option<NaiveDate>,
@@ -92,15 +92,15 @@ pub(crate) struct DeviceHistory {
     snapshot_today: Option<DeviceAccounting>,
     retained_activity: bool,
     pub recap: crate::recap::History,
-    #[cfg(app)]
+    #[cfg(desktop)]
     lifetime_counts: Option<(u64, crate::usage::OverviewCounts)>,
-    #[cfg(app)]
+    #[cfg(desktop)]
     complete_dates: bool,
-    #[cfg(app)]
+    #[cfg(desktop)]
     lifetime_model: Option<String>,
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 fn pack(history: &Value) -> Vec<u8> {
     let rows = serde_json::json!({
         "daily": super::export_rows(&history["daily"], "date", true),
@@ -181,7 +181,7 @@ impl DeviceHistory {
             trends,
             models,
             reports,
-            #[cfg(app)]
+            #[cfg(desktop)]
             packed: pack(history),
             missing_detail,
             snapshot_day: clock["today"]["key"].as_str().and_then(parse_date),
@@ -195,7 +195,7 @@ impl DeviceHistory {
             retained_activity,
             snapshot_today: DeviceAccounting::read(&row["retainedToday"]),
             recap: crate::recap::History::read(history),
-            #[cfg(app)]
+            #[cfg(desktop)]
             lifetime_counts: crate::hub::devices::count(&history["summary"]["totalTokens"]).map(
                 |tokens| {
                     let summary = &history["summary"];
@@ -208,11 +208,11 @@ impl DeviceHistory {
                     )
                 },
             ),
-            #[cfg(app)]
+            #[cfg(desktop)]
             complete_dates: history["summary"]["activeDaysComplete"] == true
                 && history["dailyTotals"].is_array()
                 && history["dailyTotalsOmitted"].as_u64().unwrap_or(0) == 0,
-            #[cfg(app)]
+            #[cfg(desktop)]
             lifetime_model: history["summary"]["favoriteModel"]
                 .as_str()
                 .filter(|name| !name.is_empty())
@@ -405,7 +405,7 @@ impl DeviceHistory {
     }
 
     /// The exported days and months, with live periods replacing older copies.
-    #[cfg(app)]
+    #[cfg(desktop)]
     pub(crate) fn export_rows(
         &self,
         device: &DeviceSummary,
@@ -466,7 +466,7 @@ impl DeviceHistory {
         days.map(|(&day, usage)| (day, usage))
     }
 
-    #[cfg(app)]
+    #[cfg(desktop)]
     pub(crate) fn day_counts(
         &self,
         day: NaiveDate,
@@ -479,7 +479,7 @@ impl DeviceHistory {
         (saved.tokens == expected).then_some(saved.counts)
     }
 
-    #[cfg(app)]
+    #[cfg(desktop)]
     pub(crate) fn counts(
         &self,
         period: &str,
@@ -513,7 +513,7 @@ impl DeviceHistory {
         (seen && tokens == u128::from(expected)).then_some(counts)
     }
 
-    #[cfg(app)]
+    #[cfg(desktop)]
     pub(crate) fn lifetime_days(
         &self,
         expected: u64,
@@ -528,7 +528,7 @@ impl DeviceHistory {
         )
     }
 
-    #[cfg(app)]
+    #[cfg(desktop)]
     pub(crate) fn lifetime_model(&self, expected: u64) -> Option<&str> {
         let (tokens, _) = self.lifetime_counts?;
         (tokens == expected).then_some(self.lifetime_model.as_deref()?)

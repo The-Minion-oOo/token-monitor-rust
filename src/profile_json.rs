@@ -1,11 +1,9 @@
-#[cfg(app)]
+#[cfg(desktop)]
 use crate::atomic_file;
 use serde::{Serialize, de::DeserializeOwned};
 #[cfg(desktop)]
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
-#[cfg(not(app))]
-use std::io::Write;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -249,18 +247,9 @@ pub(crate) fn write_bytes(path: &Path, bytes: Vec<u8>, limit: u64) -> io::Result
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    #[cfg(app)]
+    #[cfg(desktop)]
     {
         atomic_file::write(path, &bytes)
-    }
-    #[cfg(not(app))]
-    {
-        let directory = path.parent().unwrap_or_else(|| Path::new("."));
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        file.write_all(&bytes)?;
-        file.as_file().sync_all()?;
-        file.persist(path)?;
-        Ok(())
     }
 }
 

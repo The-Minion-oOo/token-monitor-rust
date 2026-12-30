@@ -513,7 +513,6 @@ mod tests {
     }
 
     /// Explorer reads the icon of Windows from the exe, and Finder that of macOS from the app.
-    #[cfg(app)]
     mod files {
         use super::*;
         use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder, imageops};

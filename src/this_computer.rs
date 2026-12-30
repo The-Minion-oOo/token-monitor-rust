@@ -11,7 +11,7 @@ use std::fs::{File, TryLockError};
 use std::io;
 use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
-#[cfg(app)]
+#[cfg(desktop)]
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use uuid::Uuid;
 
@@ -64,7 +64,7 @@ pub(crate) fn folder() -> Option<PathBuf> {
 
 /// The folder that an app with these settings shares with an agent. On Windows it is the same one,
 /// and elsewhere the app keeps its own files in the folder `usage` inside.
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) fn shared(settings: &Path) -> PathBuf {
     let inner = cfg!(not(windows)) && settings.ends_with("usage");
     let outer = settings.parent().filter(|_| inner);
@@ -78,7 +78,7 @@ pub(crate) fn claude_probe() -> Option<PathBuf> {
 }
 
 /// Whether the agent can have made this file in the app's folder.
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) fn is_shared_file(name: &str) -> bool {
     [FILE, CLAUDE_PROBE].contains(&name) || name.starts_with(LOCK)
 }
@@ -143,7 +143,7 @@ pub(crate) fn device(folder: &Path) -> Option<String> {
 }
 
 /// The ID from Settings that this computer has instead of this `random` one.
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) fn chosen(folder: &Path, random: &str) -> Option<String> {
     let saved = profile_json::read::<Device>(&folder.join(FILE)).ok()?;
     let same = saved.id.is_some_and(|id| id.to_string() == random);
@@ -171,7 +171,7 @@ pub(crate) fn set_device(folder: &Path, id: &str) -> io::Result<()> {
 }
 
 /// Saves the ID from Settings together with the random one that earlier versions use.
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) fn set_chosen(folder: &Path, chosen: &str, random: &str) -> io::Result<()> {
     if self::chosen(folder, random).as_deref() == Some(chosen) {
         return Ok(());
@@ -186,7 +186,7 @@ pub(crate) fn set_chosen(folder: &Path, chosen: &str, random: &str) -> io::Resul
 
 /// The app's side for one Hub. The app opens either way, and only leaves its usage out while an
 /// agent sends it.
-#[cfg(app)]
+#[cfg(desktop)]
 pub(crate) struct Sender {
     folder: PathBuf,
     /// The Hub it asked for.
@@ -194,7 +194,7 @@ pub(crate) struct Sender {
     right: Right,
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 enum Right {
     None,
     /// Another program has it. Its lock comes from here once that program ends.
@@ -205,7 +205,7 @@ enum Right {
     },
 }
 
-#[cfg(app)]
+#[cfg(desktop)]
 impl Sender {
     pub fn new(folder: PathBuf) -> Self {
         Self {
@@ -301,7 +301,7 @@ mod tests {
         assert!(!taken(&folder, "two") && !folder.join(lock_name("two")).exists());
         // The other Hub knows nothing of this one.
         drop(claim(&folder, "two").unwrap());
-        #[cfg(app)]
+        #[cfg(desktop)]
         {
             let (woken, wakes) = channel();
             let wake = || {
@@ -329,8 +329,6 @@ mod tests {
             claim(&folder, "one").unwrap();
             assert!(is_shared_file(&lock_name("one")) && is_shared_file(FILE));
         }
-        #[cfg(not(app))]
-        drop(agent);
     }
 
     #[test]

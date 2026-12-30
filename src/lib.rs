@@ -1,5 +1,4 @@
 // macOS and Linux use only a part of this so far. Windows builds still name what nothing uses.
-#![cfg_attr(all(desktop, not(app)), allow(dead_code, unused_imports))]
 
 mod agent;
 mod calendar;
@@ -35,12 +34,9 @@ mod desktop_plugins;
 mod desktop_status;
 #[cfg(desktop)]
 mod desktop_ui;
-#[cfg(all(desktop, any(not(app), test)))]
-#[cfg_attr(app, allow(dead_code))]
-mod desktop_usage;
 #[cfg(desktop)]
 mod discord_presence;
-#[cfg(any(app, target_os = "macos", test))]
+#[cfg(desktop)]
 mod edge_geometry;
 #[cfg(any(target_os = "macos", test))]
 mod icloud_device;
@@ -70,7 +66,7 @@ mod small_app;
 )]
 mod source_stamp;
 
-#[cfg(app)]
+#[cfg(desktop)]
 #[path = "windows/atomic_file.rs"]
 mod atomic_file;
 #[cfg(desktop)]
@@ -102,11 +98,7 @@ mod transcripts;
 mod tray_quota;
 #[cfg(desktop)]
 mod usage;
-#[cfg(app)]
-mod windows;
-/// The limits of the app. macOS builds nothing else of it yet.
-#[cfg(all(desktop, not(app)))]
-#[path = "windows/limits_only.rs"]
+#[cfg(desktop)]
 mod windows;
 
 #[cfg(desktop)]

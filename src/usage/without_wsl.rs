@@ -16,7 +16,6 @@ impl Sources {
         Roots {}
     }
 
-    #[cfg(app)]
     pub(crate) fn with_title_databases(
         &self,
         _wanted: impl Fn(Tool) -> bool,

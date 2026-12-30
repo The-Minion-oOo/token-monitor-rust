@@ -55,7 +55,7 @@ pub(crate) fn first_weekday(tag: &str) -> Option<chrono::Weekday> {
 }
 
 /// The first day of the week in a locale, from the Unicode CLDR, which browsers use too.
-#[cfg(all(app, not(windows)))]
+#[cfg(all(desktop, not(windows)))]
 pub(crate) fn first_weekday(tag: &str) -> Option<chrono::Weekday> {
     use chrono::Weekday::{Fri, Mon, Sat, Sun};
 

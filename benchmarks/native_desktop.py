@@ -105,6 +105,20 @@ def running(exe, profile, env, log, *, launch_args=(), scanner=None, stop_by_com
                 last = data
             raise TimeoutError(f'Expected frame fields {expected}, last frame was {last}')
 
+        def wait_all(*expected):
+            """Waits for several frames that can come in any order."""
+            missing, seen = list(expected), []
+            deadline = time.monotonic() + 55
+            while missing:
+                try:
+                    data = frames.get(timeout=max(0, deadline - time.monotonic()))
+                except Empty:
+                    raise TimeoutError(f'Missing frames {missing}, the last ones were {seen[-3:]}') from None
+                assert data is not None, 'The native app exited early.'
+                missing = [fields for fields in missing if not contains(data, fields)]
+                seen.append(data)
+
+        wait.all = wait_all
         try:
             yield command, wait
             if stop_by_command:

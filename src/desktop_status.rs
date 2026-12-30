@@ -226,7 +226,6 @@ impl Status {
     }
 
     /// Whether the last check worked, once it has ended.
-    #[cfg(app)]
     pub(crate) fn outcome(&self) -> Option<bool> {
         self.pending.is_none().then_some(!self.unavailable)
     }
@@ -366,8 +365,6 @@ impl Status {
             ui.label(RichText::new(text).color(Look::of(ui).muted));
             return;
         }
-        #[cfg(not(app))]
-        self.check_row(ui);
         if let Some(report) = &self.report {
             // The seconds only count on while the window is in use.
             let recent = Utc::now() - report.checked < chrono::TimeDelta::minutes(1);
@@ -390,7 +387,7 @@ impl Status {
     }
 
     /// Check now and how the last check went. On Windows the window's refresh button shows both.
-    #[cfg(any(test, not(app)))]
+    #[cfg(test)]
     fn check_row(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             let check = egui::Button::new(phrase(ui, "Check now"));
@@ -798,8 +795,6 @@ mod tests {
                 };
                 frame(None);
                 // Check now comes first where the page has it.
-                #[cfg(not(app))]
-                frame(Some(Key::Tab));
                 frame(Some(Key::Tab));
                 let output = frame(Some(Key::Enter));
                 let page = PROVIDERS[0].page;
