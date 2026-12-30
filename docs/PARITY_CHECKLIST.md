@@ -99,7 +99,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 - [x] **Every session in the Dashboard**, instead of the newest ones.
 - [x] **Newer Codex Work, T3 Code, Antigravity and WorkBuddy records.** Checked with generated files.
 - [x] **Smaller changes.** Counts continue with T, the activity calendar fills wide windows, the search of a list stands beside Back to Home, and the Hub can leave out sessions.
-- [ ] **Tokscale 4.27.2.** The packages still have 4.27.1.
+- [x] **Tokscale for 4.27.2.** The packages have the same scanner build as v0.116.0. It still reports 4.27.1 as its own version.
 
 ## What came later
 

@@ -44,7 +44,7 @@ jobs:
             if ((Get-Item -LiteralPath (Join-Path $extract $file) -ErrorAction Stop).Length -eq 0) { throw "Empty $file" }
           }
           $scanner = Join-Path $extract 'tokscale.exe'
-          if ((Get-FileHash $scanner).Hash -ne '063a436e8cdc7b62ca01fd0b33f9acf8e8a5886fcf46a0a3eff470c5ffb5cecd') {
+          if ((Get-FileHash $scanner).Hash -ne '0d04c11f7cef1871675a4710372a3c5a0007a6bd1beb2ea172832367732d1bc0') {
             throw 'Packaged scanner checksum mismatch.'
           }
           & $scanner --version

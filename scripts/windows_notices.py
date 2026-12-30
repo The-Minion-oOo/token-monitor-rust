@@ -20,7 +20,7 @@ PLATFORMS = {
     LINUX: "Linux x64",
 }
 FALLBACK = ROOT / "scripts/packaging/licenses"
-SCANNER_COMMIT = "8ec6738d3badd303a8ec74c15a70ece08afcea45"
+SCANNER_COMMIT = "cd0294aa969257803b372d51f918d3e2fec86502"
 SCANNER_LOCK = "ba1a60c116d28aac549fa1d0d5c9412789a398dd5554eeb3f9d407dc5e382bee"
 SUPPLEMENTS = {
     "clipboard-win": "clipboard-win-BSL.txt",
