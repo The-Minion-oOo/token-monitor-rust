@@ -8,7 +8,7 @@ use crate::desktop_locale::{Text, language, phrase, text};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold, icons, outlined, paint, scaled};
 use crate::windows::appearance::Palette;
-use crate::windows::display_options::{Options as Display, home_mark, vendor_ink};
+use crate::windows::display_options::{Options as Display, vendor_ink};
 use crate::windows::home::usage_lines::heading_line;
 use crate::windows::home::{LimitDisplay, fading_line, jump_mark, section_open, text_column};
 use crate::windows::limit_readings::{AntigravityLane, End, Status, Window};
@@ -357,11 +357,11 @@ impl<'a> Panel<'a> {
         let hovered = ui.rect_contains_pointer(whole);
         let icon = egui::Align2::LEFT_CENTER.align_size_within_rect(vec2(10.0, 10.0), head);
         let logo = Mark::Provider(account.provider.logo());
-        let color = account.provider.color(Palette::workspace(ui));
-        if self.options.dashboard {
+        if self.options.dashboard || Display::of(ui.ctx()).tool_icons {
             marks::paint(ui, logo, icon.center(), 10.0, look.text);
         } else {
-            home_mark(ui, logo, icon.center(), look.text, color);
+            let dot = look.overlay(0.5);
+            ui.painter().circle_filled(icon.center(), 3.0, dot);
         }
         // Without its logo only the name says which provider it is.
         let names = self.options.names || !Display::of(ui.ctx()).tool_icons;

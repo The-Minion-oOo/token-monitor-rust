@@ -303,12 +303,12 @@ impl View {
                     if options.tool_icons {
                         device_icons::paint_system(ui, &device.system, center, 10.0, color);
                     } else {
-                        let color = if options.home_vendor_colors {
-                            Look::of(ui).accent
-                        } else {
-                            Look::of(ui).overlay(0.5)
+                        let color = match options.home_vendor_colors {
+                            true if device.stale => STALE,
+                            true => SYNCED,
+                            false => Look::of(ui).overlay(0.5),
                         };
-                        ui.painter().circle_filled(center, 4.0, color);
+                        ui.painter().circle_filled(center, 3.0, color);
                     }
                 });
                 if device.stale {

@@ -194,12 +194,14 @@ impl Headline {
             ui.label(text);
             return;
         }
-        let drop = size * 0.2 - body * 0.2;
+        // The room under the letters of the number, less that of the smaller ones.
+        let drop = size * 0.2 - body * 0.2 - 4.0;
         let corner = row.right_bottom() + egui::vec2(8.0, -drop - text.size().y);
-        ui.put(
-            egui::Rect::from_min_size(corner, text.size()),
-            egui::Label::new(text),
+        // The line below keeps its distance to the number.
+        let mut beside = ui.new_child(
+            egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(corner, text.size())),
         );
+        beside.label(text);
     }
 
     fn price(self, ui: &mut Ui, currency: currency::Display, language: Language) {

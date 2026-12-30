@@ -4,7 +4,6 @@
 use super::super::limit_settings::QuotaHistory;
 use super::{Account, DETAILS, ends, font, line};
 use crate::desktop_locale::{fill, language, phrase};
-use crate::desktop_look::rows::segment_button;
 use crate::desktop_look::{Look, bold_font};
 use crate::windows::limit_history::{Chart, DAYS, spend_days};
 use crate::windows::limit_readings::{End, Window};
@@ -239,6 +238,32 @@ fn history_window(window: &Window) -> bool {
             .is_some_and(|spend| spend.counter.is_some())
 }
 
+/// One of the windows of the account. Returns whether it was clicked.
+fn choice(ui: &mut Ui, name: &str, selected: bool, width: f32) -> bool {
+    let look = Look::of(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
+    if selected {
+        ui.painter().rect_filled(rect, 5, look.overlay(0.12));
+    }
+    if response.has_focus() {
+        let line = Stroke::new(1.5, look.accent);
+        let inside = egui::StrokeKind::Inside;
+        ui.painter().rect_stroke(rect, 5, line, inside);
+    }
+    let color = if selected { look.text } else { look.muted };
+    let text = RichText::new(name).font(font(ui, 10.0)).color(color);
+    let text = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        width - 8.0,
+        egui::TextStyle::Body,
+    );
+    let at = rect.center() - text.size() / 2.0;
+    ui.painter().galley(at, text, color);
+    response.clicked()
+}
+
 /// The window chosen last for this provider, else its weekly one, else its first one.
 fn chosen<'a>(ui: &Ui, provider: &str, windows: &[&'a Window]) -> Option<&'a Window> {
     let last = limit_settings::history_window(ui.ctx(), provider);
@@ -274,31 +299,38 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
     ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
 
     let title = phrase(ui, account.entry().label);
-    let name = account.title(ui);
+    let name = match account.plan() {
+        Some(plan) if !account.goes_by_name() => plan.to_owned(),
+        _ => account.title(ui),
+    };
     let title = (title, &bold_font(ui, 13.0), look.text);
     let head = line(ui, 18.0);
     ends(ui, head, 0.0, [title, (&name, &small, look.muted)]);
     if counted.len() > 1 {
         ui.add_space(7.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-            // Rows of at most three, as wide as the card.
-            let count = counted.len();
-            let columns = if count == 4 { 2 } else { count.min(3) } as f32;
-            let width = ((WIDTH - 3.0 * (columns - 1.0)) / columns).floor();
-            for own in &counted {
-                let name = super::window_title(language, account.provider, own, windows);
-                if segment_button(ui, 10.0, &name, own.label == window.label, width).clicked() {
-                    limit_settings::set_history_window(ui.ctx(), provider, &own.label);
+        let inside = WIDTH - 4.0;
+        let group = egui::Frame::new().fill(look.overlay(0.06)).corner_radius(7);
+        group.inner_margin(2).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+                // Rows of at most three, as wide as the card.
+                let count = counted.len();
+                let columns = if count == 4 { 2 } else { count.min(3) } as f32;
+                let width = ((inside - 3.0 * (columns - 1.0)) / columns).floor();
+                for own in &counted {
+                    let name = super::window_title(language, account.provider, own, windows);
+                    if choice(ui, &name, own.label == window.label, width) {
+                        limit_settings::set_history_window(ui.ctx(), provider, &own.label);
+                    }
                 }
-            }
+            });
         });
     }
     ui.add_space(7.0);
     let left = super::value_now(language, window, false, now);
     let title = super::window_title(language, account.provider, window, windows);
     let reading = format!("{title} · {left}");
-    let reading = RichText::new(reading).font(bold_font(ui, 11.0));
+    let reading = RichText::new(reading).font(body.clone());
     ui.label(reading.color(look.text));
     if let Some(detail) = &window.detail {
         muted(ui, &language.refill(&DETAILS, detail));
