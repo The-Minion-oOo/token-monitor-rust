@@ -28,9 +28,15 @@ pub(in crate::windows) fn corners(ctx: &Context) -> u8 {
 
 pub(super) fn install_frame(_window: HWND) {}
 
-/// Returns whether the desktop can be asked for it.
-pub(super) fn skip_taskbar(_frame: &eframe::Frame, _hidden: bool) -> bool {
-    false
+/// Returns whether the desktop could be asked for it. Wayland knows no way to.
+pub(super) fn skip_taskbar(frame: &eframe::Frame, hidden: bool) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let window = match frame.window_handle().map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Xlib(handle)) => u32::try_from(handle.window).ok(),
+        Ok(RawWindowHandle::Xcb(handle)) => Some(handle.window.get()),
+        _ => None,
+    };
+    window.is_some_and(|window| crate::windows::surface::skip_taskbar(window, hidden))
 }
 
 /// `move_handle` and [`edges`] do on Linux what Windows does with these.

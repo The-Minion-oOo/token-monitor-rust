@@ -18,10 +18,10 @@ use x11rb::protocol::Event;
 use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ChangeWindowAttributesAux, ClipOrdering, Colormap, ColormapAlloc,
-    ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, Gcontext,
-    ImageFormat, KeyButMask, NotifyDetail, NotifyMode, PropMode, Rectangle, StackMode, VisualClass,
-    Visualid, Window, WindowClass,
+    Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ClipOrdering, Colormap,
+    ColormapAlloc, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask,
+    Gcontext, ImageFormat, KeyButMask, NotifyDetail, NotifyMode, PropMode, Rectangle, StackMode,
+    VisualClass, Visualid, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -819,6 +819,33 @@ fn scale_of(resources: &str) -> u32 {
     found
         .filter(|dpi| (48.0..=768.0).contains(dpi))
         .unwrap_or(96.0) as u32
+}
+
+impl Host {
+    /// Asks the desktop to list a window that it already shows, or not to. It has to be asked
+    /// again each time the window comes back.
+    fn list(&self, window: Window, listed: bool) -> Result<(), ReplyOrIdError> {
+        let atoms = &self.atoms;
+        // 0 takes the states away and 1 adds them, and the last 1 stands for an application.
+        let states = [
+            u32::from(!listed),
+            atoms._NET_WM_STATE_SKIP_TASKBAR,
+            atoms._NET_WM_STATE_SKIP_PAGER,
+            1,
+            0,
+        ];
+        let event = ClientMessageEvent::new(32, window, atoms._NET_WM_STATE, states);
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        self.connection.send_event(false, self.root, mask, event)?;
+        self.connection.flush()?;
+        Ok(())
+    }
+}
+
+/// Keeps a window out of the taskbar, or brings it back there. Returns whether the desktop could
+/// be asked.
+pub(in crate::windows) fn skip_taskbar(window: Window, hidden: bool) -> bool {
+    host().is_some_and(|host| host.list(window, !hidden).is_ok())
 }
 
 /// Every Wayland desktop mixes windows with transparency, and X11 with a compositor.
