@@ -1262,11 +1262,14 @@ impl Surface {
                 .iter()
                 .map(|row| MenuItem::new(row, false, None))
                 .collect();
-            let Ok(menu) = self.commands.menu(&readouts) else {
-                return false;
-            };
-            if let Some(icon) = &self.icon {
-                icon.set_menu(Some(Box::new(menu)));
+            // macOS makes menus only on the main thread, where no test runs.
+            if cfg!(not(all(test, target_os = "macos"))) {
+                let Ok(menu) = self.commands.menu(&readouts) else {
+                    return false;
+                };
+                if let Some(icon) = &self.icon {
+                    icon.set_menu(Some(Box::new(menu)));
+                }
             }
             self.readouts = readouts;
         } else {

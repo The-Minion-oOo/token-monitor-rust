@@ -2,8 +2,12 @@
 
 use crate::desktop_look::fonts;
 use eframe::egui::FontData;
-use objc2_app_kit::{NSFontManager, NSFontTraitMask};
-use objc2_foundation::{NSString, NSURL, ns_string};
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{
+    NSFontDescriptor, NSFontFamilyAttribute, NSFontSlantTrait, NSFontTraitsAttribute,
+    NSFontWeightTrait,
+};
+use objc2_foundation::{NSDictionary, NSNumber, NSSet, NSString, NSURL, ns_string};
 use skrifa::raw::{FileRef, TableProvider};
 use std::sync::Arc;
 
@@ -17,21 +21,7 @@ pub(super) fn face(
     if name.is_empty() {
         return None;
     }
-    let family = name.to_owned();
-    let (path, style) = dispatch2::run_on_main(move |mtm| {
-        // These weights count from 0 to 15, and 5 is regular.
-        let (traits, weight) = match weight >= 600 {
-            true => (NSFontTraitMask::BoldFontMask, 9),
-            false => (NSFontTraitMask::empty(), 5),
-        };
-        let family = NSString::from_str(&family);
-        let font = NSFontManager::sharedFontManager(mtm)
-            .fontWithFamily_traits_weight_size(&family, traits, weight, 12.0)?;
-        let file = ns_string!("NSCTFontFileURLAttribute");
-        let file = font.fontDescriptor().objectForKey(file)?;
-        let file = file.downcast::<NSURL>().ok()?.path()?.to_string();
-        Some((file, font.fontName().to_string()))
-    })?;
+    let (path, style) = file(name, weight)?;
     let bytes = std::fs::read(path).ok()?;
     let index = index(&bytes, &style);
     let same = known.filter(|known| known.bytes() == bytes.as_slice());
@@ -41,6 +31,47 @@ pub(super) fn face(
         Some(known) => known.clone(),
         None => found.into(),
     })
+}
+
+/// The file and the PostScript name of the upright face of this family that is closest to a weight.
+/// Unlike the font manager, a description of a font can be used on every thread.
+fn file(family: &str, weight: u32) -> Option<(String, String)> {
+    let family = NSString::from_str(family);
+    let own: &AnyObject = family.as_ref();
+    // AppKit provides these names for as long as the app runs.
+    let (family_key, traits_key, weight_key, slant_key) = unsafe {
+        (
+            NSFontFamilyAttribute,
+            NSFontTraitsAttribute,
+            NSFontWeightTrait,
+            NSFontSlantTrait,
+        )
+    };
+    let wanted = NSDictionary::from_slices(&[family_key], &[own]);
+    // The dictionary has the name of a family, as this key asks for.
+    let wanted = unsafe { NSFontDescriptor::fontDescriptorWithFontAttributes(Some(&wanted)) };
+    let needed = NSSet::from_slice(&[family_key]);
+    let faces = wanted.matchingFontDescriptorsWithMandatoryKeys(Some(&needed));
+    // Regular counts as 0 here and bold as 0.4.
+    let target = if weight >= 600 { 0.4 } else { 0.0 };
+    let distance = |face: &NSFontDescriptor| {
+        let traits = face.objectForKey(traits_key)?;
+        let traits = traits.downcast::<NSDictionary>().ok()?;
+        let read = |key: &NSString| {
+            let value = traits.objectForKey(key.as_ref())?;
+            Some(value.downcast::<NSNumber>().ok()?.doubleValue())
+        };
+        let slant = read(slant_key).unwrap_or(0.0).abs();
+        Some((read(weight_key).unwrap_or(0.0) - target).abs() + slant)
+    };
+    let faces = faces.to_vec();
+    let face = faces.iter().min_by(|a, b| {
+        let [a, b] = [a, b].map(|face| distance(face).unwrap_or(f64::MAX));
+        a.total_cmp(&b)
+    })?;
+    let file = face.objectForKey(ns_string!("NSCTFontFileURLAttribute"))?;
+    let file = file.downcast::<NSURL>().ok()?.path()?.to_string();
+    Some((file, face.postscriptName()?.to_string()))
 }
 
 /// Which face of a collection has this PostScript name.
