@@ -305,6 +305,33 @@ impl Display {
         self.amount(Language::English, usd, digits)
     }
 
+    /// A price in a ranking: whole from a hundred on.
+    pub(super) fn ranked_cost(self, language: Language, usd: f64) -> String {
+        match usd * self.rate >= 100.0 {
+            true => self.whole_cost(language, usd),
+            false => self.dashboard_cost(language, usd),
+        }
+    }
+
+    /// [`Self::ranked_cost`], short from ten thousand on.
+    pub(super) fn short_total(self, usd: f64, compact: Compact) -> String {
+        let amount = usd * self.rate;
+        let short = (amount >= 10_000.0).then(|| compact.amount_to(amount, 2));
+        let Some(text) = short.flatten() else {
+            return self.ranked_cost(compact.language, usd);
+        };
+        let digits = text
+            .rfind(|c: char| c.is_ascii_digit())
+            .map_or(0, |at| at + 1);
+        let (number, unit) = text.split_at(digits);
+        // Two decimals at most, without zeros at the end.
+        let number = match number.contains('.') {
+            true => number.trim_end_matches('0').trim_end_matches('.'),
+            false => number,
+        };
+        format!("{}{number}{unit}", self.currency.symbol)
+    }
+
     pub(super) fn compact_dashboard_cost(self, usd: f64, compact: Compact) -> String {
         compact.amount(usd * self.rate).map_or_else(
             || self.dashboard_cost(compact.language, usd),

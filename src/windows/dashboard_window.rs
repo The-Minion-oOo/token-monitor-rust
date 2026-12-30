@@ -13,8 +13,9 @@ use super::dashboard::{self, Overview, OverviewDetails, OverviewFrame};
 use super::dashboard_backdrop::{self, Background};
 use super::dashboard_history_summary::Summary;
 use super::dashboard_limits::{Provider, claude_source};
+use super::leaderboard::Leaderboard;
 use super::limit_providers::{Entry, Place, Providers};
-use super::{Action, BenchmarkEvent, Period, emit_benchmark, profile_json, surface};
+use super::{Action, BenchmarkEvent, Period, currency, emit_benchmark, profile_json, surface};
 use super::{billing_calendar, billing_history, footer, model_intelligence, model_settings, recap};
 use super::{
     dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
@@ -161,13 +162,14 @@ pub(super) enum Pane {
     Trends,
     Subscriptions,
     Recap,
+    Leaderboard,
     Plugin(DashboardPage),
 }
 
 impl Pane {
     /// Whether the page shows the chosen dates.
     fn dated(self) -> bool {
-        !matches!(self, Self::Subscriptions | Self::Recap)
+        !matches!(self, Self::Subscriptions | Self::Recap | Self::Leaderboard)
     }
 }
 
@@ -230,6 +232,8 @@ struct WindowContent {
     pane: Pane,
     /// The pages of the running plugins.
     pages: Vec<DashboardPage>,
+    /// The currency of the leaderboard while its view is turned on.
+    leaderboard: Option<currency::Display>,
     period: Period,
     range_buttons: Vec<Period>,
     reported_ranges: Option<(Pane, Vec<Period>, Period, bool)>,
@@ -272,6 +276,7 @@ impl WindowContent {
             background: None,
             pane: Pane::Overview,
             pages: Vec::new(),
+            leaderboard: None,
             period,
             range_buttons,
             reported_ranges: None,
@@ -330,6 +335,7 @@ pub(super) struct Window {
     content: Arc<Mutex<WindowContent>>,
     sender: Sender<Action>,
     billing: Arc<Mutex<Billing>>,
+    leaderboard: Arc<Mutex<Leaderboard>>,
     demand: Option<DetailView>,
     revision: u64,
     work_demand: Option<crate::projects::ProjectRange>,
@@ -394,6 +400,7 @@ impl Window {
         claude_home: &Path,
         sender: Sender<Action>,
         billing: Arc<Mutex<Billing>>,
+        leaderboard: Arc<Mutex<Leaderboard>>,
     ) -> Self {
         let preferences_file = root.join("dashboard-settings.json");
         let mut preferences =
@@ -432,6 +439,7 @@ impl Window {
             ))),
             sender,
             billing,
+            leaderboard,
             demand: None,
             revision: 0,
             work_demand: None,
@@ -457,6 +465,22 @@ impl Window {
             scoped_report: None,
             scoped_summary: None,
             scoped_rates: Default::default(),
+        }
+    }
+
+    /// Shows the leaderboard among the tabs while its view is turned on.
+    pub(super) fn offer_leaderboard(&mut self, ctx: &Context, currency: Option<currency::Display>) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.leaderboard == currency {
+            return;
+        }
+        content.leaderboard = currency;
+        drop(content);
+        if currency.is_none() && self.pane == Pane::Leaderboard {
+            self.set_pane(ctx, Pane::Overview);
+        }
+        if self.shown() {
+            ctx.request_repaint_of(id());
         }
     }
 
@@ -559,6 +583,7 @@ impl Window {
         let content = Arc::clone(&self.content);
         let sender = self.sender.clone();
         let billing = Arc::clone(&self.billing);
+        let leaderboard = Arc::clone(&self.leaderboard);
         let pointer_timing = self.display_native.pointer_timing();
         let home_activity_metric = self.home_activity_metric;
         ctx.show_viewport_deferred(id(), builder, move |ui, class| {
@@ -657,6 +682,7 @@ impl Window {
                         ..content.preferences
                     };
                     let scoped = content.devices.scoped();
+                    let currency = content.leaderboard;
                     let WindowContent {
                         frame,
                         overview,
@@ -713,6 +739,15 @@ impl Window {
                                 ui.small(desktop_locale::text(ui, Text::CollectingUsage));
                             }
                         },
+                        Pane::Leaderboard => {
+                            let mut page = leaderboard.lock().expect("Leaderboard");
+                            if refresh {
+                                page.refresh();
+                            }
+                            if let Some(currency) = currency {
+                                page.dashboard(ui, currency);
+                            }
+                        }
                         Pane::Plugin(DashboardPage::ModelIntelligence) => {
                             let frame = match frame {
                                 Some(Frame::ModelIntelligence(frame)) => Some(&*frame),
@@ -2093,6 +2128,9 @@ mod tests {
             directory.path(),
             std::sync::mpsc::channel().0,
             Arc::new(Mutex::new(Billing::open(directory.path()))),
+            Arc::new(Mutex::new(Leaderboard::open(std::path::Path::new(
+                "unused",
+            )))),
         );
         let page = DashboardPage::ModelIntelligence;
         window.sync_pages(&ctx, vec![page]);
@@ -2121,6 +2159,9 @@ mod tests {
             directory.path(),
             std::sync::mpsc::channel().0,
             Arc::new(Mutex::new(Billing::open(directory.path()))),
+            Arc::new(Mutex::new(Leaderboard::open(std::path::Path::new(
+                "unused",
+            )))),
         );
         let page = DashboardPage::ModelIntelligence;
         for closed in [true, false] {
@@ -2178,6 +2219,9 @@ mod tests {
                 directory.path(),
                 std::sync::mpsc::channel().0,
                 Arc::new(Mutex::new(Billing::open(directory.path()))),
+                Arc::new(Mutex::new(Leaderboard::open(std::path::Path::new(
+                    "unused",
+                )))),
             )
         };
         let mut window = load();
@@ -2204,6 +2248,9 @@ mod tests {
             directory.path(),
             std::sync::mpsc::channel().0,
             Arc::new(Mutex::new(Billing::open(directory.path()))),
+            Arc::new(Mutex::new(Leaderboard::open(std::path::Path::new(
+                "unused",
+            )))),
         );
         let currency = super::super::currency::Settings::open(directory.path()).display();
         let scope = window.content.lock().unwrap().devices.clone();
@@ -2321,6 +2368,9 @@ mod tests {
             directory.path(),
             std::sync::mpsc::channel().0,
             Arc::new(Mutex::new(Billing::open(directory.path()))),
+            Arc::new(Mutex::new(Leaderboard::open(std::path::Path::new(
+                "unused",
+            )))),
         );
         let start = Instant::now();
         let observed: DateTime<Utc> = "2026-12-16T12:00:00Z".parse().unwrap();
@@ -2384,6 +2434,9 @@ mod tests {
             directory.path(),
             std::sync::mpsc::channel().0,
             Arc::new(Mutex::new(Billing::open(directory.path()))),
+            Arc::new(Mutex::new(Leaderboard::open(std::path::Path::new(
+                "unused",
+            )))),
         );
         window.open(&ctx);
         window.set_activity_stage(&ctx, Stage::Activity3d);
@@ -2421,6 +2474,9 @@ mod tests {
                 directory.path(),
                 std::sync::mpsc::channel().0,
                 Arc::new(Mutex::new(Billing::open(directory.path()))),
+                Arc::new(Mutex::new(Leaderboard::open(std::path::Path::new(
+                    "unused",
+                )))),
             )
         };
         let mut window = load();
@@ -2455,6 +2511,9 @@ mod tests {
                 directory.path(),
                 std::sync::mpsc::channel().0,
                 Arc::new(Mutex::new(Billing::open(directory.path()))),
+                Arc::new(Mutex::new(Leaderboard::open(std::path::Path::new(
+                    "unused",
+                )))),
             )
         };
         let mut window = load();
@@ -2485,6 +2544,9 @@ mod tests {
                 directory.path(),
                 std::sync::mpsc::channel().0,
                 Arc::new(Mutex::new(Billing::open(directory.path()))),
+                Arc::new(Mutex::new(Leaderboard::open(std::path::Path::new(
+                    "unused",
+                )))),
             )
         };
         let mut window = load();
@@ -2506,6 +2568,9 @@ mod tests {
             directory.path(),
             std::sync::mpsc::channel().0,
             Arc::new(Mutex::new(Billing::open(directory.path()))),
+            Arc::new(Mutex::new(Leaderboard::open(std::path::Path::new(
+                "unused",
+            )))),
         );
         window.open(&ctx);
         window.period = Period::Week;
@@ -2564,6 +2629,9 @@ mod tests {
             directory.path(),
             std::sync::mpsc::channel().0,
             Arc::new(Mutex::new(Billing::open(directory.path()))),
+            Arc::new(Mutex::new(Leaderboard::open(std::path::Path::new(
+                "unused",
+            )))),
         );
         assert!(reopened.saved == Some(bounds));
     }
@@ -2578,6 +2646,9 @@ mod tests {
                 directory.path(),
                 std::sync::mpsc::channel().0,
                 Arc::new(Mutex::new(Billing::open(directory.path()))),
+                Arc::new(Mutex::new(Leaderboard::open(std::path::Path::new(
+                    "unused",
+                )))),
             )
         };
         for scale in [1.25_f32, 1.5, 1.75] {

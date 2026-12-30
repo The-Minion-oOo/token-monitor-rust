@@ -688,7 +688,8 @@ impl TrayApp {
                 ui.horizontal(|ui| {
                     let row = ui.available_rect_before_wrap();
                     let row = row.with_max_y(row.top() + 30.0);
-                    let rate = self.home_settings.show_live_rate();
+                    // The speed of this computer has no place below other people.
+                    let rate = self.home_settings.show_live_rate() && current != Page::Leaderboard;
                     let views: Vec<_> = self.workspace_views.visible().collect();
                     let width = match rate {
                         true if row.width() < 236.0 => 0.0,
@@ -805,6 +806,10 @@ impl TrayApp {
 
     /// Refreshes what the view shows.
     pub(super) fn refresh_page(&mut self, page: Page, ctx: &Context) {
+        if page == Page::Leaderboard {
+            self.leaderboard.lock().expect("Leaderboard").refresh();
+            ctx.request_repaint();
+        }
         let source = if page == Page::Limits && self.check_all_limits(ctx) {
             Source::Limits
         } else if page == Page::ProviderStatus

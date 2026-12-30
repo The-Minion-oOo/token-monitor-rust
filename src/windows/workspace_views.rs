@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 /// The views in the order a new profile shows them. A new view needs one line here.
 #[rustfmt::skip]
-const VIEWS: [View; 13] = [
+const VIEWS: [View; 14] = [
     View::shown(Page::Usage, Text::Home, icons::HOME),
     View::shown(Page::Limits, Text::Limits, icons::LIMITS),
     View::shown(Page::Tools, Text::Tools, icons::TOOLS),
@@ -20,6 +20,7 @@ const VIEWS: [View; 13] = [
     View::shown(Page::Devices, Text::DashboardDevices, icons::DEVICES),
     View::shown(Page::Trends, Text::Trends, icons::TRENDS),
     View::shown(Page::Dashboard, Text::Overview, icons::OVERVIEW),
+    View::hidden(Page::Leaderboard, Text::Leaderboard, icons::LEADERBOARD),
     View::hidden(Page::ProviderStatus, Text::Status, icons::STATUS),
     View::shown(Page::Plugins, Text::Plugins, icons::PLUGINS),
     View::shown(Page::Subscriptions, Text::Subscriptions, icons::SUBSCRIPTIONS),
@@ -129,6 +130,11 @@ impl Layout {
         }
         if order.len() == hidden.len() {
             hidden.clear();
+        }
+        // This one asks a public service, so it waits for somebody to turn it on.
+        let asks = Page::Leaderboard;
+        if !saved.contains(&asks) && !hidden.contains(&asks) {
+            hidden.push(asks);
         }
         self.hidden = hidden;
         self.order = order;
@@ -243,6 +249,11 @@ impl Settings {
     pub(super) fn offered(&self) -> impl Iterator<Item = Page> + '_ {
         let shown = self.saved.shown();
         shown.filter(|page| self.limits || *page != Page::Limits)
+    }
+
+    /// Whether this view is in the menu.
+    pub(super) fn shows(&self, page: Page) -> bool {
+        self.offered().any(|shown| shown == page)
     }
 
     pub(super) fn visible(&self) -> impl Iterator<Item = (Page, Text)> + '_ {
@@ -470,7 +481,10 @@ impl Settings {
         if view == Page::Models {
             models.ranking_ui(ui);
         }
-        if matches!(view, Page::Usage | Page::Sessions | Page::ProviderStatus) {
+        if matches!(
+            view,
+            Page::Usage | Page::Sessions | Page::Leaderboard | Page::ProviderStatus
+        ) {
             extra(ui, view);
         }
         None
@@ -544,7 +558,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = Settings::open(dir.path(), true);
         assert!(settings.saved.order.iter().copied().eq(default_order()));
-        assert_eq!(settings.saved.hidden, [Page::ProviderStatus]);
+        assert_eq!(
+            settings.saved.hidden,
+            [Page::Leaderboard, Page::ProviderStatus]
+        );
         // The next start keeps them, although the profile is no longer new.
         let reopened = Settings::open(dir.path(), false);
         assert_eq!(reopened.saved, settings.saved);
@@ -553,7 +570,8 @@ mod tests {
         std::fs::remove_file(&settings.path).unwrap();
         let earlier = Settings::open(dir.path(), false);
         assert!(!settings.path.exists());
-        assert!(earlier.saved.hidden.is_empty());
+        // A view that asks a public service waits for somebody to turn it on.
+        assert_eq!(earlier.saved.hidden, [Page::Leaderboard]);
         let order = [
             Page::Usage,
             Page::Tools,
@@ -564,6 +582,7 @@ mod tests {
             Page::Limits,
             Page::Devices,
             Page::Trends,
+            Page::Leaderboard,
             Page::ProviderStatus,
             Page::Plugins,
             Page::Subscriptions,
@@ -579,8 +598,13 @@ mod tests {
             settings.saved.order[..3],
             [Page::Usage, Page::Tools, Page::Models]
         );
-        assert_eq!(settings.saved.hidden, [Page::Tools]);
+        assert_eq!(settings.saved.hidden, [Page::Tools, Page::Leaderboard]);
         assert_eq!(settings.saved.order.len(), VIEWS.len());
+        // Turned on, it stays on.
+        let mut settings = settings;
+        settings.save(Edit::Show(Page::Leaderboard, true));
+        let settings = Settings::open(dir.path(), false);
+        assert_eq!(settings.saved.hidden, [Page::Tools]);
     }
 
     #[test]
@@ -610,7 +634,7 @@ mod tests {
         layout = layout.normalize();
         assert_eq!(layout.order.len(), VIEWS.len());
         assert_eq!(layout.order[0], Page::Sessions);
-        assert_eq!(layout.hidden, [Page::Projects]);
+        assert_eq!(layout.hidden, [Page::Projects, Page::Leaderboard]);
         for view in default_order().filter(|&view| view != Page::Sessions) {
             layout.apply(Edit::Show(view, false));
         }
@@ -626,14 +650,14 @@ mod tests {
         let read = |text: &str| serde_json::from_str::<Layout>(text).unwrap().normalize();
         let one = read(r#"{"order":["toolLimits","home","codexLimits"],"hidden":["codexLimits"]}"#);
         assert_eq!(one.order[..2], [Page::Limits, Page::Usage]);
-        assert!(one.hidden.is_empty());
+        assert_eq!(one.hidden, [Page::Leaderboard]);
         let all = r#"["codexLimits","claudeLimits","toolLimits"]"#;
         let none = read(&format!(r#"{{"order":{all},"hidden":{all}}}"#));
-        assert_eq!(none.hidden, [Page::Limits]);
+        assert_eq!(none.hidden, [Page::Limits, Page::Leaderboard]);
         // The new name is saved, and one is enough to hide it.
         let text = serde_json::to_string(&none).unwrap();
         assert!(text.contains(r#""limits""#) && !text.contains("codexLimits"));
-        assert_eq!(read(&text).hidden, [Page::Limits]);
+        assert_eq!(read(&text).hidden, none.hidden);
     }
 
     #[test]
@@ -665,7 +689,7 @@ mod tests {
         settings.save(Edit::Show(Page::Usage, false));
 
         assert_eq!(settings.first(), Page::Usage);
-        assert_eq!(settings.visible().count(), VIEWS.len());
+        assert_eq!(settings.visible().count(), VIEWS.len() - 1);
         assert!(settings.error.is_some());
     }
 

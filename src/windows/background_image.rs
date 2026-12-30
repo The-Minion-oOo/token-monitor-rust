@@ -228,7 +228,7 @@ fn import(source: &Path, destination: &Path) -> io::Result<ColorImage> {
     ))
 }
 
-fn color_image(image: DynamicImage) -> ColorImage {
+pub(super) fn color_image(image: DynamicImage) -> ColorImage {
     let pixels = image.into_rgba8();
     ColorImage::from_rgba_unmultiplied(
         [pixels.width() as usize, pixels.height() as usize],

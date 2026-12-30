@@ -61,6 +61,7 @@ mod hub_receiver;
 pub(crate) mod imported;
 mod installed_tools;
 mod launch;
+mod leaderboard;
 mod limit_checks;
 mod limit_credentials;
 mod limit_history;
@@ -1847,6 +1848,7 @@ enum Page {
     /// Earlier versions had a view for Codex, for Claude Code and for the other tools.
     #[serde(alias = "codexLimits", alias = "claudeLimits", alias = "toolLimits")]
     Limits,
+    Leaderboard,
     ProviderStatus,
     Plugins,
     Subscriptions,
@@ -2500,6 +2502,7 @@ struct TrayApp {
     readings_at: Option<Instant>,
     /// The account names a benchmark last reported.
     reported_accounts: Vec<String>,
+    leaderboard: Arc<std::sync::Mutex<leaderboard::Leaderboard>>,
     provider_status: crate::desktop_status::Status,
     discord: crate::discord_presence::Presence,
     plugins: desktop_plugins::Plugins,
@@ -2670,11 +2673,14 @@ impl TrayApp {
         let export = export::Settings::new(&state_root);
         let billing = Arc::new(std::sync::Mutex::new(billing::Billing::open(&state_root)));
         let claude_home = options.config.claude_home.clone();
+        let leaderboard = leaderboard::Leaderboard::open(&state_root);
+        let leaderboard = Arc::new(std::sync::Mutex::new(leaderboard));
         let mut dashboard_window = dashboard_window::Window::load(
             &state_root,
             &claude_home,
             sender.clone(),
             Arc::clone(&billing),
+            Arc::clone(&leaderboard),
         );
         let mut limit_settings = limit_settings::Settings::open(&state_root);
         let hide_titles = Arc::clone(&options.config.hide_titles);
@@ -2792,6 +2798,7 @@ impl TrayApp {
             limits_read,
             readings_at: None,
             reported_accounts: Vec::new(),
+            leaderboard,
             provider_status: crate::desktop_status::Status::open(&state_root, options.benchmark),
             discord: crate::discord_presence::Presence::open(&state_root, options.benchmark),
             plugins: desktop_plugins::Plugins::open_windows(
@@ -4433,6 +4440,10 @@ impl TrayApp {
             }
             Page::Limits => {
                 self.limits_page(ui);
+            }
+            Page::Leaderboard => {
+                let mut page = self.leaderboard.lock().expect("Leaderboard");
+                page.page(ui, self.currency.display());
             }
             Page::ProviderStatus => {
                 self.provider_status.icons = display_options::Options::of(ui.ctx()).tool_icons;
@@ -6126,6 +6137,9 @@ impl eframe::App for TrayApp {
         }
         self.dashboard_window
             .set_limit_order(ctx, &self.limit_providers);
+        let offered = self.workspace_views.shows(Page::Leaderboard);
+        self.dashboard_window
+            .offer_leaderboard(ctx, offered.then_some(currency));
         let shown = &mut self.surface_readings;
         let limits = limits.filter(|limits| *limits != shown.0);
         if limits.is_some() || (rate, compact) != (shown.1, shown.2) {
