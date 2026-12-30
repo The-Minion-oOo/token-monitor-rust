@@ -12,9 +12,13 @@ Javis also lists the workspaces of the new sign-in, for which it reads and sends
 
 ## Switch Codex to another account
 
-An account that was added here can become the one that Codex uses on this computer. On the Limits page, point at its name and choose **Switch**. In the settings, choose **Use … in Codex** below it. The tray menu lists the accounts under **Codex** once there are two. Nothing is switched without a click.
+An account that was added here can become the one that Codex uses on this computer. On the Limits page or on the Codex card of the Edge Dock, point at its name and choose **Switch**. In the settings, choose **Use … in Codex** below it. The tray menu lists the accounts under **Codex** once there are two. Nothing is switched without a click.
 
 ![The Switch button on the Limits page and the accounts in the settings](assets/windows-matched/codex-switch.jpg)
+
+![The Switch button on the Edge Dock card, before and after a switch](assets/windows-matched/codex-switch-dock.jpg)
+
+On the card only the button itself switches. A click on the line around it opens Home, as before. The check mark shows the account in use.
 
 - **The account Codex had stays.** Its sign-in is saved in the private folder of its own account first. If it wasn’t in the list yet, it is added under its email address.
 - **Codex gets the sign-in as a whole file.** If saving or writing fails, Codex keeps the one it had.
@@ -24,8 +28,6 @@ An account that was added here can become the one that Codex uses on this comput
 Restart Codex if it is open. A running Codex can keep the account it started with.
 
 Token Monitor doesn’t switch when Codex keeps its sign-in in the password store of the computer, when Codex uses an API key, or when the sign-in file is a link. An account that Codex uses can’t be removed until you switch to another one.
-
-Javis has the button on the Edge Dock card too. Mine doesn’t have it yet.
 
 I tested this with generated sign-ins and a stand-in for Codex, and not with real accounts. [Replay script](../benchmarks/windows_codex_switching.py) · [Raw results](../benchmarks/windows_codex_switching_results.json)
 

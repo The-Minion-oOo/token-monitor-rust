@@ -102,7 +102,7 @@ The **Subscriptions** page shows and changes the shared list, as it does with th
 
 ## Codex account switching
 
-I replayed Javis’s system-wide switch with generated auth files. It changed the live workspace, preserved the selected saved file on the first switch, switched back, rejected an overlapping request, and restored the live file after a failed settings write. In Rust, the confirmed selection changes the profile used for quota checks and history, and leaves both auth files unchanged. A switch of its own changes the account that Codex uses. The replay switches there and back, checks that a renewed sign-in is kept, and leaves a password store alone. The Edge Dock card doesn’t have the button yet. [Javis replay](../benchmarks/codex_system_switch_reference.cjs) · [Rust replay](../benchmarks/windows_codex_switching.py) · [Windows Codex profiles](WINDOWS_CODEX_PROFILES.md)
+I replayed Javis’s system-wide switch with generated auth files. It changed the live workspace, preserved the selected saved file on the first switch, switched back, rejected an overlapping request, and restored the live file after a failed settings write. In Rust, the confirmed selection changes the profile used for quota checks and history, and leaves both auth files unchanged. A switch of its own changes the account that Codex uses. The replay switches there and back, checks that a renewed sign-in is kept, and leaves a password store alone. [Javis replay](../benchmarks/codex_system_switch_reference.cjs) · [Rust replay](../benchmarks/windows_codex_switching.py) · [Windows Codex profiles](WINDOWS_CODEX_PROFILES.md)
 
 ## WidgetKit package replay
 

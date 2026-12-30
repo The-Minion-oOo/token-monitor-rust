@@ -103,8 +103,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 
 ### Found while comparing v0.116.0
 
-- [x] **Switch the account of Codex itself**, from the Limits page, the settings and the tray menu. Checked with generated sign-ins. [Codex accounts](WINDOWS_CODEX_PROFILES.md#switch-codex-to-another-account)
-- [ ] **The same switch on the Edge Dock card.**
+- [x] **Switch the account of Codex itself**, from the Limits page, the Edge Dock card, the settings and the tray menu. Checked with generated sign-ins. [Codex accounts](WINDOWS_CODEX_PROFILES.md#switch-codex-to-another-account)
 - [x] **Usage from the running Antigravity editor.** It starts off. Checked with a stand-in for the scanner. [Antigravity](WINDOWS_IDE_SOURCES.md#sessions-from-the-antigravity-editor)
 - [ ] **Try both with real accounts and a real editor.**
 
