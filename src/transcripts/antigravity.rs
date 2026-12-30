@@ -1,12 +1,13 @@
 use super::{
-    Backing, DatabaseRevision, LINE_LIMIT, Operation, Room, Sources, Transcript, Turn, TurnParser,
-    Turns, clean_title, finish_turns, is_conversation_uuid, ordinary, sqlite::Database,
-    sqlite::beside,
+    Backing, DatabaseRevision, LINE_LIMIT, Operation, Room, SessionSource, Sources, Transcript,
+    Turn, TurnParser, Turns, clean_title, finish_turns, is_conversation_uuid, ordinary,
+    sqlite::Database, sqlite::Statement, sqlite::beside,
 };
 use crate::usage::wsl::RunningDistributions;
 use crate::usage::{Config, Session, Tool, shared_model_label};
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -98,6 +99,101 @@ fn transcript(folder: &Path, name: &str, session: &Session) -> Option<Transcript
     })
 }
 
+/// Antigravity's list of conversations, beside their folder, and the tables it needs.
+pub(super) const LIST: &str = "conversation_summaries.db";
+pub(super) const LIST_TABLES: [&str; 2] = ["conversation_summaries", "conversation_parents"];
+
+/// What the list says about these conversations. A backup doesn't know whether one still runs.
+pub(super) fn listed(
+    db: &Database,
+    ids: &BTreeSet<&str>,
+    current: bool,
+) -> Option<BTreeMap<String, SessionSource>> {
+    let [list, _] = LIST_TABLES;
+    let columns = [
+        "title",
+        "preview",
+        "agent_name",
+        "parent_conversation_id",
+        "status",
+        "not_fully_idle",
+    ];
+    let columns = columns.map(|name| db.column(list, name)).join(", ");
+    let sql = format!("SELECT {columns} FROM {list} WHERE conversation_id = ?1");
+    let mut query = db.prepare(&CString::new(sql).ok()?)?;
+    // Older versions have no side questions.
+    let mut asides = db.prepare(
+        c"SELECT s.raw_summary FROM conversation_parents p JOIN conversation_summaries s ON s.conversation_id = p.parent_id WHERE p.conversation_id = ?1",
+    );
+    let mut found = BTreeMap::new();
+    for &id in ids {
+        let mut fact = None;
+        let mut complete = query.scan(id, |row| {
+            fact = Some(entry(row, id, current));
+            true
+        });
+        // A side question has no entry of its own. It isn't a subagent either.
+        if fact.is_none()
+            && let Some(asides) = &mut asides
+        {
+            complete &= asides.scan(id, |row| {
+                let title = row.blob(0).and_then(|summary| aside_title(summary, id));
+                fact = title.map(|title| SessionSource {
+                    title: Some(title),
+                    ..SessionSource::default()
+                });
+                true
+            });
+        }
+        if !complete && !db.found_too_much() {
+            return None;
+        }
+        found.extend(fact.map(|fact| (id.to_owned(), fact)));
+    }
+    Some(found)
+}
+
+fn entry(row: &Statement<'_>, id: &str, current: bool) -> SessionSource {
+    let parent = row.text(3).map(str::trim);
+    let parent = parent.filter(|parent| !parent.is_empty() && *parent != id);
+    let ended = match (row.text(4), row.integer(5)) {
+        (Some("CASCADE_RUN_STATUS_IDLE"), Some(0)) => Some(true),
+        (Some("CASCADE_RUN_STATUS_RUNNING"), _) => Some(false),
+        _ => None,
+    };
+    SessionSource {
+        title: (0..3).find_map(|column| row.text(column).and_then(clean_title)),
+        parent: parent.map(str::to_owned),
+        ended: ended.filter(|_| current),
+        ..SessionSource::default()
+    }
+}
+
+/// The title of a side question in the summary of the conversation it was asked in.
+fn aside_title(summary: &[u8], id: &str) -> Option<String> {
+    let mut title = None;
+    for note in repeated(summary, 15)? {
+        for entry in repeated(note, 18)? {
+            let entry = Fields::parse(entry)?;
+            if entry.text(1) == id {
+                title = clean_title(&entry.text(2));
+            }
+        }
+    }
+    title
+}
+
+/// Every value of one field of a protobuf message, or `None` for a damaged one.
+fn repeated(bytes: &[u8], wanted: u64) -> Option<Vec<&[u8]>> {
+    let mut found = Vec::new();
+    each_field(bytes, |number, value| {
+        if let (true, Value::Bytes(bytes)) = (number == wanted, value) {
+            found.push(bytes);
+        }
+    })?;
+    Some(found)
+}
+
 /// The first value of each field of a protobuf message, or nothing for a damaged one.
 #[derive(Default)]
 struct Fields<'a>(BTreeMap<u64, Value<'a>>);
@@ -124,35 +220,42 @@ fn varint(bytes: &mut &[u8]) -> Option<u64> {
     None
 }
 
+fn each_field<'a>(mut bytes: &'a [u8], mut field: impl FnMut(u64, Value<'a>)) -> Option<()> {
+    while !bytes.is_empty() {
+        let tag = varint(&mut bytes)?;
+        let number = tag >> 3;
+        if !(1..=0x1fff_ffff).contains(&number) {
+            return None;
+        }
+        let value = match tag & 7 {
+            0 => Value::Number(varint(&mut bytes)?),
+            2 => {
+                let length = usize::try_from(varint(&mut bytes)?).ok()?;
+                let (value, rest) = bytes.split_at_checked(length)?;
+                bytes = rest;
+                Value::Bytes(value)
+            }
+            wire @ (1 | 5) => {
+                bytes = bytes.get(if wire == 1 { 8 } else { 4 }..)?;
+                continue;
+            }
+            _ => return None,
+        };
+        field(number, value);
+    }
+    Some(())
+}
+
 impl<'a> Fields<'a> {
     fn read(bytes: &'a [u8]) -> Self {
         Self::parse(bytes).unwrap_or_default()
     }
 
-    fn parse(mut bytes: &'a [u8]) -> Option<Self> {
+    fn parse(bytes: &'a [u8]) -> Option<Self> {
         let mut fields = BTreeMap::new();
-        while !bytes.is_empty() {
-            let tag = varint(&mut bytes)?;
-            let number = tag >> 3;
-            if !(1..=0x1fff_ffff).contains(&number) {
-                return None;
-            }
-            let value = match tag & 7 {
-                0 => Value::Number(varint(&mut bytes)?),
-                2 => {
-                    let length = usize::try_from(varint(&mut bytes)?).ok()?;
-                    let (value, rest) = bytes.split_at_checked(length)?;
-                    bytes = rest;
-                    Value::Bytes(value)
-                }
-                wire @ (1 | 5) => {
-                    bytes = bytes.get(if wire == 1 { 8 } else { 4 }..)?;
-                    continue;
-                }
-                _ => return None,
-            };
+        each_field(bytes, |number, value| {
             fields.entry(number).or_insert(value);
-        }
+        })?;
         Some(Self(fields))
     }
 
@@ -643,7 +746,7 @@ fn events(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcripts::{SessionSource, TitleCache, sqlite::write_fixture};
+    use crate::transcripts::{TitleCache, sqlite::write_fixture};
 
     const ID: &str = "4f0c2a7e-6d3b-4b8f-9a51-0c7de2b91f34";
 
@@ -684,6 +787,56 @@ mod tests {
             value.to_vec(),
         ]
         .concat()
+    }
+
+    #[test]
+    fn the_list_names_conversations_subagents_and_side_questions() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let ids = [1, 2, 3, 4, 5].map(|last| format!("{}{last}", &ID[..ID.len() - 1]));
+        let [main, sub, runs, aside, unknown] = ids.each_ref().map(String::as_str);
+        let title = |id: &str, title: &str| part(18, [part(1, id), part(2, title)].concat());
+        let notes = [title("other", "No"), title(aside, " Which shelf? ")].concat();
+        let summary = sql(&[number(1, 7), part(15, "\x08\x01"), part(15, notes)].concat());
+        let row = |id: &str, values: &str| {
+            format!("INSERT INTO conversation_summaries VALUES ('{id}', {values})")
+        };
+        let rows = [
+            "CREATE TABLE conversation_summaries (conversation_id, title, preview, agent_name, parent_conversation_id, status, not_fully_idle INTEGER, raw_summary)".into(),
+            "CREATE TABLE conversation_parents (conversation_id, parent_id)".into(),
+            row(main, &format!("'Sort the shelves', 'Please', '', '', 'CASCADE_RUN_STATUS_IDLE', 0, {summary}")),
+            row(sub, &format!("'', '', 'Labels', '{main}', 'CASCADE_RUN_STATUS_IDLE', 1, NULL")),
+            row(runs, "NULL, 'Count the boxes', NULL, NULL, 'CASCADE_RUN_STATUS_RUNNING', 1, NULL"),
+            format!("INSERT INTO conversation_parents VALUES ('{aside}', '{main}'), ('{unknown}', '{sub}')"),
+        ];
+        let folder = &config.antigravity_conversations(&Default::default())[0];
+        fs::create_dir_all(folder).unwrap();
+        write_fixture(
+            &folder.with_file_name(LIST),
+            &rows.each_ref().map(String::as_str),
+        );
+        let keys = ids.iter().map(|id| (Tool::Antigravity, id.clone()));
+        let found = TitleCache::default()
+            .scan_home(&config, keys, &Default::default(), || false)
+            .sources;
+        let said = ids.each_ref().map(|id| {
+            let source = &found[&(Tool::Antigravity, id.clone())];
+            (
+                source.title.as_deref(),
+                source.parent.as_deref(),
+                source.ended,
+            )
+        });
+        let expected = [
+            (Some("Sort the shelves"), None, Some(true)),
+            (Some("Labels"), Some(main), None),
+            (Some("Count the boxes"), None, Some(false)),
+            (Some("Which shelf?"), None, None),
+            (None, None, None),
+        ];
+        assert_eq!(said, expected);
+        // A damaged summary gives nothing rather than a part of it.
+        assert_eq!(aside_title(&part(15, b"\x92\x01\x7f"), aside), None);
     }
 
     fn time(seconds: u64) -> Vec<u8> {

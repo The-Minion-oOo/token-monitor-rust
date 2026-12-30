@@ -29,7 +29,7 @@ impl TrayApp {
     pub(super) fn trends_ui(&mut self, ui: &mut Ui) {
         self.sync_detail_visibility(ui.ctx());
         let trends = self.trends();
-        let opened = egui::ScrollArea::vertical()
+        let opened = super::page_scroll()
             .id_salt("trends")
             .auto_shrink([false, false])
             .show(ui, |ui| trends.show(ui));

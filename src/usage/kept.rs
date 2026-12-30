@@ -2392,9 +2392,12 @@ fn read_all(
         ..*scan
     };
     let fresh_graph;
-    let graph = match only
+    // The graph that the reports just read covers every tool, so also some of them.
+    let covered = tools.is_subset(&scanned(scan.config));
+    let graph = match scan
         .prepared
-        .and_then(|prepared| prepared.graph(only.config))
+        .filter(|_| covered)
+        .and_then(|prepared| prepared.graph(scan.config))
     {
         Some(graph) => graph,
         None => {
@@ -2403,6 +2406,7 @@ fn read_all(
         }
     };
     found.read_prices(graph);
+    let own = tools.clone();
     let mut held = progress.lock().unwrap_or_else(|error| error.into_inner());
     let mut read = (held.take())
         .filter(|held| held.zone == scan.zone && tools.is_subset(&held.tools))
@@ -2415,7 +2419,7 @@ fn read_all(
             found: Found::default(),
         });
     let days: BTreeSet<_> = (graph.contributions.iter())
-        .filter(|day| !day.clients.is_empty())
+        .filter(|day| day.clients.iter().any(|row| own.contains(&row.client.tool)))
         .map(|day| day.date)
         .filter(|day| !found.days.contains(day) && !read.found.days.contains(day))
         .collect();

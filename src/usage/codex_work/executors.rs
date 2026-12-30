@@ -11,7 +11,7 @@ pub(super) fn environments() -> Option<BTreeSet<String>> {
     Some(lines.iter().filter_map(|line| environment(line)).collect())
 }
 
-/// The environment of `codex [-c name=value]... exec-server --environment-id <id>`. Any other
+/// The environment of `codex [-c name=value | --enable name]... exec-server --environment-id <id>`. Any other
 /// command can hold these words as an argument.
 fn environment(words: &[String]) -> Option<String> {
     let mut words = words.iter().map(String::as_str);
@@ -22,13 +22,20 @@ fn environment(words: &[String]) -> Option<String> {
     {
         return None;
     }
-    let mut word = words.next()?;
-    while matches!(word, "-c" | "--config") {
-        words.next()?.split_once('=')?;
-        word = words.next()?;
-    }
-    if word != "exec-server" {
-        return None;
+    loop {
+        match words.next()? {
+            "-c" | "--config" => _ = words.next()?.split_once('=')?,
+            "--enable" | "--disable" => {
+                let name = words.next()?.as_bytes();
+                let plain = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+                let part = |byte: &u8| plain(byte) || b".-".contains(byte);
+                if !name.first().is_some_and(plain) || !name.iter().all(part) {
+                    return None;
+                }
+            }
+            "exec-server" => break,
+            _ => return None,
+        }
     }
     words.find(|&word| word == "--environment-id")?;
     let id = words.next()?;
@@ -48,6 +55,7 @@ mod tests {
             "codex exec-server --environment-id env_1-a",
             r#""C:\Program Files\ChatGPT\codex.exe" exec-server --port 0 --environment-id "env_1-a""#,
             r#"C:\apps\Codex.EXE -c forced_login_method=\"chatgpt\" --config "a.b=c d" exec-server --environment-id env_1-a --more"#,
+            "codex --enable remote_a -c a=b --disable old.b exec-server --environment-id env_1-a",
         ] {
             assert_eq!(read(line).as_deref(), Some("env_1-a"), "{line}");
         }
@@ -57,6 +65,8 @@ mod tests {
             "codex exec-server --environment-id a/b",
             "codex exec codex exec-server --environment-id env_1-a",
             "codex -c exec-server --environment-id env_1-a",
+            "codex --enable exec-server --environment-id env_1-a",
+            "codex --enable --yes exec-server --environment-id env_1-a",
             "cmd /c codex exec-server --environment-id env_1-a",
             r"C:\codex.exe\other.exe exec-server --environment-id env_1-a",
         ] {

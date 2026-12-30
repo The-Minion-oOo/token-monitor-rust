@@ -269,7 +269,9 @@ impl TrayApp {
     }
 
     pub(super) fn title_bar(&mut self, ui: &mut Ui) {
-        self.chrome.rate = self.average_rate();
+        // The speed of this computer has no place above other people.
+        let own = self.page != Page::Leaderboard;
+        self.chrome.rate = own.then(|| self.average_rate()).flatten();
         self.chrome.move_handle(ui);
         self.title_and_dates(ui);
         chrome::Chrome::end_handle(ui);
@@ -280,9 +282,20 @@ impl TrayApp {
     }
 
     fn title_and_dates(&mut self, ui: &mut Ui) {
-        if self.page == Page::Settings || !self.has_headline(self.page) {
+        let person = self.shows_person();
+        if self.page == Page::Settings || person || !self.has_headline(self.page) {
             self.chrome.header(ui);
             ui.add_space(5.0);
+            return;
+        }
+        if self.page == Page::Leaderboard {
+            let tabs = leaderboard::Leaderboard::tabs(desktop_locale::language(ui));
+            let width = tabs.width(ui);
+            self.chrome.home_header(ui, width, |ui| {
+                let mut page = self.leaderboard.lock().expect("Leaderboard");
+                page.choose_span(ui, &tabs);
+            });
+            ui.add_space(15.0);
             return;
         }
         if self.page == Page::Subscriptions {
@@ -370,6 +383,11 @@ impl TrayApp {
             self.billing.lock().expect("Billing").hero(ui, frame);
             return;
         }
+        if view == Page::Leaderboard {
+            let mut page = self.leaderboard.lock().expect("Leaderboard");
+            page.headline(ui, self.currency.display());
+            return;
+        }
         let headline = self.headline(view);
         let language = desktop_locale::language(ui);
         let compact = headline
@@ -378,17 +396,39 @@ impl TrayApp {
         let currency = self.currency.display();
         let on_screen = self.page == view;
         let period = self.view_period(view);
-        headline.show(ui, period, compact.as_deref(), currency, |ui| match view {
-            Page::Sessions if on_screen => self.session_view.actions(ui),
-            Page::Projects if on_screen => self.project_view.actions(ui),
-            Page::Models if on_screen && headline.cost.is_ok() => self.models_view.actions(ui),
-            _ => {}
+        let actions = on_screen && !self.offers_way_back();
+        headline.show(ui, period, compact.as_deref(), currency, |ui| {
+            if actions {
+                self.list_actions(ui, headline);
+            }
         });
         if on_screen {
             self.offer_prices(ui, headline);
             self.usage_notes(ui, view, headline);
             self.report_headline(ui, view, headline);
         }
+    }
+
+    /// The order and the search of a list. They share a line with the way back while that is
+    /// there, and stand beside the price otherwise.
+    fn list_actions(&mut self, ui: &mut Ui, headline: Headline) {
+        match self.page {
+            Page::Sessions => self.session_view.actions(ui),
+            Page::Projects => self.project_view.actions(ui),
+            Page::Models if headline.cost.is_ok() => self.models_view.actions(ui),
+            _ => {}
+        }
+    }
+
+    /// Whether the leaderboard shows one person instead of the ranking.
+    fn shows_person(&self) -> bool {
+        self.page == Page::Leaderboard
+            && self.leaderboard.lock().expect("Leaderboard").shows_person()
+    }
+
+    fn offers_way_back(&self) -> bool {
+        let person = self.shows_person();
+        self.opened_from_home && !person && self.page != Page::Usage
     }
 
     /// A new installation gets the price lists after its setup. An earlier one, or one that
@@ -420,11 +460,19 @@ impl TrayApp {
 
     /// The way back after opening a view from Home. Returns true once Home is on screen.
     pub(super) fn back_row(&mut self, ui: &mut Ui) -> bool {
-        if !self.opened_from_home || self.page == Page::Usage {
+        if !self.offers_way_back() {
             return false;
         }
+        let headline = self.headline(self.page);
         ui.add_space(-6.0);
-        let back = back_button(ui);
+        let back = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let back = back_button(ui);
+            let right = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(right, |ui| self.list_actions(ui, headline));
+            back
+        });
+        let back = back.inner;
         ui.add_space(4.0);
         if !back.clicked() {
             return false;

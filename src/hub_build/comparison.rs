@@ -2,9 +2,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-// The Node and Worker identities come from the registry at Javis v0.114.0.
+// The Node and Worker identities come from the registry at Javis v0.116.0.
 static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("javis-v0.114.0.json")).expect("Pinned Hub build registry")
+    serde_json::from_str(include_str!("javis-v0.116.0.json")).expect("Pinned Hub build registry")
 });
 
 #[derive(Deserialize)]

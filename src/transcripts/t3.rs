@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::path::Path;
 
 /// The other tables hold messages, and the sign-ins of its own devices.
@@ -95,6 +95,15 @@ fn json(row: &Statement<'_>, column: i32) -> Value {
         .text(column)
         .and_then(|text| serde_json::from_str(text).ok());
     value.unwrap_or_default()
+}
+
+/// The provider of a node. Since December 2026 only the payload names it.
+fn node_provider(row: &Statement<'_>, column: i32, payload: i32) -> Option<String> {
+    text(row, column).or_else(|| {
+        let payload = json(row, payload);
+        let id = payload["providerThreadId"].as_str()?.trim();
+        (!id.is_empty()).then(|| id.to_owned())
+    })
 }
 
 fn title(row: &Statement<'_>, column: i32) -> Option<String> {
@@ -317,10 +326,19 @@ fn parent_of(
         select(
             db,
             "orchestration_v2_projection_nodes",
-            &["thread_id", "kind", "root_node_id", "provider_thread_id"],
+            &[
+                "thread_id",
+                "kind",
+                "root_node_id",
+                "provider_thread_id",
+                "payload_json",
+            ],
             "WHERE node_id = ?1",
             Some(node),
-            |row| found = Some([0, 1, 2, 3].map(|column| text(row, column))),
+            |row| {
+                let [thread, kind, root] = [0, 1, 2].map(|column| text(row, column));
+                found = Some([thread, kind, root, node_provider(row, 3, 4)]);
+            },
         )?;
         Some(found)
     };
@@ -472,37 +490,45 @@ struct Questions {
 }
 
 fn read_activity(db: &Database, started: &str, now: DateTime<Utc>) -> Option<Vec<(Native, Seen)>> {
-    const REQUESTS: &CStr = c"SELECT n.provider_thread_id, n.run_id, q.thread_id, q.kind, q.payload_json, q.status, q.resolved_at, n.status, n.completed_at FROM orchestration_v2_projection_runtime_requests q JOIN orchestration_v2_projection_nodes n ON n.node_id = q.node_id WHERE q.created_at >= ?1 AND (q.status = 'pending' OR q.kind = 'user_input')";
+    let payload = match db.column("orchestration_v2_projection_nodes", "payload_json") {
+        "NULL" => "NULL",
+        _ => "n.payload_json",
+    };
+    let requests = format!(
+        "SELECT n.provider_thread_id, n.run_id, q.thread_id, q.kind, q.payload_json, q.status, q.resolved_at, n.status, n.completed_at, {payload} FROM orchestration_v2_projection_runtime_requests q JOIN orchestration_v2_projection_nodes n ON n.node_id = q.node_id WHERE q.created_at >= ?1 AND (q.status = 'pending' OR q.kind = 'user_input')"
+    );
     let now_ms = now.timestamp_millis();
     let mut questions = BTreeMap::<[Option<String>; 3], Questions>::new();
-    let complete = db.prepare(REQUESTS)?.scan(started, |row| {
-        let capability = json(row, 4);
-        let message = match capability["responseCapability"]["type"].as_str() {
-            Some("live") => false,
-            Some("message") => true,
-            _ => return true,
-        };
-        let kind = row.text(3).unwrap_or_default();
-        let input = kind == "user_input";
-        let asks = input
-            || matches!(
-                kind,
-                "command" | "file-read" | "file-change" | "permission" | "mcp-elicitation"
-            );
-        let open = row.text(5) == Some("pending")
-            && row.text(6).is_none()
-            && row.text(7) == Some("waiting")
-            && row.text(8).is_none();
-        let key = [0, 1, 2].map(|column| text(row, column));
-        let questions = questions.entry(key).or_default();
-        questions.waiting |= asks && open;
-        questions.waiting_after |= input && message && open;
-        let over = matches!(row.text(5), Some("resolved" | "cancelled" | "expired"));
-        if input && message && over {
-            questions.answered_ms = questions.answered_ms.max(time(row, 6));
-        }
-        true
-    });
+    let complete = db
+        .prepare(&CString::new(requests).ok()?)?
+        .scan(started, |row| {
+            let capability = json(row, 4);
+            let message = match capability["responseCapability"]["type"].as_str() {
+                Some("live") => false,
+                Some("message") => true,
+                _ => return true,
+            };
+            let kind = row.text(3).unwrap_or_default();
+            let input = kind == "user_input";
+            let asks = input
+                || matches!(
+                    kind,
+                    "command" | "file-read" | "file-change" | "permission" | "mcp-elicitation"
+                );
+            let open = row.text(5) == Some("pending")
+                && row.text(6).is_none()
+                && row.text(7) == Some("waiting")
+                && row.text(8).is_none();
+            let key = [node_provider(row, 0, 9), text(row, 1), text(row, 2)];
+            let questions = questions.entry(key).or_default();
+            questions.waiting |= asks && open;
+            questions.waiting_after |= input && message && open;
+            let over = matches!(row.text(5), Some("resolved" | "cancelled" | "expired"));
+            if input && message && over {
+                questions.answered_ms = questions.answered_ms.max(time(row, 6));
+            }
+            true
+        });
     if !complete {
         return None;
     }
@@ -656,6 +682,17 @@ pub(crate) mod tests {
         insert(table, &[node, thread, child, "app_owned"])
     }
 
+    /// What newer versions write: only the payload of a node names its provider.
+    fn in_payload() -> [String; 2] {
+        let table = "orchestration_v2_projection_nodes";
+        [
+            format!("ALTER TABLE {table} ADD COLUMN payload_json"),
+            format!(
+                r#"UPDATE {table} SET payload_json = '{{"providerThreadId":"' || provider_thread_id || '"}}', provider_thread_id = NULL"#
+            ),
+        ]
+    }
+
     fn scan(config: &Config, keys: &[(Tool, &str)]) -> Sources {
         let keys = keys.iter().map(|&(tool, id)| (tool, id.to_owned()));
         TitleCache::default()
@@ -790,6 +827,7 @@ pub(crate) mod tests {
         let done = || node("sub", "main", "subagent", "root", "p-child");
         assert!(parent(&[child(), works(), task("sub", "main", "child")]));
         assert!(parent(&[child(), done()]));
+        assert!(parent(&[&[child(), done()], &in_payload()[..]].concat()));
         // Nothing says that the thread belongs to the task.
         assert!(!parent(&[child(), works()]));
         assert!(!parent(&[child(), done(), task("sub", "main", "other")]));
@@ -920,11 +958,11 @@ pub(crate) mod tests {
         let now = server.started + TimeDelta::seconds(10);
         let look = |config: &Config, now| activity(config, &Default::default(), now, || false);
         let at = |seconds: i64| (server.started + TimeDelta::seconds(seconds)).timestamp_millis();
-        let seen: Vec<_> = look(&config, now)
-            .unwrap()
-            .into_iter()
-            .map(|((_, id), seen)| (id, seen.state, seen.at_ms))
-            .collect();
+        let seen = |config: &Config| -> Vec<_> {
+            let seen = look(config, now).unwrap().into_iter();
+            seen.map(|((_, id), seen)| (id, seen.state, seen.at_ms))
+                .collect()
+        };
         let expected = [
             ("allowed", Running, 10),
             ("approval", Waiting, 10),
@@ -935,7 +973,12 @@ pub(crate) mod tests {
             ("stopped", Idle, 4),
         ];
         let expected = expected.map(|(id, state, after)| (id.to_owned(), state, at(after)));
-        assert_eq!(seen, expected);
+        assert_eq!(seen(&config), expected);
+        let newer = tempfile::tempdir().unwrap();
+        let other = Config::fixture(newer.path());
+        server.rows.extend(in_payload());
+        server.write(&other);
+        assert_eq!(seen(&other), expected);
 
         config.untracked.insert(Tool::Codex);
         assert_eq!(look(&config, now).unwrap().len(), 4);

@@ -58,6 +58,10 @@ impl SessionKey {
 }
 
 impl Item {
+    pub(super) fn session(row: &crate::usage::WorkSessionRow) -> Self {
+        Self::Session(SessionKey::of(row))
+    }
+
     pub(super) fn entry(report: &WorkReport, entry: &WorkEntry) -> Self {
         let session = SessionKey::of(&report.sessions[entry.members[0]]);
         match entry.kind {

@@ -130,6 +130,9 @@ pub(super) fn draw(
         tab(Pane::Subscriptions, language.text(Text::Subscriptions)),
         tab(Pane::Recap, language.phrase("Recap")),
     ];
+    if content.leaderboard.is_some() {
+        tabs.push(tab(Pane::Leaderboard, language.text(Text::Leaderboard)));
+    }
     let pages = content.pages.iter();
     let pages = pages.map(|&page| tab(Pane::Plugin(page), language.phrase(page.title())));
     let pages: Vec<_> = pages.collect();
@@ -147,7 +150,7 @@ pub(super) fn draw(
         0.0
     };
     let (_, row) = ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT));
-    let device_label = (rendered_pane != Pane::Subscriptions)
+    let device_label = (!matches!(rendered_pane, Pane::Subscriptions | Pane::Leaderboard))
         .then(|| content.devices.label(language))
         .flatten();
     let device_font = egui::TextStyle::Body.resolve(ui.style());

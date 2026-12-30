@@ -1087,11 +1087,31 @@ async fn snapshot(State(state): State<ServerState>, headers: HeaderMap, uri: Uri
     let published = &frame.published;
     let body = match uri.path() {
         "/api/stats" => &published.stats,
+        // Sessions are most of this answer, and a reader of the totals needs none.
+        "/api/devices" if without_sessions(&uri) => {
+            let mut body = published.devices.clone();
+            drop_sessions(&mut body);
+            return no_store(Json(body).into_response());
+        }
         "/api/devices" => &published.devices,
         "/api/history" => &published.history,
         _ => return reply(StatusCode::NOT_FOUND, json!({"error": "not_found"})),
     };
     no_store(Json(body).into_response())
+}
+
+fn without_sessions(uri: &Uri) -> bool {
+    let query = uri.query().unwrap_or_default();
+    query.split('&').any(|part| part == "sessions=0")
+}
+
+fn drop_sessions(body: &mut Value) {
+    let devices = body["devices"].as_array_mut().into_iter().flatten();
+    for period in devices.flat_map(|device| device["periods"].as_object_mut()) {
+        for totals in period.values_mut().filter_map(Value::as_object_mut) {
+            totals.remove("sessions");
+        }
+    }
 }
 
 async fn stream(State(state): State<ServerState>, headers: HeaderMap) -> Response {

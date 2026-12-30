@@ -1,4 +1,5 @@
 use super::super::dashboard_drawer::{self as drawer, Mark};
+use super::super::scroll_fade::Fade;
 use super::super::token_rate::{amount, reading};
 use super::super::{Palette, dashboard_work, motion, rate_chart};
 use super::status_label;
@@ -198,7 +199,8 @@ fn models(ui: &mut Ui, models: &[ModelRate], unit: RateUnit) {
     ui.spacing_mut().item_spacing.y = 5.0;
     let row_height = scaled(ui, MODEL_ROW);
     let height = 3.0 * row_height + 10.0;
-    egui::ScrollArea::vertical()
+    let fade = Fade::begin(ui);
+    let list = egui::ScrollArea::vertical()
         .id_salt("velocity-models")
         .auto_shrink([false, false])
         .max_height(height)
@@ -235,4 +237,5 @@ fn models(ui: &mut Ui, models: &[ModelRate], unit: RateUnit) {
                 );
             }
         });
+    fade.ends(ui, &list);
 }

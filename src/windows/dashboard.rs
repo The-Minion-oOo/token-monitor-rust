@@ -21,7 +21,7 @@ use crate::projects::{Project, ProjectReport};
 use crate::session_activity::State;
 use crate::usage::{
     ByTool, HomeSession, ModelTrends, OverviewCounts, RecentModelReports, Tokens, Tool,
-    dashboard_token_parts,
+    dashboard_token_parts, with_subagents,
 };
 use chrono::{Local, Utc};
 use eframe::egui::{self, RichText, Ui};
@@ -678,11 +678,35 @@ impl OverviewFrame {
         let has_rate = show_velocity && active_rate.is_some();
 
         let now = Utc::now();
-        let running = self
-            .home_sessions
-            .iter()
-            .filter(|row| row.state(now) == State::Running)
-            .count();
+        let work_data = dashboard_work::Data {
+            report: self.work.as_ref(),
+            error: self.work_error,
+            totals: self.by_tool,
+            range_total: totals,
+            range_cost: self.cost,
+            parts: self.separate_parts,
+            attribution: self.attribution.as_ref(),
+            live: &self.home_sessions,
+            current: flow_is_current,
+            rate: active_rate
+                .filter(|_| flow_is_current)
+                .map(|(rate, _)| rate.value(RateUnit::TokensPerSecond)),
+            aliases: &self.aliases,
+            devices: self.scoped.as_ref().map(|scope| scope.devices.as_slice()),
+            display: self.currency,
+            now,
+        };
+        overview.work.rows.update(&work_data, ui.ctx());
+        // A session that waits counts, and subagents count with the session that started them. The
+        // list below knows more of them than the rows of Home.
+        let listed = flow_is_current && self.work.is_some();
+        let running = if listed {
+            overview.work.rows.active
+        } else {
+            let running = with_subagents(&self.home_sessions, now);
+            let running = running.iter().filter(|row| row.state(now) != State::Idle);
+            running.count()
+        };
         if let Some(expiry) = self
             .home_sessions
             .iter()
@@ -729,25 +753,6 @@ impl OverviewFrame {
         let mut open = None;
         let mut drawer_open = None;
         let mut open_limits = false;
-        let work_data = dashboard_work::Data {
-            report: self.work.as_ref(),
-            error: self.work_error,
-            totals: self.by_tool,
-            range_total: totals,
-            range_cost: self.cost,
-            parts: self.separate_parts,
-            attribution: self.attribution.as_ref(),
-            live: &self.home_sessions,
-            current: flow_is_current,
-            rate: active_rate
-                .filter(|_| flow_is_current)
-                .map(|(rate, _)| rate.value(RateUnit::TokensPerSecond)),
-            aliases: &self.aliases,
-            devices: self.scoped.as_ref().map(|scope| scope.devices.as_slice()),
-            display: self.currency,
-            now,
-        };
-        overview.work.rows.update(&work_data, ui.ctx());
         egui::ScrollArea::vertical()
             .id_salt("dashboard-overview")
             .auto_shrink([false, false])
@@ -849,6 +854,9 @@ impl OverviewFrame {
                                 .show(ui, |ui| overview.flow.draw(ui, data, benchmark))
                                 .inner;
                             drawer_open = clicked.or(drawer_open.take());
+                            if overview.flow.wants_list() {
+                                overview.work.show_all();
+                            }
                             if let Some(evidence) = evidence
                                 && overview.reported_flow.as_ref().is_none_or(
                                     |(previous, state)| *previous != period || *state != evidence,

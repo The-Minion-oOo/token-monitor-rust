@@ -10,7 +10,7 @@ use crate::desktop_look::marks::Mark;
 use crate::scanner_report::{ByTool, ModelUsage};
 use crate::usage::{ModelReport, Tool};
 use chrono::Local;
-use eframe::egui::{self, Ui};
+use eframe::egui::Ui;
 use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, serde::Serialize)]
@@ -189,33 +189,31 @@ impl View {
             .iter()
             .find(|tool| self.open.as_deref() == Some(tool.id()));
         self.switch = open.is_some_and(|&tool| models(tool).is_some());
-        egui::ScrollArea::vertical()
-            .id_salt("tools-usage")
-            .show(ui, |ui| {
-                for (place, &tool) in tools.iter().enumerate() {
-                    let tokens = totals[tool.index()];
-                    let price = report.and_then(|report| report.tools.get(&tool));
-                    let row = Row {
-                        key: tool.id(),
-                        style: &|| (Mark::Tool(tool), palette.tool_color(tool)),
-                        name: tool.name(),
-                        hint: None,
-                        tokens,
-                        cost: price.map(|price| (price.cost_usd, price.unpriced_tokens.into())),
-                        length: usage_rows::length(tokens as f64, peak as f64),
-                    };
-                    let detail = price.map(|price| {
-                        let models = models(tool).filter(|_| self.models);
-                        move |ui: &mut Ui| match models {
-                            Some(models) => show_models(ui, tokens, models, currency, aliases),
-                            None => usage_rows::categories(ui, tokens, price.tokens),
-                        }
-                    });
-                    motion::reorder(ui, row.key, place, |ui| {
-                        usage_rows::show(ui, &row, currency, &mut self.open, detail);
-                    });
-                }
-            });
+        super::page_scroll().id_salt("tools-usage").show(ui, |ui| {
+            for (place, &tool) in tools.iter().enumerate() {
+                let tokens = totals[tool.index()];
+                let price = report.and_then(|report| report.tools.get(&tool));
+                let row = Row {
+                    key: tool.id(),
+                    style: &|| (Mark::Tool(tool), palette.tool_color(tool)),
+                    name: tool.name(),
+                    hint: None,
+                    tokens,
+                    cost: price.map(|price| (price.cost_usd, price.unpriced_tokens.into())),
+                    length: usage_rows::length(tokens as f64, peak as f64),
+                };
+                let detail = price.map(|price| {
+                    let models = models(tool).filter(|_| self.models);
+                    move |ui: &mut Ui| match models {
+                        Some(models) => show_models(ui, tokens, models, currency, aliases),
+                        None => usage_rows::categories(ui, tokens, price.tokens),
+                    }
+                });
+                motion::reorder(ui, row.key, place, |ui| {
+                    usage_rows::show(ui, &row, currency, &mut self.open, detail);
+                });
+            }
+        });
     }
 }
 

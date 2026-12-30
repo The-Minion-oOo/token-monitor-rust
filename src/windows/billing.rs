@@ -543,7 +543,7 @@ impl Billing {
     /// The Subscriptions page of the main window, or its Top-ups page.
     pub(super) fn page(&mut self, ui: &mut Ui, frame: Frame, kind: Kind) {
         let place = usize::from(kind == Kind::TopUp);
-        egui::ScrollArea::vertical()
+        super::page_scroll()
             .id_salt(("billing-page", place))
             .show(ui, |ui| {
                 self.banner(ui);

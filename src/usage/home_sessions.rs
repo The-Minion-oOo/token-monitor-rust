@@ -677,6 +677,7 @@ impl HomeSessions {
                         source.setup = std::mem::take(&mut source.setup).or(&old.setup);
                         source.parent = source.parent.take().or(old.parent);
                         source.context = source.context.or(old.context);
+                        source.last_ms = source.last_ms.or(old.last_ms);
                     }
                 }
             }
@@ -696,6 +697,8 @@ impl HomeSessions {
                 row.title = source.title.clone().or(row.title.take());
                 row.setup.clone_from(&source.setup);
                 row.parent = row.parent.take().or(source.parent.clone());
+                let last = source.last_ms.filter(|last| *last <= now_ms);
+                row.last_active_ms = row.last_active_ms.max(last);
                 if row.key.0.records_activity()
                     && today_keys.contains(&row.key)
                     && row.readable(now)
@@ -1624,6 +1627,50 @@ mod tests {
             shown(home.update(&config, now, 5, &Default::default(), again, || false)),
             named
         );
+    }
+
+    #[test]
+    fn the_end_of_a_log_puts_a_session_before_one_whose_reply_began_later() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, now) = (Config::fixture(root.path()), Utc::now());
+        let project = config.claude_home.join("projects/fixture");
+        std::fs::create_dir_all(&project).unwrap();
+        let session = |id: &str, began: i64, ended: i64| {
+            let line = |kind, seconds| {
+                let at = now - chrono::TimeDelta::seconds(seconds);
+                serde_json::json!({"type": kind, "timestamp": at, "sessionId": id}).to_string()
+            };
+            // The last line has no time of its own.
+            let lines = [line("user", began), line("system", ended), "{}".into()];
+            let path = project.join(format!("{id}.jsonl"));
+            std::fs::write(path, lines.join("\n") + "\n").unwrap();
+            let mut session = codex_session(&config, now, 1, 1, "task_started");
+            (session.tool, session.id) = (Tool::Claude, id.to_owned());
+            session.last_active_ms = Some(now.timestamp_millis() - began * 1000);
+            session
+        };
+        let mut home = HomeSessions::default();
+        home.today(&Snapshot {
+            day: now.date_naive(),
+            total: 0,
+            tools: BTreeMap::new(),
+            sessions: vec![session("early", 7201, 7201), session("late", 7205, 7195)],
+        });
+        let shown = home.update(
+            &config,
+            now,
+            5,
+            &Default::default(),
+            |_, _| BTreeMap::new(),
+            || false,
+        );
+        let rows = shown.unwrap().recorded.into_iter();
+        let ago = |row: HomeSession| {
+            let at = row.last_active_ms.unwrap();
+            (row.key.1, (now.timestamp_millis() - at) / 1000)
+        };
+        let expected = [("early".to_owned(), 7201), ("late".to_owned(), 7195)];
+        assert_eq!(rows.map(ago).collect::<BTreeMap<_, _>>(), expected.into());
     }
 
     #[test]

@@ -258,6 +258,8 @@ impl TextSize {
     pub(super) fn apply(self, ctx: &Context) {
         crate::desktop_look::set_text_scale(ctx, self.factor());
         ctx.all_styles_mut(|style| {
+            // What has to fade does it with `scroll_fade`.
+            style.spacing.scroll.fade.strength = 0.0;
             for (kind, font) in &mut style.text_styles {
                 let size = match kind {
                     egui::TextStyle::Small => 10.0,

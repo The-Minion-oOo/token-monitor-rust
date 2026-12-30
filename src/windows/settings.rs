@@ -207,7 +207,7 @@ impl TrayApp {
         } else {
             room
         };
-        egui::ScrollArea::vertical()
+        super::page_scroll()
             .id_salt("settings-sections")
             .max_height(height)
             .auto_shrink([false, true])
@@ -373,6 +373,8 @@ impl TrayApp {
                 self.workspace_views.ui(ui, models, |ui, view| {
                     if view == Page::ProviderStatus {
                         self.provider_status.settings(ui);
+                    } else if view == Page::Leaderboard {
+                        rows::note(ui, super::leaderboard::NOTE);
                     } else if view == Page::Sessions {
                         titles_changed = self.session_settings.ui(ui);
                     } else {

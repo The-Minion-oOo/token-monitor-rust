@@ -61,6 +61,7 @@ mod hub_receiver;
 pub(crate) mod imported;
 mod installed_tools;
 mod launch;
+mod leaderboard;
 mod limit_checks;
 mod limit_credentials;
 mod limit_history;
@@ -90,6 +91,7 @@ mod rate_chart;
 mod recap;
 mod release_check;
 mod reset_forecast;
+mod scroll_fade;
 mod search_field;
 mod secret_clipboard;
 mod service_icon;
@@ -1500,6 +1502,18 @@ impl Period {
     }
 }
 
+/// A page of the main window. It scrolls without a bar, which would cover the numbers at its edge.
+fn page_scroll() -> egui::ScrollArea {
+    let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+    egui::ScrollArea::vertical().scroll_bar_visibility(hidden)
+}
+
+/// The free space on the right of a page whose rows don't leave it themselves.
+const PAGE_MARGIN: egui::Margin = egui::Margin {
+    right: 2,
+    ..egui::Margin::ZERO
+};
+
 fn saved_tokens(history: Option<&History>, date: NaiveDate) -> Option<ByTool<u64>> {
     history?.daily(date).map(|row| row.tokens)
 }
@@ -1834,6 +1848,7 @@ enum Page {
     /// Earlier versions had a view for Codex, for Claude Code and for the other tools.
     #[serde(alias = "codexLimits", alias = "claudeLimits", alias = "toolLimits")]
     Limits,
+    Leaderboard,
     ProviderStatus,
     Plugins,
     Subscriptions,
@@ -2064,7 +2079,7 @@ impl ProjectView {
             ));
         }
         let scroll_salt = "project-results";
-        let mut list = egui::ScrollArea::vertical()
+        let mut list = page_scroll()
             .id_salt(scroll_salt)
             .auto_shrink([false, false]);
         if std::mem::take(&mut self.reset_scroll) {
@@ -2487,6 +2502,7 @@ struct TrayApp {
     readings_at: Option<Instant>,
     /// The account names a benchmark last reported.
     reported_accounts: Vec<String>,
+    leaderboard: Arc<std::sync::Mutex<leaderboard::Leaderboard>>,
     provider_status: crate::desktop_status::Status,
     discord: crate::discord_presence::Presence,
     plugins: desktop_plugins::Plugins,
@@ -2657,11 +2673,14 @@ impl TrayApp {
         let export = export::Settings::new(&state_root);
         let billing = Arc::new(std::sync::Mutex::new(billing::Billing::open(&state_root)));
         let claude_home = options.config.claude_home.clone();
+        let leaderboard = leaderboard::Leaderboard::open(&state_root);
+        let leaderboard = Arc::new(std::sync::Mutex::new(leaderboard));
         let mut dashboard_window = dashboard_window::Window::load(
             &state_root,
             &claude_home,
             sender.clone(),
             Arc::clone(&billing),
+            Arc::clone(&leaderboard),
         );
         let mut limit_settings = limit_settings::Settings::open(&state_root);
         let hide_titles = Arc::clone(&options.config.hide_titles);
@@ -2779,6 +2798,7 @@ impl TrayApp {
             limits_read,
             readings_at: None,
             reported_accounts: Vec::new(),
+            leaderboard,
             provider_status: crate::desktop_status::Status::open(&state_root, options.benchmark),
             discord: crate::discord_presence::Presence::open(&state_root, options.benchmark),
             plugins: desktop_plugins::Plugins::open_windows(
@@ -4099,7 +4119,7 @@ impl TrayApp {
             .history
             .as_ref()
             .filter(|history| history.through == today);
-        egui::ScrollArea::vertical()
+        page_scroll()
             .id_salt("activity-calendar")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -4421,6 +4441,10 @@ impl TrayApp {
             Page::Limits => {
                 self.limits_page(ui);
             }
+            Page::Leaderboard => {
+                let mut page = self.leaderboard.lock().expect("Leaderboard");
+                page.page(ui, self.currency.display());
+            }
             Page::ProviderStatus => {
                 self.provider_status.icons = display_options::Options::of(ui.ctx()).tool_icons;
                 self.provider_status.page(ui);
@@ -4542,8 +4566,10 @@ impl TrayApp {
         let mut recap = false;
         // The first section starts a little lower than the other views.
         ui.add_space(2.0);
-        egui::ScrollArea::vertical()
+        let fade = scroll_fade::Fade::begin(ui);
+        let page = page_scroll()
             .id_salt("home")
+            .content_margin(PAGE_MARGIN)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = home::usage_lines::LINE_GAP;
@@ -4653,6 +4679,10 @@ impl TrayApp {
                     destination = Some(Page::Settings);
                 }
             });
+        // It grows with the first points of the way.
+        let under = page.state.clamped_offset().y / 24.0;
+        let size = 14.0 * under.clamp(0.0, 1.0);
+        fade.side(ui, page.inner_rect, scroll_fade::Side::Top, size);
         if self.benchmark
             && self.period == Period::Today
             && let Some(snapshot) = snapshot
@@ -6107,6 +6137,9 @@ impl eframe::App for TrayApp {
         }
         self.dashboard_window
             .set_limit_order(ctx, &self.limit_providers);
+        let offered = self.workspace_views.shows(Page::Leaderboard);
+        self.dashboard_window
+            .offer_leaderboard(ctx, offered.then_some(currency));
         let shown = &mut self.surface_readings;
         let limits = limits.filter(|limits| *limits != shown.0);
         if limits.is_some() || (rate, compact) != (shown.1, shown.2) {

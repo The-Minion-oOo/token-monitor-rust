@@ -5,6 +5,7 @@ use super::{
     detail_tokens::compact,
     ghosts,
     home::{ActiveDaysRange, jump_mark, usage_lines::heading_line},
+    scroll_fade::{Fade, Side},
 };
 use crate::calendar::home_activity_start;
 use crate::desktop_locale::{self, Text, fill, phrase};
@@ -289,7 +290,12 @@ fn draw_grid(
     let language = desktop_locale::language(ui);
     let lead = first.date.weekday().num_days_from_sunday() as usize;
     let width = (days.len() + lead).div_ceil(7) as f32 * PITCH - (PITCH - TILE);
-    let height = GRID_HEIGHT + 16.0;
+    // A window that is wider than a year of days gets larger days.
+    let year = 53.0 * PITCH - (PITCH - TILE);
+    let zoom = (ui.available_width() / width.max(year)).max(1.0);
+    let [pitch, tile, grid_height] = [PITCH, TILE, GRID_HEIGHT].map(|size| size * zoom);
+    let width = width * zoom;
+    let height = grid_height + 16.0;
     let view = Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
     let visible = ui.is_rect_visible(view);
     let mut selected = None;
@@ -312,6 +318,7 @@ fn draw_grid(
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false])
         .max_height(height);
+    let fade = Fade::begin(ui);
     let output = area.show(ui, |ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
         if !visible {
@@ -350,22 +357,21 @@ fn draw_grid(
             .flatten();
         for (index, day) in days.iter().enumerate() {
             let offset = index + lead;
-            let left = rect.left() + (offset / 7) as f32 * PITCH;
+            let left = rect.left() + (offset / 7) as f32 * pitch;
             if left + 35.0 <= ui.clip_rect().left() || left >= ui.clip_rect().right() {
                 continue;
             }
-            if day.date.day() == 1 && left >= ui.clip_rect().left() {
-                paint.text(
-                    egui::pos2(left, rect.top() + GRID_HEIGHT + 15.0),
-                    egui::Align2::LEFT_BOTTOM,
-                    language.short_month(day.date),
-                    desktop_look::font(ui, 9.0),
-                    month,
-                );
+            if day.date.day() == 1 {
+                let name = language.short_month(day.date);
+                let name = paint.layout_no_wrap(name, desktop_look::font(ui, 9.0), month);
+                // A month that has just begun can be narrower than its name.
+                let left = left.min(rect.right() - name.size().x);
+                let top = rect.top() + grid_height + 15.0 - name.size().y;
+                paint.galley(egui::pos2(left, top), name, month);
             }
             let cell = Rect::from_min_size(
-                egui::pos2(left, rect.top() + (offset % 7) as f32 * PITCH),
-                egui::Vec2::splat(TILE),
+                egui::pos2(left, rect.top() + (offset % 7) as f32 * pitch),
+                egui::Vec2::splat(tile),
             );
             let total = day.total().unwrap_or(0);
             let level = match metric {
@@ -402,7 +408,11 @@ fn draw_grid(
     if !place.settled {
         ui.request_repaint();
     }
-    place.scrolled(output.state.clamped_offset().x);
+    let scrolled = output.state.clamped_offset().x;
+    if scrolled > 2.0 {
+        fade.side(ui, output.inner_rect, Side::Left, 9.0);
+    }
+    place.scrolled(scrolled);
     ui.data_mut(|data| data.insert_temp(Place::id(), place));
     selected
 }
@@ -459,7 +469,13 @@ fn tooltip(date: NaiveDate, total: u128, compact: Compact, exact: bool) -> Strin
 }
 
 /// A day under the pointer: its tokens, what they cost and the date, one below the other.
-fn day_tooltip(ui: &mut Ui, date: NaiveDate, total: u128, cost: Option<String>, exact: bool) {
+pub(super) fn day_tooltip(
+    ui: &mut Ui,
+    date: NaiveDate,
+    total: u128,
+    cost: Option<String>,
+    exact: bool,
+) {
     let language = desktop_locale::language(ui);
     let look = Look::of(ui);
     let tokens = match exact {
