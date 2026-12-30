@@ -1,15 +1,17 @@
 mod cards;
 mod geometry;
+mod glass;
 mod hover;
 mod items;
 mod native;
 mod places;
 mod rail_motion;
 mod shape;
+mod stack;
 
 use super::{
     Action,
-    appearance::{Palette, TextSize},
+    appearance::{Glass, Palette, TextSize},
     currency, dispatch,
     display_options::Options,
     limit_readings::{self, Provider, Quota},
@@ -20,7 +22,7 @@ use super::{
 };
 use crate::desktop_locale::{self, Language, Text, language, language_of, phrase};
 use crate::desktop_look::rows::{
-    card, hero, menu, note, slider, surface, undo, undo_choices, undo_switch,
+    card, hero, menu, note, slider, surface, undo, undo_choices, undo_menu, undo_switch,
 };
 use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, OFFSET, Place, Scales, rail_length};
@@ -79,6 +81,7 @@ struct Layout {
     #[serde(deserialize_with = "profile_json::read_known")]
     detail_size: Option<Size>,
     detail_custom_scale: u8,
+    glass: GlassStyle,
     warn_colors: bool,
     /// The ring of a tool at work turns.
     running_mark: bool,
@@ -160,6 +163,39 @@ impl Size {
     }
 }
 
+/// The material behind the dock.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum GlassStyle {
+    #[default]
+    Inherit,
+    System,
+    Transparent,
+}
+
+impl GlassStyle {
+    const ALL: [Self; 3] = [Self::Inherit, Self::System, Self::Transparent];
+
+    fn label(self) -> Text {
+        match self {
+            Self::Inherit => Text::DashboardBackgroundInherit,
+            Self::System => Text::GlassBackdropSystem,
+            Self::Transparent => Text::GlassBackdropTransparent,
+        }
+    }
+
+    fn over(self, widget: Glass) -> Glass {
+        Glass {
+            blur: match self {
+                Self::Inherit => widget.blur,
+                Self::System => true,
+                Self::Transparent => false,
+            },
+            ..widget
+        }
+    }
+}
+
 /// Returns whether the pointer still holds the slider.
 fn scale_row(ui: &mut Ui, label: &str, percent: &mut u8, first: u8) -> bool {
     let undo = undo(ui, label, *percent != first);
@@ -215,6 +251,7 @@ impl Default for Layout {
             custom_scale: 100,
             detail_size: None,
             detail_custom_scale: 100,
+            glass: GlassStyle::default(),
             warn_colors: false,
             running_mark: true,
             hidden_accounts: Vec::new(),
@@ -340,6 +377,7 @@ struct Readouts {
     language: Language,
     palette: Palette,
     text_size: TextSize,
+    glass: Glass,
 }
 
 pub(super) struct Dock {
@@ -357,7 +395,14 @@ pub(super) struct Dock {
     sender: Sender<Action>,
     /// The providers that are on, in the order of the limits.
     providers: Vec<Provider>,
-    last_style: Option<(Palette, Language, TextSize, rail_motion::Style, [bool; 2])>,
+    last_style: Option<(
+        Palette,
+        Language,
+        TextSize,
+        rail_motion::Style,
+        [bool; 2],
+        Glass,
+    )>,
     last_forecast: Option<String>,
     expiry: Option<Instant>,
     dirty: bool,
@@ -574,12 +619,10 @@ impl Dock {
                 }
                 let all = &mut next.all_displays;
                 undo_switch(ui, "Show on all displays", all, first.all_displays);
-                if next.all_displays {
-                    note(
-                        ui,
-                        "Each display remembers where you drag its Dock. Screen edge sets the default.",
-                    );
-                }
+                note(
+                    ui,
+                    "Each display remembers where you drag its Dock. Screen edge sets the default.",
+                );
                 let edges = [Edge::Left, Edge::Right].map(|edge| (Some(edge), edge.label()));
                 let before = (!next.floats()).then(|| next.edge());
                 let mut edge = before;
@@ -608,9 +651,20 @@ impl Dock {
                     }
                     next.items = items;
                 }
-                let opens = &QuotaHistory::ALL;
+                let opens = QuotaHistory::ALL.map(|(opens, _)| opens);
+                let name = |shown| {
+                    let choice = QuotaHistory::ALL.iter().find(|(opens, _)| *opens == shown);
+                    choice.map_or("", |(_, name)| name)
+                };
                 let history = &mut next.quota_history;
-                undo_choices(ui, "Quota history", history, opens, first.quota_history);
+                undo_menu(
+                    ui,
+                    "Quota history",
+                    history,
+                    opens,
+                    name,
+                    first.quota_history,
+                );
                 let warn = &mut next.warn_colors;
                 undo_switch(
                     ui,
@@ -635,6 +689,10 @@ impl Dock {
                     let (scale, first) = (&mut next.detail_custom_scale, first.detail_custom_scale);
                     dragging |= scale_row(ui, "Custom detail size", scale, first);
                 }
+                let language = language(ui);
+                let name = |glass: GlassStyle| language.text(glass.label());
+                let glass = &mut next.glass;
+                undo_menu(ui, "Glass style", glass, GlassStyle::ALL, name, first.glass);
             });
         });
         let changed = next != self.saved || (self.unreadable && chosen);
@@ -728,7 +786,15 @@ impl Dock {
             currency,
             show_used,
         };
-        let style = (palette, language, text_size, motion, [masked, context_left]);
+        let glass = self.saved.glass.over(Glass::of(ctx));
+        let style = (
+            palette,
+            language,
+            text_size,
+            motion,
+            [masked, context_left],
+            glass,
+        );
         let forecast = super::reset_forecast::line(ctx);
         if !self.dirty
             && self.last_style == Some(style)
@@ -779,6 +845,7 @@ impl Dock {
             language,
             palette,
             text_size,
+            glass,
         };
         for window in self.windows.values_mut() {
             window.update(&self.saved, readouts.clone(), motion);

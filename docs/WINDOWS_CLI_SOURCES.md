@@ -2,7 +2,7 @@
 
 Windows usage includes Gemini CLI, Amp, Factory Droid, Kimi, Qwen and Grok Build. Kimi CLI, Code and Work feed the same Kimi row. Grok Build has its own row in usage and history.
 
-Gemini CLI, Kimi Code and Grok Build follow their configured home directories. Kimi Work reads its Windows session directory, including a shared directory configured by Kimi Desktop. Amp reads legacy thread files and existing synced exports. The private scanner view preserves export timestamps so Tokscale can choose between overlapping thread copies. [Coverage matrix](PROVIDER_COVERAGE.md)
+Gemini CLI, Kimi Code and Grok Build follow their configured home directories. Kimi Work reads its Windows session directory, including a shared directory configured by Kimi Desktop. Amp reads legacy thread files and existing synced exports. With **Settings → Collection → Ask Amp for its threads** on, the bundled Tokscale gets the threads of the Amp account once an hour through Amp’s own program, which has the sign-in. This is off by default. The private scanner view preserves export timestamps so Tokscale can choose between overlapping thread copies. [Coverage matrix](PROVIDER_COVERAGE.md)
 
 ## Windows replay
 

@@ -93,7 +93,7 @@ impl Command {
     pub(super) fn read(&self, home: &Path, cancel: &AtomicBool) -> Result<Usage, Error> {
         let exe = self.program().ok_or(Error::Missing)?;
         prepare(&self.folder).map_err(|_| Error::Start)?;
-        let text = ask(|args, seconds| {
+        let (text, signed_in_plan) = ask(|args, seconds| {
             let mut command = self.with(&exe, home)?;
             command.args(args);
             cli::run_with(
@@ -109,15 +109,15 @@ impl Command {
         }
         Ok(Usage {
             windows,
-            plan: plan(&text).map(str::to_owned),
+            plan: plan(&text).or(signed_in_plan).map(str::to_owned),
         })
     }
 }
 
-/// The text of `/usage`. `run` starts Claude Code with these arguments and a time limit in seconds.
+/// The text of `/usage` and the plan of the sign-in. `run` starts Claude Code with these arguments and a time limit in seconds.
 fn ask(
     mut run: impl FnMut(&[&str], u64) -> Result<Vec<u8>, tool_limits::Error>,
-) -> Result<String, Error> {
+) -> Result<(String, Option<&'static str>), Error> {
     use tool_limits::Error as Failed;
     let failed = |error| match error {
         Failed::Timeout => Error::TimedOut,
@@ -132,16 +132,17 @@ fn ask(
     let status = run(&["auth", "status", "--json"], 8);
     let signed_in = |status: &[u8]| {
         let status = serde_json::from_slice::<Value>(status).ok();
-        status.is_some_and(|status| status["loggedIn"] == true)
+        status.filter(|status| status["loggedIn"] == true)
     };
-    match status {
-        Ok(status) if signed_in(&status) => {}
+    let plan = match status.map(|status| signed_in(&status)) {
+        Ok(Some(status)) => status["subscriptionType"].as_str().and_then(plan_name),
         // It ends with an error when nobody is signed in.
-        Ok(_) | Err(Failed::CliFailed) => return Err(Error::SignedOut),
+        Ok(None) | Err(Failed::CliFailed) => return Err(Error::SignedOut),
         Err(error) => return Err(failed(error)),
-    }
+    };
     let text = run(&[&RESTRICTED[..], &USAGE].concat(), 30).map_err(failed)?;
-    String::from_utf8(text).map_err(|_| Error::Unavailable)
+    let text = String::from_utf8(text).map_err(|_| Error::Unavailable)?;
+    Ok((text, plan))
 }
 
 /// Makes the folder for this user only. A link could lead to a project of the user.
@@ -177,10 +178,19 @@ fn executable() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// The session and the week in the text of `/usage`. The weeks of single models have headings of
-/// their own and are left out, as in the desktop app.
+/// The model in a heading such as `Current week (Fable): 12% used` or `Current week (Sonnet only)`.
+fn model(heading: &str) -> Option<String> {
+    let (_, rest) = heading.split_once('(')?;
+    let (name, _) = rest.split_once(')')?;
+    let name = name.trim();
+    let name = name.strip_suffix(" only").unwrap_or(name);
+    let plain = |c: char| c.is_ascii_alphanumeric() || " .-".contains(c);
+    (!name.is_empty() && name.len() <= 40 && name.chars().all(plain)).then(|| name.to_owned())
+}
+
+/// The session, the week and the weeks of single models in the text of `/usage`.
 fn windows(text: &str, now: DateTime<Local>) -> Vec<Window> {
-    let mut found = [(300, None, None), (10080, None, None)];
+    let mut found = vec![(None, 300, None, None), (None, 10080, None, None)];
     let mut current = None;
     let mut weekly_resets = (None, None);
     let mut redraw = None;
@@ -193,13 +203,24 @@ fn windows(text: &str, now: DateTime<Local>) -> Vec<Window> {
             let whole = rest.is_empty()
                 || rest.starts_with("allmodels")
                 || rest.starts_with(|first: char| first.is_ascii_digit());
-            current = whole.then_some(1);
+            current = if whole {
+                Some(1)
+            } else {
+                model(line).map(|name| {
+                    let name = Some(name);
+                    let known = found.iter().position(|(model, ..)| *model == name);
+                    known.unwrap_or_else(|| {
+                        found.push((name, 10080, None, None));
+                        found.len() - 1
+                    })
+                })
+            };
             weekly_resets = (None, None);
         } else if plain.starts_with("extrausage") {
             current = None;
         }
         let Some(index) = current else { continue };
-        let (_, percent, reset) = &mut found[index];
+        let (_, _, percent, reset) = &mut found[index];
         *percent = percent.or_else(|| used(line));
         let Some((when, dated)) = reset_with_shape(line, now) else {
             continue;
@@ -215,22 +236,24 @@ fn windows(text: &str, now: DateTime<Local>) -> Vec<Window> {
         }
     }
     // A redraw can put both resets in a single all-models section, in either order.
-    if found[0].1.is_some()
-        && found[1].1.is_some()
-        && found[0].2.is_none()
+    if found[0].2.is_some()
+        && found[1].2.is_some()
+        && found[0].3.is_none()
         && let Some((time, date)) = redraw
     {
-        found[0].2 = Some(time);
-        found[1].2 = Some(date);
+        found[0].3 = Some(time);
+        found[1].3 = Some(date);
     }
-    let windows = found.into_iter().filter_map(|(minutes, used, reset)| {
-        Some(Window {
-            bucket: None,
-            minutes,
-            used: used?,
-            reset,
-        })
-    });
+    let windows = found
+        .into_iter()
+        .filter_map(|(bucket, minutes, used, reset)| {
+            Some(Window {
+                bucket,
+                minutes,
+                used: used?,
+                reset,
+            })
+        });
     windows.collect()
 }
 
@@ -241,17 +264,21 @@ fn plan(text: &str) -> Option<&'static str> {
         if !heading.eq_ignore_ascii_case("plan") && !heading.eq_ignore_ascii_case("subscription") {
             return None;
         }
-        let name = value.to_ascii_lowercase().replace([' ', '_', '-'], "");
-        let name = name.strip_prefix("claude").unwrap_or(&name);
-        Some(match name {
-            "free" => "Free",
-            "pro" => "Pro",
-            "max" | "max5x" => "Max",
-            "ultra" | "max20x" => "Ultra",
-            "team" => "Team",
-            "enterprise" => "Enterprise",
-            _ => return None,
-        })
+        plan_name(value)
+    })
+}
+
+fn plan_name(value: &str) -> Option<&'static str> {
+    let name = value.to_ascii_lowercase().replace([' ', '_', '-'], "");
+    let name = name.strip_prefix("claude").unwrap_or(&name);
+    Some(match name {
+        "free" => "Free",
+        "pro" => "Pro",
+        "max" | "max5x" => "Max",
+        "ultra" | "max20x" => "Ultra",
+        "team" => "Team",
+        "enterprise" => "Enterprise",
+        _ => return None,
     })
 }
 
@@ -364,6 +391,13 @@ mod tests {
         let report = windows(&sonnet, now);
         assert_eq!(report[0].reset, None);
         assert_eq!(report[1].reset, Some(local("2026-12-28 18:00").to_utc()));
+        let named: Vec<_> = report
+            .iter()
+            .map(|window| window.bucket.as_deref())
+            .collect();
+        assert_eq!(named, [None, None, Some("Sonnet")]);
+        assert_eq!((report[2].minutes, report[2].used), (10080, 30.0));
+        assert_eq!(report[2].reset, Some(local("2026-12-29 19:00").to_utc()));
         assert_eq!(plan(text), Some("Ultra"));
         assert_eq!(plan("Subscription: Max 5x"), Some("Max"));
         assert_eq!(plan("Plan: fixture@example.test"), None);
@@ -380,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn the_printed_usage_has_the_session_and_the_week_of_all_models() {
+    fn the_printed_usage_has_the_session_the_week_and_the_weeks_of_models() {
         let at = |text: &str| Some(text.to_owned());
         let both = |session: f64, week: f64| {
             vec![
@@ -407,11 +441,15 @@ mod tests {
             // A model has a week of its own, which is not the account's.
             (
                 "Current session\nCurrent week (all models)\n40% used\nCurrent week (Sonnet only)\n80% used\nResets Jun 19",
-                vec![(10080, 40.0, None)],
+                vec![(10080, 40.0, None), (10080, 80.0, at("2026-06-19 00:00"))],
             ),
             (
                 "Current week (all models)\nCurrent week (Sonnet only)\n80% used",
-                vec![],
+                vec![(10080, 80.0, None)],
+            ),
+            (
+                "Current week (Fable): 7% used · resets Jun 19, 6pm\nCurrent week (<odd>): 9% used",
+                vec![(10080, 7.0, at("2026-06-19 18:00"))],
             ),
             // It can be printed right after the reset.
             (
@@ -445,10 +483,17 @@ mod tests {
     #[test]
     fn claude_code_is_asked_only_when_it_knows_the_command_and_is_signed_in() {
         use tool_limits::Error as Failed;
-        const IN: Result<&str, Failed> = Ok(r#"{"loggedIn":true,"email":"ada@example.com"}"#);
+        const IN: Result<&str, Failed> =
+            Ok(r#"{"loggedIn":true,"email":"ada@example.com","subscriptionType":"max"}"#);
         const NEW: &str = "2.1.178 (Claude Code)\r\n";
         let cases = [
-            (NEW, IN, Ok("text".to_owned()), 3),
+            (NEW, IN, Ok(("text".to_owned(), Some("Max"))), 3),
+            (
+                NEW,
+                Ok(r#"{"loggedIn":true}"#),
+                Ok(("text".to_owned(), None)),
+                3,
+            ),
             ("2.1.177 (Claude Code)", IN, Err(Error::Missing), 1),
             ("3.0.0-beta (Claude Code)", IN, Err(Error::Missing), 1),
             ("Claude 1.2.3", IN, Err(Error::Missing), 1),

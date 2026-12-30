@@ -243,13 +243,7 @@ impl Drawer {
                 let edge = egui::Shape::hline(edge, rect.top() + 1.5, shine);
                 let back_of = vec![glass.unwrap_or_else(solid), outline, edge];
                 ui.painter().set(back, egui::Shape::Vec(back_of));
-                // Inside the panel, the shadow would show through the glass.
-                let pixel = 1.0 / ui.ctx().pixels_per_point();
-                let corners = beside_corners(rect, f32::from(corner), pixel);
-                for around in around(rect).into_iter().chain(corners) {
-                    let painter = ui.painter().with_clip_rect(around);
-                    painter.add(shadow.as_shape(rect, corner));
-                }
+                shadow_beside(ui, rect, corner, shadow);
                 output
             });
         // A click that only closes a menu of the contents keeps the drawer open.
@@ -513,6 +507,63 @@ fn around(rect: Rect) -> [Rect; 4] {
 }
 
 /// The parts of `rect` outside its round corners, one for each row of pixels.
+/// Inside a glass panel, its shadow would show through.
+fn shadow_beside(ui: &Ui, rect: Rect, corner: u8, shadow: egui::Shadow) {
+    let pixel = 1.0 / ui.ctx().pixels_per_point();
+    let corners = beside_corners(rect, f32::from(corner), pixel);
+    for around in around(rect).into_iter().chain(corners) {
+        let painter = ui.painter().with_clip_rect(around);
+        painter.add(shadow.as_shape(rect, corner));
+    }
+}
+
+/// The room between the edge of a [`glass_hint`] and its text.
+pub(super) const HINT: egui::Margin = egui::Margin::symmetric(9, 6);
+
+/// Puts glass behind the text of a hint in a frame with only the margin [`HINT`].
+pub(super) fn glass_hint<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    glass_hint_with(ui, HINT, 8, 0.58, add)
+}
+
+/// The same with this margin, corner and strength.
+pub(super) fn glass_hint_with<R>(
+    ui: &mut Ui,
+    margin: egui::Margin,
+    corner: u8,
+    strength: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let back = ui.painter().add(egui::Shape::Noop);
+    let result = add(ui);
+    let rect = ui.min_rect() + margin;
+    let look = Look::of(ui);
+    let panel = Palette::workspace(ui).panel;
+    let glass = Glass {
+        tint: panel.gamma_multiply(strength),
+        light: look.overlay(1.0),
+        shine: [0.0, 0.0],
+        radius: f32::from(corner),
+    };
+    let pane = ui.data_mut(|data| {
+        let id = egui::Id::unique("glass-hint");
+        data.get_temp_mut_or_default::<Pane>(id).clone()
+    });
+    let glass = pane.paint(ui.ctx(), rect, glass);
+    let glass = glass.unwrap_or_else(|| egui::Shape::rect_filled(rect, corner, panel));
+    let edge = egui::Stroke::new(1.0, look.line(0.16));
+    let edge = egui::epaint::RectShape::stroke(rect, corner, edge, egui::StrokeKind::Inside);
+    let back_of = vec![glass, edge.into()];
+    ui.painter().set(back, egui::Shape::Vec(back_of));
+    let shadow = egui::Shadow {
+        offset: [0, 10],
+        blur: 24,
+        spread: 0,
+        color: Color32::from_black_alpha(46),
+    };
+    shadow_beside(ui, rect, corner, shadow);
+    result
+}
+
 fn beside_corners(rect: Rect, radius: f32, pixel: f32) -> impl Iterator<Item = Rect> {
     let rows = (radius / pixel).ceil() as u32;
     (0..rows).flat_map(move |row| {
@@ -624,13 +675,19 @@ impl BarRow<'_> {
         let track = Rect::from_x_y_ranges(columns.bar, y - 2.5..=y + 2.5);
         let fraction = motion::bar(ui, id, self.fraction, motion::watched(ui));
         bar(ui, track, fraction, self.color);
+        // In a panel, the figures step back behind the names.
+        let [value_ink, share_ink] = if self.columns == DRAWER_COLUMNS {
+            [0.88, 0.56].map(|strength| palette.text.gamma_multiply(strength))
+        } else {
+            [palette.text, palette.secondary]
+        };
         for (range, value, font, color) in [
-            (columns.value, self.value, font, palette.text),
+            (columns.value, self.value, font, value_ink),
             (
                 columns.share,
                 self.share,
                 desktop_look::font(ui, 11.0),
-                palette.secondary,
+                share_ink,
             ),
         ] {
             let at = pos2(range.max, y);
@@ -826,6 +883,7 @@ pub(super) fn summary(
                 if let Some((label, value)) = details.get(cell) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.spacing_mut().interact_size.y = 0.0;
                         ui.label(
                             RichText::new(*label)
                                 .size(scaled(ui, 11.5))
@@ -883,7 +941,7 @@ fn partly_priced(ui: &mut Ui) {
 
 /// Starts a part of the drawer below a line.
 pub(super) fn section(ui: &mut Ui, title: &str, controls: impl FnOnce(&mut Ui)) {
-    ui.add_space(19.0);
+    ui.add_space(16.0);
     ui.painter()
         .hline(ui.max_rect().x_range(), ui.cursor().top(), (1.0, line(ui)));
     ui.add_space(16.0);

@@ -677,6 +677,7 @@ pub(super) fn editor(
         limit: MAX_ITEMS,
         marks: marks.collect(),
     };
+    ui.add_space(7.0);
     composer.show_with(
         ui,
         &mut next,
@@ -750,11 +751,23 @@ pub(super) fn preview(
     parts: &[Part],
     draw: Draw,
     look: fn(Palette) -> Look,
-) {
-    ui.label(phrase(ui, title));
-    if let Some((texture, size)) = texture(ui, (salt, "preview"), parts, 24.0, draw, look) {
+) -> bool {
+    let mut custom = false;
+    ui.horizontal(|ui| {
+        ui.label(phrase(ui, title));
+        let text = phrase(ui, "Custom…");
+        rows::row_end(ui, rows::text_width(ui, text) + 14.0, |ui| {
+            custom = ui.button(egui::RichText::new(text).small()).clicked();
+        });
+    });
+    // Without another choice it is the icon of the app.
+    let icon = [Part::Icon(Mark::App)];
+    let parts = if parts.is_empty() { &icon[..] } else { parts };
+    if let Some((texture, size)) = texture(ui, (salt, "preview"), parts, 26.0, draw, look) {
         ordered_rows::strip(ui, |ui| {
-            let image = ui.add(egui::Image::new((texture, size)).shrink_to_fit());
+            // A picture wider than the strip gets smaller. None gets larger.
+            let fits = (ui.available_width() / size.x).min(1.0);
+            let image = ui.add(egui::Image::new((texture, size)).fit_to_exact_size(size * fits));
             let share = |text: &Text| text.text.ends_with('%');
             let limits = parts.iter().any(|part| match part {
                 Part::Bars { .. } => true,
@@ -768,6 +781,7 @@ pub(super) fn preview(
             }
         });
     }
+    custom
 }
 
 /// Something to draw. Equal parts draw the same picture.

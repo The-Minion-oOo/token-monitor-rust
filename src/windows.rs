@@ -4,6 +4,7 @@ mod activity_stage;
 mod advanced_settings;
 pub(crate) mod agent_limits;
 mod all_devices;
+mod amp_sync;
 mod android_sync;
 mod appearance;
 mod background_image;
@@ -52,10 +53,12 @@ mod export;
 pub(crate) mod file_picker;
 mod font_settings;
 mod footer;
+mod ghosts;
 mod glass;
 mod home;
 mod http;
 mod hub_receiver;
+pub(crate) mod imported;
 mod installed_tools;
 mod launch;
 mod limit_checks;
@@ -123,7 +126,7 @@ use crate::desktop_look::{Look, icons, paint};
 use crate::desktop_plugins::{
     self, DashboardPage, PageAction as PluginPageAction, Plugin, QuotaKind,
 };
-use crate::desktop_ui::{Compact, format_tokens};
+use crate::desktop_ui::Compact;
 use crate::history::{History, SessionDayError};
 use crate::hub::{self, Hub, HubSettings, history::dashboard::DerivedRange};
 use crate::live_rate;
@@ -165,6 +168,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic,
 const TITLE: &str = "Token Monitor Rust";
 
 enum Action {
+    /// Where a check holds the pointer, or that it lets go of it.
+    Pointer(Option<TestPointer>),
     Toggle,
     Shortcut,
     Show,
@@ -651,6 +656,20 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                     };
                     Action::SyncMethod(sync_settings::Method::Host, Some(port))
                 }
+                line if line.starts_with("cursor ") => {
+                    let mut at = line.split_ascii_whitespace().skip(1).map(str::parse);
+                    if let (Some(Ok(x)), Some(Ok(y))) = (at.next(), at.next()) {
+                        surface::place_cursor((x, y));
+                    }
+                    continue;
+                }
+                "pointer off" => Action::Pointer(None),
+                line if line.starts_with("pointer ") => {
+                    let Some(pointer) = TestPointer::parse(line) else {
+                        continue;
+                    };
+                    Action::Pointer(Some(pointer))
+                }
                 "settings-tray" => Action::SettingsTray,
                 "settings-window" => Action::SettingsWindow(settings::WindowSection::Main),
                 "settings-edge-dock" => Action::SettingsWindow(settings::WindowSection::EdgeDock),
@@ -1011,6 +1030,11 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 line if line.starts_with("capture-dashboard ") => {
                     let path = line["capture-dashboard ".len()..].into();
                     captures.save(&ctx, dashboard_window::id(), path);
+                    continue;
+                }
+                line if line.starts_with("capture-history ") => {
+                    let path = line["capture-history ".len()..].into();
+                    captures.save(&ctx, limits_view::history_viewport(), path);
                     continue;
                 }
                 "replay-setup" => Action::Setup(setup::Event::Replay),
@@ -2024,10 +2048,11 @@ impl ProjectView {
             }
         }
         if report.rows.is_empty() {
-            ui.label(desktop_locale::phrase(
-                ui,
-                "No project usage in this date range.",
-            ));
+            let reason = desktop_locale::phrase(ui, "No project usage in this period");
+            let muted = Look::of(ui).muted;
+            ui.small(RichText::new(reason).color(muted));
+            ui.add_space(7.0);
+            ghosts::projects(ui);
         } else if self.matches.is_empty() {
             ui.label(desktop_locale::phrase(ui, "No matching projects."));
         } else if !self.search.query.trim().is_empty() {
@@ -2232,6 +2257,10 @@ impl ProjectView {
                 }
             }
             if let Some((position, _, _)) = &expanded {
+                let line = viewport.detail_line(*position);
+                let line = egui::Rangef::new(origin.y + line.min, origin.y + line.max);
+                let edge = egui::Stroke::new(1.0, Look::of(ui).overlay(0.08));
+                ui.painter().vline(origin.x + 4.5, line, edge);
                 project_rows::draw_rule(
                     ui,
                     egui::Rangef::new(origin.x, origin.x + width),
@@ -2290,6 +2319,8 @@ struct SessionView {
     reset_scroll: bool,
     select_first: bool,
     home_target: Option<(Tool, String)>,
+    /// The dates Home had when it opened that session.
+    home_range: SessionRange,
     home_target_missing: bool,
     prompts: sessions::PromptRows,
     prompts_by_tokens: bool,
@@ -2315,6 +2346,16 @@ impl SessionView {
                         .iter()
                         .position(|row| row.session.tool == tool && row.session.id == id);
                     self.home_target_missing = self.selected.is_none();
+                    // The dates of Home stay when the session was active in them.
+                    let active = self
+                        .selected
+                        .and_then(|place| index.rows[place].session.last_active_ms)
+                        .and_then(DateTime::from_timestamp_millis)
+                        .map(|time| time.with_timezone(&Local).date_naive());
+                    let today = Local::now().date_naive();
+                    if active.is_some() && self.home_range.includes(today, active) {
+                        self.range = self.home_range;
+                    }
                     self.focus_details = self.selected.is_some();
                     self.search.focus = self.selected.is_none();
                     self.prompts.open_on_load = self.selected.is_some();
@@ -2330,7 +2371,8 @@ impl SessionView {
             .err();
     }
 
-    fn open_from_home(&mut self, target: Option<(Tool, String)>) {
+    /// `range` has the dates that Home shows.
+    fn open_from_home(&mut self, target: Option<(Tool, String)>, range: SessionRange) {
         self.selected = None;
         self.selected_claude_process = None;
         self.group = None;
@@ -2348,6 +2390,7 @@ impl SessionView {
         self.prompts = sessions::PromptRows::default();
         self.turns = None;
         self.home_target = target;
+        self.home_range = range;
         self.home_target_missing = false;
     }
 
@@ -2552,6 +2595,7 @@ struct TrayApp {
     tools_view: tools_usage::View,
     visible: bool,
     quitting: bool,
+    pointer: Option<TestPointer>,
     benchmark: bool,
     tray_start: bool,
     hide_after_frame: bool,
@@ -2781,6 +2825,7 @@ impl TrayApp {
             home_billing: None,
             refreshes: Vec::new(),
             workspace_views: workspace_views::Settings::open(&state_root, options.new_profile),
+            pointer: None,
             billing,
             page: Page::Usage,
             limits_opened: false,
@@ -3053,6 +3098,7 @@ impl TrayApp {
         let mut states: Vec<_> = self.codex_limits.state(codex, now).into_iter().collect();
         states.extend(self.claude_limits.state(claude, now));
         states.extend(self.limit_checks.states());
+        self.claude_limits.leave_out_known(&mut states, now);
         states.extend(self.limit_reports.states());
         let mut shown = self.limit_providers.shown();
         shown.retain(|entry| !self.limit_providers.rests(entry, &self.limit_credentials));
@@ -3343,6 +3389,7 @@ impl TrayApp {
         self.message = None;
         self.refresh_button.usage = self.collector.refresh();
         self.collection_settings.refresh_cursor();
+        self.collection_settings.refresh_amp();
         self.refresh_limits();
     }
 
@@ -3407,8 +3454,9 @@ impl TrayApp {
             && !returning_to_sessions
             && self.session_view.home_target.is_none()
         {
-            self.session_view.open_from_home(None);
-            self.session_view.range = self.period.session_range();
+            let range = self.period.session_range();
+            self.session_view.open_from_home(None, range);
+            self.session_view.range = range;
         }
         // Settings lies over the view, so a visit there keeps the way back.
         self.opened_from_home &= page == Page::Settings
@@ -4340,6 +4388,25 @@ impl TrayApp {
 
     /// What a page shows below its total.
     fn page_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame, page: Page) {
+        // Lists end just before the scroll bar.
+        let list = matches!(
+            page,
+            Page::Tools
+                | Page::Models
+                | Page::Projects
+                | Page::Devices
+                | Page::Subscriptions
+                | Page::TopUps
+                | Page::ProviderStatus
+        );
+        let mut area = ui.available_rect_before_wrap();
+        area.max.x -= if list { 2.0 } else { 0.0 };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+            self.page_content(ui, frame, page);
+        });
+    }
+
+    fn page_content(&mut self, ui: &mut Ui, frame: &eframe::Frame, page: Page) {
         match page {
             Page::Settings => self.settings_ui(ui, frame),
             Page::Sessions => {
@@ -4607,7 +4674,8 @@ impl TrayApp {
                 }
             };
             self.hub_receiver.local_sessions();
-            self.session_view.open_from_home(chosen);
+            self.session_view
+                .open_from_home(chosen, self.period.session_range());
             self.set_page(Page::Sessions, ui.ctx());
             self.opened_from_home = true;
             self.session_view.selected_claude_process = process;
@@ -4899,7 +4967,80 @@ impl TrayApp {
 
 const READINGS_AGE: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// The pointer of a check with generated data. The real one is elsewhere then.
+struct TestPointer {
+    dashboard: bool,
+    at: egui::Pos2,
+    /// Presses and releases that wait for a frame of their own.
+    buttons: Vec<bool>,
+    /// A pointer that rests sends nothing, so that hover cards open.
+    arrived: bool,
+}
+
+impl TestPointer {
+    /// `pointer main 120 40`, with `press`, `release` or both behind it.
+    fn parse(line: &str) -> Option<Self> {
+        let mut words = line.split_ascii_whitespace().skip(1);
+        let dashboard = match words.next()? {
+            "main" => false,
+            "dashboard" => true,
+            _ => return None,
+        };
+        let mut number = || {
+            words
+                .next()?
+                .parse::<f32>()
+                .ok()
+                .filter(|at| at.is_finite())
+        };
+        let at = egui::pos2(number()?, number()?);
+        let buttons = words.map(|word| match word {
+            "press" => Some(true),
+            "release" => Some(false),
+            _ => None,
+        });
+        Some(Self {
+            dashboard,
+            at,
+            buttons: buttons.collect::<Option<_>>()?,
+            arrived: false,
+        })
+    }
+
+    fn feed(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        if self.dashboard != (input.viewport_id == dashboard_window::id()) {
+            return;
+        }
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::PointerMoved(_)
+                    | egui::Event::PointerGone
+                    | egui::Event::PointerButton { .. }
+            )
+        });
+        if !std::mem::replace(&mut self.arrived, true) {
+            input.events.push(egui::Event::PointerMoved(self.at));
+        }
+        if !self.buttons.is_empty() {
+            input.events.push(egui::Event::PointerButton {
+                pos: self.at,
+                button: egui::PointerButton::Primary,
+                pressed: self.buttons.remove(0),
+                modifiers: egui::Modifiers::NONE,
+            });
+            ctx.request_repaint_of(input.viewport_id);
+        }
+    }
+}
+
 impl eframe::App for TrayApp {
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        if let Some(pointer) = &mut self.pointer {
+            pointer.feed(ctx, input);
+        }
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         self.chrome.clear()
     }
@@ -4954,6 +5095,18 @@ impl eframe::App for TrayApp {
         );
         if let Some(wait) = next_sync {
             ctx.request_repaint_after(wait);
+        }
+        let wake = ctx.clone();
+        let (next_sync, came) =
+            self.collection_settings
+                .sync_amp(!self.benchmark && !self.quitting, move || {
+                    wake.request_repaint_of(egui::ViewportId::ROOT);
+                });
+        if let Some(wait) = next_sync {
+            ctx.request_repaint_after(wait);
+        }
+        if came {
+            self.collector.refresh();
         }
         self.retry_session_settings(ctx);
         self.release_check.poll(ctx);
@@ -5325,6 +5478,13 @@ impl eframe::App for TrayApp {
                 Action::Reveal => self.set_visible(ctx, true),
                 Action::PreviewBubble(bounds) => self.preview_from_bubble(ctx, bounds),
                 Action::CollectionChange(change) => self.change_collection(change, ctx),
+                Action::Pointer(pointer) => {
+                    if self.benchmark {
+                        self.pointer = pointer;
+                        ctx.request_repaint();
+                        ctx.request_repaint_of(dashboard_window::id());
+                    }
+                }
                 Action::Settings
                 | Action::SettingsGeneral
                 | Action::SettingsTray
@@ -6859,7 +7019,7 @@ mod tests {
             range: SessionRange::Today,
             ..SessionView::default()
         };
-        view.open_from_home(Some((Tool::Codex, "fixture".into())));
+        view.open_from_home(Some((Tool::Codex, "fixture".into())), SessionRange::Today);
         assert!(view.search.query.is_empty() && view.tool.is_none());
         assert!(view.range == SessionRange::AllDates);
         view.update(Ok(SessionIndex::new(
@@ -6872,7 +7032,19 @@ mod tests {
         )));
         assert_eq!(view.selected, Some(2));
         assert!(view.focus_details);
-        view.open_from_home(Some((Tool::Codex, "gone".into())));
+        // A session that was active in the dates of Home keeps them.
+        for (active, range) in [
+            (Some(Local::now().timestamp_millis()), SessionRange::Today),
+            (Some(0), SessionRange::AllDates),
+        ] {
+            let target = Some((Tool::Codex, "fixture".into()));
+            view.open_from_home(target, SessionRange::Today);
+            let mut row = session(Tool::Codex, "fixture");
+            row.last_active_ms = active;
+            view.update(Ok(SessionIndex::new(vec![row], BTreeMap::new())));
+            assert!(view.selected.is_some() && view.range == range);
+        }
+        view.open_from_home(Some((Tool::Codex, "gone".into())), SessionRange::Today);
         view.update(Ok(SessionIndex::new(
             vec![session(Tool::Claude, "gone")],
             BTreeMap::new(),

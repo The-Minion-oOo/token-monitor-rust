@@ -19,6 +19,7 @@ use crate::desktop_look::rows;
 use accounts::{Action, Beside, Choice, Profiles};
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{Context, Ui};
+use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -69,6 +70,8 @@ pub(super) struct Limits {
     /// A timed read that keeps the last reading on screen until it finishes.
     polling: Option<Request>,
     attempted: Option<Instant>,
+    /// The key of the account Claude Code uses, and when it was read.
+    account_key: RefCell<claude::OwnKey>,
     timing: Timing,
     /// Keep checking while the page is closed.
     background: bool,
@@ -164,7 +167,11 @@ pub(super) fn read_beside(
 impl rpc::Snapshot {
     fn quota(&self, provider: Provider, max_age: TimeDelta) -> Quota {
         let windows = self.windows.iter().map(|window| {
-            Window::timed(window.minutes, window.used, window.reset).pool(window.bucket.as_deref())
+            let bucket = window.bucket.as_deref();
+            let mut shown = Window::timed(window.minutes, window.used, window.reset).pool(bucket);
+            // The week of a single model counts like the others. Codex has additional pools.
+            shown.extra &= provider == Provider::CODEX;
+            shown
         });
         let mut quota = Quota::read(provider, self.checked, max_age, windows);
         let key = self.account.as_ref();
@@ -226,6 +233,7 @@ impl Limits {
             settings,
             polling: None,
             attempted: None,
+            account_key: RefCell::default(),
             timing: Timing::default(),
             signed_out: None,
             background: false,
@@ -853,6 +861,30 @@ impl Limits {
                 account: self.accounts.as_ref().map(Profiles::active_slot),
             }
         })
+    }
+
+    /// Leaves out what Claude Code says about an account that claude.ai tells more about.
+    pub(super) fn leave_out_known(&self, states: &mut Vec<ProviderState>, now: DateTime<Utc>) {
+        let current = |state: &ProviderState| {
+            let quota = state.quota.as_ref().filter(|_| state.account.is_some());
+            quota.and_then(|quota| quota.current(now))
+        };
+        let web = states
+            .iter()
+            .filter(|state| state.provider != self.provider());
+        let web = web.filter(|state| state.provider.entry().id == self.provider().entry().id);
+        let quotas: Vec<_> = web.filter_map(current).collect();
+        if quotas.is_empty() {
+            return;
+        }
+        let Some(own) = self.account_key.borrow_mut().current(&self.home) else {
+            return;
+        };
+        let accounts = quotas.iter().flat_map(|quota| &quota.accounts);
+        let mut keys = accounts.filter_map(|account| account.key.as_ref());
+        if keys.any(|account| account.key == own) {
+            states.retain(|state| state.provider != self.provider());
+        }
     }
 
     /// Whether the readings are of the profile Codex itself uses, not of an added one.

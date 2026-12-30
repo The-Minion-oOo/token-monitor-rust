@@ -206,7 +206,7 @@ pub(super) fn caption_in(
         start = rect.right() + 6.0;
     }
     let (detail, color) = detail;
-    let below = pos2(left, middle + scaled(ui, 8.5));
+    let below = pos2(left, middle + scaled(ui, 7.0));
     let width = area.width();
     drawer::text(ui, below, at, detail, font(ui, sizes[1]), color, width);
 }
@@ -241,7 +241,7 @@ pub(super) fn reading(
     let (value_at, note_at) = if note.is_empty() {
         (0.0, 0.0)
     } else {
-        (scaled(ui, 8.0), scaled(ui, 10.0))
+        (scaled(ui, 8.0), scaled(ui, 6.5))
     };
     let value_at = right - vec2(0.0, value_at);
     let left = ending(ui, value_at, value, bold_font(ui, size), look.text);
@@ -1019,7 +1019,14 @@ pub(super) fn callout(ui: &mut Ui, size: f32) -> Option<Press> {
             ui.label(bold(ui, phrase(ui, "Track your AI subscriptions")).size(size));
             let about = "Record recurring plans, plan history, top-ups and custom services, \
                          with optional Limits account binding and value tracking.";
-            rows::note(ui, about);
+            let about = RichText::new(phrase(ui, about)).size(scaled(ui, 11.0));
+            let about = about
+                .color(Look::of(ui).muted)
+                .line_height(Some(scaled(ui, 16.0)));
+            ui.scope(|ui| {
+                ui.set_max_width(ui.available_width().min(290.0));
+                ui.add(egui::Label::new(about).wrap());
+            });
             ui.add_space(10.0);
             if add_button(ui) {
                 press = Some(Press::Add);

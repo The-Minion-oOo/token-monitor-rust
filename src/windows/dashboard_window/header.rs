@@ -116,10 +116,13 @@ pub(super) fn draw(
 ) -> bool {
     let rendered_pane = *pane;
     let language = desktop_locale::language(ui);
+    // The tabs give up room first, so that more of the date buttons fit.
+    let narrow = ui.ctx().viewport_rect().width() <= 800.0;
+    let padding = if narrow { -6.0 } else { 4.0 };
     let tab = |value, label| Tab {
         value,
         label,
-        width: rows::segment_width(ui, LABEL, label) + 4.0,
+        width: rows::segment_width(ui, LABEL, label) + padding,
     };
     let mut tabs = vec![
         tab(Pane::Overview, language.text(Text::Overview)),
@@ -158,7 +161,7 @@ pub(super) fn draw(
             );
         (text.size().x + 2.0 * ui.spacing().button_padding.x + 2.0)
             .ceil()
-            .clamp(60.0, 240.0)
+            .clamp(60.0, if narrow { 132.0 } else { 240.0 })
             .min((ui.available_width() - 350.0).max(60.0))
     });
     let brand_width = BRAND_SIZE

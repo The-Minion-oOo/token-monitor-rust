@@ -61,7 +61,7 @@ const fn cli(id: &'static str, label: &'static str, adapters: &'static [&'static
 }
 
 pub(super) const CATALOG: [Entry; 38] = [
-    entry(CLAUDE, "Claude", &[]),
+    entry(CLAUDE, "Claude", &["claude-web"]),
     entry(CODEX, "Codex", &[]),
     entry(
         "opencode",
@@ -680,8 +680,8 @@ impl Providers {
     /// Whether every saved account of a provider is paused, so nothing is shown of it.
     pub(super) fn rests(&self, entry: &Entry, credentials: &Credentials) -> bool {
         let mut saved = accounts(entry, credentials).peekable();
-        // Muse Code goes on when its web session is paused.
-        entry.id != "muse"
+        // Claude Code and Muse Code go on when their web sessions are paused.
+        !matches!(entry.id, CLAUDE | "muse")
             && saved.peek().is_some()
             && saved.all(|record| self.is_paused(record.id))
     }

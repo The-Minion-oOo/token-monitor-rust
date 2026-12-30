@@ -273,8 +273,47 @@ impl TextSize {
 const DEFAULT_GLASS_OPACITY: u8 = 35;
 const DEFAULT_BACKGROUND_IMAGE_OPACITY: u8 = 28;
 
+fn tint_alpha(percent: u8) -> u8 {
+    ((u16::from(percent) * 255 + 50) / 100) as u8
+}
+
 fn depth_id() -> egui::Id {
     egui::Id::unique("windows-glass-depth")
+}
+
+/// The glass of the widget, for the windows that follow it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Glass {
+    pub blur: bool,
+    /// How much of the background colour is left.
+    pub alpha: u8,
+}
+
+impl Glass {
+    #[cfg(test)]
+    pub const SOLID: Self = Self {
+        blur: false,
+        alpha: 255,
+    };
+
+    fn id() -> egui::Id {
+        egui::Id::unique("windows-widget-glass")
+    }
+
+    /// Plain while Windows shows no transparency.
+    pub(super) fn of(ctx: &Context) -> Self {
+        let saved: Self = ctx
+            .data(|data| data.get_temp(Self::id()))
+            .unwrap_or_default();
+        if super::dashboard_backdrop::transparency_allowed() {
+            saved
+        } else {
+            Self {
+                alpha: 255,
+                ..Self::default()
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -411,7 +450,14 @@ impl Profile {
             ThemePreference::Dark
         });
         self.text_size.apply(ctx);
-        ctx.data_mut(|data| data.insert_temp(depth_id(), self.glass_depth));
+        let glass = Glass {
+            blur: self.system_glass,
+            alpha: tint_alpha(self.glass_opacity),
+        };
+        ctx.data_mut(|data| {
+            data.insert_temp(depth_id(), self.glass_depth);
+            data.insert_temp(Glass::id(), glass);
+        });
         detail_tokens::configure(
             ctx,
             self.detail_tokens_use_compact_units,
@@ -549,7 +595,7 @@ impl Settings {
     }
 
     pub(super) fn glass_tint_alpha(&self) -> u8 {
-        ((u16::from(self.draft.glass_opacity) * 255 + 50) / 100) as u8
+        tint_alpha(self.draft.glass_opacity)
     }
 
     /// The material, the theme and the accent in use, as the setup window names them.
@@ -789,8 +835,9 @@ impl Settings {
 
     /// Returns whether a code was applied.
     fn code_ui(&mut self, ui: &mut Ui, language: Language, colors: theme::Colors) -> bool {
-        ui.add_space(4.0);
-        let label = ui.label(language.text(Text::ThemeCode));
+        ui.add_space(9.0);
+        let muted = Look::of(ui).muted;
+        let label = ui.colored_label(muted, language.text(Text::ThemeCode));
         let mut code = self
             .code
             .edited
@@ -801,13 +848,13 @@ impl Settings {
             let copy = language.text(Text::ThemeCodeCopy);
             let paste = language.text(Text::ThemeCodeApply);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let pasted = rows::icon_button(ui, icons::PASTE, paste).clicked();
+                let pasted = rows::field_button(ui, icons::PASTE, paste).clicked();
                 if pasted {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                     self.code.pasting = 3;
                 }
-                let copied = rows::icon_button(ui, icons::COPY, copy).clicked();
+                let copied = rows::field_button(ui, icons::COPY, copy).clicked();
                 if copied {
                     ui.ctx().copy_text(code.clone());
                     self.code.status = Some((Text::ThemeCodeCopied, true));
@@ -985,7 +1032,7 @@ impl Settings {
         let overrides = &mut self.draft.theme.vendor_colors;
         let shown = self.show_colors.take();
         let title = language.text(Text::VendorColors);
-        let header = rows::fold_card(ui, title, "", shown, |ui| {
+        let header = rows::plain_fold_card(ui, title, shown, |ui| {
             let label = language.text(Text::ResetBrand);
             note(ui, language.text(Text::VendorColorsNote));
             if overrides.iter().any(Option::is_some) && reset(ui, label) {
@@ -1008,6 +1055,8 @@ impl Settings {
                         let undo = saved.is_some().then_some(label);
                         let color = saved.unwrap_or(brand);
                         ui.push_id(id, |ui| {
+                            // These rows have no lines between them.
+                            ui.data_mut(|data| data.insert_temp(rows::divider_id(), false));
                             if let Some(color) = color_row(ui, name, color, brand, undo) {
                                 *saved = (color != brand).then_some(color);
                             }
@@ -1104,6 +1153,7 @@ fn color_row(
     let pressed = row(ui, name, undo, 32.0, |ui, _| {
         edited = color_picker::swatch(ui, name, color);
     });
+    ui.add_space(-4.0);
     if pressed { Some(base) } else { edited }
 }
 
@@ -1920,17 +1970,20 @@ mod tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(292.0, 4000.0));
             let check = |name: &str, draw: &mut dyn FnMut(&mut Ui)| {
                 for _ in 0..3 {
-                    let mut width = 0.0;
+                    let (mut width, mut left) = (0.0, 0.0);
                     let input = egui::RawInput {
                         screen_rect: Some(screen),
                         ..Default::default()
                     };
                     let mut output = ctx.run_ui(input, |ui| {
+                        let edge = ui.max_rect().left();
                         draw(ui);
                         width = ui.min_rect().right();
+                        left = ui.min_rect().left() - edge;
                     });
                     output.textures_delta.clear();
                     assert!(width <= 292.5, "{language:?} {name} {width}");
+                    assert!(left >= -0.5, "{language:?} {name} {left}");
                     for shape in &output.shapes {
                         let egui::epaint::Shape::Text(text) = &shape.shape else {
                             continue;

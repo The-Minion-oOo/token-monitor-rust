@@ -9,8 +9,11 @@ use super::home::{section_open, usage_lines::heading};
 use super::subscriptions::Event;
 use crate::desktop_locale::{self, Text, phrase};
 use crate::desktop_look::{Look, font, icons};
-use chrono::Days;
-use eframe::egui::{Align2, Rect, RichText, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
+use chrono::{Days, NaiveDate};
+use eframe::egui::{
+    Align2, Galley, Rect, RichText, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
+};
+use std::sync::Arc;
 
 /// The payments listed below the line.
 const ROWS: usize = 3;
@@ -120,20 +123,76 @@ pub(super) fn runway(ui: &mut Ui, upcoming: &[Event], data: Data<'_>) {
             painter.galley(rect.min, more, look.muted);
         }
     }
-    let date = |days| {
-        let day = today.checked_add_days(Days::new(days));
-        day.map_or_else(String::new, |day| language.named_date(day, today))
+    let area = area.with_min_y(track.bottom() + 4.0);
+    for (place, text) in dates(ui, area, at(horizon / 2), today) {
+        painter.galley(place.min, text, look.muted);
+    }
+}
+
+/// Today, the day in the middle and the last one, below the line. In a narrow window long dates
+/// would run into each other, so they go without the year.
+fn dates(ui: &Ui, area: Rect, middle: f32, today: NaiveDate) -> [(Rect, Arc<Galley>); 3] {
+    let language = desktop_locale::language(ui);
+    let (font, color) = (font(ui, 9.0), Look::of(ui).muted);
+    let labels = |years: bool| {
+        let date = |days| {
+            let day = today.checked_add_days(Days::new(days));
+            day.map_or_else(String::new, |day| {
+                language.named_date(day, if years { today } else { day })
+            })
+        };
+        let first = language.phrase("Today").to_owned();
+        [
+            (area.left(), Align2::LEFT_TOP, first),
+            (middle, Align2::CENTER_TOP, date(HORIZON / 2)),
+            (area.right(), Align2::RIGHT_TOP, date(HORIZON)),
+        ]
+        .map(|(x, align, text)| {
+            let text = ui.painter().layout_no_wrap(text, font.clone(), color);
+            (align.anchor_size(pos2(x, area.top()), text.size()), text)
+        })
     };
-    let top = track.bottom() + 4.0;
-    for (x, align, text) in [
-        (
-            area.left(),
-            Align2::LEFT_TOP,
-            language.phrase("Today").to_owned(),
-        ),
-        (at(horizon / 2), Align2::CENTER_TOP, date(HORIZON / 2)),
-        (area.right(), Align2::RIGHT_TOP, date(HORIZON)),
-    ] {
-        painter.text(pos2(x, top), align, text, small.clone(), look.muted);
+    let whole = labels(true);
+    if apart(&whole) { whole } else { labels(false) }
+}
+
+fn apart<T>(labels: &[(Rect, T)]) -> bool {
+    let mut pairs = labels.windows(2);
+    pairs.all(|pair| pair[0].0.right() + 4.0 <= pair[1].0.left())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop_locale::Language;
+    use eframe::egui;
+
+    #[test]
+    fn the_dates_stay_apart_in_a_narrow_window_in_every_language() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+        for language in [
+            Language::English,
+            Language::TraditionalChinese,
+            Language::SimplifiedChinese,
+            Language::Korean,
+            Language::Japanese,
+            Language::Portuguese,
+            Language::Spanish,
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let ctx = egui::Context::default();
+            let mut locale = desktop_locale::Settings::open(folder.path(), &ctx, true);
+            locale.choose(language, &ctx);
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let area = Rect::from_min_size(pos2(14.0, 0.0), vec2(212.0, 60.0));
+                    let shown = dates(ui, area, area.center().x, today);
+                    let texts = shown.each_ref().map(|(_, text)| text.text().to_owned());
+                    assert!(apart(&shown), "{language:?} {texts:?}");
+                    assert!(texts.iter().all(|text| !text.is_empty()));
+                });
+                output.textures_delta.clear();
+            }
+        }
     }
 }

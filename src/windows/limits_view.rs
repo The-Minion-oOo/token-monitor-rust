@@ -144,6 +144,8 @@ fn in_order<'a>(
     })
 }
 
+pub(super) use history::viewport as history_viewport;
+
 /// One account of a provider with its last reading. A provider without a reading has one
 /// row that says why.
 #[derive(Clone, Debug, PartialEq)]
@@ -1063,9 +1065,14 @@ fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect
         let origin = account
             .details()
             .and_then(|account| account.origin.as_ref());
+        let own = match account.provider {
+            // Its own program answers, whatever the way to ask it is called.
+            Provider::CODEX => "CLI",
+            provider => provider.source(),
+        };
         // An old reading only says which device it is from.
         let source = origin
-            .map_or(Some(account.provider.source()), |origin| origin.source)
+            .map_or(Some(own), |origin| origin.source)
             .filter(|_| !stale);
         let device = origin.and_then(|origin| origin.device.as_deref());
         for part in source
@@ -1101,7 +1108,7 @@ fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect
         );
         hint.on_hover_text(phrase(ui, problem));
     }
-    Rect::from_center_size(egui::pos2(end + 12.0, rect.center().y), vec2(10.0, 10.0))
+    Rect::from_center_size(egui::pos2(end + 9.0, rect.center().y), vec2(10.0, 10.0))
 }
 
 fn window_title(
@@ -1393,7 +1400,12 @@ const DETAILS: [&str; 20] = [
     "Monthly tool allowance",
 ];
 
-fn reset_text(language: Language, end: End, reset: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub(super) fn reset_text(
+    language: Language,
+    end: End,
+    reset: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> String {
     let (over, later) = match end {
         End::Reset => ("Reset now", "Reset {value}"),
         End::Expiry => ("Expires now", "Expires {value}"),

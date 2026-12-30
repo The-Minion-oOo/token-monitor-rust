@@ -1,5 +1,5 @@
-use super::super::{BenchmarkEvent, emit_benchmark, format_tokens, session_settings};
-use crate::desktop_locale::{Text, fill, phrase, text, tokens_label};
+use super::super::{BenchmarkEvent, emit_benchmark, session_settings};
+use crate::desktop_locale::{Text, fill, language, phrase, text, tokens_label};
 use crate::desktop_look::marks::{self, Mark};
 use crate::hub_client::{Connection, NamedRange, SessionReport, SessionRequest, State, Status};
 use crate::usage::Tool;
@@ -269,7 +269,7 @@ fn name(range: NamedRange) -> Text {
 }
 
 fn show(ui: &mut Ui, report: &SessionReport) {
-    ui.heading(tokens_label(ui, format_tokens(report.total)));
+    ui.heading(tokens_label(ui, language(ui).count(report.total)));
     let dates: [(&str, &dyn Display); 2] = [("first", &report.start), ("last", &report.end)];
     ui.small(fill(ui, "{first} through {last}", &dates));
     if report.rows.is_empty() {
@@ -298,7 +298,7 @@ fn show(ui: &mut Ui, report: &SessionReport) {
                         if let Some(model) = &row.model {
                             ui.small(model);
                         }
-                        ui.small(tokens_label(ui, format_tokens(row.tokens)));
+                        ui.small(tokens_label(ui, language(ui).count(row.tokens)));
                     });
                 });
             }

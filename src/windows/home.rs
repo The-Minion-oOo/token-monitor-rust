@@ -1,4 +1,4 @@
-mod date_tabs;
+pub(super) mod date_tabs;
 pub(super) mod model_rows;
 pub(super) mod session_rows;
 pub(super) mod tool_rows;
@@ -344,6 +344,69 @@ fn place_sessions(layout: &mut Value) {
     let place = place.unwrap_or(order.len());
     let hidden = layout["sessionsHidden"] == true;
     insert(layout, place, Section::Sessions, hidden);
+}
+
+/// The layout of a Home from Token Monitor's Electron app, whose activity is one section, and how
+/// many sections it shows. The trend of this app comes right after it.
+pub(super) fn imported(
+    order: Option<Vec<&str>>,
+    hidden: Option<Vec<&str>>,
+    source: &serde_json::Map<String, Value>,
+) -> Option<(Value, usize)> {
+    if order.is_none() && hidden.is_none() {
+        return None;
+    }
+    let sections = |names: Vec<&str>| -> Vec<Section> {
+        let known = |name| {
+            Some(match name {
+                "limits" => vec![Section::Limits],
+                "tool" => vec![Section::Tools],
+                "model" => vec![Section::Models],
+                "session" => vec![Section::Sessions],
+                "device" => vec![Section::Devices],
+                "trends" => vec![Section::Activity, Section::Trends],
+                "subscriptions" => vec![Section::Subscriptions],
+                _ => return None,
+            })
+        };
+        names.into_iter().filter_map(known).flatten().collect()
+    };
+    let mut layout = Layout::default();
+    let mut places = Vec::new();
+    for section in sections(order.unwrap_or_default()).into_iter().chain(ORDER) {
+        if !places.contains(&section) {
+            places.push(section);
+        }
+    }
+    layout.order = places.try_into().ok()?;
+    layout.hidden = match hidden.map(sections) {
+        Some(hidden) => layout.order.map(|section| hidden.contains(&section)),
+        None => layout.order.map(|section| {
+            let place = ORDER.iter().position(|known| *known == section);
+            place.is_some_and(|place| DEFAULT_HIDDEN[place])
+        }),
+    };
+    if layout.hidden == [true; ORDER.len()] {
+        return None;
+    }
+    let count = |key: &str| row_count(&source.get("homeModuleCounts")?[key]);
+    layout.tool_rows = count("tool").unwrap_or(layout.tool_rows);
+    layout.model_rows = count("model").unwrap_or(layout.model_rows);
+    layout.session_rows = count("session").unwrap_or(layout.session_rows);
+    layout.device_rows = count("device").unwrap_or(layout.device_rows);
+    let text = |key: &str| source.get(key).and_then(Value::as_str);
+    layout.detailed_sessions = text("homeSessionDisplayMode") == Some("detailed");
+    if text("heatmapMetric") == Some("tokens") {
+        layout.heatmap_metric = Metric::Tokens;
+    }
+    let period = |value: &Value| serde_json::from_value::<Period>(value.clone()).ok();
+    if let Some(middle) = source.get("periodMonthMode").and_then(period)
+        && Period::MIDDLE.contains(&middle)
+    {
+        layout.middle_range = middle;
+    }
+    let shown = layout.hidden.iter().filter(|hidden| !**hidden).count();
+    Some((layout.to_file().ok()?, shown))
 }
 
 /// Adds the sections of [`LATER`] to a layout with its sessions in place.
@@ -897,7 +960,9 @@ impl Settings {
         let id = ui.scope_id().with("open");
         let mut open = summary.is_some() && ui.data(|data| data.get_temp(id)).unwrap_or(false);
         let size = egui::vec2(ui.available_width(), 36.0);
-        let (row, whole) = ui.allocate_exact_size(size, egui::Sense::hover());
+        // The row moves from anywhere, not only by its handle.
+        let (row, whole) = ui.allocate_exact_size(size, egui::Sense::drag());
+        whole.dnd_set_drag_payload(section);
         if index > 0 {
             let line = egui::Stroke::new(1.0, look.line(0.08));
             ui.painter().hline(row.x_range(), row.top(), line);
@@ -1205,6 +1270,32 @@ mod tests {
         assert!(settings.set_middle_date_tab(Last30, &mut selected).is_err());
         assert_eq!(settings.middle_range(), Week);
         assert_eq!(selected, Week);
+    }
+
+    #[test]
+    fn a_section_moves_from_anywhere_in_its_row() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        let before = settings.draft.order;
+        let row = |index: f32| egui::pos2(60.0, index * 36.0 + 18.0);
+        let mut moved = None;
+        let mut opened = false;
+        for to in [row(2.0) + egui::vec2(0.0, 10.0), row(0.0)] {
+            ordered_rows::dragged(row(0.0), to, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (index, section) in before.into_iter().enumerate() {
+                    ui.push_id(index, |ui| {
+                        let (open, movement) = settings.section_row(ui, index, section);
+                        moved = moved.or(movement);
+                        opened |= open;
+                    });
+                }
+            });
+        }
+        assert_eq!(moved, Some((0, 2)));
+        // A press without moving still opens the options.
+        assert!(opened);
+        assert_eq!(settings.draft.hidden, Layout::default().hidden);
     }
 
     #[test]

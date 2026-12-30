@@ -21,7 +21,7 @@ pub enum SessionRange {
 }
 
 impl SessionRange {
-    fn includes(self, today: NaiveDate, date: Option<NaiveDate>) -> bool {
+    pub(crate) fn includes(self, today: NaiveDate, date: Option<NaiveDate>) -> bool {
         self.bounds(today)
             .is_none_or(|(first, last)| date.is_some_and(|date| (first..=last).contains(&date)))
     }

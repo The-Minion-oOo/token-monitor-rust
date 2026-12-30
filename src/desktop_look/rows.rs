@@ -70,7 +70,7 @@ pub(crate) fn no_line(ui: &mut Ui) {
     set_above(ui, false, 0);
 }
 
-fn divider_id() -> Id {
+pub(crate) fn divider_id() -> Id {
     Id::unique("settings-row-divider")
 }
 
@@ -362,10 +362,10 @@ fn frame_with<R>(
 /// mark while the surface is on.
 pub(crate) fn hero(ui: &mut Ui, title: &str, intro: &str, summary: &str, enabled: &mut bool) {
     let [title, intro] = [title, intro].map(|text| phrase(ui, text));
-    frame(ui, |ui| {
+    text_frame(ui, |ui| {
         let right = ui.max_rect().right();
         let text = ui.vertical(|ui| {
-            ui.set_max_width(ui.available_width() - 46.0);
+            ui.set_max_width(ui.available_width() - 42.0);
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.spacing_mut().interact_size.y = 0.0;
             ui.horizontal(|ui| {
@@ -380,7 +380,9 @@ pub(crate) fn hero(ui: &mut Ui, title: &str, intro: &str, summary: &str, enabled
             });
             note(ui, if *enabled { summary } else { intro });
         });
-        let middle = text.response.rect.center().y;
+        // A long intro leaves the switch at its first lines.
+        let text = text.response.rect;
+        let middle = text.center().y.min(text.top() + 16.0);
         let place = Rect::from_center_size(egui::pos2(right - 20.0, middle), vec2(40.0, 24.0));
         let end = Layout::right_to_left(Align::Center);
         let mut end = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(end));
@@ -643,6 +645,8 @@ fn row_as(
         let quiet = in_sheet(ui).then(|| Look::of(ui).readable());
         let color = quiet.unwrap_or_else(|| ui.visuals().text_color());
         let title = ui.colored_label(color, title).id;
+        // The arrow stands close to its title.
+        ui.spacing_mut().item_spacing.x = 0.0;
         let pressed = undo.is_some_and(|label| icon_button(ui, icons::UNDO, label).clicked());
         (title, pressed)
     };
@@ -657,8 +661,12 @@ fn row_as(
             // A menu cuts its text when it has only its own width.
             place.min.x -= 12.0;
             let layout = Layout::right_to_left(Align::Center);
-            let place = egui::UiBuilder::new().max_rect(place).layout(layout);
-            ui.scope_builder(place, |ui| control(ui, title));
+            let left = ui.max_rect().left();
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(layout));
+            control(&mut child, title);
+            // The room for the text is not part of the row, which would grow to the left by it.
+            let used = child.min_rect();
+            ui.allocate_rect(used.with_min_x(used.left().max(left)), Sense::hover());
         } else {
             ui.horizontal_wrapped(|ui| control(ui, title));
         }
@@ -871,6 +879,7 @@ pub(crate) fn choices_with_reset<T: Copy + PartialEq>(
     set_above(ui, true, 1);
     let row = |ui: &mut Ui| {
         ui.label(phrase(ui, label));
+        ui.spacing_mut().item_spacing.x = 0.0;
         let reset = undo.is_some_and(|label| icon_button(ui, icons::UNDO, label).clicked());
         ui.spacing_mut().item_spacing.x = 2.0;
         let space = ui.available_size_before_wrap().x - width;
@@ -881,7 +890,10 @@ pub(crate) fn choices_with_reset<T: Copy + PartialEq>(
         }
         (pills(ui, value, options), reset)
     };
-    of_height(ui, SWITCH_ROW, |ui| ui.horizontal_wrapped(row).inner)
+    // Above its options the label takes less room than beside them.
+    let beside = text_width(ui, phrase(ui, label)) + width + 10.0 < ui.available_width();
+    let height = if beside { SWITCH_ROW } else { SWITCH_ROW - 8.0 };
+    of_height(ui, height, |ui| ui.horizontal_wrapped(row).inner)
 }
 
 fn pills<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
@@ -1166,7 +1178,7 @@ pub(crate) fn text_edit(text: &mut String) -> egui::TextEdit<'_> {
 
 /// A labeled text field across the whole card.
 pub(crate) fn field(ui: &mut Ui, label: &str, text: egui::TextEdit<'_>) -> Response {
-    let title = ui.label(phrase(ui, label));
+    let title = ui.colored_label(Look::of(ui).muted, phrase(ui, label));
     ui.add(text.desired_width(f32::INFINITY))
         .labelled_by(title.id)
 }
@@ -1419,7 +1431,7 @@ pub(crate) fn disclosure(
     let left = rect.left() + indent;
     let title_width = title.size().x;
     place(title, left);
-    let badge = (!badge.is_empty()).then(|| tag(ui, badge, room - title_width - 20.0));
+    let badge = (!badge.is_empty()).then(|| tag(ui, badge, room - title_width - 17.0));
     if let Some(badge) = badge.filter(|badge| badge.size().x > 0.0) {
         let left = left + title_width + 14.0;
         let rect = Rect::from_min_max(
@@ -1489,9 +1501,31 @@ pub(crate) fn fold_card(
     open: Option<bool>,
     add: impl FnOnce(&mut Ui),
 ) -> Fold {
+    let text = caption(ui, title, Look::of(ui).muted.gamma_multiply(0.9));
+    titled_fold_card(ui, title, text, detail, open, add)
+}
+
+/// Like [`fold_card`] with a title in small letters.
+pub(crate) fn plain_fold_card(
+    ui: &mut Ui,
+    title: &str,
+    open: Option<bool>,
+    add: impl FnOnce(&mut Ui),
+) -> Fold {
+    let text = RichText::new(phrase(ui, title)).color(Look::of(ui).muted);
+    titled_fold_card(ui, title, text, "", open, add)
+}
+
+fn titled_fold_card(
+    ui: &mut Ui,
+    title: &str,
+    text: RichText,
+    detail: &str,
+    open: Option<bool>,
+    add: impl FnOnce(&mut Ui),
+) -> Fold {
     frame_with(ui, [10, 3, 3], LINE, None, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let text = caption(ui, title, Look::of(ui).muted.gamma_multiply(0.9));
         fold(ui, title, text, detail, open, 22.0, |ui| {
             style(ui);
             add(ui);

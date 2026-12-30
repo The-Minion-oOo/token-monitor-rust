@@ -3,12 +3,13 @@ use crate::desktop_look::rows::{
     BUTTON_ROW, card_with, divider, fold_row, menu_with, note, of_height, pill, row_end, rule,
     switch_row, text_width,
 };
-use crate::desktop_look::{Look, bold, bordered, icons, outlined};
+use crate::desktop_look::{Look, bold, bold_font, bordered, font, icons, outlined};
 use crate::outbound::Policy;
 use crate::profile_json;
 use chrono::{DateTime, Utc};
 use eframe::egui::{
-    self, Context, Rect, Response, Role, Sense, Stroke, Ui, Vec2, ViewportId, WidgetInfo, pos2,
+    self, Color32, Context, Rect, Response, Role, Sense, Stroke, Ui, Vec2, ViewportId, WidgetInfo,
+    pos2,
 };
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, LINK, RETRY_AFTER};
@@ -34,6 +35,8 @@ const BODY_CHARS: usize = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
 /// How many of the skipped releases show their notes.
 const SHOWN: usize = 20;
+/// The blue of the button, in every theme.
+const NEWS: Color32 = Color32::from_rgb(115, 189, 245);
 const FIRST_CHECK: Duration = Duration::from_secs(15);
 const NEXT_CHECK: Duration = Duration::from_secs(2 * 60 * 60);
 
@@ -418,17 +421,31 @@ impl Settings {
         let width = (ui.ctx().content_rect().width() - 24.0).min(320.0) - 24.0;
         ui.set_width(width.max(160.0));
         let mut dismissed = false;
+        let muted = Look::of(ui).muted;
+        let text = egui::RichText::new(phrase(ui, "Dismiss this version"));
+        let text = text.font(font(ui, 9.5)).color(muted);
+        let text = egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        );
         ui.horizontal(|ui| {
-            ui.label(bold(ui, title));
-            let text = phrase(ui, "Dismiss this version");
-            row_end(ui, text_width(ui, text), |ui| {
-                let text = egui::RichText::new(text).small();
+            let room = ui.available_width() - text.size().x - 10.0;
+            ui.vertical(|ui| {
+                ui.set_width(room.max(0.0));
+                ui.add(egui::Label::new(bold(ui, title)).wrap());
+            });
+            row_end(ui, text.size().x, |ui| {
+                ui.spacing_mut().button_padding.x = 0.0;
                 dismissed = ui.add(egui::Button::new(text).frame(false)).clicked();
             });
         });
         note(ui, fill(ui, "You have {tag}", &[("tag", &VERSION)]));
         let height = (ui.ctx().content_rect().height() - 140.0).clamp(60.0, 380.0);
-        let area = egui::ScrollArea::vertical().max_height(height);
+        // The card can be higher than it was when it opened.
+        let area = egui::ScrollArea::vertical();
+        let area = area.max_height(height).min_scrolled_height(height);
         area.show(ui, |ui| self.notes(ui));
         dismissed
     }
@@ -445,7 +462,7 @@ impl Settings {
             }
             let page = format!("{RELEASES}/{}", release.tag);
             if several {
-                ui.hyperlink_to(bold(ui, release.tag.as_str()), &page);
+                release_link(ui, &release.tag, &page);
             }
             release.read_notes(language);
             notes_ui(ui, release);
@@ -558,12 +575,12 @@ fn notice_button(ui: &mut Ui, label: &str) -> Response {
     let look = Look::of(ui);
     let lit = response.hovered() || outlined(&response);
     let (fill, line) = if lit { (0.17, 0.52) } else { (0.1, 0.34) };
-    let line = Stroke::new(1.0, look.tint(look.accent, line));
-    bordered(ui.painter(), rect, 7, look.tint(look.accent, fill), line);
+    let line = Stroke::new(1.0, look.tint(NEWS, line));
+    bordered(ui.painter(), rect, 7, look.tint(NEWS, fill), line);
     let icon = Rect::from_center_size(rect.center(), Vec2::splat(14.0));
-    icons::paint(ui.painter(), icons::IMPORT, icon, look.accent);
+    icons::paint(ui.painter(), icons::IMPORT, icon, NEWS);
     let dot = pos2(rect.right() - 10.5, rect.top() + 8.5);
-    ui.painter().circle_filled(dot, 2.5, look.accent);
+    ui.painter().circle_filled(dot, 2.5, NEWS);
     response
 }
 
@@ -573,12 +590,62 @@ fn notes_ui(ui: &mut Ui, release: &Release) {
         let page = release.notes.chars();
         note(ui, page.take(PREVIEW_CHARS).collect::<String>());
     }
+    let look = Look::of(ui);
     for group in groups {
-        ui.label(bold(ui, group.title.as_str()));
+        let title = egui::RichText::new(&group.title).font(bold_font(ui, 9.5));
+        ui.add_space(2.0);
+        ui.label(title.color(look.muted));
         for item in &group.items {
-            note(ui, format!("• {item}"));
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(4.0);
+                let bullet = egui::RichText::new("•").font(font(ui, 10.0));
+                ui.add_sized([13.0, 14.5], egui::Label::new(bullet.color(look.muted)));
+                ui.vertical(|ui| ui.label(item_text(ui, item)));
+            });
         }
-        ui.add_space(4.0);
+        ui.add_space(2.0);
+    }
+}
+
+/// Notes begin with their topic and a colon, which stands out. A colon deep in a sentence
+/// isn't one.
+fn item_text(ui: &Ui, item: &str) -> egui::text::LayoutJob {
+    let look = Look::of(ui);
+    let topic = item.find([':', '：']).filter(|at| {
+        let before = &item[..*at];
+        (1..=40).contains(&before.chars().count()) && !before.contains(['.', '!', '?', '。'])
+    });
+    let after = topic.map_or(0, |at| {
+        at + item[at..].chars().next().map_or(0, char::len_utf8)
+    });
+    let (topic, rest) = item.split_at(after);
+    let format = |font, color| egui::TextFormat {
+        line_height: Some(14.5),
+        ..egui::TextFormat::simple(font, color)
+    };
+    let mut text = egui::text::LayoutJob::default();
+    text.append(topic, 0.0, format(bold_font(ui, 10.0), look.text));
+    text.append(rest, 0.0, format(font(ui, 10.0), look.readable()));
+    text
+}
+
+/// The version of a release, which opens its page.
+fn release_link(ui: &mut Ui, tag: &str, page: &str) {
+    let look = Look::of(ui);
+    let text = egui::RichText::new(tag).font(bold_font(ui, 10.5));
+    let label = egui::Label::new(text.color(look.text)).sense(Sense::click());
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let label = ui.add(label);
+        let (sign, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+        icons::paint(ui.painter(), icons::EXTERNAL_LINK, sign, look.text);
+        label
+    });
+    let link = row.inner.on_hover_cursor(egui::CursorIcon::PointingHand);
+    link.widget_info(|| WidgetInfo::labeled(Role::Link, true, tag));
+    if link.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(page));
     }
 }
 
@@ -835,5 +902,22 @@ mod tests {
         assert!(settings.save_failed);
         assert_eq!(settings.channel, Channel::Stable);
         assert_eq!(Settings::open(root.path(), false).channel, Channel::Stable);
+    }
+
+    #[test]
+    fn a_note_begins_with_its_topic() {
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let topic = |item: &str| {
+                let text = item_text(ui, item);
+                assert_eq!(text.text, item);
+                text.sections[0].byte_range.end.0
+            };
+            assert_eq!(topic("Edge Dock: Shows the cache."), 10);
+            assert_eq!(topic("The calendar keeps its place."), 0);
+            assert_eq!(topic("One sentence. Then: more."), 0);
+            assert_eq!(topic("搜尋：更快"), "搜尋：".len());
+        });
+        output.textures_delta.clear();
     }
 }

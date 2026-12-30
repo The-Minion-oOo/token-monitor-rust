@@ -9,8 +9,8 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -318,7 +318,17 @@ pub(super) fn label_window(window: HWND, title: &str, scope: Option<&str>) {
     unsafe { SetWindowTextW(window, title.as_ptr()) };
 }
 
+/// Where a check with generated data puts the pointer. The real one is elsewhere then.
+static PLACED: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+
+pub(super) fn place_cursor(at: (i32, i32)) {
+    *PLACED.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
+}
+
 pub(super) fn cursor() -> Option<POINT> {
+    if let Some((x, y)) = *PLACED.lock().unwrap_or_else(PoisonError::into_inner) {
+        return Some(POINT { x, y });
+    }
     let mut point = POINT::default();
     (unsafe { GetCursorPos(&mut point) } != 0).then_some(point)
 }
@@ -509,15 +519,21 @@ impl Face {
     }
 }
 
-pub(super) struct Font(HFONT);
+pub(super) struct Font {
+    handle: HFONT,
+    /// The letters keep their natural width, and [`text`] makes their edges grey.
+    natural: bool,
+    /// Pixels between its letters, less than zero for closer ones.
+    spacing: i32,
+}
 
 impl Font {
     pub(super) fn glyph_widths(&self, dc: HDC, label: &str) -> Option<Vec<(char, i32)>> {
-        if self.0.is_null() {
+        if self.handle.is_null() {
             return None;
         }
         unsafe {
-            let previous = SelectObject(dc, self.0);
+            let previous = SelectObject(dc, self.handle);
             if previous.is_null() {
                 return None;
             }
@@ -537,8 +553,25 @@ impl Font {
         }
     }
 
+    /// Without it Windows widens small letters to whole pixels.
+    const NATURAL: FONT_QUALITY = 6;
+
     pub fn new(height: i32, weight: i32) -> Self {
-        Self::create(height, 0, weight, CLEARTYPE_QUALITY, Face::plain(1.0))
+        let mut font = Self::create(height, 0, weight, Self::NATURAL, Face::plain(1.0));
+        font.natural = true;
+        font
+    }
+
+    pub fn spaced(mut self, spacing: i32) -> Self {
+        self.spacing = spacing;
+        self
+    }
+
+    /// The text of the app's pages.
+    pub fn mono(height: i32, weight: i32) -> Self {
+        let mut font = Self::create(height, 0, weight, Self::NATURAL, Face::mono());
+        font.natural = true;
+        font
     }
 
     /// Text with grey edges, for pictures with transparency.
@@ -558,7 +591,7 @@ impl Font {
         let mut metrics = TEXTMETRICW::default();
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
-            let previous = SelectObject(dc, self.0);
+            let previous = SelectObject(dc, self.handle);
             let read = GetTextMetricsW(dc, &mut metrics) != 0;
             SelectObject(dc, previous);
             DeleteDC(dc);
@@ -567,7 +600,7 @@ impl Font {
     }
 
     fn create(height: i32, width: i32, weight: i32, quality: FONT_QUALITY, face: Face) -> Self {
-        Self(unsafe {
+        let handle = unsafe {
             CreateFontW(
                 -height,
                 width,
@@ -584,11 +617,16 @@ impl Font {
                 0,
                 face.name,
             )
-        })
+        };
+        Self {
+            handle,
+            natural: false,
+            spacing: 0,
+        }
     }
 
     pub fn measure_width(&self, label: &str) -> Option<i32> {
-        if self.0.is_null() {
+        if self.handle.is_null() {
             return None;
         }
         let wide: Vec<_> = label.encode_utf16().collect();
@@ -601,7 +639,7 @@ impl Font {
             if dc.is_null() {
                 return None;
             }
-            let previous = SelectObject(dc, self.0);
+            let previous = SelectObject(dc, self.handle);
             if previous.is_null() {
                 DeleteDC(dc);
                 return None;
@@ -622,9 +660,9 @@ impl Font {
 
 impl Drop for Font {
     fn drop(&mut self) {
-        if !self.0.is_null() {
+        if !self.handle.is_null() {
             unsafe {
-                DeleteObject(self.0);
+                DeleteObject(self.handle);
             }
         }
     }
@@ -644,8 +682,11 @@ pub(super) fn text(
         return;
     }
     let align = if center { DT_CENTER } else { DT_LEFT };
+    if font.natural && soft_text(dc, font, bounds, &wide, color, align) {
+        return;
+    }
     unsafe {
-        let previous = (!font.0.is_null()).then(|| SelectObject(dc, font.0));
+        let previous = (!font.handle.is_null()).then(|| SelectObject(dc, font.handle));
         SetTextColor(dc, colorref(color));
         DrawTextW(
             dc,
@@ -657,6 +698,75 @@ pub(super) fn text(
         if let Some(previous) = previous {
             SelectObject(dc, previous);
         }
+    }
+}
+
+/// Draws text with natural widths and grey edges, which a window with transparency needs. Windows
+/// has these widths only together with colored edges, so they are mixed here.
+fn soft_text(
+    dc: HDC,
+    font: &Font,
+    bounds: RECT,
+    wide: &[u16],
+    color: Color32,
+    align: DRAW_TEXT_FORMAT,
+) -> bool {
+    // Most frames of a dock move only a ring.
+    if unsafe { RectVisible(dc, &bounds) } == 0 {
+        return true;
+    }
+    let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+    let Some(mut canvas) = Canvas::new(width, height) else {
+        return false;
+    };
+    let mut inside = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    unsafe {
+        let previous = SelectObject(canvas.dc, font.handle);
+        if previous.is_null() {
+            return false;
+        }
+        SetBkMode(canvas.dc, TRANSPARENT as i32);
+        SetTextColor(canvas.dc, colorref(Color32::WHITE));
+        SetTextCharacterExtra(canvas.dc, font.spacing);
+        DrawTextW(
+            canvas.dc,
+            wide.as_ptr(),
+            wide.len() as i32,
+            &mut inside,
+            align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+        SelectObject(canvas.dc, previous);
+    }
+    let ink = [color.b(), color.g(), color.r(), 255].map(u32::from);
+    for pixel in canvas.pixels_mut() {
+        let cover = pixel[..3].iter().map(|&part| u32::from(part)).sum::<u32>() / 3;
+        *pixel = ink.map(|part| (part * cover / 255) as u8);
+    }
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    unsafe {
+        GdiAlphaBlend(
+            dc,
+            bounds.left,
+            bounds.top,
+            width,
+            height,
+            canvas.dc,
+            0,
+            0,
+            width,
+            height,
+            blend,
+        ) != 0
     }
 }
 

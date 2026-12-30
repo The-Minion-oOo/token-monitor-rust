@@ -489,25 +489,33 @@ impl Settings {
         if let Some(message) = self.message {
             ui.label(phrase(ui, message));
         }
-        match self.saved.drawn {
-            Some(Drawn::Custom) => (),
-            Some(_) => {
-                composition::preview(ui, "tray", preview_title, parts, composition::fit, look)
+        if self.saved.drawn != Some(Drawn::Custom) {
+            // The texts of an earlier version stand beside the icon.
+            let parts = if self.saved.drawn.is_some() {
+                parts
+            } else {
+                &[]
+            };
+            if composition::preview(ui, "tray", preview_title, parts, composition::fit, look) {
+                self.save(Layout {
+                    drawn: Some(Drawn::Custom),
+                    ..self.saved
+                });
             }
-            None => {
-                ui.label(phrase(ui, "Live preview"));
+            if self.saved.drawn.is_none() && !lines.is_empty() {
+                ordered_rows::strip(ui, |ui| {
+                    for line in lines {
+                        ui.label(line);
+                    }
+                });
             }
-        }
-        let empty = lines.is_empty() && self.saved.drawn.is_none();
-        if empty || !lines.is_empty() {
-            ordered_rows::strip(ui, |ui| {
-                if empty {
-                    ui.label(phrase(ui, "Icon only"));
-                }
-                for line in lines {
-                    ui.label(line);
-                }
-            });
+            let mut badge = self.saved.badge;
+            if switch_row(ui, BADGE, &mut badge) {
+                self.save(Layout {
+                    badge,
+                    ..self.saved
+                });
+            }
         }
         note(
             ui,

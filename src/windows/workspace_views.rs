@@ -188,6 +188,13 @@ pub(super) struct Settings {
     limits: bool,
 }
 
+/// The file for these views of Token Monitor's Electron app, and how many it shows. The views
+/// that only this app has follow.
+pub(super) fn imported(order: Vec<Page>, hidden: Vec<Page>) -> (serde_json::Value, usize) {
+    let layout = Layout { order, hidden }.normalize();
+    (serde_json::json!(layout), layout.shown().count())
+}
+
 fn load(path: &Path) -> io::Result<Layout> {
     profile_json::read_limited(path, 4096).map(Layout::normalize)
 }
@@ -233,7 +240,7 @@ impl Settings {
         self.limits = offered;
     }
 
-    fn offered(&self) -> impl Iterator<Item = Page> + '_ {
+    pub(super) fn offered(&self) -> impl Iterator<Item = Page> + '_ {
         let shown = self.saved.shown();
         shown.filter(|page| self.limits || *page != Page::Limits)
     }
@@ -324,6 +331,7 @@ impl Settings {
             let id = ui.make_persistent_id(("shown-view", view));
             ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
                 let row = self.view_button(ui, view);
+                row.dnd_set_drag_payload(view);
                 let place = row.rect.with_min_x(row.rect.right() - 22.0);
                 let name = desktop_locale::text(ui, label(view));
                 let name = fill(ui, "Reorder {name}", &[("name", &name)]);
@@ -391,7 +399,7 @@ impl Settings {
         let name = desktop_locale::text(ui, label(view));
         let selected = self.selected == view;
         let size = egui::vec2(ui.available_width(), 28.0);
-        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, name)
         });
@@ -499,6 +507,36 @@ mod tests {
         assert_eq!(reopened.return_view(Page::Tools), Page::Models);
         reopened.save(Edit::Show(Page::Tools, true));
         assert_eq!(reopened.saved.shown().nth(2), Some(Page::Tools));
+    }
+
+    #[test]
+    fn a_view_moves_from_anywhere_in_its_row_and_a_press_alone_selects_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(dir.path(), true);
+        let row = |index: f32| egui::pos2(40.0, index * 30.0 + 14.0);
+        let drag = |settings: &mut Settings, from: f32, to: egui::Pos2| {
+            super::super::ordered_rows::dragged(row(from), to, |ui| {
+                let shown: Vec<_> = settings.saved.shown().collect();
+                if let Some(edit) = settings.list(ui, &shown) {
+                    settings.save(edit);
+                }
+            });
+        };
+        assert_eq!(
+            settings.saved.order[1..4],
+            [Page::Limits, Page::Tools, Page::Models]
+        );
+        drag(&mut settings, 3.0, row(1.0) - egui::vec2(0.0, 8.0));
+        assert_eq!(
+            settings.saved.order[1..4],
+            [Page::Models, Page::Limits, Page::Tools]
+        );
+        drag(&mut settings, 2.0, row(2.0));
+        assert_eq!(
+            settings.saved.order[1..4],
+            [Page::Models, Page::Limits, Page::Tools]
+        );
+        assert_eq!(settings.selected, Page::Limits);
     }
 
     #[test]

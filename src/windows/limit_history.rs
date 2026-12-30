@@ -97,9 +97,9 @@ impl Chart {
             .map(|day| Some((day? / ceiling.unwrap_or(peak)) as f32))
     }
 
-    /// Whether there is nothing before the reading that is shown anyway.
+    /// Whether there is no reading to show.
     pub(super) fn is_empty(&self) -> bool {
-        self.lines.iter().map(Vec::len).sum::<usize>() < 2 && self.days.iter().all(Option::is_none)
+        self.lines.iter().all(Vec::is_empty) && self.days.iter().all(Option::is_none)
     }
 
     /// What today used, such as `12%`.
@@ -213,6 +213,7 @@ pub(super) mod tests {
         let chart = Chart::new(&other, &other.windows[0], now).unwrap();
         assert_eq!((chart.lines.len(), chart.cycle), (1, false));
         assert_eq!(chart.today(), None);
-        assert!(chart.is_empty());
+        // One reading is a start, so nothing asks for the first.
+        assert!(!chart.is_empty());
     }
 }

@@ -1,7 +1,7 @@
 use super::super::{Period, date_control};
 use crate::desktop_locale;
 use crate::desktop_look::rows::{note, of_height, row, undo};
-use crate::desktop_look::{Look, bold_font};
+use crate::desktop_look::{Look, font};
 use eframe::egui::{self, Key, Modifiers, Ui};
 use serde::{Deserialize, Deserializer};
 
@@ -156,16 +156,10 @@ pub(super) fn edit(
                     shown.len() < MAX_TABS
                 };
                 let name = date_control::label(period, language);
-                let text = egui::RichText::new(name).font(bold_font(ui, 9.0));
+                let button = chip(ui, &name, visible).sense(egui::Sense::click_and_drag());
                 let chip = ui
                     .push_id(period.label(), |ui| {
-                        ui.add(
-                            egui::Button::selectable(visible, text)
-                                .frame_when_inactive(true)
-                                .min_size(egui::vec2(30.0, 24.0))
-                                .sense(egui::Sense::click_and_drag()),
-                        )
-                        .on_hover_text(language.text(period.title()))
+                        ui.add(button).on_hover_text(language.text(period.title()))
                     })
                     .inner;
                 if focus == Some(period) {
@@ -218,6 +212,19 @@ pub(super) fn edit(
     }
     ui.data_mut(|data| data.insert_temp(focus_key, Some(focus)));
     Some(next)
+}
+
+/// The [`chip`]s of the shown and hidden ranges in one frame.
+pub(in crate::windows) fn chips(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    tab_list(ui, true, add);
+}
+
+/// A round button for one range.
+pub(in crate::windows) fn chip<'a>(ui: &Ui, name: &str, shown: bool) -> egui::Button<'a> {
+    let text = egui::RichText::new(name).font(font(ui, 9.0));
+    egui::Button::selectable(shown, text)
+        .frame_when_inactive(true)
+        .min_size(egui::vec2(30.0, 24.0))
 }
 
 /// A row of round chips with an outline. The shown ones are filled and share a frame.

@@ -20,6 +20,7 @@ const JOURNAL_ERROR: &str = "Could not keep the pending account labels on this c
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(in crate::windows) enum Provider {
     Antigravity,
+    Claude,
     Cline,
     Codex,
     CommandCode,
@@ -37,8 +38,9 @@ pub(in crate::windows) enum Provider {
 }
 
 impl Provider {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Antigravity,
+        Self::Claude,
         Self::Cline,
         Self::Codex,
         Self::CommandCode,
@@ -63,6 +65,7 @@ impl Provider {
     fn name(self) -> &'static str {
         match self {
             Self::Antigravity => "antigravity",
+            Self::Claude => "claude",
             Self::Cline => "cline",
             Self::Codex => "codex",
             Self::CommandCode => "commandcode",
@@ -90,7 +93,11 @@ pub(in crate::windows) struct Identity {
 impl Identity {
     pub(in crate::windows) fn from_verified_parts(provider: Provider, parts: &[&str]) -> Self {
         let mut hash = Sha256::new();
-        for part in std::iter::once(provider.name()).chain(parts.iter().copied()) {
+        let kind = match provider {
+            Provider::Claude => "claude-account",
+            _ => provider.name(),
+        };
+        for part in std::iter::once(kind).chain(parts.iter().copied()) {
             hash.update(part.as_bytes());
             hash.update([0]);
         }

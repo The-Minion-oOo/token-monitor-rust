@@ -1,4 +1,6 @@
 use super::{History, PROFILE_HISTORY, Preview, Sources};
+#[cfg(windows)]
+use crate::desktop_locale::Text;
 use crate::desktop_locale::phrase;
 use crate::desktop_look::rows;
 use crate::{desktop_locale, profile_json};
@@ -68,7 +70,7 @@ struct Form {
 }
 
 enum Done {
-    Preview(io::Result<Preview>),
+    Preview(io::Result<Arc<Preview>>),
     Import(io::Result<PathBuf>),
 }
 
@@ -111,9 +113,7 @@ impl Form {
         let done = match task.try_recv() {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(io::ErrorKind::Other.into()),
-            Ok(Done::Preview(preview)) => {
-                preview.map(|preview| self.preview = Some(Arc::new(preview)))
-            }
+            Ok(Done::Preview(preview)) => preview.map(|preview| self.preview = Some(preview)),
             Ok(Done::Import(path)) => path.map(|path| self.result = Some(path)),
         };
         self.task = None;
@@ -157,10 +157,9 @@ impl Form {
             let settings = PathBuf::from(&self.settings_folder);
             let archive = PathBuf::from(&self.archive_folder);
             self.start(ui, move || {
-                Done::Preview(
-                    Sources::open(&settings, &archive)
-                        .and_then(|sources| Preview::read(sources, Local::now().date_naive())),
-                )
+                Done::Preview(Sources::open(&settings, &archive).and_then(|sources| {
+                    Preview::read(sources, Local::now().date_naive()).map(Arc::new)
+                }))
             });
         }
         if let Some(preview) = self.preview.clone() {
@@ -176,6 +175,8 @@ impl Form {
             if let Some(zoom) = preview.settings.zoom {
                 ui.label(format!("{}  {zoom}%", phrase(ui, "Zoom")));
             }
+            #[cfg(windows)]
+            window_settings(ui, &preview.settings.window);
             if let Some(history) = &preview.history {
                 let language = desktop_locale::language(ui);
                 let days = history.days.len();
@@ -206,6 +207,34 @@ impl Form {
                     .err()
                     .map(|_| "Could not open the imported profile.");
             }
+        }
+    }
+}
+
+/// What the new profile gets for its pages.
+#[cfg(windows)]
+fn window_settings(ui: &mut Ui, window: &crate::windows::imported::Settings) {
+    let language = desktop_locale::language(ui);
+    let theme = window.theme.map(|theme| match theme {
+        "light" => language.text(Text::Light),
+        _ => language.text(Text::Dark),
+    });
+    let count = |count: usize| (count > 0).then(|| count.to_string());
+    for (name, value) in [
+        (phrase(ui, "Home modules"), count(window.home_sections)),
+        (language.text(Text::Main), count(window.shown_views)),
+        (
+            language.text(Text::Subscriptions),
+            count(window.subscriptions()),
+        ),
+        (
+            language.text(Text::InterfaceTheme),
+            theme.map(str::to_owned),
+        ),
+        (phrase(ui, "Currency"), window.currency.map(str::to_owned)),
+    ] {
+        if let Some(value) = value {
+            ui.label(format!("{name}  {value}"));
         }
     }
 }
@@ -279,10 +308,9 @@ mod tests {
             wait(
                 &mut form,
                 Box::new(move || {
-                    Done::Preview(
-                        Sources::open(&folder, &folder)
-                            .and_then(|sources| Preview::read(sources, Local::now().date_naive())),
-                    )
+                    Done::Preview(Sources::open(&folder, &folder).and_then(|sources| {
+                        Preview::read(sources, Local::now().date_naive()).map(Arc::new)
+                    }))
                 }),
             );
             let preview = form.preview.clone().unwrap();

@@ -47,6 +47,10 @@ struct SourceSettings {
     detail_tokens_use_compact_units: Option<bool>,
     #[cfg(windows)]
     compact_token_units: Option<String>,
+    /// Everything else. Only what a window knows is taken from it.
+    #[cfg(windows)]
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
 }
 
 struct Preferences {
@@ -57,6 +61,8 @@ struct Preferences {
     detail_tokens_use_compact_units: Option<bool>,
     #[cfg(windows)]
     compact_token_units: Option<&'static str>,
+    #[cfg(windows)]
+    window: crate::windows::imported::Settings,
 }
 
 impl From<SourceSettings> for Preferences {
@@ -84,6 +90,8 @@ impl From<SourceSettings> for Preferences {
                 Some("localized") => Some("localized"),
                 _ => None,
             },
+            #[cfg(windows)]
+            window: crate::windows::imported::Settings::read(&settings.rest),
         }
     }
 }
@@ -94,6 +102,7 @@ impl Preferences {
         if self.text_size.is_some()
             || self.detail_tokens_use_compact_units.is_some()
             || self.compact_token_units.is_some()
+            || !self.window.is_empty()
         {
             return true;
         }
@@ -108,12 +117,18 @@ impl Preferences {
             )?;
         }
         #[cfg(windows)]
+        self.window.write(profile)?;
+        #[cfg(windows)]
         if self.text_size.is_some()
+            || self.window.theme.is_some()
             || self.zoom.is_some()
             || self.detail_tokens_use_compact_units.is_some()
             || self.compact_token_units.is_some()
         {
             let mut appearance = serde_json::Map::new();
+            if let Some(theme) = self.window.theme {
+                appearance.insert("theme".into(), json!(theme));
+            }
             if let Some(size) = self.text_size {
                 appearance.insert("textSize".into(), json!(size));
             }

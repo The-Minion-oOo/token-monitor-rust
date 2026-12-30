@@ -5,8 +5,7 @@ use super::model_settings::{Aliases, Settings as ModelSettings, label as model_l
 use super::page_header::{Headline, action_button};
 use super::session_settings;
 use super::{
-    Period, SessionView, detail_tokens, format_tokens, home, motion, overflow_text,
-    scroll_offset_for_row,
+    Period, SessionView, detail_tokens, home, motion, overflow_text, scroll_offset_for_row,
 };
 use crate::desktop_locale::{self, Language, Text, fill, phrase};
 use crate::desktop_look::rows::{self, Side};
@@ -424,7 +423,8 @@ impl SessionView {
             && let Some(tool) = self.tool
             && let Some(selected) = report.tools[tool.index()]
         {
-            tool_subtotal(ui, tool, selected, report.total, currency);
+            ui.add_space(4.0);
+            ui.scope(|ui| tool_subtotal(ui, tool, selected, report.total, currency));
         }
         if self.home_target_missing {
             ui.small(phrase(
@@ -605,8 +605,9 @@ impl SessionView {
                 ui.ctx().request_repaint();
             }
         } else if count == 0 {
-            let label = phrase(ui, "No sessions in this date range.");
+            let label = phrase(ui, "No sessions in this period");
             ui.small(RichText::new(label).color(palette.secondary));
+            super::ghosts::sessions(ui);
         } else if !query.is_empty() {
             // The list shows this itself, so only a screen reader hears the number.
             let count = desktop_locale::language(ui).count(count);
@@ -831,8 +832,8 @@ impl SessionView {
                 }
                 let mode = detail_tokens::Mode::read(ui);
                 let tokens = mode.count(group.tokens, desktop_locale::language(ui));
-                mode.label(ui, RichText::new(tokens).small(), || {
-                    format_tokens(group.tokens)
+                mode.label(ui, RichText::new(tokens).small(), |language| {
+                    language.count(group.tokens)
                 });
             });
         });
@@ -1006,6 +1007,10 @@ impl SessionView {
                 .then_some(&mut self.prompts_by_tokens);
         let language = desktop_locale::language(ui);
         let title = session_title(language, row, scope.0, &models.aliases);
+        // The lines above the turns are only as high as their text.
+        let spacing = (ui.spacing().item_spacing.y, ui.spacing().interact_size.y);
+        ui.spacing_mut().item_spacing.y = 7.0;
+        ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
         let back =
             session_detail_heading(ui, &title, back_to.as_deref().unwrap_or("Sessions"), order);
         if std::mem::take(&mut self.focus_details) {
@@ -1045,6 +1050,10 @@ impl SessionView {
                 ui.add(egui::Label::new(note).truncate());
             });
         });
+        (
+            ui.spacing_mut().item_spacing.y,
+            ui.spacing_mut().interact_size.y,
+        ) = spacing;
         if row.is_retained() {
             if let Some((day, tokens)) = row.coverage(scope.0, scope.1) {
                 if let Some(day) = day {
@@ -1139,9 +1148,14 @@ fn session_detail_heading(
             );
             let response = ui
                 .add(
-                    egui::Button::new(RichText::new(format!("‹ {title}")).monospace())
-                        .frame_when_inactive(false)
-                        .truncate(),
+                    egui::Button::new(
+                        RichText::new(format!("‹ {title}"))
+                            .monospace()
+                            .size(crate::desktop_look::scaled(ui, 12.0))
+                            .color(Look::of(ui).muted),
+                    )
+                    .frame(false)
+                    .truncate(),
                 )
                 .on_hover_text(&name);
             response
@@ -1158,7 +1172,7 @@ fn session_detail_heading(
     let color = Palette::workspace(ui).secondary;
     let sort_width = rows::text_width(ui, label) + 28.0 + ui.spacing().item_spacing.x;
     let sort = |ui: &mut Ui, by_tokens: &mut bool| {
-        if rows::text_button(ui, icons::SORT, Side::Left, label, color)
+        if rows::text_button(ui, icons::SORT_LINE, Side::Left, label, color)
             .on_hover_text(phrase(ui, "Change prompt order"))
             .clicked()
         {
@@ -1259,13 +1273,13 @@ fn session_id_line(ui: &mut Ui, id: &str, palette: Palette) -> egui::Response {
     let copied = ui
         .data(|data| data.get_temp::<(egui::Id, f64)>(copy_state))
         .is_some_and(|(id, until)| id == current_id && now < until);
-    let copy_width = 20.0 + ui.spacing().item_spacing.x;
+    let copy_width = 14.0 + ui.spacing().item_spacing.x;
     let row_id = ui.make_persistent_id(("session-detail-id-line", id));
     ui.scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
         ui.horizontal(|ui| {
             let label_width = (ui.available_width() - copy_width).max(0.0);
             ui.allocate_ui_with_layout(
-                egui::vec2(label_width, ui.spacing().interact_size.y),
+                egui::vec2(label_width, ui.text_style_height(&egui::TextStyle::Small)),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.add(
@@ -1285,7 +1299,26 @@ fn session_id_line(ui: &mut Ui, id: &str, palette: Palette) -> egui::Response {
             } else {
                 (icons::COPY, phrase(ui, "Copy session ID"))
             };
-            let copy = rows::icon_button(ui, icon, label);
+            // The mark is as high as the text. It can be pressed a little around it.
+            let height = ui.text_style_height(&egui::TextStyle::Small);
+            let (_, place) = ui.allocate_space(egui::vec2(14.0, height));
+            let button = ui.make_persistent_id("copy");
+            let copy = ui.interact(place.expand(3.0), button, egui::Sense::click());
+            copy.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            let look = Look::of(ui);
+            let ink = if copy.hovered() || copy.has_focus() {
+                look.text
+            } else {
+                look.muted.gamma_multiply(0.72)
+            };
+            let mark = egui::Rect::from_center_size(place.center(), egui::Vec2::splat(9.0));
+            icons::paint(ui.painter(), icon, mark, ink);
+            if copy.has_focus() {
+                let ring = egui::Stroke::new(1.0, look.accent);
+                ui.painter()
+                    .rect_stroke(place.expand(2.0), 3, ring, egui::StrokeKind::Inside);
+            }
+            let copy = copy.on_hover_text(label);
             if copy.clicked() {
                 ui.ctx().copy_text(id.to_owned());
                 ui.data_mut(|data| data.insert_temp(copy_state, (current_id, now + 0.9)));
@@ -1377,7 +1410,7 @@ fn track(ui: &Ui) -> egui::Color32 {
 }
 
 fn paint_bar(ui: &Ui, area: egui::Rect, ratio: f32, color: egui::Color32) {
-    let height = 4.0;
+    let height = 5.0;
     let bar = egui::Rect::from_min_size(area.left_top(), egui::vec2(area.width(), height));
     ui.painter().rect_filled(bar, 2, track(ui));
     if ratio > 0.0 {
@@ -1413,7 +1446,7 @@ fn call_label(language: Language, session: &Session) -> Option<String> {
     let count = session.recorded_calls.filter(|count| *count > 0)?;
     Some(match count {
         1 => language.phrase("1 call").to_owned(),
-        count => language.fill("{count} calls", &[("count", &format_tokens(count))]),
+        count => language.fill("{count} calls", &[("count", &language.count(count))]),
     })
 }
 
@@ -1743,12 +1776,12 @@ fn share_text(share: f64, least: f64) -> String {
     }
 }
 
-fn speed_label(session: &Session) -> Option<String> {
+fn speed_label(language: Language, session: &Session) -> Option<String> {
     let timed = session.metadata.timed;
     let rate = (timed.timed_output_tokens * 1000)
         .checked_add(timed.total_duration_ms / 2)?
         .checked_div(timed.total_duration_ms)?;
-    (rate > 0).then(|| format!("{} tok/s", format_tokens(rate)))
+    (rate > 0).then(|| format!("{} tok/s", language.count(rate)))
 }
 
 fn tool_and_model(tool: &str, model: &str) -> String {
@@ -2044,7 +2077,7 @@ fn tool_subtotal(
     let palette = Palette::workspace(ui);
     let known = selected.has_known_usage || !selected.has_missing_usage;
     let tokens = if known {
-        format_tokens(selected.tokens)
+        desktop_locale::language(ui).count(selected.tokens)
     } else {
         "—".to_owned()
     };
@@ -2057,6 +2090,9 @@ fn tool_subtotal(
         selected.tokens,
         selected.unpriced,
     );
+    let spacing = ui.spacing_mut();
+    spacing.item_spacing.y = 2.0;
+    spacing.interact_size.y = 0.0;
     let line = |ui: &mut Ui, left: RichText, right: RichText| {
         ui.horizontal(|ui| {
             ui.label(left.color(palette.secondary));
@@ -2078,7 +2114,11 @@ fn tool_subtotal(
         })),
         small(price.unwrap_or_else(|| "—".to_owned())).color(palette.secondary),
     );
-    ui.separator();
+    ui.add_space(10.0);
+    let edge = egui::Stroke::new(1.0, Look::of(ui).line(0.06));
+    let (area, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(area.x_range(), area.center().y, edge);
 }
 
 fn session_row(
@@ -2138,7 +2178,7 @@ fn session_row(
     } else {
         session_cache_label(session)
     };
-    let speed = speed_label(session);
+    let speed = speed_label(language, session);
     let price = session_cost(language, currency, session);
     let has_usage = session.usage_available();
     let amount = if has_usage {
@@ -2207,7 +2247,7 @@ fn session_row(
             egui::pos2(area.right(), line_tops[0]),
         );
         let value = ui.interact(count, id.with("tokens"), egui::Sense::click());
-        mode.decorate(ui, value, || format_tokens(tokens))
+        mode.decorate(ui, value, |language| language.count(tokens))
             .on_hover_text(mode.hint(ui));
     }
     if response.hovered() {
@@ -2327,7 +2367,7 @@ fn session_row(
             .on_hover_ui(|ui| status_tooltip(ui, live));
         return response;
     }
-    response.on_hover_text(name)
+    response
 }
 
 fn detail_row_height(ui: &Ui) -> f32 {
@@ -2420,6 +2460,8 @@ fn show_turns(
                     ui.set_min_height(height);
                     let spacing = ui.spacing_mut();
                     spacing.item_spacing.y = spacing.item_spacing.y.min(2.0);
+                    // The two lines of a prompt are only as high as their text.
+                    spacing.interact_size.y = 0.0;
                     let group_index = match groups.rows[position] {
                         DetailRow::Reply { index, number, .. } => {
                             let turn = &turns.rows[index];
@@ -2466,7 +2508,7 @@ fn show_turns(
                             .painter()
                             .layout_no_wrap(
                                 amount.clone(),
-                                egui::TextStyle::Body.resolve(ui.style()),
+                                egui::FontId::proportional(crate::desktop_look::scaled(ui, 12.0)),
                                 palette.text,
                             )
                             .size()
@@ -2485,7 +2527,7 @@ fn show_turns(
                                     ui.allocate_exact_size(
                                         egui::vec2(
                                             width,
-                                            ui.text_style_height(&egui::TextStyle::Body) + 4.0,
+                                            ui.text_style_height(&egui::TextStyle::Body) + 2.0,
                                         ),
                                         egui::Sense::click(),
                                     )
@@ -2518,16 +2560,19 @@ fn show_turns(
                             icons::CHEVRON_RIGHT
                         };
                         let mark = egui::Rect::from_center_size(
-                            rect.left_center() + egui::vec2(12.0, 0.0),
+                            rect.left_center() + egui::vec2(6.0, 0.0),
                             egui::Vec2::splat(12.0),
                         );
                         icons::paint(ui.painter(), icon, mark, palette.secondary);
-                        let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                        let large = crate::desktop_look::scaled(ui, 12.0);
+                        let height = ui.fonts_mut(|fonts| {
+                            fonts.row_height(&egui::FontId::monospace(large))
+                        });
                         let mut at =
-                            egui::pos2(rect.left() + 22.0, rect.center().y - height / 2.0);
+                            egui::pos2(rect.left() + 20.0, rect.center().y - height / 2.0);
                         let mut add = |text: &str, color| {
                             let room = rect.right() - 6.0 - at.x;
-                            let text = RichText::new(text).monospace().color(color);
+                            let text = RichText::new(text).monospace().size(large).color(color);
                             at.x = fading(ui, at, room, text).right();
                         };
                         if prompt.title.is_some() {
@@ -2542,13 +2587,14 @@ fn show_turns(
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if group.measured {
+                                let text = RichText::new(amount).size(large);
                                 let text = if group.unavailable {
-                                    RichText::new(amount)
+                                    text
                                 } else {
-                                    RichText::new(amount).strong()
+                                    text.strong()
                                 };
                                 ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
-                                    mode.label(ui, text, || format_tokens(group.tokens));
+                                    mode.label(ui, text, |language| language.count(group.tokens));
                                 });
                             } else {
                                 ui.label(amount);
@@ -2594,6 +2640,7 @@ fn show_turns(
                                     ui.with_layout(
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
+                                            ui.add_space(20.0);
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new(&count)
@@ -2609,13 +2656,19 @@ fn show_turns(
                             );
                         });
                     });
-                    let (area, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 4.0),
+                    let (mut area, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 5.0),
                         egui::Sense::hover(),
                     );
+                    area.min.x += 20.0;
                     let ratio = group.tokens as f32 / peak as f32;
                     let ratio = motion::bar(ui, group.source, ratio, motion::watched(ui));
                     paint_bar(ui, area, ratio, palette.chart_bar);
+                    let ends = [area.left() - 20.0, area.right()];
+                    let ends = ends.map(|x| egui::pos2(x, area.bottom() + 6.5));
+                    let edge = egui::Stroke::new(1.0, Look::of(ui).line(0.1));
+                    ui.painter()
+                        .extend(egui::Shape::dashed_line(&ends, edge, 3.0, 3.0));
                 });
                 debug_assert!(
                     row.response.rect.height() <= height + 0.5,
@@ -2649,7 +2702,7 @@ fn detail_price_text(
     }
     let missing = language.fill(
         "{count} unpriced tokens",
-        &[("count", &format_tokens(unpriced))],
+        &[("count", &language.count(unpriced))],
     );
     Some(match usd.filter(|usd| *usd > 0.0) {
         Some(usd) => format!("{} + {missing}", currency.cost(usd, 0, 0)),
@@ -2724,7 +2777,7 @@ fn reply_ui(
                     mode.label(
                         ui,
                         RichText::new(mode.count(total, language)).strong(),
-                        || format_tokens(total),
+                        |language| language.count(total),
                     );
                 }
                 ui.with_layout(left, |ui| {
@@ -2756,12 +2809,12 @@ fn reply_ui(
             ui.scope_builder(
                 egui::UiBuilder::new().scope_id(counts_id).layout(left),
                 |ui| {
-                    let exact = reply_counts(language, turn, format_tokens);
+                    let exact = reply_counts(language, turn, |tokens| language.count(tokens));
                     let cache = language.fill(
                         "Cache read {read} · cache write {write}",
                         &[
-                            ("read", &format_tokens(turn.cache_read)),
-                            ("write", &format_tokens(turn.cache_write)),
+                            ("read", &language.count(turn.cache_read)),
+                            ("write", &language.count(turn.cache_write)),
                         ],
                     );
                     let reasoning = language.phrase(if turn.reasoning_separate {
@@ -2779,7 +2832,7 @@ fn reply_ui(
                         label
                     };
                     let response = ui.add(label);
-                    mode.decorate(ui, response, || exact).on_hover_text(note);
+                    mode.decorate(ui, response, |_| exact).on_hover_text(note);
                 },
             );
         };
@@ -4428,8 +4481,10 @@ mod tests {
                 false,
             )
             .unwrap();
-            let expected_total = format_tokens(turn.total());
-            let expected_counts = reply_counts(Language::English, turn, format_tokens);
+            let expected_total = Language::English.count(turn.total());
+            let expected_counts = reply_counts(Language::English, turn, |tokens| {
+                Language::English.count(tokens)
+            });
             for theme in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
                 for width in [340.0, 900.0] {
                     for price in [
@@ -4518,7 +4573,9 @@ mod tests {
         first.model = Some("fixture-model".into());
         first.reported_cost = Some(12345.6789);
         first.tools = vec!["Read".into(), "Compare inventory".into()];
-        let counts = reply_counts(Language::English, &first, format_tokens);
+        let counts = reply_counts(Language::English, &first, |tokens| {
+            Language::English.count(tokens)
+        });
         let price = detail_price_text(Language::English, currency, (first.reported_cost, 0), false)
             .unwrap();
         let mut second = Turn::default();

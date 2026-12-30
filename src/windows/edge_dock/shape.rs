@@ -2,6 +2,7 @@
 
 use super::Edge;
 use super::geometry::Geometry;
+use super::glass::Outline;
 use crate::windows::surface::{Rect, px};
 use eframe::egui::Color32;
 
@@ -82,17 +83,47 @@ fn card([width, height]: [f32; 2], radius: f32, tail: [f32; 2], tip: f32, y: f32
     [inset, curve(points, from_tip)]
 }
 
-/// Cuts the drawn surface to its outline and multiplies the colours by their alpha.
+/// The background of the drawn surface, and how much of it is left in glass.
+#[derive(Clone, Copy)]
+pub(super) struct Tint {
+    pub base: Color32,
+    pub alpha: f32,
+}
+
+impl Tint {
+    /// The colours of an opaque pixel as light over the glass, multiplied by their alpha. Over
+    /// something in the colour of the background they look as they were drawn.
+    fn clear(self, pixel: [u8; 4]) -> [f32; 4] {
+        let base = [self.base.b(), self.base.g(), self.base.r()].map(f32::from);
+        let [blue, green, red, _] = pixel.map(f32::from);
+        let own = [blue, green, red];
+        let mut ink = 0.0_f32;
+        for (own, base) in own.into_iter().zip(base) {
+            let room = if own > base { 255.0 - base } else { base };
+            ink = ink.max((own - base).abs() / room.max(1.0));
+        }
+        let gone = (1.0 - ink.min(1.0)) * (1.0 - self.alpha);
+        let [blue, green, red] = std::array::from_fn(|at| (own[at] - base[at] * gone).max(0.0));
+        // Windows sends a click through a pixel without any alpha to the app below.
+        [blue, green, red, (1.0 - gone).max(1.0 / 255.0)]
+    }
+}
+
+/// Cuts the drawn surface to its outline and multiplies the colours by their alpha. Returns the
+/// points around each part.
 pub(super) fn cut(
     pixels: &mut [[u8; 4]],
     geometry: Geometry,
     edge: Edge,
     row: Option<usize>,
     line: Color32,
-) {
+    tint: Tint,
+) -> Vec<Outline> {
     let Rect { width, height, .. } = geometry.window;
     let mut cover = vec![0.0_f32; pixels.len()];
+    let mut outlines = Vec::new();
     let mut fill = |area: Rect, span: &dyn Fn(f32) -> [f32; 2]| {
+        let (mut left, mut right) = (Vec::new(), Vec::new());
         for y in 0..area.height {
             let top = area.y + y;
             if !(0..height).contains(&top) {
@@ -108,6 +139,12 @@ pub(super) fn cut(
                 let start = (area.x as f32 + start).max(0.0);
                 [start, (area.x as f32 + end).min(width as f32)]
             });
+            let [start, end] = spans[0];
+            if start < end {
+                let at = top as f32 + 0.5 / SAMPLES as f32;
+                left.push([start, at]);
+                right.push([end, at]);
+            }
             let row = &mut cover[(top * width) as usize..][..width as usize];
             // Only the pixels at the outline differ between the lines.
             let from = spans.iter().fold(0.0, |from, [start, _]| start.max(from));
@@ -124,6 +161,8 @@ pub(super) fn cut(
                 }
             }
         }
+        left.extend(right.into_iter().rev());
+        outlines.push(left);
     };
     let size = |area: Rect| [area.width as f32, area.height as f32];
     let scaled = |points, dpi| px(points, dpi) as f32;
@@ -172,7 +211,12 @@ pub(super) fn cut(
                 .iter()
                 .all(|&index| cover[index] >= 1.0)
         {
-            pixel[3] = 255;
+            if tint.alpha < 1.0 {
+                let [blue, green, red, shown] = tint.clear(*pixel);
+                *pixel = [blue, green, red, shown * 255.0].map(|part| part.round() as u8);
+            } else {
+                pixel[3] = 255;
+            }
             continue;
         }
         let near = |x: i32, y: i32| {
@@ -193,12 +237,14 @@ pub(super) fn cut(
         ];
         let border = alpha - around.into_iter().fold(alpha, f32::min);
         let border = border * f32::from(strength) / 255.0;
-        for (channel, ink) in pixel.iter_mut().zip([blue, green, red]) {
-            let mixed = f32::from(*channel) * (alpha - border) + f32::from(ink) * border;
-            *channel = mixed.round() as u8;
+        let own = tint.clear(*pixel);
+        for (at, ink) in [blue, green, red].into_iter().enumerate() {
+            let mixed = own[at] * (alpha - border) + f32::from(ink) * border;
+            pixel[at] = mixed.round() as u8;
         }
-        pixel[3] = (alpha * 255.0).round() as u8;
+        pixel[3] = ((own[3] * (alpha - border) + border) * 255.0).round() as u8;
     }
+    outlines
 }
 
 #[cfg(test)]
@@ -222,6 +268,17 @@ mod tests {
     }
 
     #[test]
+    fn clear_glass_still_takes_the_clicks() {
+        let tint = Tint {
+            base: Color32::from_rgb(20, 30, 40),
+            alpha: 0.0,
+        };
+        let [colors @ .., alpha] = tint.clear([40, 30, 20, 255]);
+        assert_eq!(colors, [0.0; 3]);
+        assert_eq!((alpha * 255.0).round(), 1.0);
+    }
+
+    #[test]
     fn the_edge_covers_each_pixel_as_much_as_the_outline_does() {
         let work = Rect {
             x: 0,
@@ -233,7 +290,11 @@ mod tests {
             let dock = Geometry::new(work, edge, dpi, false, &[false, true], None);
             let Rect { width, height, .. } = dock.window;
             let mut pixels = vec![[9; 4]; (width * height) as usize];
-            cut(&mut pixels, dock, edge, None, Color32::TRANSPARENT);
+            let tint = Tint {
+                base: Color32::BLACK,
+                alpha: 1.0,
+            };
+            cut(&mut pixels, dock, edge, None, Color32::TRANSPARENT, tint);
             let size = [width as f32, height as f32];
             let (shoulder, radius) = (dock.shoulder as f32, px(20, dpi) as f32);
             for (index, pixel) in pixels.iter().enumerate() {

@@ -4,6 +4,7 @@ use super::{Call, Error};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::w;
 use zeroize::Zeroizing;
@@ -41,6 +42,7 @@ pub(super) fn send(call: &Call<'_>, access: WINHTTP_ACCESS_TYPE) -> Result<Vec<u
         response_limit,
         phase_timeout_ms,
         signs,
+        cookies,
     } = call;
     let timeout = i32::try_from(phase_timeout_ms).map_err(|_| Error::Transport)?;
     let wide = |value: &str| value.encode_utf16().chain([0]).collect::<Vec<_>>();
@@ -161,6 +163,33 @@ pub(super) fn send(call: &Call<'_>, access: WINHTTP_ACCESS_TYPE) -> Result<Vec<u
         if status != 200 {
             let after = header(WINHTTP_QUERY_RETRY_AFTER, null());
             return Err(Error::status(status, Some(&after)));
+        }
+        if let Some(cookies) = cookies {
+            // Each call moves the index to the next header of this name.
+            let mut index = 0;
+            let mut text = Zeroizing::new(vec![0_u16; 4096]);
+            loop {
+                let room = size_of_val(&**text) as u32;
+                let mut length = room;
+                let found = WinHttpQueryHeaders(
+                    request.0,
+                    WINHTTP_QUERY_SET_COOKIE,
+                    null(),
+                    text.as_mut_ptr().cast(),
+                    &mut length,
+                    &mut index,
+                );
+                if found == 0 {
+                    // A longer one says how much room it needs.
+                    if GetLastError() == ERROR_INSUFFICIENT_BUFFER && length > room {
+                        text = Zeroizing::new(vec![0; length as usize / 2 + 1]);
+                        continue;
+                    }
+                    break;
+                }
+                let text = String::from_utf16_lossy(&text[..length as usize / 2]);
+                cookies.borrow_mut().push(Zeroizing::new(text));
+            }
         }
         let mut response = Vec::new();
         let mut buffer = [0_u8; 8192];

@@ -30,9 +30,11 @@ Drag the rail to the left or right edge and it docks there. Dropped farther insi
 
 The placement tests cover a display that goes and comes back, a changed main display, mixed scaling and mirrored displays without a second monitor. I also compared the docks on two real displays with Javis. [Edge Dock on two displays](WINDOWS_MATCHED_PARITY.md#edge-dock-on-two-displays) Dragging with a pointer on real displays still needs a check.
 
-The Rust dock covers the configurable rail, left, right and floating placement, the three visibility modes, and sizes. It doesn't offer plugin items or the glass style of Javis's dock.
+The Rust dock covers the configurable rail, left, right and floating placement, the three visibility modes, and sizes. It doesn't offer plugin items.
 
-A card shows up to 18 lines, and the mouse wheel scrolls to the others, as in Javis. A click on a session with subagents opens the list of them below it. The circle of a waiting session pulses in the same rhythm, and **Updated** counts the minutes. An open card writes its minutes again every 30 seconds. A closed one has no timer.
+On Windows 11 the dock has blurred glass behind it, tinted by the **Glass** value of Appearance. **Glass style** in the settings of the dock follows the widget, or turns the blur on or off for the dock. Without the blur, and on Windows 10, the background covers at least 90%. While Windows shows no transparency or uses high contrast, it is solid.
+
+A card is up to 520 points high, and the mouse wheel scrolls to the rest, as in Javis. A usage card switches between tools and models. A click on a session with subagents opens the list of them below it. The circle of a waiting session pulses in the same rhythm, and **Updated** counts the minutes. An open card writes its minutes again every 30 seconds. A closed one has no timer.
 
 ### Language
 

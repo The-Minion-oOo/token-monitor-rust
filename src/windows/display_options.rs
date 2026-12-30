@@ -214,7 +214,7 @@ impl Settings {
     pub(super) fn advanced_ui(&mut self, ui: &mut Ui) {
         let mut options = self.0.value;
         let initial = Options::default();
-        rows::fold_card(ui, "Advanced", "", None, |ui| {
+        rows::plain_fold_card(ui, "Advanced", None, |ui| {
             for (label, value, initial) in [
                 (
                     "Swap Settings and Refresh buttons",

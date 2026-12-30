@@ -59,6 +59,9 @@ pub(super) fn check(
     cancelled: &AtomicBool,
     read: impl Fn(&Credential) -> Result<Snapshot, Error>,
 ) -> Result<Snapshot, Error> {
+    if source == Source::Web(web::Provider::Claude) {
+        return check_claude(record, credential, renewals, cancelled);
+    }
     let Some(token) = token(source, credential) else {
         return read(credential);
     };
@@ -66,12 +69,40 @@ pub(super) fn check(
     check_with(token, record, credential, renewals, cancelled, read, ask)
 }
 
+/// claude.ai can give a session a new key with any answer.
+fn check_claude(
+    record: &Record,
+    credential: &Credential,
+    renewals: &Renewals,
+    cancelled: &AtomicBool,
+) -> Result<Snapshot, Error> {
+    let (read, key) = web::claude::check(&credential.key, &credential.workspace, cancelled);
+    if let Some(key) = key
+        && let Ok(turn) = renewals.turn(cancelled)
+        && renewals.open(record).is_ok_and(|now| now == *credential)
+    {
+        let mut next = credential.clone();
+        next.key = key.to_string();
+        // The old key still works for a while, so the next check can try this again.
+        let _ = turn.keep(record, &next);
+    }
+    read
+}
+
 /// Reads with a credential that isn't saved yet. Returns it with its next token if it had ended.
 pub(super) fn try_out(
     source: Source,
-    credential: Credential,
+    mut credential: Credential,
+    cancelled: &AtomicBool,
     read: impl Fn(&Credential) -> Result<Snapshot, Error>,
 ) -> (Credential, Result<Snapshot, Error>) {
+    if source == Source::Web(web::Provider::Claude) {
+        let (read, key) = web::claude::check(&credential.key, &credential.workspace, cancelled);
+        if let Some(key) = key {
+            credential.key = key.to_string();
+        }
+        return (credential, read);
+    }
     let first = read(&credential);
     if let (Err(error), Some(token)) = (&first, token(source, &credential))
         && refused(token, *error)
@@ -144,6 +175,7 @@ mod tests {
             spending_enabled: None,
             plan: None,
             notices: Vec::new(),
+            accounts: Vec::new(),
         }
     }
 

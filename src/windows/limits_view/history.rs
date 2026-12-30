@@ -4,16 +4,87 @@
 use super::super::limit_settings::QuotaHistory;
 use super::{Account, DETAILS, ends, font, line};
 use crate::desktop_locale::{fill, language, phrase};
-use crate::desktop_look::rows::segment_button;
 use crate::desktop_look::{Look, bold_font};
 use crate::windows::limit_history::{Chart, DAYS, spend_days};
 use crate::windows::limit_readings::{End, Window};
 use crate::windows::limit_settings;
+use crate::windows::surface;
 use chrono::{DateTime, Local, TimeDelta, Utc};
-use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Shape, Stroke, Ui};
-use eframe::egui::{pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Id, Rect, RichText, Sense, Shape, Stroke, Ui};
+use eframe::egui::{Vec2, ViewportBuilder, ViewportId, pos2, vec2};
+use std::sync::Arc;
+use std::time::Duration;
 
-const WIDTH: f32 = 286.0;
+const WIDTH: f32 = OUTER - 26.0;
+
+/// How long the pointer rests on an account before its card opens, and how long the card stays
+/// after the pointer left both.
+const REST: f64 = 0.16;
+const STAY: f64 = 0.6;
+/// The card and its window, which has room for the border.
+const OUTER: f32 = 310.0;
+const FIRST_HEIGHT: f32 = 377.0;
+const GAP: f32 = 8.0;
+
+/// The open card. It has a window of its own, because it can be wider than the app.
+#[derive(Clone, Copy)]
+struct Open {
+    account: Id,
+    /// Where the app was, on the screen. The card closes once that changes.
+    app: Rect,
+    work: Rect,
+    height: f32,
+    /// When the pointer left the account and the card.
+    left: Option<f64>,
+    /// The frame that showed it last.
+    seen: u64,
+}
+
+/// How high the card was drawn last.
+#[derive(Clone, Copy, PartialEq)]
+struct Height(f32);
+
+fn open_id() -> Id {
+    Id::unique("quota-history-card")
+}
+
+pub(in crate::windows) fn viewport() -> ViewportId {
+    ViewportId::from_hash_of("quota-history-card")
+}
+
+/// Where the card stands: on the side of the app with more room, and over the app without any.
+fn beside(app: Rect, row: f32, size: Vec2, work: Rect) -> Rect {
+    let sides = [app.left() - size.x - GAP, app.right() + GAP];
+    let right = app.center().x < work.center().x;
+    let order = if right { [1, 0] } else { [0, 1] };
+    let room = work.shrink(GAP);
+    let fits = |x: &f32| *x >= room.left() && x + size.x <= room.right();
+    let side = order.map(|side| sides[side]).into_iter().find(fits);
+    let x = side.unwrap_or(app.right() - size.x);
+    let within = |at: f32, low: f32, high: f32| at.min(high).max(low).round();
+    let min = pos2(
+        within(x, room.left(), room.right() - size.x),
+        within(row - 22.0, room.top(), room.bottom() - size.y),
+    );
+    Rect::from_min_size(min, size)
+}
+
+/// The part of the app's display that windows may use, in the points of the app.
+fn work_area(ui: &Ui, app: Rect) -> Option<Rect> {
+    let scale = ui.pixels_per_point();
+    let (x, y) = (
+        (app.center().x * scale) as i32,
+        (app.center().y * scale) as i32,
+    );
+    let displays = surface::displays();
+    let own = displays.iter().find(|own| own.bounds.contains(x, y));
+    let work = own.or(displays.first())?.work;
+    let at = |x: i32, y: i32| pos2(x as f32, y as f32) / scale;
+    Some(Rect::from_min_max(
+        at(work.x, work.y),
+        at(work.x + work.width, work.y + work.height),
+    ))
+}
 
 /// Opens the card from `area`, where the meters of the account are.
 pub(super) fn attach(ui: &Ui, area: Rect, account: &Account, windows: &[Window], color: Color32) {
@@ -28,22 +99,153 @@ pub(super) fn attach(ui: &Ui, area: Rect, account: &Account, windows: &[Window],
     } else {
         Sense::hover()
     };
-    let response = ui.interact(area, id, sense);
+    let mut response = ui.interact(area, id, sense);
+    if click {
+        let label = format!("{} · {}", phrase(ui, "Quota history"), account.title(ui));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        if response.has_focus() {
+            let ring = Stroke::new(1.5, Look::of(ui).accent);
+            let outside = egui::StrokeKind::Outside;
+            ui.painter().rect_stroke(area.expand(3.0), 4, ring, outside);
+        }
+        response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+
+    let now = ui.input(|input| input.time);
+    let frame = ui.cumulative_frame_nr();
+    let shown: Option<Open> = ui.data(|data| data.get_temp(open_id()));
+    // One that the last frame didn't show was left behind with its page.
+    let shown = shown.filter(|open| open.seen + 1 >= frame);
+    let own = shown.filter(|open| open.account == id);
+    let start = if click {
+        response.clicked() && own.is_none()
+    } else {
+        // Another card changes at once.
+        own.is_none() && rested(ui, id, response.hovered(), now, shown.is_some())
+    };
+    let place = ui.input(|input| input.viewport().inner_rect);
+    let app = place.unwrap_or(ui.content_rect());
+    let mut open = match own {
+        Some(open) if click && closes(ui, &response) || open.app != app => {
+            ui.data_mut(|data| data.remove::<Open>(open_id()));
+            return;
+        }
+        Some(open) => open,
+        None if start => {
+            // The last card can have had another height.
+            ui.data_mut(|data| data.remove::<Height>(open_id()));
+            let work = place.and_then(|app| work_area(ui, app));
+            Open {
+                account: id,
+                app,
+                work: work.unwrap_or(app),
+                height: FIRST_HEIGHT,
+                left: None,
+                seen: frame,
+            }
+        }
+        None => return,
+    };
+    let row = app.top() + area.top();
+    let place = beside(app, row, vec2(OUTER, open.height), open.work);
+    let builder = ViewportBuilder::default()
+        .with_title(phrase(ui, "Quota history"))
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_resizable(false)
+        .with_taskbar(false)
+        .with_active(false)
+        .with_always_on_top()
+        .with_position(place.min)
+        .with_inner_size(place.size());
+    let style = Arc::clone(ui.style());
+    let content = (account.clone(), windows.to_vec());
+    ui.show_viewport_deferred(viewport(), builder, move |ui, _| {
+        ui.set_style(Arc::clone(&style));
+        let look = Look::of(ui);
+        let frame = egui::Frame::new()
+            .fill(look.panel)
+            .stroke(Stroke::new(1.0, look.line(0.13)))
+            .corner_radius(12)
+            .inner_margin(12);
+        let (account, windows) = &content;
+        let frame = frame.show(ui, |ui| card(ui, account, windows, color));
+        let height = Height(frame.response.rect.height().ceil());
+        let known: Option<Height> = ui.data(|data| data.get_temp(open_id()));
+        if known != Some(height) {
+            ui.data_mut(|data| data.insert_temp(open_id(), height));
+            ui.request_repaint_of(ViewportId::ROOT);
+        }
+        // The app doesn't get the keys of this window.
+        if click && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            ui.data_mut(|data| data.remove::<Open>(open_id()));
+            ui.request_repaint_of(ViewportId::ROOT);
+        }
+    });
+    if let Some(Height(height)) = ui.data(|data| data.get_temp(open_id())) {
+        open.height = height.min(open.work.height() - 2.0 * GAP);
+    }
+    let on = click || response.hovered() || on_the_way(ui, app, area, place);
+    open.left = open.left.filter(|_| !on).or((!on).then_some(now));
+    open.seen = frame;
     if !click {
-        response.on_hover_ui(|ui| card(ui, account, windows, color));
-        return;
+        // Nothing tells the app where the pointer is between the two windows.
+        ui.request_repaint_after(Duration::from_millis(100));
     }
-    let label = format!("{} · {}", phrase(ui, "Quota history"), account.title(ui));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-    if response.has_focus() {
-        let ring = Stroke::new(1.5, Look::of(ui).accent);
-        let outside = egui::StrokeKind::Outside;
-        ui.painter().rect_stroke(area.expand(3.0), 4, ring, outside);
+    let gone = open.left.is_some_and(|left| now - left > STAY);
+    ui.data_mut(|data| {
+        if gone {
+            data.remove::<Open>(open_id());
+        } else {
+            data.insert_temp(open_id(), open);
+        }
+    });
+}
+
+/// Whether the pointer rested on the account for long enough.
+fn rested(ui: &Ui, id: Id, hovered: bool, now: f64, at_once: bool) -> bool {
+    let wait = Id::unique("quota-history-rest");
+    let since: Option<(Id, f64)> = ui.data(|data| data.get_temp(wait));
+    let since = since.filter(|(own, _)| *own == id);
+    if !hovered {
+        if since.is_some() {
+            ui.data_mut(|data| data.remove::<(Id, f64)>(wait));
+        }
+        return false;
     }
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    egui::Popup::menu(&response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| card(ui, account, windows, color));
+    let (_, start) = since.unwrap_or_else(|| {
+        ui.data_mut(|data| data.insert_temp(wait, (id, now)));
+        (id, now)
+    });
+    let left = REST - (now - start);
+    if left > 0.0 && !at_once {
+        ui.request_repaint_after(Duration::from_secs_f64(left));
+    }
+    left <= 0.0 || at_once
+}
+
+/// A second click, one elsewhere in the app or Escape closes a card that a click opened.
+fn closes(ui: &Ui, response: &egui::Response) -> bool {
+    response.clicked()
+        || response.clicked_elsewhere()
+        || ui.input(|input| input.key_pressed(egui::Key::Escape))
+}
+
+/// Whether the pointer is on the account, on the card or between them on the screen.
+fn on_the_way(ui: &Ui, app: Rect, area: Rect, card: Rect) -> bool {
+    let Some(at) = surface::cursor() else {
+        return false;
+    };
+    let at = pos2(at.x as f32, at.y as f32) / ui.pixels_per_point();
+    let row = area.translate(app.min.to_vec2());
+    let between = if card.left() >= app.right() {
+        Rect::from_x_y_ranges(row.right()..=card.left(), row.y_range())
+    } else {
+        Rect::from_x_y_ranges(card.right()..=row.left(), row.y_range())
+    };
+    let between = between.with_min_y(row.top().min(card.top()));
+    let between = between.with_max_y(row.bottom().max(card.bottom()));
+    [row, card, between].iter().any(|part| part.contains(at))
 }
 
 fn history_window(window: &Window) -> bool {
@@ -52,6 +254,32 @@ fn history_window(window: &Window) -> bool {
             .spend
             .as_ref()
             .is_some_and(|spend| spend.counter.is_some())
+}
+
+/// One of the windows of the account. Returns whether it was clicked.
+fn choice(ui: &mut Ui, name: &str, selected: bool, width: f32) -> bool {
+    let look = Look::of(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
+    if selected {
+        ui.painter().rect_filled(rect, 5, look.overlay(0.12));
+    }
+    if response.has_focus() {
+        let line = Stroke::new(1.5, look.accent);
+        let inside = egui::StrokeKind::Inside;
+        ui.painter().rect_stroke(rect, 5, line, inside);
+    }
+    let color = if selected { look.text } else { look.muted };
+    let text = RichText::new(name).font(font(ui, 10.0)).color(color);
+    let text = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        width - 8.0,
+        egui::TextStyle::Body,
+    );
+    let at = rect.center() - text.size() / 2.0;
+    ui.painter().galley(at, text, color);
+    response.clicked()
 }
 
 /// The window chosen last for this provider, else its weekly one, else its first one.
@@ -89,31 +317,38 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
     ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
 
     let title = phrase(ui, account.entry().label);
-    let name = account.title(ui);
+    let name = match account.plan() {
+        Some(plan) if !account.goes_by_name() => plan.to_owned(),
+        _ => account.title(ui),
+    };
     let title = (title, &bold_font(ui, 13.0), look.text);
     let head = line(ui, 18.0);
     ends(ui, head, 0.0, [title, (&name, &small, look.muted)]);
     if counted.len() > 1 {
         ui.add_space(7.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-            // Rows of at most three, as wide as the card.
-            let count = counted.len();
-            let columns = if count == 4 { 2 } else { count.min(3) } as f32;
-            let width = ((WIDTH - 3.0 * (columns - 1.0)) / columns).floor();
-            for own in &counted {
-                let name = super::window_title(language, account.provider, own, windows);
-                if segment_button(ui, 10.0, &name, own.label == window.label, width).clicked() {
-                    limit_settings::set_history_window(ui.ctx(), provider, &own.label);
+        let inside = WIDTH - 4.0;
+        let group = egui::Frame::new().fill(look.overlay(0.06)).corner_radius(7);
+        group.inner_margin(2).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+                // Rows of at most three, as wide as the card.
+                let count = counted.len();
+                let columns = if count == 4 { 2 } else { count.min(3) } as f32;
+                let width = ((inside - 3.0 * (columns - 1.0)) / columns).floor();
+                for own in &counted {
+                    let name = super::window_title(language, account.provider, own, windows);
+                    if choice(ui, &name, own.label == window.label, width) {
+                        limit_settings::set_history_window(ui.ctx(), provider, &own.label);
+                    }
                 }
-            }
+            });
         });
     }
-    ui.add_space(7.0);
+    ui.add_space(if counted.len() > 1 { 13.0 } else { 7.0 });
     let left = super::value_now(language, window, false, now);
     let title = super::window_title(language, account.provider, window, windows);
     let reading = format!("{title} · {left}");
-    let reading = RichText::new(reading).font(bold_font(ui, 11.0));
+    let reading = RichText::new(reading).font(body.clone());
     ui.label(reading.color(look.text));
     if let Some(detail) = &window.detail {
         muted(ui, &language.refill(&DETAILS, detail));
@@ -319,4 +554,24 @@ fn draw_days(ui: &mut Ui, values: [Option<f32>; DAYS], color: Color32) -> Option
         ui.painter().rect_filled(bar, rounding, fill);
     }
     picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_card_stands_beside_the_app_where_it_has_room() {
+        let work = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1040.0));
+        let app = |left| Rect::from_min_size(pos2(left, 100.0), vec2(240.0, 900.0));
+        let size = vec2(OUTER, 377.0);
+        let card = |left, row| beside(app(left), row, size, work).min;
+        assert_eq!(card(20.0, 300.0), pos2(268.0, 278.0));
+        assert_eq!(card(1680.0, 300.0), pos2(1362.0, 278.0));
+        // Near the lower edge it stays on the screen.
+        assert_eq!(card(20.0, 990.0), pos2(268.0, 655.0));
+        // An app as wide as the screen leaves no side free.
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1040.0));
+        assert_eq!(beside(wide, 300.0, size, work).min, pos2(1602.0, 278.0));
+    }
 }

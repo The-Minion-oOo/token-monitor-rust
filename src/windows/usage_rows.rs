@@ -5,7 +5,6 @@ use super::number_roll::{self, Reading};
 use super::{cost_size, currency, detail_tokens::Mode, motion, overflow_text, surface};
 use crate::desktop_locale::{self, Language, Text, phrase};
 use crate::desktop_look::{Look, marks::Mark};
-use crate::desktop_ui::format_tokens;
 use crate::scanner_report::Tokens;
 use eframe::egui::{
     self, Align, Color32, CursorIcon, FontId, Layout, Rect, Response, RichText, Sense, TextStyle,
@@ -239,7 +238,7 @@ fn values(
         let text = RichText::new(&value)
             .font(value_font.clone())
             .color(look.text);
-        Mode::read(&ui).label(&mut ui, text, || format_tokens(row.tokens));
+        Mode::read(&ui).label(&mut ui, text, |language| language.count(row.tokens));
     }
     let label = egui::Label::new(
         RichText::new(cost)
@@ -281,7 +280,7 @@ pub(super) fn metric(ui: &mut Ui, name: &str, share: Option<String>, value: Valu
                 Value::Tokens(tokens) => {
                     let mode = Mode::read(ui);
                     let text = mode.localized_count(tokens, desktop_locale::language(ui));
-                    mode.label(ui, strong(text), || format_tokens(tokens));
+                    mode.label(ui, strong(text), |language| language.count(tokens));
                 }
                 Value::Cost(cost) => {
                     ui.label(strong(cost));

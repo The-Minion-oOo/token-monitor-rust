@@ -15,7 +15,7 @@ use crate::desktop_locale::{self, Language, Text, language_of, phrase};
 use crate::desktop_look::rows::{card, hero, surface, undo_choices, undo_menu};
 use crate::desktop_ui::Compact;
 use chrono::Utc;
-use eframe::egui::{Button, Context, Ui};
+use eframe::egui::{Context, Ui};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -449,23 +449,24 @@ impl Bubble {
                 {
                     next.items = Some(items);
                 }
-                if next.enabled && next.drawn.is_some_and(|drawn| drawn != Drawn::Custom) {
-                    composition::preview(
+                if next.drawn != Some(Drawn::Custom) {
+                    let parts = match next.drawn {
+                        Some(_) if next.enabled => &self.parts[..],
+                        _ => &[],
+                    };
+                    if composition::preview(
                         ui,
                         "bubble",
                         "Live preview",
-                        &self.parts,
+                        parts,
                         composition::picture,
                         composition::Look::on_bubble,
-                    );
+                    ) {
+                        chosen = true;
+                        next.drawn = Some(Drawn::Custom);
+                    }
                 }
-                if ui
-                    .add_enabled(
-                        next.position.is_some(),
-                        Button::new(phrase(ui, "Reset position")),
-                    )
-                    .clicked()
-                {
+                if next.position.is_some() && ui.button(phrase(ui, "Reset position")).clicked() {
                     next.position = None;
                 }
             });

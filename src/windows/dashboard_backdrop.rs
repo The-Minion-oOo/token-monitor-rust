@@ -7,7 +7,7 @@ use std::{
     mem::size_of,
     ptr,
     sync::{
-        OnceLock,
+        Mutex, OnceLock,
         atomic::{AtomicU32, Ordering},
     },
     time::{Duration, Instant},
@@ -487,6 +487,17 @@ fn clear_accent(window: HWND) -> bool {
         result >= 0
     };
     cleared & restored & extend_frame(window, 0)
+}
+
+/// Whether Windows shows transparency, read again after it announced a change.
+pub(super) fn transparency_allowed() -> bool {
+    static LAST: Mutex<Option<(u32, bool)>> = Mutex::new(None);
+    let changes = POLICY_CHANGES.load(Ordering::Relaxed);
+    let mut last = LAST.lock().expect("transparency");
+    match *last {
+        Some((at, allowed)) if at == changes => allowed,
+        _ => last.insert((changes, system_transparency())).1,
+    }
 }
 
 fn system_transparency() -> bool {
