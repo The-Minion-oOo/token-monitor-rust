@@ -1717,14 +1717,14 @@ impl DailyReports {
         dates: &[NaiveDate],
         zone: &str,
         clients: &str,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<(Vec<NaiveDate>, Vec<u8>)> {
         let held = self.0.take()?;
         (held.revision == revision
             && held.read_at.elapsed() < REUSE_WINDOW
-            && held.dates == dates
+            && dates.iter().all(|day| held.dates.contains(day))
             && held.zone == zone
             && held.clients == clients)
-            .then_some(held.raw)
+            .then_some((held.dates, held.raw))
     }
 }
 
@@ -1750,8 +1750,8 @@ fn scan_history(
         let clients = scanner_clients(config, config.cursor_ready());
         let held = cache.take(revision, &dates, zone, &clients);
         let held = held.filter(|_| current() == Some(revision) && !cancelled());
-        let (raw, fresh) = match held {
-            Some(raw) => (raw, false),
+        let (raw, earlier) = match held {
+            Some((earlier, raw)) => (raw, Some(earlier)),
             None => (
                 read_live(
                     config,
@@ -1761,11 +1761,14 @@ fn scan_history(
                     &cancelled,
                 )?
                 .map_err(|_| UNREADABLE_OUTPUT)?,
-                true,
+                None,
             ),
         };
         let mut batch = serde_json::from_slice::<WindowBatch<Report>>(&raw);
-        if fresh
+        if let (Some(earlier), Ok(batch)) = (&earlier, &mut batch) {
+            keep_days(batch, earlier, &dates);
+        }
+        if earlier.is_none()
             && raw.len() <= 16 * 1024 * 1024
             && batch.as_ref().is_ok_and(|batch| {
                 batch.schema_version == 1
@@ -1801,6 +1804,17 @@ fn scan_history(
         return Err("The scanner did not return all history dates.");
     }
     read_days(&mut batch, dates, None)
+}
+
+/// Leaves these days of a report about more of them, under the names of [`day_windows`].
+fn keep_days<T>(batch: &mut WindowBatch<T>, earlier: &[NaiveDate], dates: &[NaiveDate]) {
+    let mut all = std::mem::take(&mut batch.windows);
+    let place = |day| earlier.iter().position(|own| own == day);
+    let days = dates.iter().enumerate().filter_map(|(index, day)| {
+        let report = all.remove(&format!("d{}", place(day)?))?;
+        Some((format!("d{index}"), report))
+    });
+    batch.windows = days.collect();
 }
 
 fn day_windows(dates: &[NaiveDate]) -> impl Iterator<Item = String> {
@@ -3379,6 +3393,7 @@ impl Collector {
                             {
                                 let removal = matches!(event.kind, EventKind::Remove(_));
                                 event.paths.retain(|path| native_wals.keep(path, removal));
+                                drop_folder_changes(&mut event);
                             }
                             if !empty && event.paths.is_empty() {
                                 return;
@@ -4889,6 +4904,15 @@ fn request_watch_rescan(event: &notify::Event, reset: &AtomicBool) -> bool {
     lost
 }
 
+/// Windows also reports the folder of a file that was written, sometimes only when a scan opens
+/// that folder much later. The file has an event of its own.
+#[cfg(windows)]
+fn drop_folder_changes(event: &mut notify::Event) {
+    if matches!(event.kind, EventKind::Modify(ModifyKind::Any)) {
+        event.paths.retain(|path| !path.is_dir());
+    }
+}
+
 fn watch_shm(path: &std::path::Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -6280,6 +6304,50 @@ exec cat "${0%/*}/$kind.json""#;
     }
 
     #[test]
+    fn a_longer_batch_also_answers_for_some_of_its_days() {
+        let days: Vec<_> = (1..=4)
+            .map(|day| NaiveDate::from_ymd_opt(2026, 12, day).unwrap())
+            .collect();
+        let batch = || WindowBatch {
+            schema_version: 1,
+            error: None,
+            windows: (0..days.len()).map(|at| (format!("d{at}"), at)).collect(),
+        };
+        let mut some = batch();
+        keep_days(&mut some, &days, &days[2..]);
+        let windows: Vec<_> = some.windows.into_iter().collect();
+        assert_eq!(windows, [("d0".to_owned(), 2), ("d1".to_owned(), 3)]);
+        // A day that the report doesn't have leaves a gap, which ends the read.
+        let mut none = batch();
+        keep_days(&mut none, &days[..1], &days[2..]);
+        assert!(none.windows.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_without_a_new_file_is_no_usage() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("rollout.jsonl");
+        std::fs::write(&file, "").unwrap();
+        let left = |kind| {
+            let mut event = notify::Event::new(kind)
+                .add_path(folder.path().to_owned())
+                .add_path(file.clone());
+            drop_folder_changes(&mut event);
+            event.paths
+        };
+        let written = left(EventKind::Modify(ModifyKind::Any));
+        assert_eq!(written, std::slice::from_ref(&file));
+        // A new or a renamed folder can hold files that nothing else reports.
+        let new = left(EventKind::Create(CreateKind::Any));
+        assert_eq!(new, [folder.path().to_owned(), file.clone()]);
+        let renamed = left(EventKind::Modify(ModifyKind::Name(
+            notify::event::RenameMode::To,
+        )));
+        assert_eq!(renamed.len(), 2);
+    }
+
+    #[test]
     fn a_daily_batch_is_reused_only_in_the_same_scan_scope() {
         let day = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
         let report = |read_at| DailyReport {
@@ -6294,7 +6362,7 @@ exec cat "${0%/*}/$kind.json""#;
         let mut reports = DailyReports(Some(report(now)));
         assert_eq!(
             reports.take((4, 3, None), &[day], "America/Chicago", "codex,claude"),
-            Some(vec![1])
+            Some((vec![day], vec![1]))
         );
         assert!(
             reports
