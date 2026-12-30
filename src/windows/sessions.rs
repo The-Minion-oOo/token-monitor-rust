@@ -1151,6 +1151,7 @@ fn session_detail_heading(
                     egui::Button::new(
                         RichText::new(format!("‹ {title}"))
                             .monospace()
+                            .size(crate::desktop_look::scaled(ui, 12.0))
                             .color(Look::of(ui).muted),
                     )
                     .frame(false)
@@ -2507,7 +2508,7 @@ fn show_turns(
                             .painter()
                             .layout_no_wrap(
                                 amount.clone(),
-                                egui::TextStyle::Body.resolve(ui.style()),
+                                egui::FontId::proportional(crate::desktop_look::scaled(ui, 12.0)),
                                 palette.text,
                             )
                             .size()
@@ -2526,7 +2527,7 @@ fn show_turns(
                                     ui.allocate_exact_size(
                                         egui::vec2(
                                             width,
-                                            ui.text_style_height(&egui::TextStyle::Body) + 4.0,
+                                            ui.text_style_height(&egui::TextStyle::Body) + 2.0,
                                         ),
                                         egui::Sense::click(),
                                     )
@@ -2563,12 +2564,15 @@ fn show_turns(
                             egui::Vec2::splat(12.0),
                         );
                         icons::paint(ui.painter(), icon, mark, palette.secondary);
-                        let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                        let large = crate::desktop_look::scaled(ui, 12.0);
+                        let height = ui.fonts_mut(|fonts| {
+                            fonts.row_height(&egui::FontId::monospace(large))
+                        });
                         let mut at =
                             egui::pos2(rect.left() + 20.0, rect.center().y - height / 2.0);
                         let mut add = |text: &str, color| {
                             let room = rect.right() - 6.0 - at.x;
-                            let text = RichText::new(text).monospace().color(color);
+                            let text = RichText::new(text).monospace().size(large).color(color);
                             at.x = fading(ui, at, room, text).right();
                         };
                         if prompt.title.is_some() {
@@ -2583,10 +2587,11 @@ fn show_turns(
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if group.measured {
+                                let text = RichText::new(amount).size(large);
                                 let text = if group.unavailable {
-                                    RichText::new(amount)
+                                    text
                                 } else {
-                                    RichText::new(amount).strong()
+                                    text.strong()
                                 };
                                 ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
                                     mode.label(ui, text, || format_tokens(group.tokens));

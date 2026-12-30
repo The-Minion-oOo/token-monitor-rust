@@ -523,6 +523,8 @@ pub(super) struct Font {
     handle: HFONT,
     /// The letters keep their natural width, and [`text`] makes their edges grey.
     natural: bool,
+    /// Pixels between its letters, less than zero for closer ones.
+    spacing: i32,
 }
 
 impl Font {
@@ -558,6 +560,11 @@ impl Font {
         let mut font = Self::create(height, 0, weight, Self::NATURAL, Face::plain(1.0));
         font.natural = true;
         font
+    }
+
+    pub fn spaced(mut self, spacing: i32) -> Self {
+        self.spacing = spacing;
+        self
     }
 
     /// The text of the app's pages.
@@ -614,6 +621,7 @@ impl Font {
         Self {
             handle,
             natural: false,
+            spacing: 0,
         }
     }
 
@@ -724,6 +732,7 @@ fn soft_text(
         }
         SetBkMode(canvas.dc, TRANSPARENT as i32);
         SetTextColor(canvas.dc, colorref(Color32::WHITE));
+        SetTextCharacterExtra(canvas.dc, font.spacing);
         DrawTextW(
             canvas.dc,
             wide.as_ptr(),

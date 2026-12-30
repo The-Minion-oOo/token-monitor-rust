@@ -1571,7 +1571,8 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
     let [tiny, small, plain, title] = [9.0, 10.0, 11.0, 12.0].map(|points| font(points, 400));
     let strong = font(10.0, 600);
     let shown = |points: f32, weight| Font::new((points * unit * zoom).round() as i32, weight);
-    let [figure, amount] = [shown(30.0, 600), shown(12.0, 600)];
+    let figure = shown(30.0, 600).spaced(-px(1.0));
+    let amount = shown(12.0, 600);
     let (ink, quiet) = (palette.text, palette.secondary);
     // Letters may reach past their line.
     let write = |font: &Font, bounds: RECT, content: &str, color| {
