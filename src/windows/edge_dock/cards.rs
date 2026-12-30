@@ -21,6 +21,7 @@ use crate::windows::{
         usage_lines::percent,
     },
     limit_history::Chart,
+    limit_readings::End,
     model_settings, rate_chart,
     sessions::{cache_hit_label, context_color},
     surface_facts::Facts,
@@ -33,9 +34,6 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::time::{Duration, Instant};
 
-/// The curve of the live rate is as tall as so many rows.
-pub(super) const CURVE_LINES: usize = 3;
-
 /// One row of a card.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Line {
@@ -47,12 +45,16 @@ pub(super) struct Line {
     pub(super) text: String,
     /// What stands at the right end.
     pub(super) value: String,
+    /// A quieter text: the cost below a total, or the share after an amount.
+    pub(super) note: String,
+    /// When the limit of a window starts again, or ends.
+    pub(super) resets: Option<(End, DateTime<Utc>)>,
     /// The share of a small bar before the value, in percent, and the color of both.
     pub(super) gauge: Option<(u8, Option<Color32>)>,
     pub(super) meter: Option<Meter>,
     /// What the row shows when it opens.
     pub(super) history: Option<Chart>,
-    /// The recent rates, drawn over this row and the empty ones after it.
+    /// The recent rates, drawn in place of the row.
     pub(super) curve: Vec<Pos2>,
     /// A click on the row changes the unit of the live rate.
     pub(super) switches: bool,
@@ -83,6 +85,16 @@ pub(super) enum Kind {
     /// It belongs to the row above it.
     Below,
     Figure,
+    /// The tokens of a range, above their cost.
+    Total,
+    /// A tool or a model with its share, above a bar.
+    Part,
+    /// A limit with its bar and its reset. Two of them stand side by side.
+    Window,
+    /// The title of a new part of the card.
+    Section,
+    /// The usage of a provider in a range, in a box beside another one.
+    Tile,
 }
 
 /// `left` is what remains of a quota, and `shown` the share to fill.
@@ -92,6 +104,8 @@ pub(super) struct Meter {
     pub(super) shown: f64,
     /// `None` takes the color of the card.
     pub(super) color: Option<Color32>,
+    /// The longer windows of a quota stand back behind its session.
+    pub(super) quiet: bool,
 }
 
 impl From<String> for Line {
@@ -109,6 +123,13 @@ impl Line {
             kind: Kind::Caption,
             value,
             ..text.into()
+        }
+    }
+
+    pub(super) fn section(text: String, value: String) -> Self {
+        Self {
+            kind: Kind::Section,
+            ..Self::caption(text, value)
         }
     }
 
@@ -152,7 +173,11 @@ impl Line {
     /// The whole row in one text, for the replays.
     pub(super) fn whole(&self) -> String {
         let (language, now) = (Language::English, Utc::now());
-        joined(&[self.label(language, now), self.end(language, now)])
+        joined(&[
+            &self.label(language, now),
+            &self.end(language, now),
+            self.note.as_str(),
+        ])
     }
 }
 
@@ -339,17 +364,18 @@ pub(super) fn activity_counts<'a>(
 /// Two rows for each session, and those of its subagents, which only show once it is open.
 pub(super) fn session_rows<'a>(
     rows: impl IntoIterator<Item = &'a Shown>,
+    marks: bool,
     compact: Compact,
     style: &Style,
 ) -> Vec<Line> {
     let mut lines = Vec::new();
     for row in rows {
-        lines.extend(session_lines(row, compact, style));
+        lines.extend(session_lines(row, marks, compact, style));
         let Some(group) = lines.last().and_then(|line| line.opens.clone()) else {
             continue;
         };
         let members = row.members.iter();
-        let members = members.flat_map(|row| session_lines(row, compact, style));
+        let members = members.flat_map(|row| session_lines(row, marks, compact, style));
         lines.extend(members.map(|line| Line {
             within: Some(group.clone()),
             ..line
@@ -358,7 +384,8 @@ pub(super) fn session_rows<'a>(
     lines
 }
 
-fn session_lines(row: &Shown, compact: Compact, style: &Style) -> [Line; 2] {
+/// `marks` puts the logo of the tool in front, where sessions of several tools are together.
+fn session_lines(row: &Shown, marks: bool, compact: Compact, style: &Style) -> [Line; 2] {
     let language = compact.language;
     let subagents = row.members.len().saturating_sub(1);
     let opens = (subagents > 0).then(|| format!("{} {}", row.tool.id(), row.id));
@@ -374,7 +401,7 @@ fn session_lines(row: &Shown, compact: Compact, style: &Style) -> [Line; 2] {
     let tokens = row.tokens.map(|tokens| compact.count(tokens));
     [
         Line {
-            mark: Some(Mark::Tool(row.tool)),
+            mark: marks.then_some(Mark::Tool(row.tool)),
             state: Some((row.state, row.finished)),
             value: tokens.unwrap_or_else(|| "—".into()),
             opens: opens.clone(),
@@ -401,7 +428,7 @@ pub(super) fn sessions_by_tool(rows: &[&Shown], compact: Compact, style: &Style)
             mark: Some(Mark::Tool(tool)),
             ..Line::caption(tool.name().into(), activity_counts(compact.language, own()))
         });
-        lines.extend(session_rows(own(), compact, style));
+        lines.extend(session_rows(own(), false, compact, style));
     }
     lines
 }
@@ -453,12 +480,15 @@ pub(super) fn breakdown(mut parts: Vec<Part>, compact: Compact) -> Vec<Line> {
     let total = parts.iter().map(|part| part.2).sum::<u128>();
     let top = parts.first().map_or(1, |part| part.2);
     let line = |(mark, name, count, color): Part| Line {
+        kind: Kind::Part,
         mark: Some(mark),
-        value: format!("{} · {}%", compact.count(count), percent(count, total)),
+        value: compact.count(count),
+        note: format!("{}%", percent(count, total)),
         meter: Some(Meter {
             left: None,
             shown: (count as f64 / top as f64 * 100.0).max(2.0),
             color: Some(color),
+            quiet: false,
         }),
         ..name.into()
     };
@@ -507,8 +537,7 @@ pub(super) fn live_rate(
             curve: rate_chart::still(&samples),
             ..Line::default()
         };
-        let mut rows = vec![figure, curve];
-        rows.resize(1 + CURVE_LINES, Line::default());
+        let rows = vec![figure, curve];
         return match facts.fleet_rate {
             Some(live) => ("Live", rows, Some(live.expires)),
             None => ("Idle", rows, None),
@@ -535,7 +564,6 @@ pub(super) fn live_rate(
         ..Line::default()
     };
     let mut rows = vec![figure, curve];
-    rows.resize(1 + CURVE_LINES, Line::default());
     let mut models = latest.models;
     models.sort_by(|a, b| unit.of(b.2).total_cmp(&unit.of(a.2)));
     let models = models.into_iter().map(|(tool, model, usage)| Line {
@@ -566,6 +594,7 @@ pub(super) fn cache(facts: &Facts<'_>, read: Tokens, rate: &str) -> Vec<Line> {
             left: None,
             shown: share,
             color: None,
+            quiet: false,
         }),
         ..rate.to_owned().into()
     }];
@@ -587,7 +616,7 @@ pub(super) fn cache(facts: &Facts<'_>, read: Tokens, rate: &str) -> Vec<Line> {
     }
     today.sort_by_key(|(row, _)| Reverse(cache_split(row.tokens).into_iter().sum::<u128>()));
     let title = language.text(Text::Sessions).to_owned();
-    rows.push(Line::caption(title, today.len().to_string()));
+    rows.push(Line::section(title, today.len().to_string()));
     for (session, rate) in today.into_iter().take(HOME_MAX_ROWS.into()) {
         let mut known = facts.details.sessions.iter();
         let known = known.find(|row| row.key.0 == session.tool && row.key.1 == session.id);
@@ -609,17 +638,12 @@ pub(super) fn cache(facts: &Facts<'_>, read: Tokens, rate: &str) -> Vec<Line> {
     rows
 }
 
-/// The total to the token, with the short one beside it when that says something else.
-pub(super) fn total(compact: Compact, total: u128) -> Line {
-    let short = compact.count(total);
-    let exact = format_tokens(total);
+/// The total to the token above its cost.
+pub(super) fn total(total: u128, cost: Option<String>) -> Line {
     Line {
-        value: if short == total.to_string() || short == exact {
-            String::new()
-        } else {
-            short
-        },
-        ..tokens(compact.language, total).into()
+        kind: Kind::Total,
+        note: cost.unwrap_or_default(),
+        ..format_tokens(total).into()
     }
 }
 
@@ -924,7 +948,7 @@ mod tests {
             assert_eq!(units, [!per_minute, per_minute]);
             assert!(cell.rows[0].value.starts_with("≈ ") && cell.rows[0].switches);
             assert!(!cell.rows[1].curve.is_empty());
-            let models = &cell.rows[1 + CURVE_LINES..];
+            let models = &cell.rows[2..];
             assert_eq!(models.len(), 2);
             assert!(
                 models

@@ -157,6 +157,23 @@ impl Picture {
         }
     }
 
+    /// A box with round corners.
+    pub fn round(&mut self, bounds: [f32; 4], radius: f32, color: Color32, alpha: f32) {
+        let [left, top, width, height] = bounds;
+        let radius = radius.min(width / 2.0).min(height / 2.0);
+        for y in top.floor() as i32..(top + height).ceil() as i32 {
+            for x in left.floor() as i32..(left + width).ceil() as i32 {
+                let (center_x, center_y) = (x as f32 + 0.5, y as f32 + 0.5);
+                // Rounding can put the lower bound past the upper one, which `clamp` rejects.
+                let near_x = center_x.max(left + radius).min(left + width - radius);
+                let near_y = center_y.max(top + radius).min(top + height - radius);
+                let distance = (center_x - near_x).hypot(center_y - near_y);
+                let cover = (radius + 0.5 - distance).clamp(0.0, 1.0);
+                self.blend(x, y, rgb(color), alpha * cover);
+            }
+        }
+    }
+
     /// Part of a circle from the top, clockwise. A share of 1 closes it.
     pub fn arc(
         &mut self,

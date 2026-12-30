@@ -1007,6 +1007,10 @@ impl SessionView {
                 .then_some(&mut self.prompts_by_tokens);
         let language = desktop_locale::language(ui);
         let title = session_title(language, row, scope.0, &models.aliases);
+        // The lines above the turns are only as high as their text.
+        let spacing = (ui.spacing().item_spacing.y, ui.spacing().interact_size.y);
+        ui.spacing_mut().item_spacing.y = 7.0;
+        ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
         let back =
             session_detail_heading(ui, &title, back_to.as_deref().unwrap_or("Sessions"), order);
         if std::mem::take(&mut self.focus_details) {
@@ -1046,6 +1050,10 @@ impl SessionView {
                 ui.add(egui::Label::new(note).truncate());
             });
         });
+        (
+            ui.spacing_mut().item_spacing.y,
+            ui.spacing_mut().interact_size.y,
+        ) = spacing;
         if row.is_retained() {
             if let Some((day, tokens)) = row.coverage(scope.0, scope.1) {
                 if let Some(day) = day {
@@ -1145,7 +1153,7 @@ fn session_detail_heading(
                             .monospace()
                             .color(Look::of(ui).muted),
                     )
-                    .frame_when_inactive(false)
+                    .frame(false)
                     .truncate(),
                 )
                 .on_hover_text(&name);
@@ -1163,7 +1171,7 @@ fn session_detail_heading(
     let color = Palette::workspace(ui).secondary;
     let sort_width = rows::text_width(ui, label) + 28.0 + ui.spacing().item_spacing.x;
     let sort = |ui: &mut Ui, by_tokens: &mut bool| {
-        if rows::text_button(ui, icons::SORT, Side::Left, label, color)
+        if rows::text_button(ui, icons::SORT_LINE, Side::Left, label, color)
             .on_hover_text(phrase(ui, "Change prompt order"))
             .clicked()
         {
@@ -1401,7 +1409,7 @@ fn track(ui: &Ui) -> egui::Color32 {
 }
 
 fn paint_bar(ui: &Ui, area: egui::Rect, ratio: f32, color: egui::Color32) {
-    let height = 4.0;
+    let height = 5.0;
     let bar = egui::Rect::from_min_size(area.left_top(), egui::vec2(area.width(), height));
     ui.painter().rect_filled(bar, 2, track(ui));
     if ratio > 0.0 {
@@ -2551,13 +2559,13 @@ fn show_turns(
                             icons::CHEVRON_RIGHT
                         };
                         let mark = egui::Rect::from_center_size(
-                            rect.left_center() + egui::vec2(12.0, 0.0),
+                            rect.left_center() + egui::vec2(6.0, 0.0),
                             egui::Vec2::splat(12.0),
                         );
                         icons::paint(ui.painter(), icon, mark, palette.secondary);
                         let height = ui.text_style_height(&egui::TextStyle::Monospace);
                         let mut at =
-                            egui::pos2(rect.left() + 22.0, rect.center().y - height / 2.0);
+                            egui::pos2(rect.left() + 20.0, rect.center().y - height / 2.0);
                         let mut add = |text: &str, color| {
                             let room = rect.right() - 6.0 - at.x;
                             let text = RichText::new(text).monospace().color(color);
@@ -2627,6 +2635,7 @@ fn show_turns(
                                     ui.with_layout(
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
+                                            ui.add_space(20.0);
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new(&count)
@@ -2643,13 +2652,18 @@ fn show_turns(
                         });
                     });
                     let (mut area, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 4.0),
+                        egui::vec2(ui.available_width(), 5.0),
                         egui::Sense::hover(),
                     );
                     area.min.x += 20.0;
                     let ratio = group.tokens as f32 / peak as f32;
                     let ratio = motion::bar(ui, group.source, ratio, motion::watched(ui));
                     paint_bar(ui, area, ratio, palette.chart_bar);
+                    let ends = [area.left() - 20.0, area.right()];
+                    let ends = ends.map(|x| egui::pos2(x, area.bottom() + 6.5));
+                    let edge = egui::Stroke::new(1.0, Look::of(ui).line(0.1));
+                    ui.painter()
+                        .extend(egui::Shape::dashed_line(&ends, edge, 3.0, 3.0));
                 });
                 debug_assert!(
                     row.response.rect.height() <= height + 0.5,

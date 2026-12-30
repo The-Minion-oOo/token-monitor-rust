@@ -1,6 +1,6 @@
 //! The items on the rail, their settings and what each card shows.
 
-use super::cards::{self, Line, Meter, Moment, breakdown};
+use super::cards::{self, Kind, Line, Meter, Moment, breakdown};
 use super::rail_motion::{Unit, Value};
 use crate::desktop_locale::{Language, Text, language};
 use crate::desktop_look::rows::{choices, menu, note, switch_row};
@@ -26,9 +26,6 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 pub(super) const MAX_ITEMS: usize = 24;
-/// A longer card would no longer fit a small work area at a readable size.
-/// A card shows so many lines at once. The rest scrolls.
-pub(super) const MAX_CARD_ROWS: usize = 18;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -507,9 +504,7 @@ impl Item {
         let mut expiry = None;
         match self {
             Self::Usage { period, show_cost } => {
-                if period == Period::Today {
-                    cell.title = language.phrase("Today's usage").into();
-                }
+                cell.title = language.text(period.title()).into();
                 let usage = facts.range(period);
                 if let Some(scope) = facts.all_devices_scope(language, Some(period)) {
                     cell.note = scope.into();
@@ -517,9 +512,8 @@ impl Item {
                 if let Some((totals, total)) = usage.totals.zip(usage.tokens()) {
                     cell.value = facts.compact.tray_count(total);
                     cell.measures[0] = Some(Value(total as f64, Unit::Tokens));
-                    cell.rows.push(cards::total(facts.compact, total));
-                    cell.rows
-                        .extend(cost_row(language, &usage, style).map(Line::from));
+                    let cost = cost_row(language, &usage, style);
+                    cell.rows.push(cards::total(total, cost));
                     let aliases = facts.details.aliases;
                     let models = usage.pricing.map_or(Vec::new(), |report| {
                         cards::model_parts(report, aliases, style.palette)
@@ -581,7 +575,7 @@ impl Item {
                 by_tool,
                 detail,
             } => {
-                cell.title = language.phrase("Recent sessions").into();
+                cell.title = language.text(Text::Sessions).into();
                 cell.hint = language.phrase("Click to open Session history");
                 let Some(snapshot) = snapshot else {
                     let text = language.phrase("Sessions unavailable");
@@ -617,7 +611,7 @@ impl Item {
                     cell.rows = cards::sessions_by_tool(&shown, facts.compact, style);
                 } else {
                     cell.note = cards::activity_counts(language, &rows);
-                    cell.rows = cards::session_rows(shown, facts.compact, style);
+                    cell.rows = cards::session_rows(shown, true, facts.compact, style);
                 }
                 if cell.rows.is_empty() {
                     let empty = if running_only {
@@ -662,7 +656,7 @@ impl Item {
                 show_usage,
                 show_sessions,
             } => {
-                cell.title = language.fill("{provider} limits", &[("provider", &provider.label())]);
+                cell.title = provider.label().into();
                 cell.provider = Some(provider);
                 cell.value = "--".into();
                 if style.automatic {
@@ -718,9 +712,12 @@ impl Item {
                     }
                     let rows = |quota: &Quota, most| -> Vec<Line> {
                         let line = |window: &limit_readings::Window| Line {
+                            kind: Kind::Window,
+                            value: limit_readings::reading(language, window, style.show_used),
                             meter: meter(window, style),
                             history: Chart::new(quota, window, now).filter(|_| style.history),
-                            ..window.row(language, style.show_used).into()
+                            resets: window.reset.map(|reset| (window.end, reset)),
+                            ..window.title(language, false).into()
                         };
                         let windows = quota.windows.iter().take(most).map(line);
                         let mut rows = Vec::new();
@@ -784,17 +781,16 @@ impl Item {
                 if !shown.is_empty() {
                     let title = language.text(Text::Sessions).to_owned();
                     let activity = cards::activity_counts(language, &sessions);
-                    cell.rows.push(Line::caption(title, activity));
+                    cell.rows.push(Line::section(title, activity));
                 }
                 let active = sessions.iter().filter(|row| row.state != State::Idle);
                 let changes = cards::expiry(active.chain(shown.iter().copied()));
                 expiry = [expiry, changes].into_iter().flatten().min();
-                let rows = cards::session_rows(shown, facts.compact, style);
+                let rows = cards::session_rows(shown, false, facts.compact, style);
                 cell.rows.extend(rows);
                 if show_usage {
                     for period in [Period::Today, Period::Month] {
-                        cell.rows
-                            .extend(tool_usage(facts, period, tool, style).map(Line::from));
+                        cell.rows.extend(tool_usage(facts, period, tool, style));
                     }
                 }
             }
@@ -810,6 +806,7 @@ fn meter(window: &limit_readings::Window, style: &Style) -> Option<Meter> {
         left: Some(left),
         shown,
         color: None,
+        quiet: window.kind != limit_readings::Kind::Session,
     })
 }
 
@@ -881,25 +878,26 @@ fn rail_cost(usage: &RangeUsage<'_>) -> Option<Value> {
     ))
 }
 
-fn tool_usage(facts: &Facts<'_>, period: Period, tool: Tool, style: &Style) -> Option<String> {
+fn tool_usage(facts: &Facts<'_>, period: Period, tool: Tool, style: &Style) -> Option<Line> {
     let usage = facts.range(period);
     let count = usage.totals?[tool.index()];
     let language = facts.compact.language;
-    let period = language.text(period.title());
-    let mut row = format!("{period} · {}", cards::tokens(language, count));
     let price = usage.pricing.and_then(|report| report.tools.get(&tool));
-    if let Some(price) = price.filter(|price| {
+    let price = price.filter(|price| {
         crate::scanner_report::known_cost(price.cost_usd, count, price.unpriced_tokens.into())
-    }) {
-        let cost = style.currency.reported_cost(
-            language,
-            price.cost_usd,
-            count,
-            price.unpriced_tokens.into(),
-        );
-        row.push_str(&format!(" · {cost}"));
-    }
-    Some(row)
+    });
+    let cost = price.map(|price| {
+        let unpriced = price.unpriced_tokens.into();
+        style
+            .currency
+            .reported_cost(language, price.cost_usd, count, unpriced)
+    });
+    Some(Line {
+        kind: Kind::Tile,
+        value: facts.compact.count(count),
+        note: cost.unwrap_or_default(),
+        ..language.text(period.title()).to_owned().into()
+    })
 }
 
 #[cfg(test)]
@@ -1003,7 +1001,7 @@ pub(super) mod tests {
         let (value, rows) = read(Headline::Lowest, &[]);
         assert_eq!(value, "20%");
         assert!(rows.starts_with(
-            "Lowest of 3 accounts|***@example.com|5h 20% left|***@example.com|5h 70% left"
+            "Lowest of 3 accounts|***@example.com|Session · 20% left|***@example.com|Session · 70% left"
         ));
         let (value, rows) = read(Headline::Lowest, &[2]);
         assert_eq!(value, "50%");
@@ -1028,10 +1026,10 @@ pub(super) mod tests {
         let row = |item| read(item, false, true).0;
         let today = row(Item::TODAY);
         assert_eq!((today.label, today.value.as_str()), ("Today", "400"));
-        assert_eq!(today.title, "Today's usage");
+        assert_eq!(today.title, "Today");
         assert_eq!(
             texts(&today),
-            ["400 tokens", "Claude · 260 · 65%", "Codex · 140 · 35%"]
+            ["400", "Claude · 260 · 65%", "Codex · 140 · 35%"]
         );
         let sessions = row(Item::RECENT);
         assert_eq!((sessions.label, sessions.value.as_str()), ("Sessions", "3"));
@@ -1040,8 +1038,11 @@ pub(super) mod tests {
         let quota = row(Item::QUOTA);
         assert_eq!((quota.label, quota.value.as_str()), ("Quota", "9%"));
         assert!(texts(&quota)[0].starts_with("Updated "));
-        assert!(texts(&quota)[1].starts_with("5h 64% left · resets "));
-        assert_eq!(texts(&quota)[2], "7d 9% left");
+        assert_eq!(
+            texts(&quota)[1..3],
+            ["Session · 64% left", "Weekly · 9% left"]
+        );
+        assert!(quota.rows[1].resets.is_some() && quota.rows[2].resets.is_none());
         for cell in [today, sessions, quota] {
             assert_eq!(cell.detail, None);
         }
@@ -1050,8 +1051,8 @@ pub(super) mod tests {
     #[test]
     fn limits_follow_used_and_remaining_and_colours_follow_what_is_left() {
         for (show_used, value, first, shown) in [
-            (false, "64%", "5h 64% left", 64.0),
-            (true, "36%", "5h 36% used", 36.0),
+            (false, "64%", "Session · 64% left", 64.0),
+            (true, "36%", "Session · 36% used", 36.0),
         ] {
             let (cell, expiry) = read(Item::limits(Provider::CODEX), show_used, false);
             assert_eq!((cell.label, cell.value.as_str()), ("Codex", value));
@@ -1060,6 +1061,7 @@ pub(super) mod tests {
                 left: Some(64.0),
                 shown,
                 color: None,
+                quiet: false,
             };
             assert_eq!(cell.rows[1].meter, Some(meter));
             // The ring shows what is left, whatever the text says.
@@ -1068,7 +1070,7 @@ pub(super) mod tests {
                 (Some(64.0), Some(Provider::CODEX))
             );
             assert!(expiry.is_some());
-            assert!(texts(&cell).contains(&"Today · 140 tokens".to_owned()));
+            assert!(texts(&cell).contains(&"Today · 140".to_owned()));
             assert_eq!(cell.rows.len(), 7);
         }
         let missing = Provider::find("deepseek").unwrap();
@@ -1100,7 +1102,11 @@ pub(super) mod tests {
         assert_eq!(cell.value, "50%");
         assert_eq!(
             [&texts(&cell)[..1], &texts(&cell)[2..4]].concat(),
-            ["Lowest of 2 accounts", "5h 50% left", "7d 80% left"]
+            [
+                "Lowest of 2 accounts",
+                "Session · 50% left",
+                "Weekly · 80% left"
+            ]
         );
     }
 
@@ -1215,8 +1221,10 @@ pub(super) mod tests {
         });
         assert_eq!((total.label, total.value.as_str()), ("Total", "1.2M"));
         assert_eq!(total.detail.as_deref(), Some("$12.3"));
-        assert_eq!(texts(&total)[..2], ["1,240,000 tokens · 1.2M", "$12.34"]);
-        assert_eq!(texts(&total)[2], "Codex · 1M · 81%");
+        assert_eq!(
+            texts(&total)[..2],
+            ["1,240,000 · $12.34", "Codex · 1M · 81%"]
+        );
         let month = cell(Item::Usage {
             period: Period::Month,
             show_cost: true,
@@ -1280,7 +1288,8 @@ pub(super) mod tests {
     #[test]
     fn a_partial_cost_says_so_on_the_card() {
         let row = |facts: &Facts<'_>| {
-            tool_usage(facts, Period::AllTime, Tool::Codex, &style(false, false)).unwrap()
+            let usage = tool_usage(facts, Period::AllTime, Tool::Codex, &style(false, false));
+            usage.unwrap().whole()
         };
         let whole = with_facts(None, row);
         assert!(whole.contains('$') && !whole.contains("partial"), "{whole}");
@@ -1496,7 +1505,7 @@ pub(super) mod tests {
             let lines = breakdown(parts, Compact::default());
             assert_eq!(lines.len(), extra + 2);
             assert_eq!(lines[0].text, "Claude");
-            assert!(lines[0].value.starts_with("260 · "));
+            assert_eq!(lines[0].value, "260");
             assert!(lines.iter().all(|line| line.mark.is_some()));
         }
     }

@@ -551,10 +551,18 @@ impl Font {
         }
     }
 
+    /// Without it Windows widens small letters to whole pixels.
+    const NATURAL: FONT_QUALITY = 6;
+
     pub fn new(height: i32, weight: i32) -> Self {
-        // Without it Windows widens small letters to whole pixels.
-        const NATURAL: FONT_QUALITY = 6;
-        let mut font = Self::create(height, 0, weight, NATURAL, Face::plain(1.0));
+        let mut font = Self::create(height, 0, weight, Self::NATURAL, Face::plain(1.0));
+        font.natural = true;
+        font
+    }
+
+    /// The text of the app's pages.
+    pub fn mono(height: i32, weight: i32) -> Self {
+        let mut font = Self::create(height, 0, weight, Self::NATURAL, Face::mono());
         font.natural = true;
         font
     }

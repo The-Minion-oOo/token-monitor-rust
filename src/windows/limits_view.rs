@@ -1393,7 +1393,12 @@ const DETAILS: [&str; 20] = [
     "Monthly tool allowance",
 ];
 
-fn reset_text(language: Language, end: End, reset: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub(super) fn reset_text(
+    language: Language,
+    end: End,
+    reset: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> String {
     let (over, later) = match end {
         End::Reset => ("Reset now", "Reset {value}"),
         End::Expiry => ("Expires now", "Expires {value}"),

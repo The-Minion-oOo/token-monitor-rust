@@ -1,9 +1,10 @@
-use super::cards::{CURVE_LINES, Kind, Line, Meter};
-use super::geometry::{Edge, Geometry, HISTORY_LINES, Place};
+use super::cards::{Kind, Line, Meter};
+use super::geometry::{Edge, Geometry, Place};
 use super::hover::{Change, Handle, Hover, Pointer, View};
-use super::items::{Cell, Item, MAX_CARD_ROWS};
+use super::items::{Cell, Item};
 use super::places::{Home, Spot, nearest};
 use super::rail_motion::{self, Motion};
+use super::stack::{self, Head, Side, Stack};
 use super::{Event, Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
 use crate::desktop_locale::Language;
 use crate::desktop_look::marks::Mark;
@@ -147,7 +148,7 @@ struct State {
     /// The usage cards show the models in place of the tools.
     models: bool,
     /// The lines of the open card above its first one on the screen.
-    scrolled: usize,
+    scrolled: i32,
     /// The groups of sessions that are open.
     groups: BTreeSet<String>,
     pressed: Option<(View, Pointer)>,
@@ -357,16 +358,17 @@ impl State {
         let card = self.hover.view.card();
         let cell = card.and_then(|card| self.cell(card));
         let most = cell.map_or(0, |cell| {
-            let opens = cell.rows.iter().any(|row| row.history.is_some());
-            let rows = cell.rows.len() + if opens { HISTORY_LINES } else { 0 };
-            rows.max(cell.models.len()).min(MAX_CARD_ROWS)
+            let opens = cell.rows.iter().position(|row| row.history.is_some());
+            let tall =
+                |rows: &[Line], open| self.stacked(cell, &rows.iter().collect::<Vec<_>>(), open);
+            let tall =
+                [tall(&cell.rows, opens), tall(&cell.models, None)].map(|stack| stack.tall());
+            tall[0].max(tall[1]).min(stack::MOST)
         });
         let rows = self.card_rows();
         let opens = |row: &usize| rows.get(*row).is_some_and(|row| row.history.is_some());
         self.history = self.history.filter(opens);
-        let total = self.card_lines();
-        let lines = total.min(MAX_CARD_ROWS);
-        self.scrolled = self.scrolled.min(total - lines);
+        let total = self.stack().map_or(0, |stack| stack.tall());
         let mut geometry = Geometry::new(
             work,
             place,
@@ -385,8 +387,9 @@ impl State {
         }
         if let Some(card) = card {
             let row = card.saturating_sub(self.first).min(geometry.rows - 1);
-            geometry = geometry.beside(row, lines);
+            geometry = geometry.beside(row, total.min(stack::MOST));
         }
+        self.scrolled = self.scrolled.min(total - geometry.card_room()).max(0);
         if Some(geometry) == self.geometry {
             self.drawn(window, geometry);
             self.sync_visibility(window, recheck_display);
@@ -478,20 +481,30 @@ impl State {
         cell.map_or(Vec::new(), |cell| cell.shown(self.models, &self.groups))
     }
 
-    /// The same with the lines of an open history.
-    fn card_lines(&self) -> usize {
-        self.card_rows().len() + self.history.map_or(0, |_| HISTORY_LINES)
+    /// Where these rows of a card stand.
+    fn stacked(&self, cell: &Cell, rows: &[&Line], open: Option<usize>) -> Stack {
+        let zoom = self
+            .data
+            .as_ref()
+            .map_or(1.0, |data| data.text_size.factor());
+        Stack::new(Head::of(cell), rows, open, zoom)
+    }
+
+    /// The same for what the open card shows now.
+    fn stack(&self) -> Option<Stack> {
+        let cell = self.cell(self.hover.view.card()?)?;
+        Some(self.stacked(cell, &self.card_rows(), self.history))
     }
 
     fn card_label(&self) -> Option<&'static str> {
         Some(self.cell(self.hover.view.card()?)?.label)
     }
 
-    /// Moves a long card by two lines for each full wheel step, or a long rail by one row.
+    /// Moves a long card for each full wheel step, or a long rail by one row.
     fn scroll(&mut self, window: HWND, delta: i16) {
         if self.pointer() == Pointer::Card {
             let rows = wheel_rows(&mut self.wheel, delta);
-            self.scroll_card(window, 2 * rows);
+            self.scroll_card(window, 50 * rows as i32);
             return;
         }
         let Some(geometry) = self.geometry.filter(|_| self.hover.view != View::Peek) else {
@@ -510,9 +523,10 @@ impl State {
         }
     }
 
-    fn scroll_card(&mut self, window: HWND, lines: isize) {
-        let last = self.card_lines().saturating_sub(MAX_CARD_ROWS);
-        let scrolled = self.scrolled.saturating_add_signed(lines).min(last);
+    fn scroll_card(&mut self, window: HWND, points: i32) {
+        let room = self.geometry.map_or(0, |geometry| geometry.card_room());
+        let last = self.stack().map_or(0, |stack| stack.tall() - room);
+        let scrolled = self.scrolled.saturating_add(points).min(last).max(0);
         if scrolled != self.scrolled {
             self.scrolled = scrolled;
             self.pressed = None;
@@ -583,7 +597,9 @@ impl State {
             self.seen = seen;
             (self.tell)(Event::Seen);
         }
-        let timed = |row: &&Line| row.moment.is_some() || row.cache_ends_ms.is_some();
+        let timed = |row: &&Line| {
+            row.moment.is_some() || row.cache_ends_ms.is_some() || row.resets.is_some()
+        };
         let counting = shown && self.card_rows().iter().any(timed);
         if counting != self.counting {
             self.counting = counting;
@@ -743,19 +759,30 @@ impl State {
         self.schedule_hover(window, now);
     }
 
-    /// The line of the card under the pointer. The title is line 0. An open history covers
-    /// the lines below its row.
+    /// The line of the card under the pointer. The head is line 0.
     fn line_at(&self, at: POINT) -> Option<usize> {
         let geometry = self.geometry?;
-        let line = geometry.card_line(at.y - geometry.window.y)?;
-        if line == 0 {
-            return Some(0);
+        let stack = self.stack()?;
+        let (x, y) = (at.x - geometry.window.x, at.y - geometry.window.y);
+        let [x, y] = geometry.card_point(x, y);
+        if y < stack.head.height() * stack.zoom + 1.0 {
+            return (y >= -(stack::TOP as f32)).then_some(0);
         }
-        let line = Some(line).filter(|line| *line <= MAX_CARD_ROWS)? + self.scrolled;
-        Some(match self.history {
-            Some(open) if line > open + 1 => line.saturating_sub(HISTORY_LINES).max(open + 1),
-            _ => line,
-        })
+        if y > (geometry.card_room() + stack::BOTTOM) as f32 {
+            return None;
+        }
+        let right = x > self.card_width() / 2.0;
+        let row = stack.row_at(y + self.scrolled as f32, right, self.history)?;
+        Some(row + 1)
+    }
+
+    /// The width of the contents of the card, in points.
+    fn card_width(&self) -> f32 {
+        self.geometry
+            .and_then(|geometry| Some((geometry.card?, geometry.scales.card)))
+            .map_or(0.0, |(card, dpi)| {
+                card.width as f32 * 96.0 / dpi.max(1) as f32 - 2.0 * stack::SIDE as f32
+            })
     }
 
     /// The row under the pointer when it has a history.
@@ -807,10 +834,12 @@ impl State {
     fn open_history(&mut self, window: HWND, row: Option<usize>) {
         if self.history != row {
             self.history = row;
-            if let Some(row) = row {
-                // Its last line stays in sight.
-                let end = row + 1 + HISTORY_LINES;
-                self.scrolled = self.scrolled.max(end.saturating_sub(MAX_CARD_ROWS));
+            // Its last line stays in sight.
+            let history = self.stack().and_then(|stack| stack.history);
+            if let Some([top, height]) = history {
+                self.scrolled = self
+                    .scrolled
+                    .max((top + height).ceil() as i32 - stack::MOST);
             }
             self.reflow(window, false);
         }
@@ -1100,50 +1129,70 @@ fn quota_color(palette: Palette, left: Option<f64>) -> Option<Color32> {
 }
 
 /// A quota bar in the provider's colour, or in a warning colour when it runs low.
+/// A bar with round ends.
 fn paint_meter(dc: HDC, bounds: RECT, meter: Meter, color: Color32, palette: Palette, warn: bool) {
-    let track = palette.secondary.gamma_multiply(0.3);
-    fill(dc, bounds, palette.panel.blend(track));
-    let width = bounds.right - bounds.left;
-    let filled = (f64::from(width) * meter.shown / 100.0).round() as i32;
-    let filled = filled.max(i32::from(meter.shown > 0.0));
     let color = quota_color(palette, meter.left)
         .filter(|_| warn)
         .or(meter.color)
         .unwrap_or(color);
-    fill(
-        dc,
-        RECT {
-            right: bounds.left + filled,
-            ..bounds
-        },
-        color,
-    );
+    let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+    let mut picture = Picture::new(width, height);
+    let (width, height) = (width as f32, height as f32);
+    picture.round([0.0, 0.0, width, height], height / 2.0, color, 0.16);
+    if meter.shown > 0.0 {
+        let filled = (width * meter.shown as f32 / 100.0).clamp(height.min(width), width);
+        let strength = if meter.quiet { 0.68 } else { 0.95 };
+        picture.round([0.0, 0.0, filled, height], height / 2.0, color, strength);
+    }
+    picture.paint(dc, bounds.left, bounds.top, palette.panel);
 }
 
-/// The dot of a running or waiting session, or the check of a finished one.
-fn badge(side: i32, state: Activity, finished: bool, palette: Palette) -> Option<Picture> {
+/// What a session does: an open ring at work, two bars while it waits, a check in a ring once
+/// its turn ended, and a faint dot when it is quiet.
+fn activity_sign(
+    side: i32,
+    state: Activity,
+    finished: bool,
+    turn: Option<u8>,
+    palette: Palette,
+) -> Picture {
     let mut picture = Picture::new(side, side);
-    let scale = side as f32 / 8.0;
-    let mut line = |points: &[[f32; 2]], width: f32, color| {
-        let points: Vec<_> = points.iter().map(|at| at.map(|at| at * scale)).collect();
-        picture.line(&points, width * scale, color, 1.0);
-    };
-    let middle = [[4.0; 2]];
-    line(&middle, 8.0, palette.panel);
+    let scale = side as f32 / 10.0;
+    let center = [side as f32 / 2.0; 2];
     match state {
-        Activity::Running => line(&middle, 5.0, palette.success()),
+        Activity::Running => {
+            let from = f32::from(turn.unwrap_or(0) % TURN_STEPS) / f32::from(TURN_STEPS);
+            let points: Vec<_> = (0..=18)
+                .map(|part| {
+                    let share = from + 0.12 + part as f32 / 18.0 * 0.76;
+                    let (sin, cos) = (share * std::f32::consts::TAU).sin_cos();
+                    [center[0] + 4.0 * scale * sin, center[1] - 4.0 * scale * cos]
+                })
+                .collect();
+            picture.line(&points, 1.1 * scale, palette.text, 0.9);
+        }
         Activity::Waiting => {
-            line(&middle, 7.0, palette.warning);
-            line(&[[4.0, 2.2], [4.0, 4.2]], 1.2, palette.panel);
-            line(&[[4.0, 5.9]], 1.3, palette.panel);
+            for x in [3.4, 6.6] {
+                let bar = [[x, 2.4], [x, 7.6]].map(|at| at.map(|at| at * scale));
+                picture.line(&bar, 1.5 * scale, palette.warning, 1.0);
+            }
         }
         Activity::Idle if finished => {
-            let check = [[1.6, 4.2], [3.4, 6.0], [6.6, 2.4]];
-            line(&check, 1.4, palette.success());
+            picture.arc(
+                center,
+                4.0 * scale,
+                1.0,
+                1.1 * scale,
+                (palette.secondary, 1.0),
+            );
+            let check = [[3.1, 5.2], [4.5, 6.5], [7.0, 3.7]].map(|at| at.map(|at| at * scale));
+            picture.line(&check, 1.1 * scale, palette.secondary, 1.0);
         }
-        Activity::Idle => return None,
+        Activity::Idle => {
+            picture.line(&[center], 4.5 * scale, palette.secondary, 0.45);
+        }
     }
-    Some(picture)
+    picture
 }
 
 /// Points to the subagents below it once they are shown.
@@ -1496,191 +1545,299 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     }
     let active = state.hover.view.card().and_then(|card| state.cell(card));
     if let (Some(card), Some(cell)) = (geometry.card, active) {
-        let bounds = rect(card);
-        let scale = |points| px(points, geometry.scales.card);
-        let font_size = |size: i32| (scale(size) as f32 * data.text_size.factor()).round() as i32;
-        let label = Font::new(font_size(12), 400);
-        let detail = Font::new(font_size(14), 400);
-        let value = Font::new(font_size(16), 600);
-        let gutter = scale(15);
-        let row = |span: std::ops::Range<i32>| RECT {
-            left: bounds.left + gutter,
-            top: span.start,
-            right: bounds.right - gutter,
-            bottom: span.end,
-        };
-        // The logo in front of the text of a row, which starts after it.
-        let marked = |mut bounds: RECT, mark, size| {
-            let size = font_size(size);
-            let middle = (bounds.top + bounds.bottom - size) / 2;
-            logo(mark, size, palette).paint(dc, bounds.left, middle, palette.panel);
-            bounds.left += size + scale(6);
-            bounds
-        };
-        let mut title = row(geometry.card_row(0));
-        if let Some(provider) = cell.provider {
-            title = marked(title, Mark::Provider(provider.entry().id), 15);
+        paint_card(dc, geometry.scales.card, card, state, data, cell);
+    }
+}
+
+/// What an open card shows, in the text of the app like its pages.
+fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cell: &Cell) {
+    let Some(stack) = state.stack() else { return };
+    let (palette, language, now) = (data.palette, data.language, Utc::now());
+    let (unit, zoom) = (dpi as f32 / 96.0, stack.zoom);
+    let px = |points: f32| (points * unit).round() as i32;
+    let side = stack::SIDE as f32;
+    let width = card.width as f32 / unit - 2.0 * side;
+    // A place in the contents of the card.
+    let place = |[left, right]: [f32; 2], top: f32, height: f32| {
+        let top = card.y + px(stack::TOP as f32 + top);
+        RECT {
+            left: card.x + px(side + left),
+            top,
+            right: card.x + px(side + right),
+            bottom: top + px(height),
         }
-        // A text at the right end. Returns where it starts.
-        let ending = |font: &Font, bounds: RECT, content: &str, ink| {
-            let taken = font.measure_width(content).unwrap_or(0);
-            let left = (bounds.right - taken).max(bounds.left);
-            text(dc, font, RECT { left, ..bounds }, content, ink, false);
-            left
+    };
+    let font = |points: f32, weight| Font::mono((points * unit * zoom).round() as i32, weight);
+    let [tiny, small, plain, title] = [9.0, 10.0, 11.0, 12.0].map(|points| font(points, 400));
+    let strong = font(10.0, 600);
+    let shown = |points: f32, weight| Font::new((points * unit * zoom).round() as i32, weight);
+    let [figure, amount] = [shown(30.0, 600), shown(12.0, 600)];
+    let (ink, quiet) = (palette.text, palette.secondary);
+    // Letters may reach past their line.
+    let write = |font: &Font, bounds: RECT, content: &str, color| {
+        let room = px(3.0);
+        let bounds = RECT {
+            top: bounds.top - room,
+            bottom: bounds.bottom + room,
+            ..bounds
         };
-        if cell.models.is_empty() {
-            if !cell.note.is_empty() {
-                title.right = ending(&label, title, &cell.note, palette.secondary) - scale(6);
-            }
-        } else {
-            for (name, chosen) in [("Models", state.models), ("Tools", !state.models)] {
-                let ink = if chosen {
-                    palette.accent
-                } else {
-                    palette.secondary
+        text(dc, font, bounds, content, color, false);
+    };
+    // A text at the right end. Returns where it starts.
+    let ending = |font: &Font, bounds: RECT, content: &str, color| {
+        let taken = font.measure_width(content).unwrap_or(0);
+        let left = (bounds.right - taken).max(bounds.left);
+        write(font, RECT { left, ..bounds }, content, color);
+        left
+    };
+    let round = |bounds: RECT, radius: f32, strength: f32| {
+        let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+        let mut picture = Picture::new(width, height);
+        let whole = [0.0, 0.0, width as f32, height as f32];
+        picture.round(whole, radius * unit, ink, strength);
+        picture.paint(dc, bounds.left, bounds.top, palette.panel);
+    };
+    let mark = |mark, bounds: RECT, points: f32| {
+        let size = px(points * zoom);
+        let top = (bounds.top + bounds.bottom - size) / 2;
+        logo(mark, size, palette).paint(dc, bounds.left, top, palette.panel);
+    };
+    let color = cell.provider.map(|provider| provider.color(palette));
+    let color = color.unwrap_or(palette.accent);
+    let warn = state.layout.warn_colors && !cell.stale;
+
+    let mut head = place([0.0, width], 0.0, stack.head.height() * zoom);
+    match stack.head {
+        Head::Switch => {
+            let names = ["Tools", "Models"].map(|name| language.phrase(name));
+            let switch = font(9.5, 400);
+            let wide = names.map(|name| switch.measure_width(name).unwrap_or(0) + px(14.0));
+            head.left = head.right - wide[0] - wide[1] - px(5.0);
+            round(head, 8.0, 0.07);
+            let mut left = head.left + px(2.0);
+            for (index, name) in names.into_iter().enumerate() {
+                let option = RECT {
+                    left,
+                    top: head.top + px(2.0),
+                    right: left + wide[index],
+                    bottom: head.bottom - px(2.0),
                 };
-                let name = data.language.phrase(name);
-                title.right = ending(&label, title, name, ink) - scale(8);
-            }
-        }
-        text(dc, &value, title, &cell.title, palette.text, false);
-        let color = cell.provider.map(|provider| provider.color(palette));
-        let color = color.unwrap_or(palette.accent);
-        let rows = state.card_rows();
-        let (now, total) = (Utc::now(), state.card_lines());
-        let lines = total.min(MAX_CARD_ROWS);
-        let [first, last] = [1, lines.max(1)].map(|line| geometry.card_row(line));
-        let (first, tall) = (first.start, first.end - first.start);
-        // Where so many lines below the title are now, also above and below the card.
-        let place = |line: usize| {
-            let top = first + tall * (line as i32 - state.scrolled as i32);
-            top..top + tall
-        };
-        // Scrolled lines end at the title and at the hint.
-        let whole = unsafe { SaveDC(dc) };
-        if total > lines {
-            let (left, right) = (bounds.left, bounds.right);
-            unsafe { IntersectClipRect(dc, left, first, right, last.end) };
-            let track = last.end - first;
-            let share = |lines: usize| track * lines as i32 / total as i32;
-            let thumb = RECT {
-                left: right - scale(6),
-                top: first + share(state.scrolled),
-                right: right - scale(4),
-                bottom: first + share(state.scrolled + lines),
-            };
-            let ink = palette.secondary.gamma_multiply(0.5);
-            fill(dc, thumb, palette.panel.blend(ink));
-        }
-        for (index, line) in rows.iter().copied().enumerate() {
-            let below = state.history.is_some_and(|open| index > open);
-            let at = index + if below { HISTORY_LINES } else { 0 };
-            let mut bounds = row(place(at));
-            let open = state.history == Some(index);
-            let deep = if open { HISTORY_LINES } else { CURVE_LINES };
-            if at + deep < state.scrolled || at >= state.scrolled + lines {
-                continue;
-            }
-            if line.within.is_some() {
-                bounds.left += scale(16);
-            }
-            if !line.curve.is_empty() {
-                let area = row(bounds.top..place(at + CURVE_LINES - 1).end);
-                paint_curve(dc, area, &line.curve, color, palette);
-                continue;
-            }
-            // The two rows of a session stand closer together.
-            let joined = |line: Option<&&Line>| line.is_some_and(|line| line.kind == Kind::Below);
-            let shift = i32::from(joined(rows.get(index + 1))) - i32::from(joined(Some(&line)));
-            bounds.top += shift * scale(3);
-            bounds.bottom += shift * scale(3);
-            if let Some(meter) = line.meter {
-                let track = RECT {
-                    top: bounds.bottom - scale(4),
-                    bottom: bounds.bottom - scale(1),
-                    ..bounds
-                };
-                let warn = warn && !cell.stale;
-                paint_meter(dc, track, meter, color, palette, warn);
-                bounds.bottom = track.top;
-            }
-            if let Some(mark) = line.mark {
-                let left = bounds.left;
-                bounds = marked(bounds, mark, 13);
-                let side = scale(8);
-                let badge = line
-                    .state
-                    .and_then(|(state, finished)| badge(side, state, finished, palette));
-                if let Some(badge) = badge {
-                    let corner = left + font_size(13) - side / 2;
-                    let middle = (bounds.top + bounds.bottom) / 2;
-                    badge.paint(dc, corner, middle + side / 4, palette.panel);
+                let chosen = state.models == (index == 1);
+                if chosen {
+                    round(option, 6.0, 0.13);
                 }
-            } else if line.kind == Kind::Below {
+                text(
+                    dc,
+                    &switch,
+                    option,
+                    name,
+                    if chosen { ink } else { quiet },
+                    true,
+                );
+                left = option.right + px(1.0);
+            }
+            let bounds = RECT {
+                left: card.x + px(side),
+                right: head.left - px(6.0),
+                ..head
+            };
+            write(&plain, bounds, &cell.title, quiet);
+        }
+        Head::Plain => {
+            head.right = ending(&small, head, &cell.note, quiet) - px(8.0);
+            write(&plain, head, &cell.title, quiet);
+        }
+        Head::Provider => {
+            head.right = ending(&small, head, &cell.note, quiet) - px(8.0);
+            if let Some(provider) = cell.provider {
+                mark(Mark::Provider(provider.entry().id), head, 12.0);
+                head.left += px(20.0 * zoom);
+            }
+            write(&title, head, &cell.title, ink);
+        }
+    }
+
+    let room = card.height as f32 / unit - (stack::TOP + stack::BOTTOM) as f32;
+    let scrolled = state.scrolled as f32;
+    let whole = unsafe { SaveDC(dc) };
+    if stack.height > room + 1.0 {
+        // Scrolled rows end at the head.
+        let top = stack.head.height() * zoom + 4.0;
+        let area = place(
+            [-side, width + side],
+            top,
+            room - top + stack::BOTTOM as f32,
+        );
+        unsafe { IntersectClipRect(dc, area.left, area.top, area.right, area.bottom) };
+        let tall = room - top;
+        let share = |points: f32| tall * points / (stack.height - top);
+        let thumb = [width + side - 6.0, width + side - 4.0];
+        let thumb = place(thumb, top + share(scrolled), share(tall));
+        fill(dc, thumb, palette.panel.blend(quiet.gamma_multiply(0.5)));
+    }
+    for rule in &stack.rules {
+        // Both ends fade out.
+        let line = place([0.0, width], rule - scrolled, 1.0);
+        let mut picture = Picture::new(line.right - line.left, 1);
+        let wide = picture.width as f32;
+        for x in 0..picture.width {
+            let end = (x as f32 + 0.5).min(wide - x as f32 - 0.5) / (0.22 * wide);
+            picture.block([x as f32, 0.0, 1.0, 1.0], ink, 0.09 * end.min(1.0));
+        }
+        picture.paint(dc, line.left, line.top, palette.panel);
+    }
+    let rows = state.card_rows();
+    for (line, spot) in rows.iter().zip(&stack.spots) {
+        let top = spot.top - scrolled;
+        if top + spot.height < 0.0 || top > room + stack::BOTTOM as f32 {
+            continue;
+        }
+        // Two boxes stand closer together than two limits.
+        let apart = if line.kind == Kind::Tile { 4.0 } else { 6.0 };
+        let mut across = match spot.side {
+            Side::Whole => [0.0, width],
+            Side::Left => [0.0, width / 2.0 - apart],
+            Side::Right => [width / 2.0 + apart, width],
+        };
+        if line.within.is_some() {
+            across[0] += 16.0;
+        }
+        let part = |down: f32, height: f32| place(across, top + down * zoom, height * zoom);
+        if !line.curve.is_empty() {
+            paint_curve(dc, part(0.0, 56.0), &line.curve, color, palette);
+            continue;
+        }
+        let (name, end) = (line.label(language, now), line.end(language, now));
+        let meter = |down: f32| {
+            if let Some(meter) = line.meter {
+                paint_meter(dc, part(down, 6.0), meter, color, palette, warn);
+            }
+        };
+        let gap = px(8.0);
+        match line.kind {
+            Kind::Total => {
+                write(&figure, part(0.0, 31.5), &name, ink);
+                write(&plain, part(37.5, 13.2), &line.note, quiet);
+            }
+            Kind::Part => {
+                let mut bounds = part(0.0, 13.2);
+                ending(&small, bounds, &line.note, quiet);
+                bounds.right -= px(39.0 * zoom);
+                bounds.right = ending(&plain, bounds, &end, ink) - gap;
+                if let Some(logo) = line.mark {
+                    mark(logo, bounds, 13.0);
+                }
+                bounds.left += px(22.0 * zoom);
+                write(&plain, bounds, &name, ink);
+                meter(19.2);
+            }
+            Kind::Window => {
+                let mut bounds = part(0.0, 12.0);
+                bounds.right = ending(&small, bounds, &end, ink) - px(4.0);
+                write(&small, bounds, &name, quiet);
+                meter(17.0);
+                if let Some((end, reset)) = line.resets {
+                    let reset = crate::windows::limits_view::reset_text(language, end, reset, now);
+                    write(&tiny, part(28.0, 11.0), &reset, quiet);
+                }
+            }
+            Kind::Tile => {
+                round(part(0.0, 54.0), 9.0, 0.05);
+                let inside = |down, height| {
+                    let bounds = part(down, height);
+                    RECT {
+                        left: bounds.left + px(9.0),
+                        right: bounds.right - px(9.0),
+                        ..bounds
+                    }
+                };
+                write(&tiny, inside(7.0, 10.0), &name, quiet);
+                write(&amount, inside(19.0, 16.0), &end, ink);
+                write(&tiny, inside(37.0, 10.0), &line.note, quiet);
+            }
+            Kind::Figure => {
+                let mut bounds = part(0.0, 31.5);
+                bounds.right = ending(&small, bounds, &end, quiet) - gap;
+                write(&figure, bounds, &name, ink);
+                meter(40.5);
+            }
+            Kind::Section | Kind::Caption => {
+                let mut bounds = part(0.0, 12.0);
+                bounds.right = ending(&small, bounds, &end, quiet) - gap;
+                if let Some(logo) = line.mark {
+                    mark(logo, bounds, 13.0);
+                    bounds.left += px(20.0 * zoom);
+                }
+                let font = match line.kind {
+                    Kind::Section => &strong,
+                    _ => &small,
+                };
+                write(font, bounds, &name, quiet);
+            }
+            Kind::Plain => {
+                let mut bounds = part(0.0, 13.0);
+                let tone = if line.state.is_some() || line.mark.is_none() {
+                    ink
+                } else {
+                    quiet
+                };
+                bounds.right = ending(&plain, bounds, &end, tone) - px(10.0);
+                if let Some(logo) = line.mark {
+                    mark(logo, bounds, 10.0);
+                    bounds.left += px(16.0 * zoom);
+                }
+                if let Some((activity, finished)) = line.state {
+                    let turn = state.turning.then_some(state.turn);
+                    let sign = activity_sign(px(10.0 * zoom), activity, finished, turn, palette);
+                    let middle = (bounds.top + bounds.bottom - sign.height) / 2;
+                    sign.paint(dc, bounds.left, middle, palette.panel);
+                    bounds.left += px(16.0 * zoom);
+                }
+                write(&plain, bounds, &name, ink);
+            }
+            Kind::Below => {
+                let mut bounds = part(0.0, 10.0);
+                let tone = line.gauge.and_then(|(_, color)| color).unwrap_or(quiet);
+                if !end.is_empty() {
+                    bounds.right = ending(&tiny, bounds, &end, tone) - px(4.0);
+                }
+                if let Some((share, _)) = line.gauge {
+                    let middle = (bounds.top + bounds.bottom) / 2;
+                    let track = RECT {
+                        left: bounds.right - px(16.0),
+                        top: middle - px(1.5),
+                        right: bounds.right,
+                        bottom: middle - px(1.5) + px(3.0),
+                    };
+                    let meter = Meter {
+                        left: None,
+                        shown: share.into(),
+                        color: Some(tone),
+                        quiet: false,
+                    };
+                    paint_meter(dc, track, meter, tone, palette, false);
+                    bounds.right = track.left - gap;
+                }
                 if let Some(group) = &line.opens {
-                    let side = font_size(13);
+                    let side = px(10.0 * zoom);
                     let arrow = arrow(side, state.groups.contains(group), palette);
                     let middle = (bounds.top + bounds.bottom - side) / 2;
                     arrow.paint(dc, bounds.left, middle, palette.panel);
+                    bounds.left += side + px(3.0);
                 }
-                bounds.left += font_size(13) + scale(6);
-            }
-            let (font, ink) = match line.kind {
-                Kind::Plain => (&detail, palette.text),
-                Kind::Figure => (&value, palette.text),
-                Kind::Caption | Kind::Below => (&label, palette.secondary),
-            };
-            let end = line.end(data.language, now);
-            if !end.is_empty() {
-                let tone = line.gauge.and_then(|(_, color)| color);
-                let font = if line.kind == Kind::Plain {
-                    &detail
-                } else {
-                    &label
-                };
-                let ink = tone.unwrap_or(palette.secondary);
-                bounds.right = ending(font, bounds, &end, ink) - scale(6);
-            }
-            if let Some((shown, tone)) = line.gauge {
-                let middle = (bounds.top + bounds.bottom) / 2;
-                let track = RECT {
-                    left: bounds.right - scale(20),
-                    top: middle - scale(1),
-                    right: bounds.right,
-                    bottom: middle + scale(2),
-                };
-                let meter = Meter {
-                    left: None,
-                    shown: shown.into(),
-                    color: tone,
-                };
-                paint_meter(dc, track, meter, palette.secondary, palette, false);
-                bounds.right = track.left - scale(6);
-            }
-            text(
-                dc,
-                font,
-                bounds,
-                &line.label(data.language, now),
-                ink,
-                false,
-            );
-            if let Some(chart) = line.history.as_ref().filter(|_| open) {
-                let area = row(place(at + 1).start..place(at + HISTORY_LINES).end);
-                paint_history(
-                    dc,
-                    area,
-                    chart,
-                    color,
-                    palette,
-                    (data.language, &label, geometry.scales.card),
-                );
+                write(&tiny, bounds, &name, quiet);
             }
         }
-        unsafe { RestoreDC(dc, whole) };
-        let hint = row(geometry.card_hint());
-        text(dc, &label, hint, cell.hint, palette.secondary, false);
     }
+    if let (Some([top, height]), Some(row)) = (stack.history, state.history) {
+        let chart = rows.get(row).and_then(|row| row.history.as_ref());
+        if let Some(chart) = chart {
+            let area = place([0.0, width], top - scrolled, height);
+            let label = (language, &tiny, dpi);
+            paint_history(dc, area, chart, color, palette, label);
+        }
+    }
+    unsafe { RestoreDC(dc, whole) };
 }
 
 #[cfg(test)]
@@ -2100,6 +2257,23 @@ mod tests {
         assert_ne!(unsafe { KillTimer(window, RETRY_TIMER) }, 0);
     }
 
+    /// A point in this part of the width and on this line of the card.
+    fn on_card(state: &State, part: i32, line: usize) -> POINT {
+        let geometry = state.geometry.unwrap();
+        let (card, stack) = (geometry.card.unwrap(), state.stack().unwrap());
+        let middle = match line.checked_sub(1) {
+            None => stack.head.height() / 2.0,
+            Some(row) => {
+                let spot = stack.spots[row];
+                spot.top + spot.height / 2.0 - state.scrolled as f32
+            }
+        };
+        POINT {
+            x: geometry.window.x + card.x + card.width * part / 10,
+            y: geometry.window.y + card.y + stack::TOP + middle as i32,
+        }
+    }
+
     #[test]
     fn a_click_in_a_card_switches_the_models_and_the_unit() {
         use super::super::cards::Line;
@@ -2142,22 +2316,13 @@ mod tests {
             state.hover.view = View::Card(card);
             state.reflow(window, false);
         };
-        // A point in this part of the width and on this line of the card.
-        let at = |state: &State, part: i32, line| {
-            let geometry = state.geometry.unwrap();
-            let (card, row) = (geometry.card.unwrap(), geometry.card_row(line));
-            POINT {
-                x: geometry.window.x + card.x + card.width * part / 10,
-                y: geometry.window.y + (row.start + row.end) / 2,
-            }
-        };
         open(&mut state, 0);
         let tools = state.geometry.unwrap().card.unwrap();
         for (part, line) in [(2, 0), (8, 1)] {
-            let point = at(&state, part, line);
+            let point = on_card(&state, part, line);
             assert!(!state.switch(window, point) && !state.models);
         }
-        let point = at(&state, 8, 0);
+        let point = on_card(&state, 8, 0);
         assert!(state.switch(window, point) && state.models);
         let models = state.geometry.unwrap().card.unwrap();
         // The switch stays under the pointer while the card grows.
@@ -2165,7 +2330,7 @@ mod tests {
         assert!(state.switch(window, point) && !state.models);
 
         open(&mut state, 1);
-        let point = at(&state, 5, 1);
+        let point = on_card(&state, 5, 1);
         assert!(state.switch(window, point));
         let told = told.borrow();
         assert!(matches!(
@@ -2190,7 +2355,8 @@ mod tests {
             cells(&state.items, facts, &style(false, false)).cells
         });
         let group = || Some("group".to_owned());
-        cells[0].rows = (0..24)
+        // Too many for one card: 36 rows of 21 points, four of them in a closed group.
+        cells[0].rows = (0..40)
             .map(|index| Line {
                 kind: if index == 5 { Kind::Below } else { Kind::Plain },
                 opens: group().filter(|_| index == 5),
@@ -2207,14 +2373,6 @@ mod tests {
         });
         state.hover.view = View::Card(0);
         state.reflow(window, false);
-        let at = |state: &State, line| {
-            let geometry = state.geometry.unwrap();
-            let (card, row) = (geometry.card.unwrap(), geometry.card_row(line));
-            POINT {
-                x: geometry.window.x + card.x + card.width / 2,
-                y: geometry.window.y + (row.start + row.end) / 2,
-            }
-        };
         let drawn = |state: &State, name| {
             let geometry = state.geometry.unwrap();
             let drawn = state
@@ -2225,28 +2383,32 @@ mod tests {
                 BitBlt(dc, 0, 0, size.0, size.1, drawn.dc, 0, 0, SRCCOPY);
             })
         };
-        // 20 of its rows show while the group is closed.
         let height = state.geometry.unwrap().card.unwrap().height;
+        assert_eq!(height, stack::TOP + stack::MOST + stack::BOTTOM);
         let top = drawn(&state, "dock-scroll-top");
-        state.scroll_card(window, 9);
-        assert_eq!(state.scrolled, 2);
+        let last = |state: &State| state.stack().unwrap().tall() - stack::MOST;
+        let shut = last(&state);
+        state.scroll_card(window, 30);
+        assert_eq!(state.scrolled, 30);
         assert_ne!(top, drawn(&state, "dock-scroll-end"));
-        assert_eq!(state.line_at(at(&state, 1)), Some(3));
-        assert_eq!(state.line_at(at(&state, 0)), Some(0));
+        assert_eq!(state.line_at(on_card(&state, 5, 4)), Some(4));
+        assert_eq!(state.line_at(on_card(&state, 5, 0)), Some(0));
 
-        let point = at(&state, 4);
+        let point = on_card(&state, 5, 6);
         assert!(state.switch(window, point));
-        assert_eq!((state.card_lines(), state.scrolled), (24, 2));
+        assert!(last(&state) > shut && state.scrolled == 30);
         drawn(&state, "dock-scroll-open");
-        state.scroll_card(window, 9);
-        assert_eq!(state.scrolled, 6);
+        state.scroll_card(window, 9_000);
+        assert_eq!(state.scrolled, last(&state));
         assert_eq!(state.geometry.unwrap().card.unwrap().height, height);
-        state.scroll_card(window, -2);
+        state.scroll_card(window, -9_000);
+        assert_eq!(state.scrolled, 0);
+        state.scroll_card(window, 30);
         // It closes again, and the card doesn't end above its last row.
-        let point = at(&state, 2);
+        let point = on_card(&state, 5, 6);
         assert!(state.switch(window, point));
-        assert_eq!((state.card_lines(), state.scrolled), (20, 2));
-        let point = at(&state, 5);
+        assert_eq!((last(&state), state.scrolled), (shut, 30));
+        let point = on_card(&state, 5, 9);
         assert!(!state.switch(window, point));
     }
 
@@ -2481,26 +2643,29 @@ mod tests {
             };
             cells(&items, &facts, &style).cells
         });
-        let rows = cells[active].rows.len();
-        let more = |more| if more { HISTORY_LINES } else { 0 };
+        let first_history = cells[active].rows.iter();
+        let first_history = first_history.clone().position(|row| row.history.is_some());
+        let rows: Vec<_> = cells[active].rows.iter().collect();
+        let tall = |open: Option<usize>| {
+            let stack = Stack::new(Head::of(&cells[active]), &rows, open, 1.0);
+            stack.tall().min(stack::MOST)
+        };
+        let shown = first_history.filter(|_| opened == Some(true));
         let geometry = Geometry::new(
             work,
             layout.edge,
             layout.scales(dpi, work),
             false,
             &layout.rings(),
-            Some(rows + more(opened.is_some())),
+            Some(tall(first_history.filter(|_| opened.is_some()))),
         )
-        .beside(
-            active.saturating_sub(first),
-            rows + more(opened == Some(true)),
-        );
+        .beside(active.saturating_sub(first), tall(shown));
         let mut state = State::new(false, None, Box::new(|_| {}), Box::new(|_| {}));
         state.layout = layout;
         state.items = items;
         state.first = first;
         state.hover.view = View::Card(active);
-        state.history = opened.filter(|opened| *opened).map(|_| 0);
+        state.history = shown;
         state.data = Some(Readouts {
             scope: None,
             cells,
@@ -2539,8 +2704,10 @@ mod tests {
         use chrono::{TimeDelta, Utc};
 
         let font = |points: f32, weight| Font::new(points as i32, weight);
-        let [caption, detail] = [font(9.0, 400), font(9.5, 400)];
-        let [title, row, small] = [font(16.0, 600), font(14.0, 400), font(12.0, 400)];
+        let [caption, detail, figure] = [font(9.0, 400), font(9.5, 400), font(30.0, 600)];
+        let mono = |points, weight| Font::mono(points, weight);
+        let [tiny, small, row, title] = [9, 10, 11, 12].map(|points| mono(points, 400));
+        let strong = mono(10, 600);
         let long = RefCell::new(Vec::new());
         let fits = |language, width: i32, room: i32, text: &str| {
             if width > room {
@@ -2552,29 +2719,31 @@ mod tests {
             fits(language, font.measure_width(text).unwrap(), room, text);
         };
         let check_line = |language, line: &Line| {
-            let font = match line.kind {
-                Kind::Plain => &row,
-                Kind::Figure => &title,
-                Kind::Caption | Kind::Below => &small,
-            };
-            let end = if line.kind == Kind::Plain {
-                &row
-            } else {
-                &small
+            // The fonts of the text and of what stands at its end, and the room for both.
+            let (font, end, room) = match line.kind {
+                Kind::Plain => (&row, &row, 252),
+                Kind::Part => (&row, &row, 252 - 22 - 39),
+                Kind::Figure | Kind::Total => (&figure, &small, 252),
+                Kind::Caption => (&small, &small, 252),
+                Kind::Section => (&strong, &small, 252),
+                Kind::Window => (&small, &small, 120),
+                Kind::Tile => (&tiny, &tiny, 104),
+                Kind::Below => (&tiny, &tiny, 252 - 13),
             };
             let now = Utc::now();
-            let text = line.label(language, now);
-            let value = line.end(language, now);
+            let (text, value) = (line.label(language, now), line.end(language, now));
             let mut width = font.measure_width(&text).unwrap();
-            if !value.is_empty() {
-                width += 6 + end.measure_width(&value).unwrap();
+            if line.kind != Kind::Tile && !value.is_empty() {
+                width += 4 + end.measure_width(&value).unwrap();
             }
-            if line.mark.is_some() || line.kind == Kind::Below {
-                width += 19;
+            fits(language, width, room, &line.whole());
+            check(language, &tiny, room, &line.note);
+            if let Some((end, reset)) = line.resets {
+                let reset = crate::windows::limits_view::reset_text(language, end, reset, now);
+                check(language, &tiny, room, &reset);
             }
-            fits(language, width, 280 - 30, &line.whole());
         };
-        let (rail, card) = (64 - 8, 280 - 30);
+        let (rail, card) = (64 - 8, 252);
         let reset = Some(Utc::now() + TimeDelta::days(20));
         let spent = Window::timed(300, 100.0, reset);
         let quotas = [Provider::CODEX, Provider::CLAUDE, Provider::CLAUDE]
@@ -2614,13 +2783,12 @@ mod tests {
                         rail,
                         cell.detail.as_deref().unwrap_or(""),
                     );
-                    let logo = if cell.provider.is_some() { 21 } else { 0 };
-                    check(language, &small, card, cell.hint);
+                    let logo = if cell.provider.is_some() { 20 } else { 0 };
                     let beside = |text: &str| match text {
                         "" => 0,
-                        text => small.measure_width(text).unwrap() + 6,
+                        text => small.measure_width(text).unwrap() + 8,
                     };
-                    let switch = ["Tools", "Models"].map(|name| beside(language.phrase(name)) + 2);
+                    let switch = ["Tools", "Models"].map(|name| beside(language.phrase(name)) + 10);
                     let taken = match cell.models.is_empty() {
                         true => beside(&cell.note),
                         false => switch.iter().sum(),

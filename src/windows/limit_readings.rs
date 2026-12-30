@@ -738,30 +738,6 @@ impl Window {
         let reading = reading(language, self, show_used);
         format!("{} {reading}", language.phrase(&self.label))
     }
-
-    /// One card row. The reset is a clock time, so an open card needs no timer.
-    pub(super) fn row(&self, language: Language, show_used: bool) -> String {
-        let mut row = self.brief(language, show_used);
-        if let Some(reset) = self.reset {
-            let reset = reset.with_timezone(&Local);
-            let mut time = reset.format("%H:%M").to_string();
-            if reset.num_days_from_ce() != Local::now().num_days_from_ce() {
-                let day = match language {
-                    Language::English => reset.format("%b %-d").to_string(),
-                    _ => language.short_date(reset.date_naive()),
-                };
-                time = format!("{day}, {time}");
-            }
-            row.push_str(" · ");
-            let ends = match self.end {
-                End::Reset => "resets {time}",
-                End::Expiry => "expires {time}",
-                End::Mixed => "changes {time}",
-            };
-            row.push_str(&language.fill(ends, &[("time", &time)]));
-        }
-        row
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1321,8 +1297,8 @@ pub(super) mod tests {
         assert_eq!(primary.value(Language::English, true), "36%");
         assert_eq!(
             (
-                primary.row(Language::English, false),
-                primary.row(Language::English, true)
+                primary.brief(Language::English, false),
+                primary.brief(Language::English, true)
             ),
             ("5h 64% left".into(), "5h 36% used".into())
         );
@@ -1599,13 +1575,7 @@ pub(super) mod tests {
         let credits = Window::named("Balance".into(), None, None, amount, None);
         assert_eq!(credits.value(Language::English, true), "Credits 12");
         assert_eq!(credits.value(Language::Spanish, true), "Créditos 12");
-        assert_eq!(balance.row(Language::English, false), "Balance $12.50");
-        let mut bonus = Window::timed(300, 36.0, Some(Utc::now() + TimeDelta::days(3)));
-        for (end, word) in [(End::Expiry, "expires"), (End::Mixed, "changes")] {
-            bonus.end = end;
-            let row = bonus.row(Language::English, false);
-            assert!(row.starts_with(&format!("5h 64% left · {word} ")), "{row}");
-        }
+        assert_eq!(balance.brief(Language::English, false), "Balance $12.50");
         assert_eq!(balance.left(), None);
         for id in ["codex", "claude", "deepseek"] {
             let saved = serde_json::to_string(&Provider::find(id).unwrap()).unwrap();

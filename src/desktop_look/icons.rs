@@ -139,6 +139,8 @@ pub(crate) const EXTERNAL_LINK: Icon =
     line("M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6");
 pub(crate) const ARROW_LEFT: Icon = line("m12 19-7-7 7-7M19 12H5");
 pub(crate) const SORT: Icon = line("m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16");
+/// One line with an arrow at both ends.
+pub(crate) const SORT_LINE: Icon = line("M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4");
 /// The bolt of the live rate, from Basil Icons.
 pub(crate) const ZAP: Icon =
     line("M13.32 3V10.75H18A35 35 0 0 1 9.81 21V13.31H5A35 35 0 0 1 13.32 3z");

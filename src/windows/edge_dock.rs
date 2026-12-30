@@ -6,6 +6,7 @@ mod native;
 mod places;
 mod rail_motion;
 mod shape;
+mod stack;
 
 use super::{
     Action,
