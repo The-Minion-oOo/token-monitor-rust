@@ -19,9 +19,9 @@ pub(super) fn light_taskbar() -> bool {
     })
 }
 
-/// The menu bar shows icons with a height of 18 points, and this is sharp on every display.
+/// The menu bar shows pictures with a height of 22 points, and this is sharp on every display.
 pub(super) fn icon_size() -> i32 {
-    36
+    44
 }
 
 /// The icon's place on the screen, in the pixels of the app.

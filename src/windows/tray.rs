@@ -258,6 +258,31 @@ impl Layout {
         rows
     }
 
+    /// The short text beside the icon in the menu bar of a Mac.
+    #[cfg(any(target_os = "macos", test))]
+    fn title(
+        self,
+        compact: crate::desktop_ui::Compact,
+        usage: &RangeUsage<'_>,
+        currency: currency::Display,
+    ) -> String {
+        if !self.shows_usage() || self.by_tool {
+            return String::new();
+        }
+        let tokens = usage.tokens();
+        let count = tokens.map(|tokens| compact.tray_count(tokens));
+        let price = usage.pricing.map(crate::usage::ModelReport::pricing_totals);
+        let cost = tokens.zip(price).map(|(tokens, (usd, unpriced))| {
+            currency.reported_cost(compact.language, usd, tokens, unpriced)
+        });
+        let wanted = [(self.tokens, count), (self.cost, cost)];
+        let shown = wanted.into_iter().filter(|(wanted, _)| *wanted);
+        shown
+            .map(|(_, text)| text.unwrap_or_else(|| "—".to_owned()))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
     fn usage_row(
         self,
         language: Language,
@@ -835,11 +860,17 @@ impl Image {
         }
         self.retry = None;
         self.shown = wanted;
-        let Some(picture) = composition::fit(parts, size, look) else {
+        // Only the menu bar of a Mac has room for a wide picture.
+        let picture = if cfg!(target_os = "macos") {
+            composition::picture(parts, size, look)
+        } else {
+            composition::fit(parts, size, look)
+        };
+        let Some(picture) = picture else {
             return app_icon(size, look.ink == eframe::egui::Color32::BLACK).ok();
         };
-        let side = picture.width as u32;
-        Icon::from_rgba(picture.pixels.into_flattened(), side, side).ok()
+        let (width, height) = (picture.width as u32, picture.height as u32);
+        Icon::from_rgba(picture.pixels.into_flattened(), width, height).ok()
     }
 }
 
@@ -876,6 +907,8 @@ pub(super) struct Surface {
     tooltip_retry: Option<Instant>,
     dirty: bool,
     pub(super) rows: Vec<String>,
+    #[cfg(target_os = "macos")]
+    title: String,
 }
 
 impl Surface {
@@ -943,6 +976,8 @@ impl Surface {
             tooltip_retry: None,
             dirty: true,
             rows: Vec::new(),
+            #[cfg(target_os = "macos")]
+            title: String::new(),
         })
     }
 
@@ -1166,6 +1201,14 @@ impl Surface {
         self.dirty = false;
         self.last_style = Some(style);
         let usage = facts.usage.for_period(layout.period);
+        #[cfg(target_os = "macos")]
+        {
+            let title = layout.title(facts.compact, &usage, currency);
+            if let Some(icon) = self.icon.as_ref().filter(|_| self.title != title) {
+                icon.set_title((!title.is_empty()).then_some(&title));
+                self.title = title;
+            }
+        }
         let mut rows = layout.readouts(language, usage, currency, quota, style.show_used);
         let (parts, next) = resolved.map_or((Vec::new(), None), |resolved| {
             rows.extend(resolved.rows);
@@ -2054,6 +2097,23 @@ mod tests {
             let kept = root.path().join(format!("{name}.unreadable-1.json"));
             assert_eq!(std::fs::read(kept).unwrap(), b"{damaged");
         }
+    }
+
+    #[test]
+    fn the_menu_bar_has_the_usage_beside_the_icon() {
+        use crate::windows::surface_facts::tests::with_facts;
+
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        with_facts(None, |facts| {
+            let usage = facts.usage.for_period(Period::Today);
+            let title = |layout: Layout| layout.title(facts.compact, &usage, currency);
+            let count = facts.compact.tray_count(usage.tokens().unwrap());
+            assert_eq!(title(Layout::combined(Period::Today, true, false)), count);
+            let both = title(Layout::combined(Period::Today, true, true));
+            assert!(both.starts_with(&format!("{count} · ")), "{both}");
+            assert_eq!(title(Layout::ICON), "");
+        });
     }
 
     #[test]

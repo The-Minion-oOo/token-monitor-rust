@@ -6405,6 +6405,10 @@ impl eframe::App for TrayApp {
         if self.chrome.window_mode() != chrome::WindowMode::Desktop {
             chrome::edges(ui.ctx());
         }
+        #[cfg(target_os = "macos")]
+        if ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.set_page(Page::Settings, ui.ctx());
+        }
         if free_escape(ui.ctx()) && self.bubble.shown() && !self.shortcuts.is_recording() {
             self.set_visible(ui.ctx(), false);
         }
