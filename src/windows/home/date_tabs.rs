@@ -1,7 +1,7 @@
 use super::super::{Period, date_control};
 use crate::desktop_locale;
 use crate::desktop_look::rows::{note, of_height, row, undo};
-use crate::desktop_look::{Look, bold_font};
+use crate::desktop_look::{Look, font};
 use eframe::egui::{self, Key, Modifiers, Ui};
 use serde::{Deserialize, Deserializer};
 
@@ -221,7 +221,7 @@ pub(in crate::windows) fn chips(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 
 /// A round button for one range.
 pub(in crate::windows) fn chip<'a>(ui: &Ui, name: &str, shown: bool) -> egui::Button<'a> {
-    let text = egui::RichText::new(name).font(bold_font(ui, 9.0));
+    let text = egui::RichText::new(name).font(font(ui, 9.0));
     egui::Button::selectable(shown, text)
         .frame_when_inactive(true)
         .min_size(egui::vec2(30.0, 24.0))

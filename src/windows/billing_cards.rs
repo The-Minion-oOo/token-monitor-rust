@@ -206,7 +206,7 @@ pub(super) fn caption_in(
         start = rect.right() + 6.0;
     }
     let (detail, color) = detail;
-    let below = pos2(left, middle + scaled(ui, 8.5));
+    let below = pos2(left, middle + scaled(ui, 7.0));
     let width = area.width();
     drawer::text(ui, below, at, detail, font(ui, sizes[1]), color, width);
 }
@@ -241,7 +241,7 @@ pub(super) fn reading(
     let (value_at, note_at) = if note.is_empty() {
         (0.0, 0.0)
     } else {
-        (scaled(ui, 8.0), scaled(ui, 10.0))
+        (scaled(ui, 8.0), scaled(ui, 6.5))
     };
     let value_at = right - vec2(0.0, value_at);
     let left = ending(ui, value_at, value, bold_font(ui, size), look.text);

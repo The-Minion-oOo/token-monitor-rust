@@ -424,6 +424,7 @@ impl SessionView {
             && let Some(tool) = self.tool
             && let Some(selected) = report.tools[tool.index()]
         {
+            ui.add_space(4.0);
             ui.scope(|ui| tool_subtotal(ui, tool, selected, report.total, currency));
         }
         if self.home_target_missing {
@@ -2104,7 +2105,7 @@ fn tool_subtotal(
         })),
         small(price.unwrap_or_else(|| "—".to_owned())).color(palette.secondary),
     );
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     let edge = egui::Stroke::new(1.0, Look::of(ui).line(0.06));
     let (area, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());

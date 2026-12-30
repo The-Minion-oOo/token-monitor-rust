@@ -217,7 +217,7 @@ catalog! {
     CompactUnitsLocalized => ["East Asian", "中文（萬/億）", "中文（万/亿）", "한국식 (만/억)", "日本式（万/億）", "Leste Asiático", "Asia oriental"],
     ResetSetting => ["Reset {setting} to default", "將「{setting}」還原為預設值", "将「{setting}」恢复为默认值", "{setting} 기본값으로 재설정", "「{setting}」を既定値に戻す", "Restaurar o padrão de {setting}", "Restablecer el valor predeterminado de {setting}"],
     DashboardBackground => ["Background", "背景", "背景", "배경", "背景", "Fundo", "Fondo"],
-    DashboardBackgroundInherit => ["Inherit from app", "跟隨主程式", "跟随主程序", "앱 설정 따르기", "アプリの設定に従う", "Herdar do aplicativo", "Heredar de la aplicación"],
+    DashboardBackgroundInherit => ["Same as widget", "跟隨主視窗", "跟随主窗口", "위젯과 동일", "ウィジェットと同じ", "Igual ao widget", "Igual que el widget"],
     DashboardBackgroundSolid => ["Solid", "純色", "纯色", "단색", "単色", "Sólido", "Sólido"],
     DashboardBackgroundAcrylic => ["Acrylic", "壓克力", "亚克力", "아크릴", "アクリル", "Acrílico", "Acrílico"],
     DashboardBackgroundMica => ["Mica", "雲母", "云母", "미카", "マイカ", "Mica", "Mica"],

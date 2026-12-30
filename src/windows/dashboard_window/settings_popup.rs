@@ -364,9 +364,10 @@ fn group_heading(ui: &mut Ui, text: Text) {
 
 /// The line between two groups.
 fn group_line(ui: &mut Ui) {
-    ui.add_space(10.0);
+    // The rule brings room of its own.
+    ui.add_space(2.0);
     rows::rule(ui);
-    ui.add_space(10.0);
+    ui.add_space(2.0);
 }
 
 /// A hairline above the next line of a group.
@@ -585,7 +586,7 @@ mod tests {
             ("AI tools", "Token types"),
             ("Synchronized", "Staggered"),
             ("Normal window", "Floating above apps"),
-            ("Inherit from app", "Acrylic"),
+            ("Same as widget", "Acrylic"),
         ] {
             frame = click(&mut content, text_center(&frame, selected));
             assert!(content.settings_popup.open && Popup::is_any_open(&ctx));

@@ -26,7 +26,7 @@ const PAYMENTS: usize = 3;
 /// The services named below the total.
 const NAMED: usize = 4;
 const MONTHS: u32 = 12;
-const HEAD: f32 = 47.0;
+const HEAD: f32 = 45.0;
 const ROW: f32 = 39.0;
 /// The height of an upcoming payment.
 const PAYMENT: f32 = 45.0;
@@ -571,7 +571,7 @@ fn service_head(ui: &mut Ui, data: Data<'_>, group: &Group, color: Color32) {
     let (above, below) = if facts.is_empty() {
         (middle, middle)
     } else {
-        (middle - scaled(ui, 7.0), middle + scaled(ui, 8.0))
+        (middle - scaled(ui, 7.0), middle + scaled(ui, 6.0))
     };
     let title = bold_font(ui, 12.0);
     drawer::text(ui, pos2(left, above), at, name, title, look.text, width);
