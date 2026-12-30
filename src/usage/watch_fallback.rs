@@ -692,7 +692,10 @@ mod tests {
         });
         assert!(!worker.update(vec![Root::tree(path.clone())], false));
         let log = path.join("session.jsonl");
-        fs::write(&log, "{}").unwrap();
+        // Creating and filling it can count as two changes.
+        let written = root.path().join("written");
+        fs::write(&written, "{}").unwrap();
+        fs::rename(written, &log).unwrap();
         assert_eq!(
             observed.recv_timeout(Duration::from_secs(6)).unwrap(),
             std::slice::from_ref(&log)

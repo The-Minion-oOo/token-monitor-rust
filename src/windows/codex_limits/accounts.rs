@@ -1,5 +1,6 @@
 use super::super::limit_settings::{self, account_label};
 use super::super::profile_json;
+use super::account_switch::{self, Switches};
 use super::history::Account;
 use crate::desktop_locale::{fill, language, phrase};
 use crate::desktop_look::rows;
@@ -47,6 +48,9 @@ pub(super) struct Saved {
     active: Choice,
     default_binding: Option<String>,
     default_beside: bool,
+    /// Codex was switched to an added account once. From then on the app looks which one it uses.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    switched: bool,
     /// The highest slot so far, so the one of a removed profile isn't given to another.
     last_slot: u64,
 }
@@ -56,6 +60,10 @@ pub(super) struct Saved {
 pub(in crate::windows) struct Beside {
     slot: u64,
     pub(super) home: PathBuf,
+    /// The folder of Codex, which can have the newer sign-in of the same account.
+    pub(super) codex: Option<PathBuf>,
+    /// Codex on this computer uses it.
+    current: bool,
 }
 
 pub(super) struct Profiles {
@@ -70,6 +78,7 @@ pub(super) struct Profiles {
     draft_path: String,
     pub(super) logins: super::login::Logins,
     pub(super) removals: super::removal::Removals,
+    pub(super) switches: Switches,
 }
 
 pub(super) enum Action {
@@ -82,6 +91,8 @@ pub(in crate::windows) enum BenchmarkCommand {
     Check(Choice),
     Confirm,
     Cancel,
+    /// Codex gets the added account of this slot.
+    Switch(u64),
 }
 
 impl Profile {
@@ -109,9 +120,13 @@ impl Beside {
         self.slot
     }
 
-    /// The profile Codex itself uses.
-    pub(in crate::windows) fn is_default(&self) -> bool {
+    pub(super) fn is_default(&self) -> bool {
         self.slot == DEFAULT_SLOT
+    }
+
+    /// Whether Codex on this computer uses this account.
+    pub(in crate::windows) fn is_current(&self) -> bool {
+        self.current
     }
 }
 
@@ -155,6 +170,7 @@ impl Profiles {
             draft_path: String::new(),
             logins: Default::default(),
             removals: Default::default(),
+            switches: Default::default(),
         };
         profiles.clean_up_logins();
         profiles
@@ -198,7 +214,7 @@ impl Profiles {
         }
     }
 
-    fn choices(&self) -> impl Iterator<Item = Choice> + use<> {
+    pub(super) fn choices(&self) -> impl Iterator<Item = Choice> + use<> {
         std::iter::once(Choice::Default).chain((0..self.saved.profiles.len()).map(Choice::Saved))
     }
 
@@ -209,19 +225,88 @@ impl Profiles {
         }
     }
 
-    /// The profiles to read beside the active one. A switched-off one isn't started.
+    /// The profiles to read beside the active one. A switched-off one isn't started, and an
+    /// account that Codex uses isn't read twice.
     pub fn beside(&self) -> Vec<Beside> {
+        let current = self.current();
+        let reads = |choice| choice == self.active() || self.is_beside(choice);
+        let twice = |slot| current == Some(slot) && reads(Choice::Default);
         self.choices()
             .filter(|&choice| choice != self.active() && self.is_beside(choice))
+            .filter(|&choice| !twice(self.slot(choice)))
             .filter_map(|choice| {
                 let home = self.home(choice)?.to_owned();
                 let slot = self.slot(choice);
-                Some(Beside { slot, home })
+                Some(Beside {
+                    slot,
+                    home,
+                    codex: self.codex_of(choice),
+                    current: slot == DEFAULT_SLOT || current == Some(slot),
+                })
             })
             .collect()
     }
 
-    fn slot(&self, choice: Choice) -> u64 {
+    /// The folder of Codex, for an account that it can be using.
+    pub(super) fn codex_of(&self, choice: Choice) -> Option<PathBuf> {
+        let added = self.saved.switched && self.managed_home(choice).is_some();
+        added.then(|| self.default_home.clone())
+    }
+
+    pub(super) fn was_switched(&self) -> bool {
+        self.saved.switched
+    }
+
+    /// The accounts that were added here, with their folders.
+    pub(super) fn added(&self) -> impl Iterator<Item = (u64, &Path)> {
+        let added = self.saved.profiles.iter().filter(|own| own.app_managed);
+        added.map(|own| (own.slot, own.home.as_path()))
+    }
+
+    /// The parts of a switch of Codex to this account: its work, saving it and going back.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn switch_job(
+        &self,
+        slot: u64,
+    ) -> Option<(
+        account_switch::Job,
+        impl FnOnce(Option<(PathBuf, String)>) -> Result<Saved, &'static str> + Send + 'static,
+        impl FnOnce() + Send + 'static,
+    )> {
+        let target = self.added().find(|own| own.0 == slot)?.1.to_owned();
+        let job = account_switch::Job {
+            codex: self.default_home.clone(),
+            root: self.login_root(),
+            target,
+            added: self.added().map(|(_, home)| home.to_owned()).collect(),
+        };
+        let names = self.choices().map(|choice| self.label(choice).to_owned());
+        let names: Vec<_> = names.collect();
+        let (path, before) = (self.path.clone(), self.saved.clone());
+        let default_home = self.default_home.clone();
+        let mut candidate = before.clone();
+        let save = move |kept: Option<(PathBuf, String)>| {
+            if let Some((home, email)) = kept {
+                if candidate.profiles.len() >= MAX_PROFILES {
+                    return Err("You can save up to 16 extra Codex profiles.");
+                }
+                let free = |name: &str| {
+                    valid_label(name) && !names.iter().any(|own| own.eq_ignore_ascii_case(name))
+                };
+                candidate.add(account_switch::kept(home, email, free), &default_home)?;
+            }
+            candidate.switched = true;
+            // It named the account that Codex had.
+            candidate.default_binding = None;
+            profile_json::write(&path, &candidate)
+                .map_err(|_| "Could not save the Codex profiles.")?;
+            Ok(candidate)
+        };
+        let path = self.path.clone();
+        Some((job, save, move || _ = profile_json::write(&path, &before)))
+    }
+
+    pub(super) fn slot(&self, choice: Choice) -> u64 {
         match choice {
             Choice::Default => DEFAULT_SLOT,
             Choice::Saved(index) => self.saved.profiles[index].slot,
@@ -232,8 +317,13 @@ impl Profiles {
         self.slot(self.active())
     }
 
-    /// The name the user gave the profile of a slot.
+    /// The name the user gave the profile of a slot. The default profile has the one of the
+    /// account that Codex was switched to.
     pub fn name(&self, slot: u64) -> Option<&str> {
+        let slot = match self.current() {
+            Some(current) if slot == DEFAULT_SLOT => current,
+            _ => slot,
+        };
         let saved = |choice: &Choice| self.slot(*choice) == slot && *choice != Choice::Default;
         self.choices().find(saved).map(|choice| self.label(choice))
     }
@@ -244,7 +334,7 @@ impl Profiles {
         self.save(candidate)
     }
 
-    fn label(&self, choice: Choice) -> &str {
+    pub(super) fn label(&self, choice: Choice) -> &str {
         match choice {
             Choice::Default => "Default Codex profile",
             Choice::Saved(index) => &self.saved.profiles[index].label,
@@ -372,7 +462,7 @@ impl Profiles {
     pub fn ui(&mut self, ui: &mut Ui, pending: bool, reading: bool) -> Option<Action> {
         let mut action = None;
         let active = self.shown(ui, self.active());
-        let pending = pending || self.removing();
+        let pending = pending || self.removing() || self.switching();
         let can_edit = !pending && !self.signing_in();
         let title = fill(ui, "Codex accounts · {active}", &[("active", &active)]);
         egui::CollapsingHeader::new(title)
@@ -444,6 +534,7 @@ impl Profiles {
                         });
                     }
                     let active = self.active();
+                    self.switch_ui(ui, active);
                     for choice in self.choices().filter(|&choice| choice != active) {
                         let profile = self.shown(ui, choice);
                         let label = fill(ui, "Also show {profile}", &[("profile", &profile)]);
@@ -451,6 +542,7 @@ impl Profiles {
                         if rows::switch_row(ui, &label, &mut on) {
                             self.message = self.set_beside(choice, on).err();
                         }
+                        self.switch_ui(ui, choice);
                         self.removal_ui(ui, choice);
                     }
                 });
@@ -477,8 +569,9 @@ impl Profiles {
                         }
                     });
                 });
-                let checking = pending && !self.removing();
-                if checking {
+                if self.switching() {
+                    ui.label(phrase(ui, "Switching…"));
+                } else if pending && !self.removing() {
                     ui.label(phrase(ui, "Checking the selected Codex profile…"));
                 } else if pending {
                     ui.label(phrase(ui, "Removing the Codex account…"));

@@ -6,9 +6,30 @@ Open **Settings → AI Tool Limits → Codex** to select the profile that Token 
 
 **Add Codex account** runs `codex login` of the installed Codex, only after a click. It uses the saved proxy. Codex opens the browser, and the settings show its link and what it prints.
 
-Each account gets a new folder in the profile of Token Monitor that only your Windows account can open. Codex writes the new sign-in there. The one in your own Codex folder stays as it is. Token Monitor doesn’t open, log or send what Codex writes. After **Cancel**, a failure, ten minutes without an end or a closed app, the folder is deleted. If the app crashes during a sign-in, the next start deletes it.
+Each account gets a new folder in the profile of Token Monitor that only your Windows account can open. Codex writes the new sign-in there. The one in your own Codex folder stays as it is. Token Monitor doesn’t log or send what Codex writes, and it opens it only for a [switch](#switch-codex-to-another-account). After **Cancel**, a failure, ten minutes without an end or a closed app, the folder is deleted. If the app crashes during a sign-in, the next start deletes it.
 
 Javis also lists the workspaces of the new sign-in, for which it reads and sends its token. Token Monitor doesn’t. The account keeps the workspace that Codex signed in to. [Codex authentication](https://learn.chatgpt.com/docs/auth)
+
+## Switch Codex to another account
+
+An account that was added here can become the one that Codex uses on this computer. On the Limits page or on the Codex card of the Edge Dock, point at its name and choose **Switch**. In the settings, choose **Use … in Codex** below it. The tray menu lists the accounts under **Codex** once there are two. Nothing is switched without a click.
+
+![The Switch button on the Limits page and the accounts in the settings](assets/windows-matched/codex-switch.jpg)
+
+![The Switch button on the Edge Dock card, before and after a switch](assets/windows-matched/codex-switch-dock.jpg)
+
+On the card only the button itself switches. A click on the line around it opens Home, as before. The check mark shows the account in use.
+
+- **The account Codex had stays.** Its sign-in is saved in the private folder of its own account first. If it wasn’t in the list yet, it is added under its email address.
+- **Codex gets the sign-in as a whole file.** If saving or writing fails, Codex keeps the one it had.
+- **Only the newest copy is used.** Codex renews its sign-in, and an older copy can stop working then. While Codex uses an account, Token Monitor reads that account through Codex’s own folder. No check runs during a switch.
+- **Nothing is sent.** For a switch, Token Monitor reads the sign-in files on this computer to compare the account and workspace.
+
+Restart Codex if it is open. A running Codex can keep the account it started with.
+
+Token Monitor doesn’t switch when Codex keeps its sign-in in the password store of the computer, when Codex uses an API key, or when the sign-in file is a link. An account that Codex uses can’t be removed until you switch to another one.
+
+I tested this with generated sign-ins and a stand-in for Codex, and not with real accounts. [Replay script](../benchmarks/windows_codex_switching.py) · [Raw results](../benchmarks/windows_codex_switching_results.json)
 
 ## Remove an added account
 
@@ -30,13 +51,13 @@ codex login
 
 Select the saved profile and choose **Check profile**. Review the account and workspace that Codex reports, then choose **Confirm switch**. Token Monitor verifies the same identity again before saving the choice. Cancel closes the preview. A failed check or save keeps the previous selection. If the selected profile signs in to a different account later, reopen the picker and confirm the new account.
 
-The selection applies to Codex quota checks and history in Token Monitor. Javis also offers a separate switch for the system-wide Codex sign-in. That workflow is tracked in final acceptance. [Javis account switching](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/providers/codex/accountService.js) · [Final acceptance](PARITY_CHECKLIST.md#18-migration-and-release-acceptance)
+The selection applies to Codex quota checks and history in Token Monitor. The account that Codex itself uses has [its own switch](#switch-codex-to-another-account).
 
 ## Several profiles at once
 
 Each other profile has an **Also show** switch under the selected one. While it is on, Token Monitor asks Codex about that folder too, at the refresh interval of the limits, and shows the account with its label on Home, the Dashboard and the Limits page. It also goes to the other computers when limits are shared. A profile you add starts switched on. One saved by an earlier version, and Default while another profile is selected, wait for their switch.
 
-For several workspaces, prepare one folder for each and choose the workspace while signing in. When two folders are signed in to the same account and workspace, it is shown once. Each check runs the app server of Codex with that folder, like the check of the selected profile. Token Monitor never writes `auth.json`, and a folder that is switched off is not opened.
+For several workspaces, prepare one folder for each and choose the workspace while signing in. When two folders are signed in to the same account and workspace, it is shown once. Each check runs the app server of Codex with that folder, like the check of the selected profile. A check never writes `auth.json`, and a folder that is switched off is not opened.
 
 Once several accounts are shown, drag one by its grip in the Codex settings to change their order, or focus the grip and use the arrow keys.
 

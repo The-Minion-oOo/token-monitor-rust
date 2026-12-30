@@ -1894,3 +1894,46 @@ fn the_card_over_a_name_shows_the_saved_plan_and_what_the_usage_was_worth() {
         assert!(screen.text.lines().any(|line| line == text), "{text}");
     }
 }
+
+#[test]
+fn an_added_codex_account_has_the_button_that_codex_gets_it_with() {
+    use crate::windows::codex_limits::account_switch::Button;
+
+    let window = Window::timed(300, 40.0, Some(Utc::now() + TimeDelta::hours(2)));
+    let own = |slot, signed_in| limit_readings::State {
+        account: Some(slot),
+        signed_in,
+        ..state("codex", Status::Ready, vec![window.clone()])
+    };
+    let names = |slot: Option<u64>, _: Option<&AccountIdentity>| {
+        let name = |slot: u64| ["Home", "Work", "Study"][slot as usize - 1];
+        (None, slot.map(|slot| name(slot).into()))
+    };
+    let accounts = accounts(vec![own(1, true), own(2, false), own(3, false)], names);
+    let mut screen = Screen::new(420.0);
+    let mut shown = |buttons: Vec<(u64, Button)>, name: &str| {
+        let switches = switch::Switches::new(buttons);
+        let beside = Beside {
+            switches: Some(&switches),
+            ..Beside::default()
+        };
+        let mut draw = |ui: &mut Ui| _ = page(ui, &accounts, beside);
+        screen.frame(Vec::new(), &mut draw);
+        let text = screen.text.clone();
+        screen.click(name, &mut draw);
+        (text, switches.clicked.take())
+    };
+    let work = "Use Work as this device’s Codex account";
+    let both = |state| vec![(2, state), (3, Button::Switch)];
+    // It waits for the pointer, and a click names the account.
+    let (text, clicked) = shown(both(Button::Switch), work);
+    assert!(!text.contains("Switch") && !text.contains("Use Home"));
+    assert_eq!(clicked, Some(2));
+    // One at a time.
+    let (text, _) = shown(both(Button::Switching), "Refresh Codex · Home");
+    assert!(text.contains("Switching…"));
+    let why = "Codex uses an API key on this computer, so its sign-in stays as it is.";
+    let (text, clicked) = shown(both(Button::Failed(why)), &format!("{work} · {why}"));
+    assert!(text.lines().any(|line| line == "Failed"));
+    assert_eq!(clicked, Some(2));
+}

@@ -6,6 +6,7 @@ pub(crate) mod agent_limits;
 mod all_devices;
 mod amp_sync;
 mod android_sync;
+mod antigravity_sync;
 mod appearance;
 mod background_image;
 mod billing;
@@ -217,6 +218,8 @@ enum Action {
     SupportReport,
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
+    /// The account at this place of the menu becomes the one of Codex.
+    TrayCodex(usize),
     Dock(edge_dock::Event),
     Setup(setup::Event),
     TrayWindow(Option<chrome::WindowMode>),
@@ -1041,6 +1044,12 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                         continue;
                     };
                     Action::CodexAccount(codex_limits::accounts::BenchmarkCommand::Check(choice))
+                }
+                line if line.starts_with("switch-codex-account ") => {
+                    let Ok(slot) = line["switch-codex-account ".len()..].parse() else {
+                        continue;
+                    };
+                    Action::CodexAccount(codex_limits::accounts::BenchmarkCommand::Switch(slot))
                 }
                 line if line.starts_with("open-session ") => {
                     Action::OpenSession(line["open-session ".len()..].to_owned())
@@ -3526,7 +3535,7 @@ impl TrayApp {
         self.message = None;
         self.refresh_button.usage = self.collector.refresh();
         self.collection_settings.refresh_cursor();
-        self.collection_settings.refresh_amp();
+        self.collection_settings.refresh_tools();
         self.refresh_limits();
     }
 
@@ -5254,7 +5263,7 @@ impl eframe::App for TrayApp {
         let wake = ctx.clone();
         let (next_sync, came) =
             self.collection_settings
-                .sync_amp(!self.benchmark && !self.quitting, move || {
+                .sync_tools(!self.benchmark && !self.quitting, move || {
                     wake.request_repaint_of(egui::ViewportId::ROOT);
                 });
         if let Some(wait) = next_sync {
@@ -5682,6 +5691,12 @@ impl eframe::App for TrayApp {
                     self.set_page(page, ctx);
                     self.set_visible(ctx, true);
                 }
+                Action::TrayCodex(place) => {
+                    if let Some(slot) = self.tray.codex_slot(place) {
+                        self.codex_limits.switch_account(slot, ctx);
+                        self.tray.asked_codex = true;
+                    }
+                }
                 Action::TrayDock(shortcut) => {
                     match self.edge_dock.apply_shortcut(shortcut) {
                         Ok(true) => self.sync_quota_sources(),
@@ -5693,6 +5708,10 @@ impl eframe::App for TrayApp {
                         }
                     }
                     self.tray.sync_dock(&self.edge_dock);
+                }
+                Action::Dock(edge_dock::Event::Codex(slot)) => {
+                    self.codex_limits.switch_account(slot, ctx);
+                    self.tray.asked_codex = true;
                 }
                 Action::Dock(event) => {
                     if self.edge_dock.handle(event) {
@@ -6329,8 +6348,20 @@ impl eframe::App for TrayApp {
             self.chrome.keeps_above_taskbar(),
             facts,
         );
+        self.edge_dock.set_codex(self.codex_limits.switch_buttons());
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), facts);
+        let language = desktop_locale::language_of(ctx);
+        self.tray.sync_codex(self.codex_limits.menu(ctx), language);
+        if self.tray.asked_codex
+            && let Some(failed) = self.codex_limits.switch_ended()
+        {
+            self.tray.asked_codex = false;
+            if let Some(why) = failed.filter(|_| !self.benchmark) {
+                let title = language.phrase("Codex account switch failed");
+                self.tray.notify(title, language.phrase(why), true);
+            }
+        }
         if due {
             self.tray
                 .sync_recap(recap::season(Local::now().date_naive()));

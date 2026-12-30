@@ -475,7 +475,7 @@ impl Lanes {
             .filter(|lane| lane.check.tool != "opencode" || lane.local() == estimated)
             .filter_map(|lane| {
                 let default =
-                    matches!(&lane.check.origin, Origin::Codex(profile) if profile.is_default());
+                    matches!(&lane.check.origin, Origin::Codex(profile) if profile.is_current());
                 Some(State {
                     provider: Provider::find(lane.check.check)?,
                     status: lane.status,

@@ -101,6 +101,12 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 - [x] **Smaller changes.** Counts continue with T, the activity calendar fills wide windows, the search of a list stands beside Back to Home, and the Hub can leave out sessions.
 - [x] **Tokscale for 4.27.2.** The packages have the same scanner build as v0.116.0. It still reports 4.27.1 as its own version.
 
+### Found while comparing v0.116.0
+
+- [x] **Switch the account of Codex itself**, from the Limits page, the Edge Dock card, the settings and the tray menu. Checked with generated sign-ins. [Codex accounts](WINDOWS_CODEX_PROFILES.md#switch-codex-to-another-account)
+- [x] **Usage from the running Antigravity editor.** It starts off. Checked with a stand-in for the scanner. [Antigravity](WINDOWS_IDE_SOURCES.md#sessions-from-the-antigravity-editor)
+- [ ] **Try both with real accounts and a real editor.**
+
 ## What came later
 
 Pull requests from [#549](https://github.com/The-Minion-oOo/token-monitor-rust/pull/549) on, by topic. All are built and tested with generated data. What needs a real account or a physical setup stays open in the lists above and below.

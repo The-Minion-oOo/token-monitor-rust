@@ -620,6 +620,10 @@ struct MenuCommands {
     /// Shown for a season, with the year.
     dashboard: MenuItem,
     recap: (MenuItem, Option<i32>),
+    /// The accounts that Codex can use, when there are several.
+    codex: Group,
+    codex_items: Vec<CheckMenuItem>,
+    codex_shown: CodexMenu,
     display: Group,
     displays: Vec<CheckMenuItem>,
     window: Group,
@@ -635,6 +639,17 @@ struct MenuCommands {
     root: RefCell<Option<Menu>>,
 }
 
+/// The accounts that Codex on this computer can use, as the menu shows them.
+#[derive(Default, PartialEq)]
+pub(super) struct CodexMenu {
+    /// The slot of an account that can be chosen, its name, and whether Codex uses it.
+    pub(super) accounts: Vec<(Option<u64>, String, bool)>,
+    pub(super) switching: bool,
+}
+
+/// The default profile and every one that can be added.
+const CODEX_ITEMS: usize = 17;
+
 /// The place of the recap, after the Dashboard.
 const RECAP: usize = 3;
 
@@ -643,6 +658,7 @@ enum MenuAction {
     Display(Layout),
     Dock(edge_dock::Shortcut),
     Window(Option<WindowMode>),
+    Codex(usize),
 }
 
 impl MenuAction {
@@ -652,6 +668,7 @@ impl MenuAction {
             Self::Display(layout) => Action::TrayDisplay(*layout),
             Self::Dock(shortcut) => Action::TrayDock(*shortcut),
             Self::Window(mode) => Action::TrayWindow(*mode),
+            Self::Codex(place) => Action::TrayCodex(*place),
         }
     }
 }
@@ -701,6 +718,9 @@ impl MenuCommands {
             recap: (recap, None),
             root: RefCell::default(),
             version,
+            codex: Group::new("Codex"),
+            codex_items: Vec::new(),
+            codex_shown: CodexMenu::default(),
             display: submenu(Phrase("Tray Display")),
             displays: Vec::new(),
             window: submenu(Phrase("Window Presentation")),
@@ -714,6 +734,11 @@ impl MenuCommands {
         };
         for page in &pages {
             commands.views.append(page)?;
+        }
+        for place in 0..CODEX_ITEMS {
+            let item = CheckMenuItem::new("", true, false, None);
+            callbacks.push((item.id().clone(), MenuAction::Codex(place)));
+            commands.codex_items.push(item);
         }
         let mut check = |menu: &Group, label, action| {
             let check = CheckMenuItem::new(label, true, false, None);
@@ -819,6 +844,49 @@ impl MenuCommands {
         previous != year
     }
 
+    /// Shows the accounts of Codex in the open menu once there are two.
+    fn sync_codex(&mut self, shown: CodexMenu, language: Language) {
+        if self.codex_shown == shown {
+            // Choosing one checks it at once, also when it was the one before.
+            for (item, account) in self.codex_items.iter().zip(&shown.accounts) {
+                if item.is_checked() != account.2 {
+                    item.set_checked(account.2);
+                }
+            }
+            return;
+        }
+        let Some(menu) = &self.codex.0 else {
+            self.codex_shown = shown;
+            return;
+        };
+        let (before, now) = (self.codex_shown.accounts.len(), shown.accounts.len());
+        for item in self.codex_items.iter().take(before).skip(now) {
+            let _ = menu.remove(item);
+        }
+        for (place, (item, account)) in self.codex_items.iter().zip(&shown.accounts).enumerate() {
+            item.set_text(menu_text(&account.1));
+            item.set_checked(account.2);
+            item.set_enabled(!shown.switching);
+            if place >= before {
+                let _ = menu.append(item);
+            }
+        }
+        let current = shown.accounts.iter().find(|account| account.2);
+        menu.set_text(match current {
+            Some(account) => menu_text(&format!("Codex · {}", account.1)),
+            None => language.phrase("Codex Account").into(),
+        });
+        if let Some(root) = &*self.root.borrow() {
+            let place = RECAP + usize::from(self.recap.1.is_some());
+            match (before > 1, now > 1) {
+                (false, true) => _ = root.insert(menu, place),
+                (true, false) => _ = root.remove(menu),
+                _ => (),
+            }
+        }
+        self.codex_shown = shown;
+    }
+
     fn menu(&self, rows: &[MenuItem]) -> tray_icon::menu::Result<Menu> {
         let menu = Menu::new();
         menu.append(&self.refresh)?;
@@ -826,6 +894,9 @@ impl MenuCommands {
         menu.append(&self.dashboard)?;
         if self.recap.1.is_some() {
             menu.append(&self.recap.0)?;
+        }
+        if self.codex_shown.accounts.len() > 1 {
+            self.codex.join(&menu)?;
         }
         menu.append(&PredefinedMenuItem::separator())?;
         self.display.join(&menu)?;
@@ -847,6 +918,12 @@ impl MenuCommands {
         self.root.replace(Some(menu.clone()));
         Ok(menu)
     }
+}
+
+/// A name as it is. A single `&` underlines the letter behind it, except on Linux.
+fn menu_text(name: &str) -> String {
+    let and = if cfg!(target_os = "linux") { "&" } else { "&&" };
+    name.replace('&', and)
 }
 
 /// Everything besides the readings that changes what the tray shows.
@@ -922,6 +999,8 @@ pub(super) struct Surface {
     readouts: Vec<MenuItem>,
     /// The refresh from the menu that still runs, from [`crate::usage::Collector::refresh`].
     pub(super) refreshing: Option<u64>,
+    /// An account of Codex was chosen in the menu or on the Edge Dock, and its switch still runs.
+    pub(super) asked_codex: bool,
     settings: Settings,
     image: Image,
     /// The tray drawing and the default source for its preview.
@@ -994,6 +1073,7 @@ impl Surface {
             commands,
             readouts: Vec::new(),
             refreshing: None,
+            asked_codex: false,
             settings,
             image: Image::default(),
             parts: Vec::new(),
@@ -1151,6 +1231,17 @@ impl Surface {
         if self.settings.typing.take() {
             self.settings.save(self.settings.saved);
         }
+    }
+
+    /// Offers the accounts of Codex in the menu.
+    pub(super) fn sync_codex(&mut self, shown: CodexMenu, language: Language) {
+        self.commands.sync_codex(shown, language);
+    }
+
+    /// The account at this place of the menu, unless Codex uses it already.
+    pub(super) fn codex_slot(&self, place: usize) -> Option<u64> {
+        let account = self.commands.codex_shown.accounts.get(place)?;
+        account.0.filter(|_| !account.2)
     }
 
     /// Offers the recap of this year, if any, in the menu.
@@ -1524,6 +1615,52 @@ mod tests {
             }
         }
         found
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_menu_offers_the_accounts_of_codex_once_there_are_two() {
+        let (mut commands, callbacks) = MenuCommands::new().unwrap();
+        let root = commands.menu(&[]).unwrap();
+        let shown = |names: &[&str], current: usize| CodexMenu {
+            accounts: names
+                .iter()
+                .enumerate()
+                .map(|(place, name)| (Some(place as u64), name.to_string(), place == current))
+                .collect(),
+            switching: false,
+        };
+        let english = Language::English;
+        commands.sync_codex(shown(&["Home"], 0), english);
+        assert_eq!(root.items().len(), 12);
+        commands.sync_codex(shown(&["Home", "R&D", "Study"], 1), english);
+        let menu = root.items()[RECAP].as_submenu().unwrap().clone();
+        assert_eq!((root.items().len(), menu.items().len()), (13, 3));
+        assert_eq!(menu.text(), "Codex · R&&D");
+        let checks = |menu: &Submenu| -> Vec<_> {
+            let items = menu.items().into_iter();
+            let checks = items.map(|item| item.as_check_menuitem().unwrap().clone());
+            checks
+                .map(|item| (item.text(), item.is_checked()))
+                .collect()
+        };
+        assert_eq!(checks(&menu)[1], ("R&&D".into(), true));
+        // The choice of the third one names its place.
+        let third = menu.items()[2].id().clone();
+        let (_, action) = callbacks.iter().find(|(id, _)| *id == third).unwrap();
+        assert!(matches!(action.action(), Action::TrayCodex(2)));
+        // The system checks what was clicked, but the account changes only with the switch.
+        commands.codex_items[2].set_checked(true);
+        commands.sync_codex(shown(&["Home", "R&D", "Study"], 1), english);
+        assert!(!checks(&menu)[2].1);
+        commands.sync_recap(Some(2026));
+        assert_eq!(root.items()[RECAP + 1].id(), menu.id());
+        // The menu of the next rows has it too, and it goes with the accounts.
+        drop(root);
+        let root = commands.menu(&[]).unwrap();
+        assert_eq!(root.items()[RECAP + 1].id(), menu.id());
+        commands.sync_codex(shown(&["Home"], 0), english);
+        assert_eq!((root.items().len(), menu.items().len()), (13, 1));
     }
 
     #[cfg(windows)]

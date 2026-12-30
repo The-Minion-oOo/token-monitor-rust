@@ -1,3 +1,4 @@
+pub(super) mod account_switch;
 pub(super) mod accounts;
 pub(super) mod claude;
 pub(super) mod history;
@@ -11,8 +12,9 @@ use super::limit_readings::{
     Account, Provider, Quota, State as ProviderState, Status, Window, codex_plan,
 };
 use super::{BenchmarkEvent, emit_benchmark};
-use super::{limit_settings, proxy};
+use super::{limit_settings, proxy, tray::CodexMenu};
 use crate::desktop_look::rows;
+use account_switch::Button;
 use accounts::{Action, Beside, Choice, Profiles};
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{Context, Ui};
@@ -144,7 +146,9 @@ pub(super) fn read_beside(
     } else {
         accounts::local_home(&profile.home).map_err(|_| Status::NotSetUp)?
     };
-    let snapshot = rpc::read(&home, cancelled, route.as_ref()).map_err(|error| error.status())?;
+    let codex = profile.codex.as_deref();
+    let snapshot = account_switch::read(&home, codex, cancelled, route.as_ref());
+    let snapshot = snapshot.map_err(|error| error.status())?;
     let samples = snapshot.account.as_ref().and_then(|account| {
         let path = history.lock().ok()?;
         let (checked, windows) = (snapshot.checked, &snapshot.windows);
@@ -295,6 +299,41 @@ impl Limits {
         self.accounts.as_ref()?.name(slot)
     }
 
+    /// The added accounts that Codex on this computer can be switched to.
+    pub fn switch_buttons(&self) -> Vec<(u64, Button)> {
+        let accounts = self.accounts.as_ref().filter(|_| self.enabled());
+        accounts.map(Profiles::buttons).unwrap_or_default()
+    }
+
+    /// The same accounts for the tray menu. Before the first switch the one of Codex has no slot.
+    pub fn menu(&self, ctx: &Context) -> CodexMenu {
+        let accounts = self.accounts.as_ref().filter(|_| self.enabled());
+        accounts.map(|own| own.menu(ctx)).unwrap_or_default()
+    }
+
+    /// Why the last switch failed, once it has ended.
+    pub fn switch_ended(&self) -> Option<Option<&'static str>> {
+        self.accounts.as_ref()?.switch_ended()
+    }
+
+    /// Signs Codex on this computer in to an added account.
+    pub fn switch_account(&mut self, slot: u64, ctx: &Context) {
+        if let Some(accounts) = &mut self.accounts {
+            accounts.ask_switch(slot);
+        }
+        self.start_account_switch(ctx);
+    }
+
+    /// Starts a switch that was clicked. Its account can be in a check, which it waits for.
+    fn start_account_switch(&mut self, ctx: &Context) {
+        if self.switching.is_none()
+            && let Some(accounts) = &mut self.accounts
+            && accounts.start_switch(ctx)
+        {
+            self.polling = None;
+        }
+    }
+
     /// The history file of every profile, one writer at a time.
     pub fn history(&self) -> Arc<Mutex<PathBuf>> {
         Arc::clone(&self.history)
@@ -417,8 +456,8 @@ impl Limits {
         {
             return Err(rpc::Error::ProfileSettings);
         }
-        let (home, expected, local_only) = self.accounts.as_ref().map_or_else(
-            || (self.home.clone(), None, false),
+        let (home, expected, local_only, codex) = self.accounts.as_ref().map_or_else(
+            || (self.home.clone(), None, false, None),
             |accounts| {
                 (
                     accounts
@@ -427,15 +466,17 @@ impl Limits {
                         .to_owned(),
                     accounts.binding().map(str::to_owned),
                     accounts.active() != Choice::Default,
+                    accounts.codex_of(accounts.active()),
                 )
             },
         );
-        self.start(home, ReadMode::Current(expected), local_only, ctx)
+        self.start(home, codex, ReadMode::Current(expected), local_only, ctx)
     }
 
     fn start(
         &mut self,
         home: PathBuf,
+        codex: Option<PathBuf>,
         mode: ReadMode,
         local_only: bool,
         ctx: &Context,
@@ -468,7 +509,10 @@ impl Limits {
                     Ok(home)
                 };
                 let reading = home.and_then(|home| match source {
-                    Source::Codex => rpc::read(&home, &worker_cancelled, route.as_ref()),
+                    Source::Codex => {
+                        let codex = codex.as_deref();
+                        account_switch::read(&home, codex, &worker_cancelled, route.as_ref())
+                    }
                     Source::Claude => {
                         claude::read(&home, command.as_ref(), recent, &worker_cancelled)
                     }
@@ -612,9 +656,10 @@ impl Limits {
         let Some(home) = accounts.home(target).map(PathBuf::from) else {
             return;
         };
+        let codex = accounts.codex_of(target);
         accounts.message = None;
         self.polling = None;
-        match self.start(home, mode, target != Choice::Default, ctx) {
+        match self.start(home, codex, mode, target != Choice::Default, ctx) {
             Ok(request) => {
                 self.switching = Some(Switch {
                     target,
@@ -716,6 +761,10 @@ impl Limits {
                 "cancelled"
             }
             Command::Cancel => return,
+            Command::Switch(slot) => {
+                self.switch_account(slot, ctx);
+                return;
+            }
         };
         emit_benchmark(BenchmarkEvent::CodexProfile {
             status,
@@ -875,9 +924,11 @@ impl Limits {
 
     /// Whether the readings are of the profile Codex itself uses, not of an added one.
     fn reads_default(&self) -> bool {
-        self.accounts
-            .as_ref()
-            .is_none_or(|accounts| accounts.readable() && accounts.active() == Choice::Default)
+        self.accounts.as_ref().is_none_or(|accounts| {
+            let active = accounts.active();
+            accounts.readable()
+                && (active == Choice::Default || accounts.current() == Some(accounts.active_slot()))
+        })
     }
 
     /// The reading every surface shows: the newer of the last check and
@@ -925,6 +976,25 @@ impl Limits {
         if let Some(accounts) = &mut self.accounts {
             // A switch names its profile by the place, which a removal can change.
             let removed = self.switching.is_none() && accounts.poll_removal();
+            let running = accounts.switching();
+            let switched = accounts.poll_switch();
+            if benchmark && running && !accounts.switching() {
+                emit_benchmark(BenchmarkEvent::CodexProfile {
+                    status: if switched { "switched" } else { "not-switched" },
+                    selected: accounts.active(),
+                });
+            }
+            if switched {
+                // The reading was of the account that Codex had.
+                self.latest = Latest::Unknown;
+                self.state = State::Idle;
+                self.polling = None;
+                self.outcome = None;
+                self.signed_out = None;
+                self.attempted = None;
+                self.timing = Timing::default();
+                return true;
+            }
             if accounts.poll_login() || removed {
                 return true;
             }
@@ -942,6 +1012,7 @@ impl Limits {
             self.start_switch(action, ui.ctx());
         }
         self.sign_in_or_out(ui.ctx());
+        self.start_account_switch(ui.ctx());
         if let State::Failed(error) = &self.state {
             rows::note(ui, error.message(self.source));
         }

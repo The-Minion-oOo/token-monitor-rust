@@ -17,7 +17,15 @@ Tokscale 4.27.1 reads GitHub Copilot from `COPILOT_HOME` too, and Antigravity In
 - Chats in VS Code, where the reasoning is added up from the tool rounds and stands beside the output of the whole reply.
 - Sessions whose log was shortened or doesn't agree with their database entry, so Tokscale can't tell for the rest.
 
-Kiro IDE global storage refreshes with the collection interval. Kiro’s session and SQLite paths are watched separately. Antigravity reads an existing IDE cache alongside local conversation databases. The archive keys those totals to the selected source. Provider acceptance still includes checking collection from the running Antigravity IDE language server. [Coverage matrix](PROVIDER_COVERAGE.md) · [Antigravity source notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/antigravity.md)
+Kiro IDE global storage refreshes with the collection interval. Kiro’s session and SQLite paths are watched separately. Antigravity reads an existing IDE cache alongside local conversation databases. The archive keys those totals to the selected source. The [editor itself](#sessions-from-the-antigravity-editor) can be asked for more. I haven’t tried that with a real editor yet. [Coverage matrix](PROVIDER_COVERAGE.md) · [Antigravity source notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/antigravity.md)
+
+## Sessions from the Antigravity editor
+
+Some sessions of the Antigravity editor are in files only it can read. Turn on **Settings → Collection → Antigravity usage → Ask the Antigravity editor for its sessions** to count them too. It is off until you turn it on.
+
+The scanner then asks the running editor on this computer, and nothing goes to the internet. It keeps a copy of the usage in its Antigravity cache, which Javis’s app uses as well. The app looks every five minutes and asks only when a conversation changed. While the editor is closed, it waits longer each time, up to an hour. A refresh asks at once.
+
+The editor has no official way for this. The scanner uses the local service that the editor runs for itself, so an update of the editor can end it. I tested the switch and its timing with a stand-in for the scanner, and not with a real editor.
 
 ## Windows replay
 

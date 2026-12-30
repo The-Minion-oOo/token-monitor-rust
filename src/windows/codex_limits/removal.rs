@@ -21,6 +21,7 @@ const TIME_LIMIT: Duration = Duration::from_secs(30);
 /// A check of the account that was stopped can hold a file for a moment.
 const TRIES: usize = 20;
 const STAYED: &str = "Could not delete the folder of the Codex account. Try again.";
+const IN_USE: &str = "Codex uses this account now. Switch to another one first.";
 const FOREIGN: &str = "This folder wasn’t made by Token Monitor, so it stays.";
 
 #[derive(Default)]
@@ -114,7 +115,12 @@ impl Profiles {
         route: Option<proxy::Route>,
         ctx: &Context,
     ) {
-        if self.removing() || self.signing_in() || choice == self.active() {
+        if self.removing() || self.signing_in() || self.switching() || choice == self.active() {
+            return;
+        }
+        // Signing out of its older copy could sign Codex out too.
+        if self.current() == Some(self.slot(choice)) {
+            self.message = Some(IN_USE);
             return;
         }
         let (Some(home), Some(normal)) = (
