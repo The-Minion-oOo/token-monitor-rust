@@ -1,28 +1,27 @@
 mod cards;
+mod frame;
 mod graph;
+mod shown;
 
 use super::dashboard_work::Rows;
-use super::scroll_fade::Fade;
-use super::{appearance::Palette, dashboard_attribution, dashboard_work, detail_tokens, surface};
+use super::{
+    appearance::Palette, dashboard_attribution, dashboard_work, detail_tokens, motion, surface,
+};
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{Look, capitals, scaled};
 use crate::usage::WorkReport;
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Ui};
-use graph::{Edge, Graph, Kind, Node, Usage};
+use eframe::egui::{self, Pos2, Ui};
+use frame::{Action, Motion, Scene, Spot};
+use graph::{Edge, Graph, Kind, Usage};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-pub(super) use graph::Key;
 const PULSE_SECONDS: f64 = 2.9;
 const CREST_PHASE: f64 = 0.22;
 /// Cards and links that don't belong to the one under the pointer.
 const DIMMED_CARD: f32 = 0.24;
 const DIMMED_LINK: f32 = 0.12;
 const DIM_SECONDS: f32 = 0.17;
-
-/// A lane and a card in it.
-type Spot = (usize, usize);
 
 /// The card whose route stands out, and how far the rest has dimmed.
 #[derive(Clone, Copy)]
@@ -137,12 +136,22 @@ pub(super) struct View {
     hovered: Option<Spot>,
     /// The last hovered card, kept while the others fade back in.
     focus: Option<Spot>,
+    choice: shown::Choice,
+    memory: shown::Memory,
+    motion: Motion,
+    /// The list of sessions was asked for.
+    list: bool,
 }
 
 impl View {
     pub(super) fn clear(&mut self) {
         self.sessions = None;
         self.phases.clear();
+    }
+
+    /// Whether someone asked for the list of all sessions since the last call.
+    pub(super) fn wants_list(&mut self) -> bool {
+        std::mem::take(&mut self.list)
     }
 
     pub(super) fn draw(
@@ -249,22 +258,40 @@ impl View {
                 .focus
                 .filter(|_| strength > 0.0)
                 .map(|spot| Focus { spot, strength });
-            let (action, hovered, layout) = draw_graph(
-                ui,
+            let shown = shown::shown(graph, self.choice, &mut self.memory);
+            // A card that is gone can't be the one under the pointer.
+            let focus = focus.filter(|focus| frame::known(&shown, focus.spot));
+            let scene = Scene {
                 graph,
-                &self.phases,
-                self.motion_allowed && active_links,
+                shown: &shown,
+                choice: self.choice,
+                offsets: &self.phases,
                 focus,
-                &data,
-                benchmark,
-            );
-            if hovered != self.hovered {
-                self.hovered = hovered;
-                self.focus = hovered.or(self.focus);
+                data: &data,
+            };
+            let animate = self.motion_allowed && active_links;
+            let drawn = scene.draw(ui, &mut self.motion, animate, benchmark);
+            if drawn.hovered != self.hovered {
+                self.hovered = drawn.hovered;
+                self.focus = drawn.hovered.or(self.focus);
                 ui.ctx().request_repaint();
             }
-            (action, layout)
+            let details = match drawn.action {
+                Some(Action::Details(item, id)) => Some((item, id)),
+                Some(Action::Choose(choice)) => {
+                    self.choice = choice;
+                    ui.ctx().request_repaint();
+                    None
+                }
+                Some(Action::List) => {
+                    self.list = true;
+                    None
+                }
+                None => None,
+            };
+            (details, drawn.layout)
         } else {
+            (self.choice, self.motion) = Default::default();
             ui.small(language.text(Text::DashboardFlowWaiting));
             (None, None)
         };
@@ -321,226 +348,6 @@ fn stagger_phases(phases: &mut BTreeMap<Option<String>, f64>, active: &BTreeSet<
     }
 }
 
-fn draw_graph(
-    ui: &mut Ui,
-    graph: &Graph,
-    offsets: &BTreeMap<Option<String>, f64>,
-    animate: bool,
-    focus: Option<Focus>,
-    data: &Data<'_>,
-    benchmark: bool,
-) -> (
-    Option<(super::dashboard_details::Item, egui::Id)>,
-    Option<Spot>,
-    Option<LayoutEvidence>,
-) {
-    let heading = match graph.kind {
-        Kind::Sessions => [
-            Text::DashboardDevices,
-            Text::DashboardWorkspaces,
-            Text::Sessions,
-        ],
-        Kind::Tools => [Text::DashboardDevices, Text::Tools, Text::Models],
-    };
-    let lists = [graph.devices(), &graph.hubs[..], &graph.endpoints[..]];
-    let mut action = None;
-    let heights = [cards::HUB_HEIGHT, cards::HUB_HEIGHT, cards::ENDPOINT_HEIGHT]
-        .map(|height| scaled(ui, height));
-    let lane_height = std::array::from_fn::<_, 3, _>(|index| {
-        let count = lists[index].len().max(1) as f32;
-        18.0 + (6.0 + count * heights[index] + (count - 1.0) * 8.0).min(292.0)
-    });
-    let canvas_height = lane_height.into_iter().fold(214.0_f32, f32::max);
-    let outer_height = (canvas_height + 6.0).max(296.0);
-    let (id, outer) = ui.allocate_space(egui::vec2(ui.available_width(), outer_height));
-    let name = desktop_locale::text(ui, Text::DashboardLiveNeuralFlow);
-    ui.interact(outer, id, egui::Sense::hover())
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, name));
-    let canvas = Rect::from_center_size(
-        outer.center() + egui::vec2(0.0, 1.0),
-        egui::vec2(outer.width(), canvas_height),
-    );
-    let painter = ui.painter_at(canvas);
-    let slot = painter.add(egui::Shape::Noop);
-    let viewport = ui.ctx().viewport_rect();
-    let window_width = viewport.width();
-    let gap = if window_width <= 960.0 {
-        24.0
-    } else {
-        (window_width * 0.042).clamp(32.0, 60.0)
-    };
-    let usable = ((canvas.width() - 2.0 * gap) / 3.11).max(0.0);
-    let widths = [0.95, 0.98, 1.18].map(|weight| usable * weight);
-    let mut left = canvas.left();
-    let mut visible = [Vec::new(), Vec::new(), Vec::new()];
-    let mut hovered = None;
-    let palette = Palette::workspace(ui);
-    for (index, title) in heading.into_iter().enumerate() {
-        let width = widths[index];
-        // A short column is in the middle, a little higher because of its heading.
-        let top = canvas.center().y - lane_height[index] * 0.5 - 3.0;
-        let bounds = Rect::from_min_size(
-            egui::pos2(left, top.max(canvas.top())),
-            // Room for the lower edge of the last card.
-            egui::vec2(width, lane_height[index] + 6.0),
-        );
-        let mut column = ui.new_child(
-            egui::UiBuilder::new()
-                .scope_id(ui.make_persistent_id(("flow-column", index)))
-                .max_rect(bounds)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        // The light of an active card reaches beyond its lane.
-        column.set_clip_rect(
-            ui.clip_rect()
-                .intersect(bounds.expand2(egui::vec2(8.0, 0.0))),
-        );
-        let (ports, hover) = draw_column(
-            &mut column,
-            graph,
-            (index, title, heights[index]),
-            focus,
-            data,
-            &mut action,
-        );
-        visible[index] = ports;
-        if let Some(node) = hover {
-            hovered = Some((index, node));
-        }
-        left += width + gap;
-    }
-
-    let time = ui.input(|input| input.time);
-    let local_tool_phase = if data.settings.animation == Animation::Stagger {
-        component_phase("0:device:local")
-    } else {
-        0.0
-    };
-    // Even ten steps a second cost more than 1% of a core, so the links rest behind other windows.
-    let animate = animate && ui.input(|input| input.focused);
-    let mut until_next = f64::INFINITY;
-    let mut shapes = Vec::new();
-    for (hop, edges) in [graph.first.as_slice(), graph.second.as_slice()]
-        .into_iter()
-        .enumerate()
-    {
-        let max = edges
-            .iter()
-            .map(|edge| edge.tokens)
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        for edge in edges {
-            let (Some(a), Some(b)) = (visible[hop][edge.from], visible[hop + 1][edge.to]) else {
-                continue;
-            };
-            let from = a.right_center();
-            let to = b.left_center();
-            let dx = ((to.x - from.x) * 0.48).max(24.0);
-            let points = [
-                from,
-                from + egui::vec2(dx, 0.0),
-                to - egui::vec2(dx, 0.0),
-                to,
-            ];
-            let mut width = 1.15 + 0.85 * edge.tokens as f32 / max as f32;
-            let color = edge
-                .tool
-                .map_or(palette.secondary, |tool| palette.tool_color(tool));
-            let mut opacity = if edge.active { 0.22 } else { 0.17 };
-            if let Some(focus) = focus {
-                if lineage(graph, hop, edge, focus.spot) {
-                    opacity = egui::lerp(opacity..=0.86, focus.strength);
-                    width = egui::lerp(width..=2.1, focus.strength);
-                } else {
-                    opacity *= egui::lerp(1.0..=DIMMED_LINK, focus.strength);
-                }
-            }
-            shapes.push(egui::Shape::CubicBezier(
-                egui::epaint::CubicBezierShape::from_points_stroke(
-                    points,
-                    false,
-                    Color32::TRANSPARENT,
-                    Stroke::new(width, color.gamma_multiply(opacity)),
-                ),
-            ));
-            if animate && edge.active {
-                let hub = if hop == 0 { edge.to } else { edge.from };
-                let offset = match &graph.hubs[hub].key {
-                    Key::Workspace(key) => offsets.get(key).copied().unwrap_or_default(),
-                    Key::Tool(_) => local_tool_phase,
-                    _ => 0.0,
-                };
-                let phase = (time / PULSE_SECONDS - offset - [0.16, 0.62][hop]).rem_euclid(1.0);
-                if phase < CREST_PHASE {
-                    let head = (phase / CREST_PHASE) as f32;
-                    let tail = (head - 0.23).max(0.0);
-                    let samples = (0..=10)
-                        .map(|index| bezier(points, tail + (head - tail) * index as f32 / 10.0))
-                        .collect();
-                    shapes.push(egui::Shape::line(samples, Stroke::new(width * 1.45, color)));
-                    until_next = until_next.min(0.033);
-                } else {
-                    until_next = until_next.min((1.0 - phase) * PULSE_SECONDS);
-                }
-            }
-        }
-    }
-    painter.set(slot, egui::Shape::Vec(shapes));
-    let look = Look::of(ui);
-    for (lane, ports) in visible.iter().enumerate() {
-        for (node, port) in ports.iter().enumerate() {
-            let Some(rect) = port else { continue };
-            let active =
-                lists[lane][node].active_count > 0 || (lane == 0 && data.has_output_rate());
-            let (line, fill) = if active {
-                let color = lists[lane][node]
-                    .accent
-                    .map_or(palette.accent, |tool| palette.tool_color(tool));
-                (color, color)
-            } else {
-                (look.line(0.28), look.line(0.14))
-            };
-            let opacity = card_opacity(graph, (lane, node), focus);
-            let stroke = Stroke::new(1.0, line.gamma_multiply(opacity));
-            let fill = palette.card.blend(fill).gamma_multiply(opacity);
-            if lane != 0 {
-                painter.circle(rect.left_center(), 2.25, fill, stroke);
-            }
-            if lane != 2 {
-                painter.circle(rect.right_center(), 2.25, fill, stroke);
-            }
-        }
-    }
-    if until_next.is_finite() {
-        ui.ctx()
-            .request_repaint_after(Duration::from_secs_f64(until_next.max(0.001)));
-    }
-    let layout = benchmark.then(|| LayoutEvidence {
-        viewport: [viewport.width(), viewport.height()],
-        pixels_per_point: ui.ctx().pixels_per_point(),
-        stage: [canvas.width(), canvas.height()],
-        stage_left: canvas.left() - viewport.left(),
-        lane_widths: widths,
-        lane_gap: gap,
-        lane_cards: lists.map(<[Node]>::len),
-        visible_cards: std::array::from_fn(|lane| visible[lane].iter().flatten().count()),
-        first_visible_card: std::array::from_fn(|lane| {
-            visible[lane]
-                .iter()
-                .flatten()
-                .next()
-                .map(|card| [card.width(), card.height()])
-        }),
-        first_visible_gap: std::array::from_fn(|lane| {
-            let mut cards = visible[lane].iter().flatten();
-            let first = cards.next()?;
-            cards.next().map(|second| second.top() - first.bottom())
-        }),
-    });
-    (action, hovered, layout)
-}
-
 fn component_phase(anchor: &str) -> f64 {
     let hash = anchor
         .encode_utf16()
@@ -548,154 +355,6 @@ fn component_phase(anchor: &str) -> f64 {
             (hash ^ u32::from(value)).wrapping_mul(16_777_619)
         });
     f64::from(hash % 10_000) / 10_000.0
-}
-
-fn draw_column(
-    ui: &mut Ui,
-    graph: &Graph,
-    (lane, title, row_height): (usize, Text, f32),
-    focus: Option<Focus>,
-    data: &Data<'_>,
-    action: &mut Option<(super::dashboard_details::Item, egui::Id)>,
-) -> (Vec<Option<Rect>>, Option<usize>) {
-    let nodes = match lane {
-        0 => graph.devices(),
-        1 => &graph.hubs[..],
-        _ => &graph.endpoints[..],
-    };
-    let palette = Palette::workspace(ui);
-    let language = desktop_locale::language(ui);
-    let mut ports = vec![None; nodes.len()];
-    let mut hover = None;
-    ui.style_mut().interaction.tooltip_delay = 0.35;
-    ui.spacing_mut().item_spacing.y = 0.0;
-    ui.spacing_mut().interact_size.y = 12.0;
-    let header = ui.available_width();
-    ui.horizontal(|ui| {
-        ui.set_width(header);
-        let color = palette.secondary.gamma_multiply(0.72);
-        let heading = |ui: &Ui, text: &str| capitals(ui, text, 9.5, 0.08).color(color);
-        ui.add_space(3.0);
-        ui.label(heading(ui, language.text(title)));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(3.0);
-            let count = graph.conversations.filter(|_| lane == 2);
-            ui.label(heading(ui, &language.count(count.unwrap_or(nodes.len()))));
-        });
-    });
-    ui.add_space(13.0);
-    ui.spacing_mut().item_spacing.y = 8.0;
-    if nodes.is_empty() && graph.is_blank() {
-        cards::ghost(ui, row_height);
-    }
-    let limit = nodes
-        .iter()
-        .filter_map(|node| node.usage.tokens)
-        .max()
-        .unwrap_or(1);
-    let fade = Fade::begin(ui);
-    let list = egui::ScrollArea::vertical()
-        .id_salt(("live-flow-lane", title as u32))
-        .auto_shrink([false, true])
-        .max_height(280.0)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show_rows(ui, row_height, nodes.len(), |ui, rows| {
-            for index in rows {
-                let node = &nodes[index];
-                let opacity = ui.opacity();
-                ui.set_opacity(opacity * card_opacity(graph, (lane, index), focus));
-                let workspace = graph.device_workspace.as_deref();
-                let button = cards::draw(ui, node, row_height, limit, workspace, data);
-                ui.set_opacity(opacity);
-                if button.gained_focus() {
-                    button.scroll_to_me(None);
-                }
-                if ui.clip_rect().contains(button.rect.center()) {
-                    ports[index] = Some(button.rect);
-                }
-                if button.hovered() || button.has_focus() {
-                    hover = Some(index);
-                }
-                if button.clicked() {
-                    use super::dashboard_details::Item;
-                    let item = match &node.key {
-                        Key::Device => Some(Item::Device),
-                        Key::ScopedDevice(owner) => Some(Item::ScopedDevice(owner.clone())),
-                        Key::Workspace(key) => Some(Item::Workspace(key.clone())),
-                        Key::Tool(tool) => Some(Item::Tool(*tool)),
-                        Key::Model(model) => Some(Item::Model(model.clone())),
-                        Key::Session(..) | Key::Group(..) => match &node.details {
-                            graph::Details::Session { entry, .. } => {
-                                data.page.report.and_then(|report| {
-                                    Some(Item::entry(report, report.entries.get(*entry)?))
-                                })
-                            }
-                            _ => None,
-                        },
-                        Key::Unclassified => None,
-                    };
-                    if let Some(item) = item {
-                        *action = Some((item, button.id));
-                    }
-                }
-                if data.settings.hover_details {
-                    let tooltip = |ui: &mut Ui| cards::details(ui, graph, node, data);
-                    if button.has_focus() && !button.hovered() {
-                        egui::Tooltip::for_widget(&button).show(tooltip);
-                    } else {
-                        button.on_hover_ui(tooltip);
-                    }
-                }
-            }
-        });
-    fade.ends(ui, &list);
-    (ports, hover)
-}
-
-/// Whether a route joins the two cards.
-fn related(graph: &Graph, a: Spot, b: Spot) -> bool {
-    let (a, b) = (a.min(b), a.max(b));
-    match (a.0, b.0) {
-        (0, 1) => graph
-            .first
-            .iter()
-            .any(|edge| (edge.from, edge.to) == (a.1, b.1)),
-        (0, 2) => graph
-            .second
-            .iter()
-            .any(|edge| edge.to == b.1 && lineage(graph, 1, edge, a)),
-        (1, 2) => graph
-            .second
-            .iter()
-            .any(|edge| (edge.from, edge.to) == (a.1, b.1)),
-        _ => a == b,
-    }
-}
-
-fn card_opacity(graph: &Graph, spot: Spot, focus: Option<Focus>) -> f32 {
-    focus
-        .filter(|focus| !related(graph, spot, focus.spot))
-        .map_or(1.0, |focus| egui::lerp(1.0..=DIMMED_CARD, focus.strength))
-}
-
-fn lineage(graph: &Graph, hop: usize, edge: &Edge, (lane, index): Spot) -> bool {
-    match (hop, lane) {
-        (0, 0) => edge.from == index,
-        (1, 0) => {
-            graph.connects_endpoint(index, edge.to)
-                && graph
-                    .first
-                    .iter()
-                    .any(|other| other.from == index && other.to == edge.from)
-        }
-        (0, 1) => edge.to == index,
-        (1, 1) => edge.from == index,
-        (0, 2) => graph.second.iter().any(|other| {
-            other.to == index && other.from == edge.to && graph.connects_endpoint(edge.from, index)
-        }),
-        (1, 2) => edge.to == index,
-        _ => false,
-    }
 }
 
 fn bezier([a, b, c, d]: [Pos2; 4], t: f32) -> Pos2 {
@@ -805,7 +464,10 @@ mod tests {
 
     fn input(time: f64, events: Vec<egui::Event>) -> egui::RawInput {
         egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 400.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                Pos2::ZERO,
+                egui::vec2(1000.0, 400.0),
+            )),
             time: Some(time),
             events,
             ..Default::default()
@@ -861,7 +523,7 @@ mod tests {
             let pointer = egui::Event::PointerMoved(egui::pos2(480.0, 120.0));
             draw(&mut view, vec![pointer]);
             draw(&mut view, Vec::new());
-            assert_eq!(view.hovered, Some((1, 0)));
+            assert_eq!(view.hovered, Some(Spot::Hub(0)));
             let fading = (0..60).filter(|_| draw(&mut view, Vec::new())).count();
             frames.push(fading);
         }
@@ -876,13 +538,15 @@ mod tests {
             false,
         );
         let focus = Some(Focus {
-            spot: (1, 0),
+            spot: Spot::Hub(0),
             strength: 1.0,
         });
-        assert_eq!(card_opacity(&graph, (0, 0), focus), 1.0);
-        assert_eq!(card_opacity(&graph, (1, 0), focus), 1.0);
-        assert_eq!(card_opacity(&graph, (1, 1), focus), DIMMED_CARD);
-        assert_eq!(card_opacity(&graph, (1, 1), None), 1.0);
+        let shown = shown::shown(&graph, Default::default(), &mut Default::default());
+        let opacity = |spot, focus| frame::opacity(&graph, &shown, spot, focus);
+        assert_eq!(opacity(Spot::Device(0), focus), 1.0);
+        assert_eq!(opacity(Spot::Hub(0), focus), 1.0);
+        assert_eq!(opacity(Spot::Hub(1), focus), DIMMED_CARD);
+        assert_eq!(opacity(Spot::Hub(1), None), 1.0);
     }
 
     #[test]

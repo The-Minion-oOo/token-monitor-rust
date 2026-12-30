@@ -21,7 +21,7 @@ use crate::projects::{Project, ProjectReport};
 use crate::session_activity::State;
 use crate::usage::{
     ByTool, HomeSession, ModelTrends, OverviewCounts, RecentModelReports, Tokens, Tool,
-    dashboard_token_parts,
+    dashboard_token_parts, with_subagents,
 };
 use chrono::{Local, Utc};
 use eframe::egui::{self, RichText, Ui};
@@ -678,11 +678,11 @@ impl OverviewFrame {
         let has_rate = show_velocity && active_rate.is_some();
 
         let now = Utc::now();
-        let running = self
-            .home_sessions
-            .iter()
-            .filter(|row| row.state(now) == State::Running)
-            .count();
+        // As in the list below, a session that waits counts, and subagents count with the session
+        // that started them.
+        let running = with_subagents(&self.home_sessions, now);
+        let running = running.iter().filter(|row| row.state(now) != State::Idle);
+        let running = running.count();
         if let Some(expiry) = self
             .home_sessions
             .iter()
@@ -849,6 +849,9 @@ impl OverviewFrame {
                                 .show(ui, |ui| overview.flow.draw(ui, data, benchmark))
                                 .inner;
                             drawer_open = clicked.or(drawer_open.take());
+                            if overview.flow.wants_list() {
+                                overview.work.show_all();
+                            }
                             if let Some(evidence) = evidence
                                 && overview.reported_flow.as_ref().is_none_or(
                                     |(previous, state)| *previous != period || *state != evidence,

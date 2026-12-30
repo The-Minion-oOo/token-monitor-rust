@@ -3,12 +3,13 @@ use super::super::device_work::Device;
 use crate::desktop_locale::Language;
 use crate::session_activity::State;
 use crate::session_history::GroupKind;
-use crate::usage::{Tool, WorkReport};
+use crate::usage::{Session, Tool, WorkReport};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::dashboard_attribution::{self, Key as AttributionKey};
+use super::shown::Place;
 
 const HUB_CAP: usize = 32;
 const END_CAP: usize = dashboard_work::KEPT;
@@ -125,6 +126,26 @@ pub(super) struct Edge {
     pub(super) active: bool,
     #[serde(skip)]
     pub(super) tool: Option<Tool>,
+    /// Where the work is now. A session can have run in other workspaces before.
+    #[serde(skip)]
+    pub(super) current: bool,
+}
+
+/// A session with the subagents it started.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Branches {
+    pub(super) place: Place,
+    pub(super) subagents: Vec<Subagent>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Subagent {
+    pub(super) place: Place,
+    /// Position in the report's sessions.
+    pub(super) session: usize,
+    pub(super) state: State,
+    pub(super) active: bool,
+    pub(super) tokens: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -139,9 +160,15 @@ pub(super) struct Graph {
     pub(super) kind: Kind,
     pub(super) device: Node,
     scoped_devices: Vec<Node>,
-    endpoint_devices: Option<Vec<Option<usize>>>,
+    pub(super) endpoint_devices: Option<Vec<Option<usize>>>,
     pub(super) hubs: Vec<Node>,
+    /// The rank of each workspace's latest session. Without one only subagents worked there.
+    pub(super) recent: Vec<Option<usize>>,
     pub(super) endpoints: Vec<Node>,
+    /// The subagents of each session, in the order of the endpoints.
+    pub(super) branches: Vec<Branches>,
+    /// How many there are, with those beyond the limit.
+    pub(super) total_endpoints: usize,
     /// How many conversations there are. Background reviews aren't one.
     pub(super) conversations: Option<usize>,
     pub(super) first: Vec<Edge>,
@@ -166,7 +193,10 @@ impl Graph {
             scoped_devices: Vec::new(),
             endpoint_devices: None,
             hubs: Vec::new(),
+            recent: Vec::new(),
             endpoints: Vec::new(),
+            branches: Vec::new(),
+            total_endpoints: 0,
             conversations: None,
             first: Vec::new(),
             second: Vec::new(),
@@ -268,6 +298,7 @@ impl Graph {
                             tokens,
                             active,
                             tool,
+                            current: true,
                         });
                     }
                 }
@@ -442,6 +473,7 @@ impl Graph {
                 tokens: tokens.into(),
                 active: active_count > 0,
                 tool: accent,
+                current: true,
             });
             for (tool, id, tokens) in project.session_amounts() {
                 let active = active_locations.get(&(tool, id)) == Some(&Some(project_index));
@@ -451,16 +483,28 @@ impl Graph {
                     .push((index, tokens, active));
             }
         }
+        graph.recent = vec![None; graph.hubs.len()];
+        graph.total_endpoints = rows.top.len();
+        for (rank, row) in rows.top.iter().enumerate() {
+            let first = &report.sessions[report.entries[row.entry].members[0]].session;
+            let own = links.get(&(first.tool, first.id.as_str()));
+            for &(hub, ..) in own.into_iter().flatten() {
+                graph.recent[hub].get_or_insert(rank);
+            }
+        }
         for row in rows.top.iter().take(END_CAP) {
             let entry = &report.entries[row.entry];
-            let mut memberships = BTreeMap::<usize, (u64, bool)>::new();
-            for &member in &entry.members {
+            let mut memberships = BTreeMap::<usize, (u64, bool, bool)>::new();
+            for (place, &member) in entry.members.iter().enumerate() {
                 let session = &report.sessions[member].session;
                 let own = links.get(&(session.tool, session.id.as_str()));
+                // The first session stands for a group. Older ones only say where it once ran.
+                let current = place == 0 || rows.state(member) != State::Idle;
                 for &(hub, tokens, active) in own.into_iter().flatten() {
                     let link = memberships.entry(hub).or_default();
                     link.0 += tokens;
                     link.1 |= active;
+                    link.2 |= current;
                 }
             }
             let Some((&home, _)) = memberships.iter().max_by_key(|(_, link)| link.0) else {
@@ -469,6 +513,23 @@ impl Graph {
             let target = graph.endpoints.len();
             let first = &report.sessions[entry.members[0]].session;
             let id = first.id.clone();
+            let place = |session: &Session| (session.tool, session.id.clone());
+            let subagents = entry.members.iter().skip(1).map(|&member| {
+                let session = &report.sessions[member].session;
+                let state = rows.state(member);
+                Subagent {
+                    place: place(session),
+                    session: member,
+                    state,
+                    active: state != State::Idle,
+                    tokens: session.total(),
+                }
+            });
+            let started = entry.kind == Some(GroupKind::Subagents);
+            graph.branches.push(Branches {
+                place: place(first),
+                subagents: subagents.filter(|_| started).collect(),
+            });
             graph.endpoints.push(Node {
                 key: match entry.kind {
                     Some(kind) => Key::Group(kind, first.tool, id),
@@ -486,13 +547,14 @@ impl Graph {
                     workspace: Some(graph.hubs[home].label.clone()),
                 },
             });
-            for (hub, (tokens, active)) in memberships {
+            for (hub, (tokens, active, current)) in memberships {
                 graph.second.push(Edge {
                     from: hub,
                     to: target,
                     tokens: tokens.into(),
                     active,
                     tool: Some(first.tool),
+                    current,
                 });
             }
         }
@@ -546,6 +608,7 @@ impl Graph {
                 tokens: row.usage.tokens,
                 active: live_rate,
                 tool: Some(tool),
+                current: true,
             });
         }
         let mut models: Vec<_> = attribution
@@ -554,6 +617,7 @@ impl Graph {
             .filter(|row| row.usage.tokens > 0)
             .collect();
         models.sort_by_key(|row| (Reverse(row.usage.tokens), row.label.as_str()));
+        let known = models.len();
         for row in models.into_iter().take(END_CAP) {
             let AttributionKey::Model(key) = &row.key else {
                 continue;
@@ -571,6 +635,7 @@ impl Graph {
                             tokens: value.usage.tokens,
                             active: false,
                             tool: Some(tool),
+                            current: false,
                         });
                     }
                     Some(Source::tool(tool, value.usage.tokens))
@@ -610,6 +675,7 @@ impl Graph {
                         tokens: unmatched,
                         active: false,
                         tool: Some(*tool),
+                        current: false,
                     });
                 }
             }
@@ -628,6 +694,7 @@ impl Graph {
                 });
             }
         }
+        graph.total_endpoints = known.max(graph.endpoints.len());
         graph
     }
 }
@@ -637,6 +704,89 @@ fn largest(values: impl IntoIterator<Item = Source>) -> Vec<Source> {
     rows.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.label.cmp(&b.label)));
     rows.truncate(3);
     rows
+}
+
+#[cfg(test)]
+pub(super) mod fixture {
+    use super::*;
+
+    pub(in super::super) struct Work<'a> {
+        pub(in super::super) id: &'a str,
+        pub(in super::super) running: bool,
+        pub(in super::super) hub: usize,
+        /// Whether each of its subagents runs.
+        pub(in super::super) subagents: Vec<bool>,
+    }
+
+    /// Sessions of one device, the most recent first.
+    pub(in super::super) fn graph(work: &[Work<'_>]) -> Graph {
+        let node = |key: Key, active_count: usize, details: Details| Node {
+            key,
+            label: String::new(),
+            usage: Usage::default(),
+            accent: None,
+            active_count,
+            sources: Vec::new(),
+            details,
+        };
+        let running = work.iter().filter(|own| own.running).count();
+        let mut graph = Graph::empty(Kind::Sessions, "Desk", Usage::default(), running);
+        graph.total_endpoints = work.len();
+        for hub in 0..=work.iter().map(|own| own.hub).max().unwrap_or(0) {
+            let own = work.iter().filter(|own| own.hub == hub && own.running);
+            let key = Key::Workspace(Some(hub.to_string()));
+            let active_count = own.count();
+            let details = Details::Workspace(Vec::new());
+            graph.hubs.push(node(key, active_count, details));
+            let recent = work.iter().position(|own| own.hub == hub);
+            graph.recent.push(recent);
+            graph.first.push(Edge {
+                from: 0,
+                to: hub,
+                tokens: 1,
+                active: active_count > 0,
+                tool: None,
+                current: true,
+            });
+        }
+        for (entry, own) in work.iter().enumerate() {
+            let state = |active| {
+                if active { State::Running } else { State::Idle }
+            };
+            let details = Details::Session {
+                entry,
+                state: state(own.running),
+                finished: false,
+                workspace: None,
+            };
+            let key = Key::Session(Tool::Codex, own.id.to_owned());
+            graph
+                .endpoints
+                .push(node(key, usize::from(own.running), details));
+            let subagents = own.subagents.iter().enumerate();
+            graph.branches.push(Branches {
+                place: (Tool::Codex, own.id.to_owned()),
+                subagents: subagents
+                    .map(|(session, &active)| Subagent {
+                        place: (Tool::Codex, format!("{}/{session}", own.id)),
+                        session,
+                        state: state(active),
+                        active,
+                        tokens: 10,
+                    })
+                    .collect(),
+            });
+            graph.second.push(Edge {
+                from: own.hub,
+                to: entry,
+                tokens: 1,
+                active: own.running,
+                tool: None,
+                current: true,
+            });
+        }
+        graph
+    }
 }
 
 #[cfg(test)]
@@ -719,16 +869,13 @@ mod tests {
         );
         let first = &graph.first[0];
         let second = &graph.first[1];
-        let first_device = (0, first.from);
-        assert!(super::super::related(&graph, first_device, (1, first.to)));
-        assert!(!super::super::related(
-            &graph,
-            first_device,
-            (0, second.from)
-        ));
-        assert!(!super::super::related(&graph, first_device, (1, second.to)));
-        assert!(super::super::lineage(&graph, 0, first, first_device));
-        assert!(!super::super::lineage(&graph, 0, second, first_device));
+        use super::super::frame::{Spot, related};
+        let shown = super::super::shown::shown(&graph, Default::default(), &mut Default::default());
+        let first_device = Spot::Device(first.from);
+        let joined = |spot| related(&graph, &shown, first_device, spot);
+        assert!(joined(Spot::Hub(first.to)));
+        assert!(!joined(Spot::Device(second.from)));
+        assert!(!joined(Spot::Hub(second.to)));
         assert!(first.active);
         assert!(!second.active);
         assert_eq!(graph.hubs[first.to].active_count, 1);

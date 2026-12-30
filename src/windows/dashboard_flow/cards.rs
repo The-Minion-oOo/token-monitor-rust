@@ -3,17 +3,39 @@ use super::super::dashboard_work;
 use super::super::home::session_rows::{state_mark, state_name};
 use super::super::session_settings;
 use super::super::sessions::{RowLive, context_color, paint_status};
-use super::graph::{Details, Graph, Key, Node};
+use super::graph::{Details, Graph, Key, Node, Subagent};
+use super::shown::{Folded, More};
 use super::{Data, Palette, detail_tokens};
 use crate::desktop_locale::{self, Text, phrase};
 use crate::desktop_look::{Look, bold, bold_font, font, icons, scaled};
+use crate::session_activity::State;
 use crate::session_history::GroupKind;
-use crate::usage::Tool;
+use crate::usage::{Tool, WorkReport};
 use eframe::egui::{self, Align2, Color32, Rect, Response, RichText, Stroke, Ui, pos2, vec2};
 
 pub(super) const HUB_HEIGHT: f32 = 57.5;
 pub(super) const ENDPOINT_HEIGHT: f32 = 51.0;
+/// A card of one line, a subagent with two and with one, and the cards that others fold into.
+pub(super) const LINE_HEIGHT: f32 = 27.0;
+pub(super) const SUBAGENT_HEIGHT: f32 = 40.0;
+pub(super) const SUBAGENT_LINE: f32 = 24.0;
+pub(super) const FOLD_HEIGHT: f32 = 26.0;
+pub(super) const SUBAGENT_FOLD: f32 = 22.0;
+/// The edges of the folded cards show below the last one.
+pub(super) const PEEK: f32 = 7.0;
 const PADDING: egui::Vec2 = vec2(11.0, 8.0);
+
+/// How much of a card there is room for.
+#[derive(Clone, Copy)]
+pub(super) struct Shape {
+    pub(super) height: f32,
+    /// Only the title and the tokens.
+    pub(super) compact: bool,
+    /// Four columns are narrower, so the tokens go below the title.
+    pub(super) narrow: bool,
+    /// Its subagents have cards of their own, which say what the badge would.
+    pub(super) branches: bool,
+}
 
 /// The second line of a session card.
 struct Session<'a> {
@@ -45,7 +67,7 @@ impl<'a> Session<'a> {
 pub(super) fn draw(
     ui: &mut Ui,
     node: &Node,
-    height: f32,
+    shape: Shape,
     limit: u128,
     workspace: Option<&str>,
     data: &Data<'_>,
@@ -87,7 +109,8 @@ pub(super) fn draw(
             let sessions = active_text(language, node.active_count);
             strong = rate.is_some();
             let place = workspace.unwrap_or_default().to_owned();
-            (rate.unwrap_or(place), sessions.unwrap_or_default())
+            let right = if shape.narrow { None } else { sessions };
+            (rate.unwrap_or(place), right.unwrap_or_default())
         }
         Details::Workspace(amounts) => {
             tools = amounts;
@@ -103,7 +126,8 @@ pub(super) fn draw(
                 } else {
                     session.model
                 };
-                let parts = [Some(model), session.badge].into_iter().flatten();
+                let badge = session.badge.filter(|_| !shape.branches);
+                let parts = [Some(model), badge].into_iter().flatten();
                 let left = parts.collect::<Vec<_>>().join(" · ");
                 (left, used.clone().unwrap_or(cost))
             }
@@ -111,8 +135,16 @@ pub(super) fn draw(
         },
         Details::Attribution => (String::new(), cost),
     };
+    // The tokens take the place of the cost, and stand beside what a session says of itself.
+    let below = shape.narrow && !shape.compact;
+    let automatic = matches!(node.key, Key::Group(kind, ..) if kind != GroupKind::Subagents);
+    let right = if below && !automatic {
+        String::new()
+    } else {
+        right
+    };
     let marks = &tools[..tools.len().min(3)];
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), shape.height));
     let interactive = node.key != Key::Unclassified;
     let response = ui.interact(
         rect,
@@ -181,7 +213,11 @@ pub(super) fn draw(
     let painter = ui.painter();
     crate::desktop_look::bordered(painter, rect, 10, fill, Stroke::new(1.0, border));
     let inner = rect.shrink2(PADDING);
-    let title = inner.top() + scaled(ui, 7.0);
+    let title = if shape.compact {
+        rect.center().y
+    } else {
+        inner.top() + scaled(ui, 7.0)
+    };
     let (mark, size) = match &node.key {
         Key::Device => (Mark::Device, 12.0),
         Key::ScopedDevice(owner) => (
@@ -211,7 +247,7 @@ pub(super) fn draw(
         ui,
         pos2(inner.right(), title),
         Align2::RIGHT_CENTER,
-        &count,
+        if below { "" } else { &count },
         bold_font(ui, 11.0),
         palette.text.gamma_multiply(0.9),
         inner.width(),
@@ -225,21 +261,39 @@ pub(super) fn draw(
         palette.text,
         value.left() - 7.0 - x,
     );
+    if shape.compact {
+        return response;
+    }
     let line = title + scaled(ui, 18.0);
     let small = font(ui, 10.0);
+    let mut edge = inner.right();
+    if below {
+        let count = drawer::text(
+            ui,
+            pos2(edge, line),
+            Align2::RIGHT_CENTER,
+            &count,
+            small.clone(),
+            palette.readable(),
+            inner.width(),
+        );
+        if used.is_some() || !right.is_empty() {
+            edge = count.left() - 8.0;
+        } else {
+            edge = count.left();
+        }
+    }
     let status = live.filter(|live| live.context.is_some()).and_then(|live| {
-        let corner = pos2(inner.right(), line - small.size * 0.6);
+        let corner = pos2(edge, line - small.size * 0.6);
         paint_status(ui, corner, &small, live, palette)
     });
     let end = status.unwrap_or_else(|| {
-        let color = if state.is_some()
-            && matches!(node.key, Key::Group(kind, ..) if kind != GroupKind::Subagents)
-        {
+        let color = if automatic {
             palette.text.gamma_multiply(0.82)
         } else {
             palette.readable()
         };
-        let at = pos2(inner.right(), line);
+        let at = pos2(edge, line);
         let width = inner.width();
         drawer::text(
             ui,
@@ -281,10 +335,248 @@ pub(super) fn draw(
         color,
         width,
     );
-    if height == scaled(ui, HUB_HEIGHT) {
+    if shape.height == scaled(ui, HUB_HEIGHT) {
         bar(ui, node, tools, inner, limit, (accent, active));
     }
     response
+}
+
+/// The outline of a small card, which lights up while something in it runs.
+fn small_card(ui: &Ui, rect: Rect, response: &Response, accent: Option<Color32>) {
+    let look = Look::of(ui);
+    let border = if response.has_focus() {
+        look.accent
+    } else if let Some(accent) = accent {
+        glow(ui, rect, accent);
+        look.line(0.066) + accent.gamma_multiply(0.34)
+    } else if response.hovered() {
+        look.line(0.22)
+    } else {
+        look.line(0.085)
+    };
+    let fill = if response.hovered() {
+        look.overlay(0.042)
+    } else {
+        Color32::TRANSPARENT
+    };
+    crate::desktop_look::bordered(ui.painter(), rect, 8, fill, Stroke::new(1.0, border));
+}
+
+/// A subagent of a session. What runs has a second line, and what is done stands back.
+pub(super) fn subagent(
+    ui: &mut Ui,
+    own: &Subagent,
+    compact: bool,
+    report: &WorkReport,
+    data: &Data<'_>,
+) -> Response {
+    let language = desktop_locale::language(ui);
+    let palette = Palette::workspace(ui);
+    let session = &report.sessions[own.session];
+    let rect = ui.available_rect_before_wrap();
+    let id = ui.make_persistent_id(("flow-subagent", &own.place.1));
+    let response = ui.interact(rect, id, egui::Sense::click());
+    let count = detail_tokens::Mode::read(ui).compact_count(own.tokens.into(), language);
+    let count = if own.tokens > 0 { &*count } else { "" };
+    let model = data.rows.member_model(ui, data.page, report, own.session);
+    let status = state_name(own.state, !own.active).map_or("", |name| phrase(ui, name));
+    response.widget_info(|| {
+        let kind = language.text(Text::DashboardSubagent);
+        let parts = [&session.title, kind, &model, status, count];
+        let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), parts.join(" · "))
+    });
+    let accent = palette.tool_color(own.place.0);
+    small_card(ui, rect, &response, own.active.then_some(accent));
+    if !own.active {
+        ui.multiply_opacity(0.56);
+    }
+    let inner = rect.shrink2(vec2(9.0, 4.0));
+    let title = if compact {
+        rect.center().y
+    } else {
+        inner.top() + scaled(ui, 8.0)
+    };
+    Mark::tool(own.place.0).paint(ui, pos2(inner.left() + 6.0, title), 12.0, own.active);
+    let mut x = inner.left() + 18.0;
+    // The light of a running one already says so, and its name needs the room.
+    if own.state == State::Waiting {
+        state_mark(ui, pos2(x + 5.5, title), own.state, false, palette);
+        x += 17.0;
+    }
+    let line = if compact {
+        title
+    } else {
+        title + scaled(ui, 15.5)
+    };
+    let (small, color) = if compact {
+        (font(ui, 10.5), palette.text.gamma_multiply(0.72))
+    } else {
+        (font(ui, 10.0), palette.readable())
+    };
+    let value = drawer::text(
+        ui,
+        pos2(inner.right(), line),
+        Align2::RIGHT_CENTER,
+        count,
+        small.clone(),
+        color,
+        inner.width(),
+    );
+    let end = if compact {
+        value.left() - 7.0
+    } else {
+        inner.right()
+    };
+    drawer::text(
+        ui,
+        pos2(x, title),
+        Align2::LEFT_CENTER,
+        &session.title,
+        bold_font(ui, 10.5),
+        palette.text,
+        end - x,
+    );
+    if !compact {
+        drawer::text(
+            ui,
+            pos2(inner.left(), line),
+            Align2::LEFT_CENTER,
+            &model,
+            small,
+            color,
+            value.left() - 6.0 - inner.left(),
+        );
+    }
+    response
+}
+
+/// The card that others fold into, with the edges of two more below it.
+fn fold(
+    ui: &mut Ui,
+    id: egui::Id,
+    label: &str,
+    accent: Option<Color32>,
+    size: f32,
+    value: Option<&str>,
+) -> Response {
+    let palette = Palette::workspace(ui);
+    let mut rect = ui.available_rect_before_wrap();
+    rect.max.y -= PEEK;
+    let response = ui.interact(rect, id, egui::Sense::click());
+    response.widget_info(|| {
+        let label = [Some(label), value].into_iter().flatten();
+        let label = label.collect::<Vec<_>>().join(" · ");
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+    });
+    let line = Look::of(ui).line(0.16);
+    for (inset, below, strength) in [(6.0, 1.0, 1.0), (13.0, 5.0, 0.6)] {
+        let color = line.gamma_multiply(strength);
+        let edge = Rect::from_x_y_ranges(
+            rect.left() + inset..=rect.right() - inset,
+            rect.bottom() - 6.0 + below..=rect.bottom() - 0.5 + below + 3.0,
+        );
+        let clip = edge.with_min_y(rect.bottom() + below - 0.5);
+        ui.painter().with_clip_rect(clip.expand(1.0)).rect_stroke(
+            edge,
+            6,
+            Stroke::new(1.0, color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    small_card(ui, rect, &response, accent);
+    let color = if accent.is_some() || response.hovered() {
+        palette.text
+    } else {
+        palette.readable()
+    };
+    let inner = rect.shrink2(vec2(if size < 11.0 { 9.0 } else { 11.0 }, 0.0));
+    let end = if let Some(value) = value {
+        let value = drawer::text(
+            ui,
+            inner.right_center(),
+            Align2::RIGHT_CENTER,
+            value,
+            font(ui, 10.5),
+            palette.text.gamma_multiply(0.72),
+            inner.width(),
+        );
+        value.left()
+    } else {
+        let at = Rect::from_center_size(
+            pos2(inner.right() - 5.0, inner.center().y),
+            vec2(10.0, 10.0),
+        );
+        icons::paint(
+            ui.painter(),
+            icons::CHEVRON_DOWN,
+            at,
+            color.gamma_multiply(0.8),
+        );
+        at.left()
+    };
+    drawer::text(
+        ui,
+        inner.left_center(),
+        Align2::LEFT_CENTER,
+        label,
+        font(ui, size),
+        color,
+        end - 8.0 - inner.left(),
+    );
+    response
+}
+
+/// The subagents that a session's branch leaves out.
+pub(super) fn folded(ui: &mut Ui, end: &Node, own: Folded, alone: bool) -> Response {
+    let language = desktop_locale::language(ui);
+    let number = |count: usize| language.count(count as u128);
+    let (text, count) = match own {
+        Folded { active: 0, .. } => (Text::DashboardFlowFinished, number(own.count)),
+        _ if !alone => (Text::DashboardFlowMoreActive, number(own.active)),
+        _ if own.active < own.count => {
+            let both = format!("{}/{}", number(own.active), number(own.count));
+            (Text::DashboardActiveCount, both)
+        }
+        _ => (Text::DashboardActiveCount, number(own.count)),
+    };
+    let label = language.text(text).replace("{count}", &count);
+    let tokens = detail_tokens::Mode::read(ui).compact_count(own.tokens.into(), language);
+    let palette = Palette::workspace(ui);
+    let accent = end
+        .accent
+        .map_or(palette.accent, |tool| palette.tool_color(tool));
+    let id = ui.make_persistent_id(("flow-folded", end.key.display_id()));
+    let value = (own.tokens > 0).then_some(&*tokens);
+    fold(
+        ui,
+        id,
+        &label,
+        (own.active > 0).then_some(accent),
+        10.0,
+        value,
+    )
+}
+
+/// The sessions or models that aren't shown. `idle` is how many conversations that are.
+pub(super) fn more(ui: &mut Ui, more: More, idle: Option<usize>, accent: Option<Tool>) -> Response {
+    let language = desktop_locale::language(ui);
+    let conversations = idle.filter(|&idle| idle > 0);
+    let (text, count) = match more {
+        More::Running(count) => (Text::DashboardFlowMoreActive, count),
+        More::Idle(count) => match conversations {
+            Some(idle) => (Text::DashboardFlowIdle, idle),
+            None => (Text::DashboardFlowMore, count),
+        },
+        More::Listed(count) => (Text::DashboardFlowInList, conversations.unwrap_or(count)),
+    };
+    let count = language.count(count as u128);
+    let label = language.text(text).replace("{count}", &count);
+    let palette = Palette::workspace(ui);
+    let color = accent.map_or(palette.accent, |tool| palette.tool_color(tool));
+    let running = matches!(more, More::Running(_));
+    let id = ui.make_persistent_id("flow-more");
+    fold(ui, id, &label, running.then_some(color), 11.0, None)
 }
 
 /// A soft light around a card.
@@ -406,6 +698,37 @@ fn device_rate(ui: &Ui, key: &Key, data: &Data<'_>) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// What the pointer shows of a subagent.
+pub(super) fn subagent_details(ui: &mut Ui, own: &Subagent, report: &WorkReport, data: &Data<'_>) {
+    let language = desktop_locale::language(ui);
+    let palette = Palette::workspace(ui);
+    let session = &report.sessions[own.session];
+    let muted = |ui: &Ui, text: &str| {
+        let text = RichText::new(text).size(scaled(ui, 11.0));
+        text.color(palette.readable())
+    };
+    ui.set_width(236.0);
+    ui.label(bold(ui, &session.title).size(scaled(ui, 13.0)));
+    let kind = language.text(Text::DashboardSubagent);
+    ui.label(muted(ui, &format!("{kind} · {}", own.place.0.name())));
+    let units = detail_tokens::Mode::read(ui);
+    let cost = &session.session.local_cost;
+    let cost = dashboard_work::cost_text(language, data.page.display, cost);
+    sides(
+        ui,
+        |ui| {
+            let tokens = units.compact_count(own.tokens.into(), language);
+            ui.label(bold(ui, tokens).size(scaled(ui, 16.0)));
+            ui.label(muted(ui, language.text(Text::DashboardActivityTokens)));
+        },
+        |ui| {
+            ui.label(bold(ui, cost).size(scaled(ui, 12.0)));
+        },
+    );
+    let model = data.rows.member_model(ui, data.page, report, own.session);
+    ui.add(egui::Label::new(muted(ui, &model)).truncate());
 }
 
 pub(super) fn details(ui: &mut Ui, graph: &Graph, node: &Node, data: &Data<'_>) {

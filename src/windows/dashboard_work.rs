@@ -36,6 +36,8 @@ enum Mode {
 #[derive(Default)]
 pub(super) struct View {
     mode: Mode,
+    /// The list was asked for from Live Flow.
+    reveal: bool,
     pub(super) rows: Rows,
 }
 
@@ -325,6 +327,23 @@ impl Rows {
         (live, model_text(language, usage, setup, data.aliases))
     }
 
+    /// The model of one session of a group, with its effort.
+    pub(super) fn member_model(
+        &self,
+        ui: &Ui,
+        data: &Data<'_>,
+        report: &WorkReport,
+        session: usize,
+    ) -> String {
+        let live = self.live(data, session);
+        let live = live.map(|item| RowLive::of(item, data.now));
+        let latest = live.and_then(|live| live.setup);
+        let latest = latest.filter(|setup| **setup != Setup::default());
+        let setup = latest.unwrap_or(&report.setups[session]);
+        let usage = &report.sessions[session].session;
+        model_text(desktop_locale::language(ui), usage, setup, data.aliases)
+    }
+
     pub(super) fn live<'a>(&self, data: &Data<'a>, session: usize) -> Option<&'a HomeSession> {
         data.live.get(*self.live.get(&session)?)
     }
@@ -410,6 +429,12 @@ impl Evidence {
 }
 
 impl View {
+    /// Shows every session, and brings the list into view with the next frame.
+    pub(super) fn show_all(&mut self) {
+        self.mode = Mode::All;
+        self.reveal = true;
+    }
+
     /// Returns the row that was clicked and its control.
     pub(super) fn draw(&mut self, ui: &mut Ui, data: &Data<'_>) -> Option<(Item, egui::Id)> {
         let language = desktop_locale::language(ui);
@@ -447,6 +472,9 @@ impl View {
                 (active, _) => active_text(language, active),
             }
         };
+        if std::mem::take(&mut self.reveal) {
+            ui.scroll_to_cursor(Some(egui::Align::Min));
+        }
         controls::strip_row(ui, 10.0, |ui| {
             ui.label(bold(ui, language.text(heading)).size(scaled(ui, 12.0)));
             if !summary.is_empty() {
