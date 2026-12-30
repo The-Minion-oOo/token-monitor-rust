@@ -3,7 +3,7 @@ use super::{
     project_shares::Share,
 };
 use crate::desktop_look::{Look, icons, outlined, scaled};
-use crate::{desktop_locale, desktop_ui::format_tokens, projects::Project};
+use crate::{desktop_locale, projects::Project};
 use eframe::egui::{self, Align, Color32, Layout, Rect, Response, RichText, TextStyle, Ui};
 use std::hash::Hash;
 use std::ops::Range;
@@ -146,7 +146,7 @@ impl Row<'_> {
         }
         let count = metrics.add(count);
         if let Some(tokens) = self.tokens.filter(|_| mode.enabled()) {
-            mode.decorate(&metrics, count, || format_tokens(tokens))
+            mode.decorate(&metrics, count, |language| language.count(tokens))
                 .on_hover_text(mode.hint(ui));
         }
         metrics.add(egui::Label::new(cost).truncate().selectable(false));
@@ -196,7 +196,7 @@ pub(super) fn show(
         spans: &share_spans(shares, peak.max(tokens)),
         name: format!(
             "{title}, {} tokens, {estimate}, {sessions} sessions",
-            format_tokens(tokens)
+            desktop_locale::language(ui).count(tokens)
         ),
         description: project.key.as_deref().filter(|key| *key != title),
     }
@@ -395,7 +395,7 @@ pub(super) fn show_share(ui: &mut Ui, share: &Share<'_>, total: u64) {
         };
         let count = mode.count(share.tokens, language);
         let count = text(&count, 11.0, look.text.gamma_multiply(0.85));
-        mode.label(ui, count, || format_tokens(share.tokens));
+        mode.label(ui, count, |language| language.count(share.tokens));
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(15.0);
             let (dot, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());

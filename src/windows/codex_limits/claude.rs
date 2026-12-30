@@ -4,6 +4,7 @@ pub(super) mod sign_in;
 
 use super::history::Account;
 use super::rpc::{Error, Snapshot, Window};
+use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use crate::windows::limit_readings::{self, Provider, Quota};
 use crate::windows::profile_json;
 use chrono::{DateTime, Utc};
@@ -16,6 +17,7 @@ use std::time::Duration;
 
 const INPUT_LIMIT: u64 = 256 * 1024;
 const SNAPSHOT_LIMIT: u64 = 4096;
+const PROFILE_LIMIT: u64 = 16 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
 struct Saved {
@@ -73,6 +75,31 @@ impl DashboardQuota {
             .map(|window| limit_readings::Window::timed(window.minutes, window.used, window.reset));
         Quota::new(Provider::CLAUDE, self.checked, super::MAX_AGE, windows, now)
     }
+}
+
+/// Which account Claude Code is signed in to, by the key its session of claude.ai has too.
+pub(super) fn account_key(home: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Profile {
+        oauth_account: Names,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Names {
+        account_uuid: String,
+        organization_uuid: String,
+    }
+    // The file is beside the usual folder, and inside one that was chosen.
+    let name = ".claude.json";
+    let mut files = [home.join(name), home.with_file_name(name)].into_iter();
+    let own: Names = files.find_map(|file| {
+        let profile = profile_json::read_limited::<Profile>(&file, PROFILE_LIMIT);
+        profile.ok().map(|profile| profile.oauth_account)
+    })?;
+    let (person, place) = (own.account_uuid, own.organization_uuid);
+    let parts = format!("account:{person}:organization:{place}");
+    Some(AccountIdentity::from_verified_parts(AccountProvider::Claude, &[&parts]).key)
 }
 
 pub(in crate::windows) fn dashboard_quota(home: &Path) -> Option<DashboardQuota> {

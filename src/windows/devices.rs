@@ -13,7 +13,6 @@ use super::{Page, Period, TrayApp, dashboard, detail_tokens, model_label, overfl
 use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::marks::Mark;
 use crate::desktop_look::{Look, icons};
-use crate::desktop_ui::format_tokens;
 use crate::hub::history::dashboard::DeviceHistories;
 use crate::hub::{DeviceSummary, DeviceTool};
 use crate::usage::{ModelReport, Tool};
@@ -350,7 +349,7 @@ impl View {
             let about = [Some(device.system.clone()), synced].into_iter().flatten();
             let about: Vec<_> = about.filter(|part| !part.is_empty()).collect();
             let about = about.join(" · ");
-            let count = tokens.map_or_else(|| "—".into(), format_tokens);
+            let count = tokens.map_or_else(|| "—".into(), |tokens| language.count(tokens));
             let row = Row {
                 system: Some(&device.system),
                 title: &device.name,
@@ -501,7 +500,7 @@ fn value(ui: &mut Ui, line: Rect, mode: detail_tokens::Mode, count: RichText, to
         .max_rect(line)
         .layout(Layout::right_to_left(Align::Center));
     let mut area = ui.new_child(builder);
-    mode.label(&mut area, count, || format_tokens(tokens))
+    mode.label(&mut area, count, |language| language.count(tokens))
         .rect
         .left()
 }

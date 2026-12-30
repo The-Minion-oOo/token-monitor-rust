@@ -515,7 +515,7 @@ impl Item {
                     cell.value = facts.compact.tray_count(total);
                     cell.measures[0] = Some(Value(total as f64, Unit::Tokens));
                     let cost = cost_row(language, &usage, style);
-                    cell.rows.push(cards::total(total, cost));
+                    cell.rows.push(cards::total(language, total, cost));
                     let aliases = facts.details.aliases;
                     let models = usage.pricing.map_or(Vec::new(), |report| {
                         cards::model_parts(report, aliases, style.palette)

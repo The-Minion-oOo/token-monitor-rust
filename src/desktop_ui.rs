@@ -68,7 +68,7 @@ pub(crate) fn usage_row(ui: &mut Ui, name: &str, tokens: impl Display) {
     });
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn format_tokens(tokens: impl Display) -> String {
     crate::language::group_digits(&tokens.to_string(), ',')
 }

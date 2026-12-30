@@ -322,6 +322,11 @@ const PROVIDERS: &[Provider] = &[
         "Command Code dashboard",
         Source::Web(web::Provider::CommandCode),
     ),
+    Provider::new(
+        "claude-web",
+        "Claude web",
+        Source::Web(web::Provider::Claude),
+    ),
     Provider::new("cursor", "Cursor", Source::Web(web::Provider::Cursor)),
     Provider::new("deepseek", "DeepSeek", Source::DeepSeek),
     Provider::new(
@@ -1049,6 +1054,14 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
     if let Some(label) = extra {
         rows::switch_row(ui, label, &mut credential.extra_requests);
     }
+    if source == Source::Web(web::Provider::Claude) {
+        for text in [
+            "Paste the sk-ant- sessionKey value from Claude browser storage.",
+            "Without an organization, every one of this sign-in is shown.",
+        ] {
+            rows::note(ui, phrase(ui, text));
+        }
+    }
     if source == Source::Web(web::Provider::OpenAi) {
         let text = "On the billing page, open the developer tools of your browser (F12) and reload. Choose the request credit_grants under Network. Copy the values of Authorization and OpenAI-Organization from its request headers. This is a session of the website, not an API key, so paste it again when it has expired.";
         rows::note(ui, phrase(ui, text));
@@ -1419,6 +1432,7 @@ fn check_api_with(
                         spending_enabled: None,
                         plan: None,
                         notices: Vec::new(),
+                        accounts: Vec::new(),
                     });
                 }
             }

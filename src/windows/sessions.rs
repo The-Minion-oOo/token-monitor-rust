@@ -5,8 +5,7 @@ use super::model_settings::{Aliases, Settings as ModelSettings, label as model_l
 use super::page_header::{Headline, action_button};
 use super::session_settings;
 use super::{
-    Period, SessionView, detail_tokens, format_tokens, home, motion, overflow_text,
-    scroll_offset_for_row,
+    Period, SessionView, detail_tokens, home, motion, overflow_text, scroll_offset_for_row,
 };
 use crate::desktop_locale::{self, Language, Text, fill, phrase};
 use crate::desktop_look::rows::{self, Side};
@@ -833,8 +832,8 @@ impl SessionView {
                 }
                 let mode = detail_tokens::Mode::read(ui);
                 let tokens = mode.count(group.tokens, desktop_locale::language(ui));
-                mode.label(ui, RichText::new(tokens).small(), || {
-                    format_tokens(group.tokens)
+                mode.label(ui, RichText::new(tokens).small(), |language| {
+                    language.count(group.tokens)
                 });
             });
         });
@@ -1447,7 +1446,7 @@ fn call_label(language: Language, session: &Session) -> Option<String> {
     let count = session.recorded_calls.filter(|count| *count > 0)?;
     Some(match count {
         1 => language.phrase("1 call").to_owned(),
-        count => language.fill("{count} calls", &[("count", &format_tokens(count))]),
+        count => language.fill("{count} calls", &[("count", &language.count(count))]),
     })
 }
 
@@ -1777,12 +1776,12 @@ fn share_text(share: f64, least: f64) -> String {
     }
 }
 
-fn speed_label(session: &Session) -> Option<String> {
+fn speed_label(language: Language, session: &Session) -> Option<String> {
     let timed = session.metadata.timed;
     let rate = (timed.timed_output_tokens * 1000)
         .checked_add(timed.total_duration_ms / 2)?
         .checked_div(timed.total_duration_ms)?;
-    (rate > 0).then(|| format!("{} tok/s", format_tokens(rate)))
+    (rate > 0).then(|| format!("{} tok/s", language.count(rate)))
 }
 
 fn tool_and_model(tool: &str, model: &str) -> String {
@@ -2078,7 +2077,7 @@ fn tool_subtotal(
     let palette = Palette::workspace(ui);
     let known = selected.has_known_usage || !selected.has_missing_usage;
     let tokens = if known {
-        format_tokens(selected.tokens)
+        desktop_locale::language(ui).count(selected.tokens)
     } else {
         "—".to_owned()
     };
@@ -2179,7 +2178,7 @@ fn session_row(
     } else {
         session_cache_label(session)
     };
-    let speed = speed_label(session);
+    let speed = speed_label(language, session);
     let price = session_cost(language, currency, session);
     let has_usage = session.usage_available();
     let amount = if has_usage {
@@ -2248,7 +2247,7 @@ fn session_row(
             egui::pos2(area.right(), line_tops[0]),
         );
         let value = ui.interact(count, id.with("tokens"), egui::Sense::click());
-        mode.decorate(ui, value, || format_tokens(tokens))
+        mode.decorate(ui, value, |language| language.count(tokens))
             .on_hover_text(mode.hint(ui));
     }
     if response.hovered() {
@@ -2595,7 +2594,7 @@ fn show_turns(
                                     text.strong()
                                 };
                                 ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
-                                    mode.label(ui, text, || format_tokens(group.tokens));
+                                    mode.label(ui, text, |language| language.count(group.tokens));
                                 });
                             } else {
                                 ui.label(amount);
@@ -2703,7 +2702,7 @@ fn detail_price_text(
     }
     let missing = language.fill(
         "{count} unpriced tokens",
-        &[("count", &format_tokens(unpriced))],
+        &[("count", &language.count(unpriced))],
     );
     Some(match usd.filter(|usd| *usd > 0.0) {
         Some(usd) => format!("{} + {missing}", currency.cost(usd, 0, 0)),
@@ -2778,7 +2777,7 @@ fn reply_ui(
                     mode.label(
                         ui,
                         RichText::new(mode.count(total, language)).strong(),
-                        || format_tokens(total),
+                        |language| language.count(total),
                     );
                 }
                 ui.with_layout(left, |ui| {
@@ -2810,12 +2809,12 @@ fn reply_ui(
             ui.scope_builder(
                 egui::UiBuilder::new().scope_id(counts_id).layout(left),
                 |ui| {
-                    let exact = reply_counts(language, turn, format_tokens);
+                    let exact = reply_counts(language, turn, |tokens| language.count(tokens));
                     let cache = language.fill(
                         "Cache read {read} · cache write {write}",
                         &[
-                            ("read", &format_tokens(turn.cache_read)),
-                            ("write", &format_tokens(turn.cache_write)),
+                            ("read", &language.count(turn.cache_read)),
+                            ("write", &language.count(turn.cache_write)),
                         ],
                     );
                     let reasoning = language.phrase(if turn.reasoning_separate {
@@ -2833,7 +2832,7 @@ fn reply_ui(
                         label
                     };
                     let response = ui.add(label);
-                    mode.decorate(ui, response, || exact).on_hover_text(note);
+                    mode.decorate(ui, response, |_| exact).on_hover_text(note);
                 },
             );
         };
@@ -4482,8 +4481,10 @@ mod tests {
                 false,
             )
             .unwrap();
-            let expected_total = format_tokens(turn.total());
-            let expected_counts = reply_counts(Language::English, turn, format_tokens);
+            let expected_total = Language::English.count(turn.total());
+            let expected_counts = reply_counts(Language::English, turn, |tokens| {
+                Language::English.count(tokens)
+            });
             for theme in [egui::ThemePreference::Light, egui::ThemePreference::Dark] {
                 for width in [340.0, 900.0] {
                     for price in [
@@ -4572,7 +4573,9 @@ mod tests {
         first.model = Some("fixture-model".into());
         first.reported_cost = Some(12345.6789);
         first.tools = vec!["Read".into(), "Compare inventory".into()];
-        let counts = reply_counts(Language::English, &first, format_tokens);
+        let counts = reply_counts(Language::English, &first, |tokens| {
+            Language::English.count(tokens)
+        });
         let price = detail_price_text(Language::English, currency, (first.reported_cost, 0), false)
             .unwrap();
         let mut second = Turn::default();

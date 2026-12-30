@@ -42,6 +42,7 @@ fn estimate(files: &[PathBuf], now: DateTime<Utc>, cancel: &AtomicBool) -> Resul
         spending_enabled: None,
         plan: None,
         notices: Vec::new(),
+        accounts: Vec::new(),
     })
 }
 

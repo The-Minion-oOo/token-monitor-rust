@@ -1,3 +1,4 @@
+pub(super) mod claude;
 mod muse;
 mod parsers;
 #[cfg(test)]
@@ -50,6 +51,7 @@ const GEMINI_VARIABLES: &str = r#"{"g1Request":{"entrypoints":["GEMINI_USAGE_SET
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Provider {
+    Claude,
     CommandCode,
     Cursor,
     DeepSeek,
@@ -79,6 +81,7 @@ pub(super) enum Provider {
 impl Provider {
     pub fn host(self, scope: &str) -> Option<&'static str> {
         Some(match self {
+            Self::Claude => claude::HOST,
             Self::CommandCode => "api.commandcode.ai",
             Self::Cursor => "cursor.com",
             Self::DeepSeek => "platform.deepseek.com",
@@ -107,6 +110,7 @@ impl Provider {
 
     pub fn input_label(self) -> &'static str {
         match self {
+            Self::Claude => "Claude sessionKey cookie",
             Self::CommandCode => "Command Code dashboard Cookie",
             Self::Cursor => "WorkosCursorSessionToken cookie",
             Self::DeepSeek => "DeepSeek platform Authorization value",
@@ -136,6 +140,7 @@ impl Provider {
 
     pub fn scope_field(self) -> Option<(&'static str, usize)> {
         match self {
+            Self::Claude => Some(("Organization (optional)", 128)),
             Self::Notion => Some(("Workspace ID", 36)),
             Self::Devin => Some(("Organization ID, name or address", 256)),
             Self::OpenAi => Some(("Organization ID", 128)),
@@ -152,6 +157,7 @@ impl Provider {
 
     pub fn configured(self, credential: &str, workspace: &str) -> bool {
         let valid_scope = match self {
+            Self::Claude => claude::organization(workspace),
             Self::Notion => workspace_id(workspace).is_some(),
             Self::Devin => devin_organization(workspace).is_some(),
             Self::OpenCodeConsole => {
@@ -175,6 +181,10 @@ impl Provider {
         workspace: &str,
         cancel: &AtomicBool,
     ) -> Result<Snapshot, Error> {
+        if self == Self::Claude {
+            let read = claude::check(credential, workspace, cancel);
+            return read.map(|(snapshot, _)| snapshot);
+        }
         if self == Self::Muse {
             let session = session(self, credential).ok_or(Error::Unauthorized)?;
             return muse::check(&session.header, cancel);
@@ -514,7 +524,7 @@ impl Provider {
                 parsers::stepfun(&json(&body)?)?
             }
             // Several of its requests run at once, in a module of their own.
-            Self::Muse => return Err(Error::Unavailable),
+            Self::Claude | Self::Muse => return Err(Error::Unavailable),
             Self::Notion => {
                 let workspace = workspace_id(workspace).ok_or(Error::Invalid)?;
                 let map = get("/api/v3/getSpaces", empty, &cookie)?;
@@ -696,6 +706,7 @@ impl Provider {
             spending_enabled: None,
             plan,
             notices: Vec::new(),
+            accounts: Vec::new(),
         })
     }
 }
@@ -1151,6 +1162,7 @@ fn session(source: Provider, raw: &str) -> Option<Session> {
         Provider::CommandCode | Provider::MistralVibe | Provider::Zed => {
             dashboard_cookie(source, raw)?
         }
+        Provider::Claude => secret(&["sessionKey=", claude::session_key(raw)?]),
         Provider::Cursor => {
             let pairs = cookie_pairs(raw)?;
             let [("WorkosCursorSessionToken", value)] = pairs.as_slice() else {

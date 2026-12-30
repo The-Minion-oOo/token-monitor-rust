@@ -11,7 +11,7 @@ use crate::usage::{
     ByTool, HOME_MAX_ROWS, HomeSession, ModelReport, Session, Tokens, Tool, minutes_left,
 };
 use crate::windows::{
-    Palette, format_tokens,
+    Palette,
     home::{
         model_rows::{combine_models, model_mark},
         session_rows::{
@@ -658,11 +658,11 @@ pub(super) fn cache(facts: &Facts<'_>, read: Tokens, rate: &str) -> Vec<Line> {
 }
 
 /// The total to the token above its cost.
-pub(super) fn total(total: u128, cost: Option<String>) -> Line {
+pub(super) fn total(language: Language, total: u128, cost: Option<String>) -> Line {
     Line {
         kind: Kind::Total,
         note: cost.unwrap_or_default(),
-        ..format_tokens(total).into()
+        ..language.count(total).into()
     }
 }
 

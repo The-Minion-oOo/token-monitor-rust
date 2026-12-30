@@ -3,8 +3,9 @@ mod winhttp;
 
 use crate::outbound::{Policy, Route};
 use chrono::{DateTime, Utc};
-use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER};
+use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER, SET_COOKIE};
 use reqwest::{ClientBuilder, StatusCode, Url};
+use std::cell::RefCell;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -80,6 +81,7 @@ pub(super) fn get_public(host: &str, route: &str) -> Result<Vec<u8>, Error> {
         response_limit: RESPONSE_LIMIT,
         phase_timeout_ms: TIMEOUT_MS,
         signs: &[],
+        cookies: None,
     };
     call.send(&Policy::default())
 }
@@ -174,6 +176,7 @@ pub(super) fn request_bounded(
         response_limit,
         phase_timeout_ms,
         signs: &[],
+        cookies: None,
     };
     call.unless_paused()
 }
@@ -196,6 +199,30 @@ pub(super) fn request_page(
         response_limit,
         phase_timeout_ms: TIMEOUT_MS,
         signs,
+        cookies: None,
+    };
+    call.unless_paused()
+}
+
+/// Asks a website that can hand out its session again. `cookies` gets what the answer sets.
+pub(super) fn request_session(
+    host: &str,
+    route: &str,
+    headers: &[(&str, &str)],
+    response_limit: usize,
+    signs: Signs,
+    cookies: &RefCell<Vec<Zeroizing<String>>>,
+) -> Result<Vec<u8>, Error> {
+    let call = Call {
+        host,
+        port: 443,
+        route,
+        method: Method::Get,
+        headers,
+        response_limit,
+        phase_timeout_ms: TIMEOUT_MS,
+        signs,
+        cookies: Some(cookies),
     };
     call.unless_paused()
 }
@@ -209,6 +236,7 @@ struct Call<'a> {
     response_limit: usize,
     phase_timeout_ms: u32,
     signs: Signs,
+    cookies: Option<&'a RefCell<Vec<Zeroizing<String>>>>,
 }
 
 impl Call<'_> {
@@ -296,6 +324,12 @@ impl Call<'_> {
                         after.and_then(|value| value.to_str().ok()),
                     ));
                 }
+                if let Some(cookies) = self.cookies {
+                    let set = response.headers().get_all(SET_COOKIE).iter();
+                    let set = set.filter_map(|value| value.to_str().ok());
+                    let set = set.map(|value| Zeroizing::new(value.to_owned()));
+                    cookies.borrow_mut().extend(set);
+                }
                 let mut body = Vec::new();
                 while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
                     if body.len() + chunk.len() > self.response_limit {
@@ -324,6 +358,7 @@ mod tests {
             response_limit: RESPONSE_LIMIT,
             phase_timeout_ms: 1_000,
             signs: &[("x-page", "/signed-out", 401)],
+            cookies: None,
         }
     }
 

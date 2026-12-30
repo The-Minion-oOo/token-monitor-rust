@@ -125,7 +125,7 @@ use crate::desktop_look::{Look, icons, paint};
 use crate::desktop_plugins::{
     self, DashboardPage, PageAction as PluginPageAction, Plugin, QuotaKind,
 };
-use crate::desktop_ui::{Compact, format_tokens};
+use crate::desktop_ui::Compact;
 use crate::history::{History, SessionDayError};
 use crate::hub::{self, Hub, HubSettings, history::dashboard::DerivedRange};
 use crate::live_rate;
@@ -3092,6 +3092,7 @@ impl TrayApp {
         let mut states: Vec<_> = self.codex_limits.state(codex, now).into_iter().collect();
         states.extend(self.claude_limits.state(claude, now));
         states.extend(self.limit_checks.states());
+        self.claude_limits.leave_out_known(&mut states, now);
         states.extend(self.limit_reports.states());
         let mut shown = self.limit_providers.shown();
         shown.retain(|entry| !self.limit_providers.rests(entry, &self.limit_credentials));

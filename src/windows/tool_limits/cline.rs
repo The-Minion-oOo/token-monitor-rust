@@ -108,6 +108,7 @@ pub(super) fn check(
         spending_enabled: None,
         plan: None,
         notices: Vec::new(),
+        accounts: Vec::new(),
     })
 }
 

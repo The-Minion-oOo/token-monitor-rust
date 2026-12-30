@@ -184,6 +184,7 @@ pub(super) fn import(report: &str, observed: DateTime<Utc>) -> Result<Snapshot, 
         spending_enabled: None,
         plan: None,
         notices: vec!["Imported from the pasted report."],
+        accounts: Vec::new(),
     })
 }
 

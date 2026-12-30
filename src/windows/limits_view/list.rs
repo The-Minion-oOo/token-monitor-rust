@@ -424,6 +424,7 @@ impl List {
                     );
                 }
             });
+            changed |= self.saved(ui, entry, parts);
         } else if tool_limits::report(entry.id).is_some() {
             rows::frame(ui, |ui| changed |= parts.reports.ui(ui, entry.id));
         } else {
@@ -1036,10 +1037,10 @@ fn heading(ui: &mut Ui, text: String) {
 
 /// Where the readings of a provider come from.
 fn sources(entry: &Entry) -> Vec<&'static str> {
-    if matches!(entry.id, CODEX | CLAUDE) {
-        return vec!["CLI"];
-    }
     let mut sources = Vec::new();
+    if matches!(entry.id, CODEX | CLAUDE) {
+        sources.push("CLI");
+    }
     for &check in entry.adapters {
         if check == tool_limits::OPENCODE_LOCAL {
             continue;

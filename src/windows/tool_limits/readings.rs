@@ -17,9 +17,11 @@ mod coding;
 pub(super) use coding::cline as cline_plan;
 pub(super) use coding::kimi;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Amount {
     Used(f64),
+    /// The used share of a window that is named by its length. The label is its model.
+    Timed(f64),
     Unlimited,
     NoKeyCap,
     AntigravityLane(AntigravityLane),
@@ -45,7 +47,7 @@ pub(super) enum Amount {
     },
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Reading {
     pub label: String,
     pub amount: Amount,
@@ -70,6 +72,11 @@ impl Reading {
     pub fn window(&self) -> Window {
         let (used, amount) = match &self.amount {
             Amount::Used(used) => (Some(*used), None),
+            Amount::Timed(used) => {
+                let minutes = self.minutes.unwrap_or_default() as u32;
+                let model = Some(&*self.label).filter(|model| !model.is_empty());
+                return Window::timed(minutes, *used, self.resets_at).pool(model);
+            }
             Amount::Unlimited => (None, Some("∞".into())),
             Amount::NoKeyCap => (None, None),
             Amount::AntigravityLane(lane) => (
@@ -122,6 +129,8 @@ pub(super) struct Snapshot {
     pub spending_enabled: Option<bool>,
     pub plan: Option<String>,
     pub notices: Vec<&'static str>,
+    /// What is known about the accounts of the rows beside their plan.
+    pub accounts: Vec<Account>,
 }
 
 impl Snapshot {
@@ -152,11 +161,13 @@ impl Snapshot {
                         (same && matches!(name, "Coding Plan" | "Agent Plan"))
                             .then(|| name.to_owned())
                     });
-                    accounts.push(Account {
+                    let mut known = self.accounts.iter();
+                    let known = known.find(|own| own.key == row.account);
+                    accounts.push(known.cloned().unwrap_or_else(|| Account {
                         key: row.account.clone(),
                         plan,
                         ..Default::default()
-                    });
+                    }));
                     accounts.len() - 1
                 });
                 let mut window = row.window();
@@ -283,6 +294,7 @@ pub(super) fn parse(
         spending_enabled,
         plan,
         notices,
+        accounts: Vec::new(),
     })
 }
 
@@ -331,6 +343,7 @@ pub(super) fn typesafe_report(report: &str, observed: DateTime<Utc>) -> Result<S
         spending_enabled: None,
         plan: None,
         notices: vec!["Imported from the pasted TypeSafe billing report."],
+        accounts: Vec::new(),
     })
 }
 

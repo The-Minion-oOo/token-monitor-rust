@@ -317,5 +317,6 @@ fn snapshot(result: AccountGetQuotaResult) -> Result<Snapshot, Error> {
         spending_enabled: None,
         plan: None,
         notices: Vec::new(),
+        accounts: Vec::new(),
     })
 }

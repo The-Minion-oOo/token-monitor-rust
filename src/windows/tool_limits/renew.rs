@@ -59,11 +59,35 @@ pub(super) fn check(
     cancelled: &AtomicBool,
     read: impl Fn(&Credential) -> Result<Snapshot, Error>,
 ) -> Result<Snapshot, Error> {
+    if source == Source::Web(web::Provider::Claude) {
+        return check_claude(record, credential, renewals, cancelled);
+    }
     let Some(token) = token(source, credential) else {
         return read(credential);
     };
     let ask = |credential: &Credential| ask(source, credential);
     check_with(token, record, credential, renewals, cancelled, read, ask)
+}
+
+/// claude.ai can give a session a new key with any answer.
+fn check_claude(
+    record: &Record,
+    credential: &Credential,
+    renewals: &Renewals,
+    cancelled: &AtomicBool,
+) -> Result<Snapshot, Error> {
+    let read = web::claude::check(&credential.key, &credential.workspace, cancelled);
+    let (snapshot, key) = read?;
+    if let Some(key) = key
+        && let Ok(turn) = renewals.turn(cancelled)
+        && renewals.open(record).is_ok_and(|now| now == *credential)
+    {
+        let mut next = credential.clone();
+        next.key = key.to_string();
+        // The old key still works for a while, so the next check can try this again.
+        let _ = turn.keep(record, &next);
+    }
+    Ok(snapshot)
 }
 
 /// Reads with a credential that isn't saved yet. Returns it with its next token if it had ended.
@@ -144,6 +168,7 @@ mod tests {
             spending_enabled: None,
             plan: None,
             notices: Vec::new(),
+            accounts: Vec::new(),
         }
     }
 

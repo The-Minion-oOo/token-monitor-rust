@@ -1,5 +1,5 @@
 use crate::desktop_locale::{self, Language};
-use crate::desktop_ui::{Compact, Units, format_tokens, usage_row};
+use crate::desktop_ui::{Compact, Units, usage_row};
 use eframe::egui::{self, Context, Id, RichText, Ui};
 
 #[derive(Clone, Copy, Default)]
@@ -62,7 +62,7 @@ impl Mode {
     }
 
     pub(super) fn count(self, tokens: impl Into<u128>, language: Language) -> String {
-        self.display(tokens, language, format_tokens)
+        self.display(tokens, language, |tokens| language.count(tokens))
     }
 
     pub(super) fn compact_count(self, tokens: u128, language: Language) -> String {
@@ -102,7 +102,7 @@ impl Mode {
         self,
         ui: &mut Ui,
         text: RichText,
-        exact: impl FnOnce() -> String,
+        exact: impl FnOnce(Language) -> String,
     ) -> egui::Response {
         if !self.enabled {
             return ui.label(text);
@@ -120,12 +120,12 @@ impl Mode {
         self,
         ui: &Ui,
         response: egui::Response,
-        exact: impl FnOnce() -> String,
+        exact: impl FnOnce(Language) -> String,
     ) -> egui::Response {
         if !self.enabled {
             return response;
         }
-        let exact = exact();
+        let exact = exact(desktop_locale::language(ui));
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), self.exact, &exact)
         });
@@ -169,8 +169,8 @@ pub(super) fn metric(ui: &mut Ui, name: &str, tokens: impl Into<u128>) {
         ui.label(name);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let text = mode.count(tokens, desktop_locale::language(ui));
-            mode.label(ui, RichText::new(text).monospace(), || {
-                format_tokens(tokens)
+            mode.label(ui, RichText::new(text).monospace(), |language| {
+                language.count(tokens)
             });
         });
     });
@@ -184,7 +184,9 @@ pub(super) fn range_total(ui: &mut Ui, tokens: impl Into<u128>, caption: &str, s
     if small {
         text = text.small();
     }
-    mode.label(ui, text, || format!("{} {caption}", format_tokens(tokens)));
+    mode.label(ui, text, |language| {
+        format!("{} {caption}", language.count(tokens))
+    });
 }
 
 #[cfg(test)]
@@ -212,8 +214,9 @@ mod tests {
                     for (i, tokens) in [1_250_u64, 2_500_000].into_iter().enumerate() {
                         let displayed = mode.count(tokens, Language::English);
                         assert_eq!(displayed, counts[i]);
-                        let value =
-                            mode.label(ui, RichText::new(displayed), || format_tokens(tokens));
+                        let value = mode.label(ui, RichText::new(displayed), |language| {
+                            language.count(tokens)
+                        });
                         if focus == Some(i) {
                             value.request_focus();
                         }

@@ -128,6 +128,7 @@ fn team_snapshot(
                     spending_enabled: None,
                     plan: None,
                     notices: vec!["No active Team Token Plan seats were returned."],
+                    accounts: Vec::new(),
                 });
             }
             if !limit.is_finite() || limit <= 0.0 || !remaining.is_finite() || remaining > limit {
@@ -150,6 +151,7 @@ fn team_snapshot(
                 spending_enabled: None,
                 plan: None,
                 notices: Vec::new(),
+                accounts: Vec::new(),
             });
         }
     }
