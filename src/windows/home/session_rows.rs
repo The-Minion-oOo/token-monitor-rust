@@ -9,7 +9,7 @@ use crate::windows::{
     detail_tokens,
     model_settings::{Aliases, label as model_label},
     sessions::{RowLive, activity_name, paint_status},
-    surface::{client_animations_enabled, in_front},
+    surface::client_animations_enabled,
 };
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Ui};
@@ -421,13 +421,14 @@ fn session_row(
         .then(|| Open::Session(*tool, id.clone()))
 }
 
-/// An open ring that turns while the row is in view and the window has focus. Every step
-/// draws the whole window again, so it takes ten a second and rests behind another window.
+/// An open ring that turns while it can be seen, also beside the window in use. Fewer steps
+/// would make it blink instead of turn.
 fn running_ring(ui: &Ui, center: egui::Pos2, color: egui::Color32, animated: bool) {
     const TURN: f64 = 1.4;
-    const STEPS: f64 = 14.0;
+    const STEPS: f64 = 42.0;
     let shown = egui::Rect::from_center_size(center, egui::Vec2::splat(8.0));
-    let step = if in_front(ui) && animated && ui.is_rect_visible(shown) {
+    let seen = ui.input(|input| input.viewport().visible() != Some(false));
+    let step = if seen && animated && ui.is_rect_visible(shown) {
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64(TURN / STEPS));
         (ui.input(|input| input.time) / TURN * STEPS).floor() % STEPS
@@ -500,7 +501,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_running_ring_only_turns_in_view_of_the_front_window() {
+    fn the_running_ring_turns_wherever_it_can_be_seen() {
         let wait = |focused, covered, minimized, y, animated| {
             let ctx = egui::Context::default();
             let mut wait = Duration::MAX;
@@ -529,9 +530,10 @@ mod tests {
             }
             wait
         };
-        assert!(wait(true, false, false, 50.0, true) <= Duration::from_millis(100));
+        let step = Duration::from_millis(34);
+        assert!(wait(true, false, false, 50.0, true) <= step);
+        assert!(wait(false, false, false, 50.0, true) <= step);
         for (state, wait) in [
-            ("unfocused", wait(false, false, false, 50.0, true)),
             ("covered", wait(true, true, false, 50.0, true)),
             ("minimised", wait(true, false, true, 50.0, true)),
             ("scrolled out", wait(true, false, false, 500.0, true)),
