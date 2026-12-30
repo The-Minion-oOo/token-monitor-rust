@@ -25,7 +25,6 @@ These parts differ from Javis v0.116.0 on a Mac:
 - The Notch Panel shows running and waiting Codex sessions and today’s tokens. Javis’s panel has pages, limits, gestures and more settings.
 - The window background is the frosted glass of macOS or transparent. Liquid Glass of macOS 26 is missing.
 - iCloud Drive shares totals and subscriptions through a folder that I choose. Javis also shares limits, history and devices there, as a sync method of its own.
-- Notifications come from macOS’s script runner, so they carry its icon.
 
 And on Linux:
 

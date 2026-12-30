@@ -7,13 +7,18 @@ use objc2::rc::Retained;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use std::path::Path;
 
-/// The app bundle this runs from. A program outside of one can't be a login item.
+/// Whether this runs from an app bundle, which macOS knows by its identifier.
+pub(super) fn is_bundled() -> bool {
+    let program = std::env::current_exe().ok();
+    let contents = program.as_deref().and_then(Path::parent);
+    let contents = contents.and_then(Path::parent);
+    contents.is_some_and(|contents| contents.join("Info.plist").is_file())
+}
+
+/// A program outside of an app bundle can't be a login item.
 fn service() -> Option<Retained<SMAppService>> {
-    let program = std::env::current_exe().ok()?;
-    let contents = program.parent().and_then(Path::parent)?;
-    let bundled = contents.join("Info.plist").is_file();
     // A bundled program asks about its own bundle, on the main thread.
-    bundled.then(|| unsafe { SMAppService::mainAppService() })
+    is_bundled().then(|| unsafe { SMAppService::mainAppService() })
 }
 
 pub(super) struct Settings {

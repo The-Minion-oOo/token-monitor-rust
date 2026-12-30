@@ -1,9 +1,15 @@
 //! What the menu bar item asks macOS itself.
 
 use super::super::surface::{Rect, from_points};
+use block2::RcBlock;
 use objc2::MainThreadMarker;
+use objc2::runtime::Bool;
 use objc2_app_kit::NSApplication;
-use std::process::{Command, Stdio};
+use objc2_foundation::{NSError, NSString};
+use objc2_user_notifications::{
+    UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,
+    UNUserNotificationCenter,
+};
 use tray_icon::TrayIcon;
 
 /// The menu bar is always there, or comes back.
@@ -31,19 +37,26 @@ pub(super) fn bounds(icon: &TrayIcon) -> Option<Rect> {
     Some(from_points(window.frame()))
 }
 
-/// Shows a notification. The texts are arguments and not part of the script.
+/// Shows a notification of the app. macOS asks once whether it may, when there is a first one.
 pub(super) fn notify(_icon: &TrayIcon, title: &str, text: &str, _warning: bool) {
-    const SCRIPT: &str = "on run {title, message}\n\
-                          display notification message with title title\n\
-                          end run";
-    let mut command = Command::new("/usr/bin/osascript");
-    let streams = command
-        .args(["-e", SCRIPT, "--", title, text])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Ok(mut child) = streams.spawn() {
-        let waiting = std::thread::Builder::new().name("notification".into());
-        let _ = waiting.spawn(move || child.wait());
+    // A program outside of an app bundle has no notifications.
+    if !super::super::startup::is_bundled() {
+        return;
     }
+    let content = UNMutableNotificationContent::new();
+    content.setTitle(&NSString::from_str(title));
+    content.setBody(&NSString::from_str(text));
+    // One with the same name would replace the last one.
+    let name = NSString::from_str(&uuid::Uuid::new_v4().to_string());
+    let request =
+        UNNotificationRequest::requestWithIdentifier_content_trigger(&name, &content, None);
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    let sender = center.clone();
+    let answer = RcBlock::new(move |granted: Bool, _error: *mut NSError| {
+        if granted.as_bool() {
+            sender.addNotificationRequest_withCompletionHandler(&request, None);
+        }
+    });
+    center
+        .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &answer);
 }
