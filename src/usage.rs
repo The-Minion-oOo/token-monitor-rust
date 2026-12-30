@@ -1150,6 +1150,7 @@ impl Config {
         )
     }
 
+    #[cfg(any(windows, test))]
     fn isolated(scanner: PathBuf, cache: PathBuf, home: PathBuf) -> Self {
         Self {
             scanner,

@@ -1,6 +1,7 @@
 //! The text that Linux and macOS have about a process.
 
 /// When a process started, in the clock ticks of `/proc/<pid>/stat`. Nothing once it ended.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(super) fn start_ticks(stat: &str) -> Option<i64> {
     // The name of the program is in brackets and can hold brackets and spaces itself.
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace();

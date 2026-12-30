@@ -11,20 +11,6 @@ pub(crate) enum NotchMode {
     Pill,
 }
 
-#[cfg(target_os = "macos")]
-impl NotchMode {
-    pub(crate) const CHOICES: [Self; 4] = [Self::Off, Self::Auto, Self::Notch, Self::Pill];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Auto => "Auto",
-            Self::Notch => "Notch",
-            Self::Pill => "Pill",
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct Screen {
     pub(crate) bounds: Rect,

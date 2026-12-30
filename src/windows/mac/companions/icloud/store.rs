@@ -737,6 +737,7 @@ mod tests {
 
     #[test]
     fn two_macs_share_one_list_of_subscriptions_until_consent_ends() {
+        use crate::hub::subscriptions::{Document, Exchange, Refused};
         use crate::icloud_subscriptions::Subscriptions;
 
         let work = tempfile::tempdir().unwrap();
@@ -751,22 +752,33 @@ mod tests {
             (store, list)
         };
         let (first, mut list) = open("first");
-        let record = serde_json::json!({"version": 2, "subscriptions": [{
+        let record = serde_json::json!({
             "id": "sub_1", "provider": "claude", "planName": "Pro", "amountMinor": 2000,
             "currency": "USD", "startDate": "2026-01-05",
-        }]});
-        profile_json::write(&work.path().join("first/billing.json"), &record).unwrap();
+        });
+        fn ask(
+            list: &mut Subscriptions,
+            shelf: &impl icloud_subscriptions::Folder,
+            edit: Option<(Vec<serde_json::Value>, String)>,
+        ) -> Result<Document, Refused> {
+            let (answer, answers) = std::sync::mpsc::channel();
+            list.exchange(shelf, Exchange { edit, answer });
+            answers.try_recv().unwrap()
+        }
         let documents = shared.join("Token Monitor Rust/sync-v1/subscriptions");
+        let save = || Some((vec![record.clone()], String::new()));
         let ended = first.shelf(|| None::<()>).unwrap();
-        assert!(list.sync(&ended, None).notice.is_some());
+        assert!(ask(&mut list, &ended, save()).is_err());
         assert_eq!(fs::read_dir(&documents).unwrap().count(), 0);
 
         let active = || Some(());
-        list.sync(&first.shelf(active).unwrap(), None);
+        let saved = ask(&mut list, &first.shelf(active).unwrap(), save()).unwrap();
         assert_eq!(fs::read_dir(&documents).unwrap().count(), 1);
         let (second, mut list) = open("second");
-        let names = list.sync(&second.shelf(active).unwrap(), None).names;
-        assert_eq!(names, ["claude · Pro"]);
+        assert_eq!(
+            ask(&mut list, &second.shelf(active).unwrap(), None),
+            Ok(saved)
+        );
     }
 
     #[test]
