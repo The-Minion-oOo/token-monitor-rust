@@ -3,7 +3,7 @@
 use super::surface;
 use eframe::egui::emath::{Rot2, TSTransform};
 use eframe::egui::layers::{GraphicLayers, PaintList, ShapeIdx};
-use eframe::egui::{Color32, Context, Id, Pos2, Stroke, Ui, Vec2};
+use eframe::egui::{self, Color32, Context, Id, Pos2, Rect, Stroke, Ui, Vec2, vec2};
 use std::hash::Hash;
 use std::time::Duration;
 
@@ -138,6 +138,64 @@ pub(super) fn count(
 /// Counts to a new amount of money.
 pub(super) fn figure(ui: &Ui, id: &str, amount: f64, animated: bool) -> f64 {
     tween(ui, Id::unique(id), amount, 0.8, ease_out_quart, animated)
+}
+
+/// Draws a part of a card whose height glides to the new one when it shows another view.
+pub(super) fn height<R>(
+    ui: &mut Ui,
+    id: &str,
+    view: impl Hash,
+    animated: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    const TIME: f64 = 0.36;
+    #[derive(Clone, Copy)]
+    struct Glide {
+        view: u64,
+        /// What was drawn last, and the height of the contents then.
+        drawn: f32,
+        whole: f32,
+        /// Where it began and when.
+        from: Option<(f32, f64)>,
+    }
+    let id = ui.scope_id().with(id);
+    let now = ui.input(|input| input.time);
+    let view = egui::util::hash(view);
+    let last = ui.data(|data| data.get_temp::<Glide>(id));
+    let from = last.and_then(|last| match last.from {
+        _ if !animated => None,
+        _ if last.view != view => Some((last.drawn, now)),
+        from => from.filter(|(_, start)| now - start < TIME),
+    });
+    let at = |whole: f32| match from {
+        Some((from, start)) => {
+            let part = bezier([0.4, 0.0, 0.2, 1.0], ((now - start) / TIME).min(1.0));
+            from + (whole - from) * part as f32
+        }
+        None => whole,
+    };
+    let area = ui.available_rect_before_wrap();
+    let mut inner = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(area));
+    if from.is_some() {
+        // What doesn't fit yet waits outside.
+        let shown = at(last.map_or(0.0, |last| last.whole));
+        let clip = area.with_max_y(area.top() + shown);
+        inner.shrink_clip_rect(clip.expand2(vec2(8.0, 0.0)));
+        ui.ctx().request_repaint();
+    }
+    let result = add(&mut inner);
+    let whole = inner.min_rect().height();
+    let drawn = at(whole);
+    let size = vec2(inner.min_rect().width(), drawn);
+    ui.advance_cursor_after_rect(Rect::from_min_size(area.min, size));
+    let glide = Glide {
+        view,
+        drawn,
+        whole,
+        from,
+    };
+    ui.data_mut(|data| data.insert_temp(id, glide));
+    result
 }
 
 /// Draws something out of focus by `blur` points, as many faint copies around its place.
@@ -281,6 +339,38 @@ pub(super) fn reorder<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_glides_to_the_height_of_another_view() {
+        let ctx = egui::Context::default();
+        let frame = |time: f64, view: u8, tall: f32, animated: bool| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut below = 0.0;
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let top = ui.cursor().top();
+                height(ui, "card", view, animated, |ui| {
+                    ui.allocate_space(vec2(50.0, tall))
+                });
+                below = ui.cursor().top() - top;
+            });
+            output.textures_delta.clear();
+            below
+        };
+        assert_eq!(frame(0.0, 0, 300.0, true), 300.0);
+        // The same view follows its contents at once.
+        assert_eq!(frame(0.1, 0, 280.0, true), 280.0);
+        assert_eq!(frame(1.0, 1, 100.0, true), 280.0);
+        let middle = frame(1.18, 1, 100.0, true);
+        assert!((120.0..230.0).contains(&middle), "{middle}");
+        // Another switch goes on from where it is.
+        assert_eq!(frame(1.19, 0, 280.0, true).round(), middle.round());
+        assert_eq!(frame(1.6, 0, 280.0, true), 280.0);
+        assert_eq!(frame(2.0, 1, 100.0, false), 100.0);
+    }
     use eframe::egui::{RawInput, ViewportId};
 
     /// Draws a frame at `time` and returns what it showed and when the next one is due.

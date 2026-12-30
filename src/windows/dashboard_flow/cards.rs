@@ -2,7 +2,7 @@ use super::super::dashboard_drawer::{self as drawer, Mark};
 use super::super::dashboard_work;
 use super::super::home::session_rows::{state_mark, state_name};
 use super::super::session_settings;
-use super::super::sessions::{RowLive, context_color, paint_status};
+use super::super::sessions::{RowLive, context_color};
 use super::graph::{Details, Graph, Key, Node, Subagent};
 use super::shown::{Folded, More};
 use super::{Data, Palette, detail_tokens};
@@ -41,6 +41,8 @@ pub(super) struct Shape {
 struct Session<'a> {
     live: Option<RowLive<'a>>,
     model: String,
+    /// The model of the conversation itself, without its subagents.
+    own_model: Option<String>,
     /// How many sessions share the card.
     badge: Option<String>,
     /// A group that no conversation started.
@@ -55,9 +57,12 @@ impl<'a> Session<'a> {
         let report = data.page.report?;
         let entry = &report.entries[entry];
         let (live, model) = data.rows.describe(ui, data.page, report, entry);
+        let started = entry.kind == Some(GroupKind::Subagents);
+        let own = |&head: &usize| data.rows.member_model(ui, data.page, report, head);
         Some(Self {
             live,
             model,
+            own_model: entry.members.first().filter(|_| started).map(own),
             badge: dashboard_work::badge(desktop_locale::language(ui), entry),
             automatic: !matches!(entry.kind, None | Some(GroupKind::Subagents)),
         })
@@ -98,10 +103,6 @@ pub(super) fn draw(
     let rate = device_rate(ui, &node.key, data);
     let active = node.active_count > 0 || rate.is_some();
     let session = Session::of(ui, node, data);
-    let live = session.as_ref().and_then(|session| session.live);
-    let used = live
-        .and_then(|live| live.context)
-        .map(|context| format!("{}%", session_settings::context_percent(ui, context)));
     let mut strong = false;
     let mut tools = &[][..];
     let (left, right) = match &node.details {
@@ -121,15 +122,16 @@ pub(super) fn draw(
                 (session.model, session.badge.unwrap_or_default())
             }
             Some(session) => {
-                let model = if session.model.is_empty() {
+                let model = session.own_model.unwrap_or(session.model);
+                let model = if model.is_empty() {
                     node.accent.map_or("", |tool| tool.name()).to_owned()
                 } else {
-                    session.model
+                    model
                 };
                 let badge = session.badge.filter(|_| !shape.branches);
                 let parts = [Some(model), badge].into_iter().flatten();
                 let left = parts.collect::<Vec<_>>().join(" · ");
-                (left, used.clone().unwrap_or(cost))
+                (left, cost)
             }
             None => (String::new(), cost),
         },
@@ -170,10 +172,6 @@ pub(super) fn draw(
                 label.push_str(" · ");
                 label.push_str(value);
             }
-        }
-        if used.is_some() {
-            label.push(' ');
-            label.push_str(language.text(Text::DashboardFlowContext));
         }
         for (tool, _) in marks {
             label.push_str(" · ");
@@ -277,34 +275,26 @@ pub(super) fn draw(
             palette.readable(),
             inner.width(),
         );
-        if used.is_some() || !right.is_empty() {
+        if !right.is_empty() {
             edge = count.left() - 8.0;
         } else {
             edge = count.left();
         }
     }
-    let status = live.filter(|live| live.context.is_some()).and_then(|live| {
-        let corner = pos2(edge, line - small.size * 0.6);
-        paint_status(ui, corner, &small, live, palette)
-    });
-    let end = status.unwrap_or_else(|| {
-        let color = if automatic {
-            palette.text.gamma_multiply(0.82)
-        } else {
-            palette.readable()
-        };
-        let at = pos2(edge, line);
-        let width = inner.width();
-        drawer::text(
-            ui,
-            at,
-            Align2::RIGHT_CENTER,
-            &right,
-            small.clone(),
-            color,
-            width,
-        )
-    });
+    let color = if automatic {
+        palette.text.gamma_multiply(0.82)
+    } else {
+        palette.readable()
+    };
+    let end = drawer::text(
+        ui,
+        pos2(edge, line),
+        Align2::RIGHT_CENTER,
+        &right,
+        small.clone(),
+        color,
+        inner.width(),
+    );
     let mut x = inner.left();
     for &(tool, _) in marks {
         Mark::tool(tool).paint(ui, pos2(x + 5.25, line), 10.5, active);
@@ -502,6 +492,9 @@ fn fold(
             inner.width(),
         );
         value.left()
+    } else if size < 11.0 {
+        // Subagents have no more to unfold here.
+        inner.right() + 8.0
     } else {
         let at = Rect::from_center_size(
             pos2(inner.right() - 5.0, inner.center().y),
@@ -547,7 +540,8 @@ pub(super) fn folded(ui: &mut Ui, end: &Node, own: Folded, alone: bool) -> Respo
         .accent
         .map_or(palette.accent, |tool| palette.tool_color(tool));
     let id = ui.make_persistent_id(("flow-folded", end.key.display_id()));
-    let value = (own.tokens > 0).then_some(&*tokens);
+    // They count the finished ones too, so they don't belong beside a number of running ones.
+    let value = (own.tokens > 0 && (own.active == 0 || alone)).then_some(&*tokens);
     fold(
         ui,
         id,

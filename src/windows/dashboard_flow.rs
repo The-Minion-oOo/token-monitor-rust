@@ -605,13 +605,14 @@ mod tests {
     }
 
     #[test]
-    fn a_session_card_shows_its_context_and_a_group_its_runs() {
+    fn a_session_card_shows_its_cost_and_model_and_a_group_its_runs() {
         let report = report();
         let split = report.sessions.iter().find(|row| row.session.id == "split");
         let split = &split.unwrap().session;
         let mut page = Page::new(Some(report.projects.totals));
         page.report = Some(Arc::clone(&report));
-        for (used, shown, hidden) in [(None, "≈$0.50", "76%"), (Some(76), "76%", "≈$0.50")] {
+        // How full the context is stands in the details.
+        for used in [None, Some(76)] {
             let live = Live {
                 state: State::Waiting,
                 context: used.map(|tokens| Context {
@@ -630,7 +631,7 @@ mod tests {
             output.textures_delta.clear();
             let texts = texts(&output);
             let has = |value: &str| texts.iter().any(|text| text == value);
-            assert!(has(shown) && !has(hidden), "{texts:?}");
+            assert!(has("≈$0.50") && !has("76%"), "{texts:?}");
             assert!(has("2 background runs") && !has("$0.03"), "{texts:?}");
             assert!(has("gpt-5.4-codex · 1 subagents"), "{texts:?}");
         }

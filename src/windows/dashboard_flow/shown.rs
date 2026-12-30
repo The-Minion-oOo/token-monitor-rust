@@ -1,9 +1,10 @@
 //! Which cards Live Flow shows. Its frame keeps one height until it is opened, so a column has
-//! room for four cards with two lines or seven with one. What runs comes first, and the rest
+//! room for four cards with two lines, or five with nothing to fold, or seven with one. What runs comes first, and the rest
 //! folds into one card.
 
 use super::graph::{Details, Edge, Graph, Kind, Subagent};
 use crate::usage::Tool;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 const FULL_CARDS: usize = 4;
@@ -27,28 +28,21 @@ const OPEN_SUBAGENTS: usize = 12;
 /// How many idle sessions unfold at a time.
 pub(super) const IDLE_BATCH: usize = 12;
 
-/// How the column gives way: finished subagents fold, the running ones take one line, and last
-/// a session's subagents share a card.
-#[derive(Clone, Copy)]
-struct Step {
-    finished: bool,
-    compact: bool,
-    summed: bool,
+#[derive(Clone, Copy, PartialEq)]
+enum Finished {
+    Shown,
+    Folded,
+    LeftOut,
 }
 
-const fn step(finished: bool, compact: bool, summed: bool) -> Step {
-    Step {
-        finished,
-        compact,
-        summed,
-    }
-}
-
-const STEPS: [Step; 4] = [
-    step(true, false, false),
-    step(false, false, false),
-    step(false, true, false),
-    step(false, true, true),
+/// How the column gives way: finished subagents fold, then leave, and the running ones take one
+/// line. When that is not enough, the session with the most names folds its last ones, until
+/// the rest fit.
+const STEPS: [(Finished, bool); 4] = [
+    (Finished::Shown, false),
+    (Finished::Folded, false),
+    (Finished::LeftOut, false),
+    (Finished::LeftOut, true),
 ];
 
 /// What keeps its place while it runs, however much usage it reports.
@@ -65,6 +59,8 @@ pub(super) struct Choice {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Memory {
     places: Vec<Place>,
+    /// The sessions whose last turn ended a moment ago, in the order they were shown.
+    ended: Vec<Place>,
     step: usize,
 }
 
@@ -143,20 +139,14 @@ fn split(rows: &[usize], own: &[Subagent], live: usize, finished: usize) -> [Vec
 
 /// The same in a closed flow. Once finished subagents give way, a session with nothing else to
 /// show has no branch.
-fn closed(rows: &[usize], own: &[Subagent], step: Step) -> [Vec<usize>; 2] {
+fn closed(rows: &[usize], own: &[Subagent], finished: Finished) -> [Vec<usize>; 2] {
     let active = rows.iter().copied().filter(|&row| own[row].active);
     let active: Vec<_> = active.collect();
-    if step.summed && active.len() > 1 {
-        return [Vec::new(), rows.to_vec()];
+    match finished {
+        Finished::Shown => split(rows, own, usize::MAX, usize::MAX),
+        Finished::Folded if !active.is_empty() => split(rows, own, usize::MAX, 0),
+        _ => [active, Vec::new()],
     }
-    if step.summed {
-        return [active, Vec::new()];
-    }
-    if !step.finished && active.is_empty() {
-        return Default::default();
-    }
-    let finished = if step.finished { usize::MAX } else { 0 };
-    split(rows, own, usize::MAX, finished)
 }
 
 /// Running cards by their place, then the others as they came.
@@ -197,6 +187,26 @@ impl Memory {
         let kept = kept.filter(|place| running.contains(place) || !listed.contains(place));
         places.extend(kept.cloned());
         self.places = places;
+    }
+
+    /// Usage that arrives late makes an ended session look newer. Those that stay ended keep
+    /// their order in the places they have, and others enter as they came.
+    fn keep_ended<'a>(&mut self, ends: &mut [usize], ended: impl Fn(usize) -> Option<&'a Place>) {
+        let slots = (0..ends.len()).filter(|&slot| {
+            let place = ended(ends[slot]);
+            place.is_some_and(|place| self.ended.contains(place))
+        });
+        let slots: Vec<_> = slots.collect();
+        let mut kept: Vec<_> = slots.iter().map(|&slot| ends[slot]).collect();
+        kept.sort_by_key(|&end| {
+            self.ended
+                .iter()
+                .position(|place| Some(place) == ended(end))
+        });
+        for (slot, end) in slots.into_iter().zip(kept) {
+            ends[slot] = end;
+        }
+        self.ended = ends.iter().filter_map(|&end| ended(end)).cloned().collect();
     }
 }
 
@@ -270,9 +280,16 @@ pub(super) fn shown(graph: &Graph, choice: Choice, memory: &mut Memory) -> Shown
     }
     let open = choice.open || choice.idle > 0;
     let active = |end: usize| graph.endpoints[end].active_count > 0;
-    let ends = in_place(graph.endpoints.len(), &memory.places, |end| {
+    let mut ends = in_place(graph.endpoints.len(), &memory.places, |end| {
         (sessions && active(end)).then(|| &graph.branches[end].place)
     });
+    if sessions {
+        memory.keep_ended(&mut ends, |end| {
+            let details = &graph.endpoints[end].details;
+            let ended = matches!(details, Details::Session { finished: true, .. });
+            (ended && !active(end)).then(|| &graph.branches[end].place)
+        });
+    }
     let running: Vec<_> = ends.iter().copied().filter(|&end| active(end)).collect();
     let room = if open { running.len() } else { SESSIONS };
     let mut primary: BTreeSet<_> = running.iter().copied().take(room).collect();
@@ -287,7 +304,14 @@ pub(super) fn shown(graph: &Graph, choice: Choice, memory: &mut Memory) -> Shown
     let single = rest.len() == choice.idle + 1 && !active(rest[choice.idle]);
     let extra = if single { rest.len() } else { choice.idle };
     shown_ends.extend(rest.iter().take(extra));
-    let dense = !open && running.len() > FULL_CARDS;
+    // The room of the fold card fits a fifth one in full when there is nothing to fold.
+    let total = graph.endpoints.len().max(graph.total_endpoints);
+    let full = if total > FULL_CARDS + 1 {
+        FULL_CARDS
+    } else {
+        FULL_CARDS + 1
+    };
+    let dense = !open && running.len() > full;
 
     let (branches, subagents) = branches(graph, &shown_ends, open, dense, memory);
 
@@ -480,7 +504,7 @@ fn branches(
             (end, own, rows)
         })
         .collect();
-    let mut lined = false;
+    let (mut lined, before) = (false, memory.step);
     let mut parts = Vec::new();
     if open {
         // Every session's running subagents come before anyone's finished ones.
@@ -498,16 +522,13 @@ fn branches(
             parts.push(part);
         }
     } else {
-        // Sessions of one line don't get subagents of two.
-        for (index, step) in STEPS.iter().enumerate().skip(if dense { 2 } else { 0 }) {
-            let part = |(_, own, rows): &(usize, &[Subagent], Vec<usize>)| closed(rows, own, *step);
-            parts = ends.iter().map(part).collect();
-            let height =
+        let height = |parts: &[[Vec<usize>; 2]], lined: bool| -> f32 {
+            let part =
                 |([cards, folded], (_, own, _)): (&[Vec<usize>; 2], &(_, &[Subagent], _))| {
                     if cards.is_empty() && folded.is_empty() {
                         return 0.0;
                     }
-                    let two_lines = |row: &&usize| own[**row].active && !step.compact;
+                    let two_lines = |row: &&usize| own[**row].active && !lined;
                     let tall = cards.iter().filter(two_lines).count();
                     let fold = if folded.is_empty() {
                         0.0
@@ -517,15 +538,46 @@ fn branches(
                     let lines = (cards.len() - tall) as f32 * SUBAGENT_LINE;
                     tall as f32 * SUBAGENT + lines + fold + BRANCH_GAP
                 };
-            let height: f32 = parts.iter().zip(&ends).map(height).sum();
-            let limit = if index < memory.step {
+            parts.iter().zip(&ends).map(part).sum()
+        };
+        // Sessions of one line don't get subagents of two.
+        for (index, &(finished, compact)) in STEPS.iter().enumerate().skip(usize::from(dense)) {
+            let part = |(_, own, rows): &(_, &[Subagent], Vec<_>)| closed(rows, own, finished);
+            parts = ends.iter().map(part).collect();
+            (lined, memory.step) = (dense || compact, index);
+            let limit = if index < before {
                 SUBAGENT_RETURN
             } else {
                 SUBAGENT_ROOM
             };
-            if index + 1 == STEPS.len() || height <= limit {
-                (lined, memory.step) = (step.compact, index);
+            if height(&parts, lined) <= limit {
                 break;
+            }
+        }
+        // Folding just one saves nothing, so the fold of a session starts at two.
+        let named = |own: &[Subagent]| own.iter().filter(|own| own.active).count();
+        let mut names: Vec<_> = ends.iter().map(|(_, own, _)| named(own)).collect();
+        let mut next: Vec<_> = names.iter().map(|named| named.checked_sub(2)).collect();
+        while height(&parts, lined) > SUBAGENT_ROOM {
+            let foldable = (0..ends.len()).filter(|&end| next[end].is_some() && names[end] > 0);
+            // The first of those with the most.
+            let Some(most) = foldable.min_by_key(|&end| Reverse(names[end])) else {
+                break;
+            };
+            names[most] = next[most].unwrap_or(0);
+            next[most] = Some(names[most].saturating_sub(1));
+            let (_, own, rows) = &ends[most];
+            parts[most] = split(rows, own, names[most], 0);
+        }
+        // Folding another session can leave room to undo a fold of two, whose card goes with it.
+        for (end, (_, own, rows)) in ends.iter().enumerate() {
+            if !parts[end][1].iter().any(|&row| own[row].active) || named(own) < 2 {
+                continue;
+            }
+            let whole = closed(rows, own, Finished::LeftOut);
+            let folded = std::mem::replace(&mut parts[end], whole);
+            if height(&parts, lined) > SUBAGENT_ROOM {
+                parts[end] = folded;
             }
         }
     }
@@ -649,11 +701,69 @@ mod tests {
         assert_eq!(parts(2, 5), (3, 1, Some((0, 4)), false));
         assert_eq!(parts(2, 2), (4, 2, None, false));
         assert_eq!(parts(6, 0), (6, 0, None, false));
-        assert_eq!(parts(8, 3), (8, 8, Some((0, 3)), true));
-        assert_eq!(parts(12, 0), (0, 0, Some((12, 12)), true));
+        // Finished ones leave before the running ones take one line.
+        assert_eq!(parts(8, 3), (8, 8, None, true));
+        // Only the last ones fold when even the lines don't fit.
+        assert_eq!(parts(12, 0), (8, 8, Some((4, 4)), true));
         // Two lines would fit again, but only just.
         assert_eq!(parts(6, 0), (6, 6, None, true));
         assert_eq!(parts(4, 0), (4, 0, None, false));
+    }
+
+    #[test]
+    fn the_session_with_the_most_subagents_folds_first() {
+        let own = |counts: &[usize]| -> Vec<(usize, usize)> {
+            let ids = ["a", "b", "c", "d"];
+            let rows = ids.iter().zip(counts);
+            let rows: Vec<_> = rows
+                .map(|(id, &count)| work(id, true, &vec![true; count]))
+                .collect();
+            let shown = view(&rows, Choice::default(), &mut Memory::default());
+            let folded = |branch: &Branch| branch.folded.map_or(0, |fold| fold.active);
+            let branches = shown.branches.iter();
+            branches
+                .map(|branch| (branch.cards.len(), folded(branch)))
+                .collect()
+        };
+        assert_eq!(own(&[2, 9, 1]), [(2, 0), (4, 5), (1, 0)]);
+        assert_eq!(own(&[4, 4]), [(4, 0), (4, 0)]);
+        // A lone one is never folded.
+        assert_eq!(own(&[1, 1, 1, 12]), [(1, 0), (1, 0), (1, 0), (4, 8)]);
+    }
+
+    #[test]
+    fn five_running_sessions_have_two_lines_when_nothing_folds() {
+        let ids = ["a", "b", "c", "d", "e"];
+        let rows = ids.map(|id| work(id, true, &[]));
+        let shown = view(&rows, Choice::default(), &mut Memory::default());
+        assert!(shown.ends.len() == 5 && shown.ends.iter().all(|card| !card.compact));
+    }
+
+    #[test]
+    fn ended_sessions_keep_their_order_when_usage_arrives_late() {
+        let mut memory = Memory::default();
+        let mut order = |rows: &[(&str, bool)]| -> Vec<String> {
+            let list: Vec<_> = rows.iter().map(|(id, _)| work(id, false, &[])).collect();
+            let mut graph = graph(&list);
+            for (node, (_, ended)) in graph.endpoints.iter_mut().zip(rows) {
+                if let Details::Session { finished, .. } = &mut node.details {
+                    *finished = *ended;
+                }
+            }
+            let shown = shown(&graph, Choice::default(), &mut memory);
+            let ids = shown.ends.iter().map(|card| rows[card.node].0.to_owned());
+            ids.collect()
+        };
+        assert_eq!(
+            order(&[("a", true), ("b", true), ("c", false)]),
+            ["a", "b", "c"]
+        );
+        // The late usage of b makes it the newest.
+        let late = [("b", true), ("c", false), ("a", true)];
+        assert_eq!(order(&late), ["a", "c", "b"]);
+        // One that ended since comes in by its time, and one that is quiet follows the time.
+        let next = [("d", true), ("b", true), ("a", false)];
+        assert_eq!(order(&next), ["d", "b", "a"]);
     }
 
     #[test]
