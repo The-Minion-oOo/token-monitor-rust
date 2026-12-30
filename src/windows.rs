@@ -52,6 +52,7 @@ mod export;
 pub(crate) mod file_picker;
 mod font_settings;
 mod footer;
+mod ghosts;
 mod glass;
 mod home;
 mod http;
@@ -2041,10 +2042,11 @@ impl ProjectView {
             }
         }
         if report.rows.is_empty() {
-            ui.label(desktop_locale::phrase(
-                ui,
-                "No project usage in this date range.",
-            ));
+            let reason = desktop_locale::phrase(ui, "No project usage in this period");
+            let muted = Look::of(ui).muted;
+            ui.small(RichText::new(reason).color(muted));
+            ui.add_space(7.0);
+            ghosts::projects(ui);
         } else if self.matches.is_empty() {
             ui.label(desktop_locale::phrase(ui, "No matching projects."));
         } else if !self.search.query.trim().is_empty() {

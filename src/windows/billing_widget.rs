@@ -289,9 +289,7 @@ pub(super) fn page(ui: &mut Ui, data: Data<'_>, view: &mut View) -> Option<Press
         ui.multiply_opacity(0.5);
         head(ui, "Services", "", false);
         ui.add_space(GAP);
-        cards::ghost(ui);
-        ui.add_space(GAP);
-        cards::ghost(ui);
+        super::ghosts::services(ui);
         return press;
     }
     let mut press = None;

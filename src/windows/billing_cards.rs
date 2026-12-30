@@ -1019,7 +1019,14 @@ pub(super) fn callout(ui: &mut Ui, size: f32) -> Option<Press> {
             ui.label(bold(ui, phrase(ui, "Track your AI subscriptions")).size(size));
             let about = "Record recurring plans, plan history, top-ups and custom services, \
                          with optional Limits account binding and value tracking.";
-            rows::note(ui, about);
+            let about = RichText::new(phrase(ui, about)).size(scaled(ui, 11.0));
+            let about = about
+                .color(Look::of(ui).muted)
+                .line_height(Some(scaled(ui, 16.0)));
+            ui.scope(|ui| {
+                ui.set_max_width(ui.available_width().min(290.0));
+                ui.add(egui::Label::new(about).wrap());
+            });
             ui.add_space(10.0);
             if add_button(ui) {
                 press = Some(Press::Add);

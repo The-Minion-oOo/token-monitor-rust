@@ -27,13 +27,16 @@ pub(in crate::windows) fn show(
     limit: usize,
 ) -> bool {
     let panel = ui.vertical(|ui| {
-        heading(ui, text(ui, Text::Tools), None, icons::TOOLS);
-        let Some((totals, total)) = totals.zip(total) else {
+        let known = totals.zip(total);
+        let rows = known.map(|(totals, total)| (ranked(totals, limit), total));
+        let none = rows.as_ref().is_some_and(|(rows, _)| rows.is_empty());
+        let none = none.then(|| phrase(ui, "No tool usage in this period"));
+        heading(ui, text(ui, Text::Tools), none, icons::TOOLS);
+        let Some((rows, total)) = rows else {
             return empty(ui, unavailable);
         };
-        let rows = ranked(totals, limit);
-        if rows.is_empty() {
-            empty(ui, phrase(ui, "No tool usage in this period"));
+        if none.is_some() {
+            crate::windows::ghosts::home_usage(ui);
         }
         for (tool, tokens) in rows {
             let line = Line {

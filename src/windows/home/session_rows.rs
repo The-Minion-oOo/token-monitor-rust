@@ -120,7 +120,12 @@ pub(in crate::windows) fn show(
         .iter()
         .filter(|(_, state)| *state == State::Running)
         .count();
-    let note = (running != 0).then(|| fill(ui, "{count} running", &[("count", &running)]));
+    let none = rows.is_empty() && active.is_empty();
+    let note = if none {
+        Some(phrase(ui, "No sessions in this period").to_owned())
+    } else {
+        (running != 0).then(|| fill(ui, "{count} running", &[("count", &running)]))
+    };
     let title = text(ui, Text::Sessions);
     let heading = usage_lines::heading(ui, title, note.as_deref(), icons::SESSIONS);
     let mut open = section_open(
@@ -130,8 +135,8 @@ pub(in crate::windows) fn show(
         phrase(ui, "Open Sessions"),
     )
     .then_some(Open::List);
-    if rows.is_empty() && active.is_empty() {
-        usage_lines::empty(ui, phrase(ui, "No sessions in this period"));
+    if none {
+        crate::windows::ghosts::home_sessions(ui);
         return open;
     }
     let processes = processes.values();

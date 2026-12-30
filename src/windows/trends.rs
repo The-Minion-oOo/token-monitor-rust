@@ -195,7 +195,7 @@ impl Trends {
         let below = GAP + axis + GAP + 2.0 * card + 8.0;
         let plot = (ui.available_height() - below).max(PLOT);
         let opened = if empty {
-            blank_plot(ui, plot, look);
+            blank_plot(ui, plot);
             false
         } else {
             self.plot(ui, plot, look)
@@ -344,6 +344,10 @@ impl Trends {
                 let text = format!("{name}: {value}");
                 egui::WidgetInfo::labeled(egui::Role::Label, true, text)
             });
+            if empty {
+                let bar = Rect::from_min_size(inside.min + vec2(0.0, 3.5), vec2(34.0, 7.0));
+                ui.painter().rect_filled(bar, 4, look.line(0.04));
+            }
             let value = bold(ui, value).size(size(ui, 16.0)).color(look.text);
             overflow_text::inside(ui, inside.with_max_y(split - 1.0), value);
         }
@@ -351,20 +355,10 @@ impl Trends {
 }
 
 /// The place of the chart before there is any usage.
-fn blank_plot(ui: &mut Ui, height: f32, look: Look) {
+fn blank_plot(ui: &mut Ui, height: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let rect = rect.shrink2(vec2(4.0, 6.0));
-    let mut fade = egui::Mesh::default();
-    let top = rect.bottom() - rect.height() * 0.7;
-    fade.colored_vertex(pos2(rect.left(), top), egui::Color32::TRANSPARENT);
-    fade.colored_vertex(pos2(rect.right(), top), egui::Color32::TRANSPARENT);
-    fade.colored_vertex(rect.right_bottom(), look.line(0.06));
-    fade.colored_vertex(rect.left_bottom(), look.line(0.06));
-    fade.add_triangle(0, 1, 2);
-    fade.add_triangle(0, 2, 3);
-    ui.painter().add(egui::Shape::mesh(fade));
-    let line = egui::Stroke::new(1.0, look.line(0.12));
-    ui.painter().hline(rect.x_range(), rect.bottom(), line);
+    super::ghosts::plot(ui, rect);
 }
 
 #[cfg(test)]

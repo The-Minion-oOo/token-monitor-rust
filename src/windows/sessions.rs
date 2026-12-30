@@ -606,8 +606,9 @@ impl SessionView {
                 ui.ctx().request_repaint();
             }
         } else if count == 0 {
-            let label = phrase(ui, "No sessions in this date range.");
+            let label = phrase(ui, "No sessions in this period");
             ui.small(RichText::new(label).color(palette.secondary));
+            super::ghosts::sessions(ui);
         } else if !query.is_empty() {
             // The list shows this itself, so only a screen reader hears the number.
             let count = desktop_locale::language(ui).count(count);

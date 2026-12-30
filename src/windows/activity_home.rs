@@ -3,6 +3,7 @@ use super::{
     appearance::Palette,
     currency, dashboard_drawer as drawer,
     detail_tokens::compact,
+    ghosts,
     home::{ActiveDaysRange, jump_mark, usage_lines::heading_line},
 };
 use crate::calendar::home_activity_start;
@@ -87,6 +88,7 @@ impl HomeActivity {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 jump_mark(ui, icons::TRENDS, palette.secondary);
                 let label = match self.count(days, range) {
+                    Some((_, 0)) => phrase(ui, "No usage history yet").into(),
                     Some((ActiveDaysRange::AllTime, count)) => {
                         fill(ui, "{count} active days", &[("count", &count)])
                     }
@@ -114,9 +116,7 @@ impl HomeActivity {
         if let Some(warning) = self.warning {
             ui.small(RichText::new(phrase(ui, warning)).color(palette.warning));
         }
-        if !self.ready && !self.loading && self.peak == 0 {
-            ui.small(phrase(ui, "No recorded usage"));
-        } else if self.peak == 0 && self.loading {
+        if self.peak == 0 && self.loading {
             ui.small(phrase(ui, "Checking activity…"));
         }
         ui.add_space(1.0);
@@ -154,8 +154,12 @@ impl HomeActivity {
         display: currency::Display,
     ) -> bool {
         let palette = Palette::workspace(ui);
+        let points = trend_points(&self.days);
         heading_line(ui, |ui| {
             section_label(ui, "Trend", palette.text);
+            if points.is_empty() {
+                return;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let peak = compact(ui.ctx()).count(self.peak);
                 let peak = fill(ui, "Peak {value}", &[("value", &peak)]);
@@ -164,14 +168,13 @@ impl HomeActivity {
         });
         // Closer than below the name of a section.
         ui.add_space(-3.0);
-        let points = trend_points(&self.days);
         if points.is_empty() {
-            let status = if self.loading {
-                "Checking activity…"
+            let checking = self.loading.then_some("Checking activity…");
+            if let Some(status) = checking.or(self.warning) {
+                ui.small(RichText::new(phrase(ui, status)).color(palette.secondary));
             } else {
-                self.warning.unwrap_or("No recorded usage")
-            };
-            ui.small(RichText::new(phrase(ui, status)).color(palette.secondary));
+                ghosts::trend(ui);
+            }
             return false;
         }
         let language = desktop_locale::language(ui);

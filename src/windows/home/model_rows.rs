@@ -114,13 +114,15 @@ pub(in crate::windows) fn show(
     limit: usize,
 ) -> bool {
     let panel = ui.vertical(|ui| {
-        heading(ui, text(ui, Text::Models), None, icons::MODELS);
-        let Some(report) = report else {
+        let rows = report.map(|report| ranked(report, aliases, limit));
+        let none = rows.as_ref().is_some_and(Vec::is_empty);
+        let none = none.then(|| phrase(ui, "No model usage in this period"));
+        heading(ui, text(ui, Text::Models), none, icons::MODELS);
+        let Some(rows) = rows else {
             return empty(ui, unavailable);
         };
-        let rows = ranked(report, aliases, limit);
-        if rows.is_empty() {
-            empty(ui, phrase(ui, "No model usage in this period"));
+        if none.is_some() {
+            crate::windows::ghosts::home_usage(ui);
         }
         for row in rows {
             let line = Line {
