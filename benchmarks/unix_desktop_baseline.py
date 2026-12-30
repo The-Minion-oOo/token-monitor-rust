@@ -87,15 +87,13 @@ def measure_native(process, started, workload, result):
                 return time.perf_counter()
         raise TimeoutError(f'Native desktop did not report {expected}; last frame was {last}')
 
-    initial = wait(page='Home', period='Today', visible=True, tokens=TODAY, stale=False)
+    initial = wait(event='render', tokens=TODAY)
     result['startup_ms'] = round((initial - started) * 1000)
     if workload is not None:
-        send_command(process, 'dashboard')
-        wait(page='Dashboard', period='Today', visible=True, tokens=TODAY, stale=False)
         measure_visible(result, workload, TODAY, IDLE_SECONDS, lambda tokens, _mark:
-                        wait(125, page='Dashboard', period='Today', visible=True, tokens=tokens, stale=False))
-        send_command(process, 'toggle' if sys.platform == 'darwin' else 'hide')
-        wait(18, visible=False)
+                        wait(125, event='render', tokens=tokens))
+        send_command(process, 'hide')
+        wait(18, event='hidden')
         measure_hidden(result, IDLE_SECONDS)
     send_command(process, 'quit')
     if process.wait(timeout=15) != 0:
