@@ -195,6 +195,36 @@ pub(crate) fn app_icon(size: u16, light: bool) -> Vec<u8> {
     icon
 }
 
+/// The Σ without its tile as rows of RGBA, for the menu bar of a Mac. It has the room around it
+/// that the icons beside it have. `ink` is for the part that is white on the icon.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn sign_icon(size: u16, ink: Color32) -> Vec<u8> {
+    let own = size * 3 / 4;
+    let [sign, top] = SIGN;
+    let layers = [
+        pixels(sign, own, Color32::WHITE, true),
+        pixels(top, own, ink, false),
+    ];
+    let mut icon = vec![0; usize::from(size) * usize::from(size) * 4];
+    let edge = usize::from(size - own) / 2;
+    for layer in &layers {
+        for (index, pixel) in layer.as_chunks::<4>().0.iter().enumerate() {
+            let own = usize::from(own);
+            let at = (index / own + edge) * usize::from(size) + index % own + edge;
+            let below = &mut icon.as_chunks_mut::<4>().0[at];
+            for (below, above) in below.iter_mut().zip(pixel) {
+                let left = u16::from(*below) * u16::from(255 - pixel[3]) / 255;
+                *below = above.saturating_add(left as u8);
+            }
+        }
+    }
+    for pixel in icon.as_chunks_mut().0 {
+        let [r, g, b, a] = *pixel;
+        *pixel = Color32::from_rgba_premultiplied(r, g, b, a).to_srgba_unmultiplied();
+    }
+    icon
+}
+
 /// Paints a logo as wide as this many pixels. Each size is loaded once.
 fn paint_logo(ui: &Ui, logo: Logo, center: Pos2, pixels: f32, own: bool, color: Color32) {
     let scale = ui.pixels_per_point();
@@ -350,6 +380,18 @@ mod tests {
             .iter()
             .map(|pixel| pixel[3])
             .collect()
+    }
+
+    #[test]
+    fn the_menu_bar_sign_has_no_tile_and_takes_the_ink() {
+        for ink in [Color32::BLACK, Color32::WHITE] {
+            let icon = sign_icon(44, ink);
+            let (pixels, _) = icon.as_chunks::<4>();
+            assert_eq!(pixels.len(), 44 * 44);
+            assert!(pixels[..44 * 5].iter().all(|pixel| pixel[3] == 0));
+            let [r, g, b, _] = ink.to_array();
+            assert!(pixels.contains(&[r, g, b, 255]));
+        }
     }
 
     #[test]

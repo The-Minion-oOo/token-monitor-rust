@@ -273,7 +273,7 @@ impl Layout {
         let count = tokens.map(|tokens| compact.tray_count(tokens));
         let price = usage.pricing.map(crate::usage::ModelReport::pricing_totals);
         let cost = tokens.zip(price).map(|(tokens, (usd, unpriced))| {
-            currency.reported_cost(compact.language, usd, tokens, unpriced)
+            currency.localized_cost(compact.language, usd, tokens, unpriced)
         });
         let wanted = [(self.tokens, count), (self.cost, cost)];
         let shown = wanted.into_iter().filter(|(wanted, _)| *wanted);
@@ -894,11 +894,20 @@ impl Image {
 }
 
 fn app_icon(size: i32, light: bool) -> Result<Icon, tray_icon::BadIcon> {
-    Icon::from_rgba(
-        marks::app_icon(size as u16, light),
-        size as u32,
-        size as u32,
-    )
+    // The icons in the menu bar of a Mac have no tile.
+    #[cfg(target_os = "macos")]
+    let pixels = {
+        use eframe::egui::Color32;
+        let ink = if light {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        marks::sign_icon(size as u16, ink)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let pixels = marks::app_icon(size as u16, light);
+    Icon::from_rgba(pixels, size as u32, size as u32)
 }
 
 /// The taskbar's colours and its icon size in pixels.

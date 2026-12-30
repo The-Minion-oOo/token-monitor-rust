@@ -46,11 +46,29 @@ impl Language {
         }
     }
 
+    #[cfg(any(not(target_os = "macos"), test))]
     pub(crate) const fn text(self, key: Text) -> &'static str {
         key.translations()[self.column()]
     }
 
+    #[cfg(all(target_os = "macos", not(test)))]
+    pub(crate) fn text(self, key: Text) -> &'static str {
+        let texts = key.translations();
+        self.on_a_mac(texts[0]).unwrap_or(texts[self.column()])
+    }
+
+    /// The words of a Mac, where they differ from the others.
+    #[cfg(any(target_os = "macos", test))]
+    fn on_a_mac(self, english: &str) -> Option<&'static str> {
+        let found = catalog::MAC.binary_search_by_key(&english, |(text, _)| text);
+        found.ok().map(|row| catalog::MAC[row].1[self.column()])
+    }
+
     pub(crate) fn phrase(self, text: &str) -> &str {
+        #[cfg(all(target_os = "macos", not(test)))]
+        if let Some(text) = self.on_a_mac(text) {
+            return text;
+        }
         let column = self.column();
         let names_windows = cfg!(not(any(windows, test))) && text.contains(WINDOWS);
         if column == 0 && !names_windows {
@@ -469,6 +487,21 @@ mod tests {
         assert_eq!(Language::Spanish.count(1_234), "1234");
         assert_eq!(Language::Spanish.count(12_345), "12.345");
         assert_eq!(Language::Portuguese.decimal("0.000073".into()), "0,000073");
+    }
+
+    #[test]
+    fn a_mac_has_its_own_words_for_texts_that_exist() {
+        assert!(catalog::MAC.is_sorted_by(|a, b| a.0 < b.0));
+        for (english, _) in catalog::MAC {
+            let known = catalog::PHRASES.binary_search_by_key(english, |row| row[0]);
+            let named = catalog::ALL_TEXT
+                .iter()
+                .any(|key| key.translations()[0] == *english);
+            assert!(known.is_ok() || named, "{english}");
+        }
+        let words = Language::Japanese.on_a_mac("Hide taskbar icon");
+        assert_eq!(words, Some("Dock アイコンを非表示"));
+        assert_eq!(Language::Japanese.on_a_mac("Home"), None);
     }
 
     #[test]

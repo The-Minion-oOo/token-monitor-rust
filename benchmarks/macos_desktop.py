@@ -141,7 +141,8 @@ def small_windows(exe, env, root):
                         ('floating-bubble.json', {'enabled': True})):
         (settings / name).write_text(json.dumps(saved), encoding='utf-8')
     with running(exe, profile, env, root / 'small-windows.log') as (command, wait):
-        wait(event='render', tokens=490)
+        wait.all({'event': 'render', 'tokens': 490}, {'event': 'dockvisibility', 'visible': True},
+                 {'event': 'bubblevisibility', 'visible': True})
         time.sleep(3)
         folder = pictures()
         if folder is not None:

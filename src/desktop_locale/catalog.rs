@@ -2504,3 +2504,18 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["≈ {total} / yr", "≈ {total} / 年", "≈ {total} / 年", "≈ {total} / 년", "≈ {total} / 年", "≈ {total} / ano", "≈ {total} / año"],
     ["● Active", "● 運作中", "● 运作中", "● 활성", "● 有効", "● Ativo", "● Activa"],
 ];
+
+/// What a text of the others is called on a Mac, by its English words there.
+#[cfg(any(target_os = "macos", test))]
+#[rustfmt::skip]
+pub(super) const MAC: &[(&str, [&str; 7])] = &[
+    ("Hide taskbar icon", ["Hide Dock icon", "隱藏 Dock 圖示", "隐藏 Dock 图标", "Dock 아이콘 숨기기", "Dock アイコンを非表示", "Ocultar o ícone no Dock", "Ocultar icono del Dock"]),
+    ("Hide the main window; show a popover from the system tray.", ["Hide the main window; show a popover from the menu bar.", "隱藏主視窗；改從選單列顯示彈出視窗。", "隐藏主窗口；改从菜单栏显示弹窗。", "메인 창 숨기기; 메뉴 막대에서 팝오버를 표시합니다.", "メインウィンドウを非表示にし、メニューバーからポップオーバーを表示します。", "Oculta a janela principal; mostra um popover pela barra de menus.", "Oculta la ventana principal; muestra un panel desplegable desde la barra de menús."]),
+    ("Keep live token usage or quotas visible in the system tray.", ["Keep live token usage or quotas visible in the menu bar.", "在選單列常駐顯示即時用量或額度。", "在菜单栏常驻显示实时用量或额度。", "메뉴 막대에 실시간 사용량이나 한도를 상시 표시합니다.", "メニューバーに使用量や上限を常時表示します。", "Mantenha o uso ou as cotas visíveis na barra de menus.", "Muestra el uso o las cuotas en directo en la barra de menús."]),
+    ("System Tray", ["Menu Bar", "選單列", "菜单栏", "메뉴 막대", "メニューバー", "Barra de menus", "Barra de menús"]),
+    ("The widget stays on the desktop; use the tray icon or the shortcut to bring it to the front.", ["The widget stays on the desktop; use the menu bar icon or the shortcut to bring it to the front.", "widget 仍留在桌面；改用選單列圖示或快捷鍵讓它回到最前。", "widget 仍留在桌面；改用菜单栏图标或快捷键让它回到最前。", "위젯은 바탕 화면에 남습니다. 메뉴 막대 아이콘이나 단축키로 앞으로 가져오세요.", "ウィジェットはデスクトップに残ります。メニューバーアイコンかショートカットで最前面に戻せます。", "O widget continua na área de trabalho; use o ícone da barra de menus ou o atalho para trazê-lo para o primeiro plano.", "El widget permanece en el escritorio; usa el icono de la barra de menús o el atajo para traerlo al frente."]),
+    ("Tray", ["Menu Bar", "選單列", "菜单栏", "메뉴 막대", "メニューバー", "Barra de menus", "Barra de menús"]),
+    ("Tray text", ["Menu bar text", "選單列文字", "菜单栏文字", "메뉴 막대 텍스트", "メニューバーテキスト", "Texto da barra de menus", "Texto de la barra de menús"]),
+    ("Tray-only mode", ["Menu bar only", "僅選單列顯示", "仅菜单栏显示", "메뉴 막대 전용 모드", "メニューバー専用モード", "Modo apenas barra de menus", "Modo solo barra de menús"]),
+    ("Window & taskbar", ["Window & Dock", "視窗與 Dock", "窗口与程序坞", "창 및 Dock", "ウィンドウと Dock", "Janela e Dock", "Ventana y Dock"]),
+];

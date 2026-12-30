@@ -558,10 +558,15 @@ pub(in crate::windows) fn focus() -> HWND {
     key.map_or(NO_WINDOW, |window| handle_of(&window))
 }
 
-/// Puts the window above the others without the focus.
+/// Puts the window above the others without the focus. A hidden one stays hidden, and is above them
+/// once it shows.
 pub(in crate::windows) fn raise(window: HWND) -> bool {
-    let raise = |shown: &mut Shown| shown.panel.orderFrontRegardless();
-    is_shown(window) && with(window, raise).is_some()
+    let raise = |shown: &mut Shown| {
+        if shown.panel.isVisible() {
+            shown.panel.orderFrontRegardless();
+        }
+    };
+    with(window, raise).is_some()
 }
 
 /// Moves and sizes the window above the others without the focus.
