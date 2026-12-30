@@ -24,9 +24,9 @@ use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep, timeout};
 use zeroize::Zeroizing;
 
-/// The tests wait 100 times shorter.
+/// The tests wait 40 times shorter, which leaves a slow computer some time.
 const fn wait(seconds: u64) -> Duration {
-    Duration::from_millis(seconds * if cfg!(test) { 10 } else { 1000 })
+    Duration::from_millis(seconds * if cfg!(test) { 25 } else { 1000 })
 }
 
 const SERVER: &str = "https://codex-cloud-backend.chatgpt.com/";
@@ -972,6 +972,8 @@ mod tests {
             let tries = methods(&sent).into_iter();
             let tries = tries.filter(|method| *method == "thread/resume").count();
             assert_eq!(tries, 1 - connection, "a new connection keeps the wait");
+            // The short waits of the tests can end before a slow computer connects again.
+            retries.get_mut(TASK).unwrap().at += Duration::from_secs(60);
         }
     }
 

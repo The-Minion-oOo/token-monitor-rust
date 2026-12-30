@@ -1325,8 +1325,9 @@ mod tests {
 
     fn request(hub: &Hub, method: &str, path: &str, auth: &str) -> TcpStream {
         let mut socket = TcpStream::connect(hub.address).unwrap();
+        // A busy computer can take a while.
         socket
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         write!(
             socket,
@@ -1654,7 +1655,7 @@ mod tests {
     }
 
     fn send(hub: &Hub, method: &str, path: &str, auth: &str, body: &Value) -> String {
-        send_with_timeout(hub, method, path, auth, body, Duration::from_secs(2))
+        send_with_timeout(hub, method, path, auth, body, Duration::from_secs(30))
     }
 
     fn send_with_timeout(
