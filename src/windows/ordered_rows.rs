@@ -581,3 +581,28 @@ pub(super) fn additions<T: Copy>(
     }
     chosen
 }
+
+/// Presses the button at `from`, moves to `to` and lets go, with a frame for each step.
+#[cfg(test)]
+pub(super) fn dragged(from: egui::Pos2, to: egui::Pos2, mut draw: impl FnMut(&mut Ui)) {
+    let ctx = egui::Context::default();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let moved = egui::Event::PointerMoved;
+    let mut steps = vec![vec![], vec![moved(from)], vec![button(from, true)]];
+    steps.extend((1..=4).map(|step| vec![moved(from.lerp(to, step as f32 / 4.0))]));
+    steps.extend([vec![button(to, false)], vec![]]);
+    for events in steps {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(600.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, &mut draw);
+        output.textures_delta.clear();
+    }
+}

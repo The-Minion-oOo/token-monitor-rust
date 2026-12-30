@@ -960,7 +960,9 @@ impl Settings {
         let id = ui.scope_id().with("open");
         let mut open = summary.is_some() && ui.data(|data| data.get_temp(id)).unwrap_or(false);
         let size = egui::vec2(ui.available_width(), 36.0);
-        let (row, whole) = ui.allocate_exact_size(size, egui::Sense::hover());
+        // The row moves from anywhere, not only by its handle.
+        let (row, whole) = ui.allocate_exact_size(size, egui::Sense::drag());
+        whole.dnd_set_drag_payload(section);
         if index > 0 {
             let line = egui::Stroke::new(1.0, look.line(0.08));
             ui.painter().hline(row.x_range(), row.top(), line);
@@ -1268,6 +1270,32 @@ mod tests {
         assert!(settings.set_middle_date_tab(Last30, &mut selected).is_err());
         assert_eq!(settings.middle_range(), Week);
         assert_eq!(selected, Week);
+    }
+
+    #[test]
+    fn a_section_moves_from_anywhere_in_its_row() {
+        let root = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(root.path());
+        let before = settings.draft.order;
+        let row = |index: f32| egui::pos2(60.0, index * 36.0 + 18.0);
+        let mut moved = None;
+        let mut opened = false;
+        for to in [row(2.0) + egui::vec2(0.0, 10.0), row(0.0)] {
+            ordered_rows::dragged(row(0.0), to, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (index, section) in before.into_iter().enumerate() {
+                    ui.push_id(index, |ui| {
+                        let (open, movement) = settings.section_row(ui, index, section);
+                        moved = moved.or(movement);
+                        opened |= open;
+                    });
+                }
+            });
+        }
+        assert_eq!(moved, Some((0, 2)));
+        // A press without moving still opens the options.
+        assert!(opened);
+        assert_eq!(settings.draft.hidden, Layout::default().hidden);
     }
 
     #[test]
