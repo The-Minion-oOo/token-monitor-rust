@@ -166,6 +166,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic,
 const TITLE: &str = "Token Monitor Rust";
 
 enum Action {
+    /// Where a check holds the pointer, or that it lets go of it.
+    Pointer(Option<TestPointer>),
     Toggle,
     Shortcut,
     Show,
@@ -651,6 +653,13 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                         continue;
                     };
                     Action::SyncMethod(sync_settings::Method::Host, Some(port))
+                }
+                "pointer off" => Action::Pointer(None),
+                line if line.starts_with("pointer ") => {
+                    let Some(pointer) = TestPointer::parse(line) else {
+                        continue;
+                    };
+                    Action::Pointer(Some(pointer))
                 }
                 "settings-tray" => Action::SettingsTray,
                 "settings-window" => Action::SettingsWindow(settings::WindowSection::Main),
@@ -2567,6 +2576,7 @@ struct TrayApp {
     tools_view: tools_usage::View,
     visible: bool,
     quitting: bool,
+    pointer: Option<TestPointer>,
     benchmark: bool,
     tray_start: bool,
     hide_after_frame: bool,
@@ -2796,6 +2806,7 @@ impl TrayApp {
             home_billing: None,
             refreshes: Vec::new(),
             workspace_views: workspace_views::Settings::open(&state_root, options.new_profile),
+            pointer: None,
             billing,
             page: Page::Usage,
             limits_opened: false,
@@ -4916,7 +4927,75 @@ impl TrayApp {
 
 const READINGS_AGE: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// The pointer of a check with generated data. The real one is elsewhere then.
+struct TestPointer {
+    dashboard: bool,
+    at: egui::Pos2,
+    /// Presses and releases that wait for a frame of their own.
+    buttons: Vec<bool>,
+}
+
+impl TestPointer {
+    /// `pointer main 120 40`, with `press`, `release` or both behind it.
+    fn parse(line: &str) -> Option<Self> {
+        let mut words = line.split_ascii_whitespace().skip(1);
+        let dashboard = match words.next()? {
+            "main" => false,
+            "dashboard" => true,
+            _ => return None,
+        };
+        let mut number = || {
+            words
+                .next()?
+                .parse::<f32>()
+                .ok()
+                .filter(|at| at.is_finite())
+        };
+        let at = egui::pos2(number()?, number()?);
+        let buttons = words.map(|word| match word {
+            "press" => Some(true),
+            "release" => Some(false),
+            _ => None,
+        });
+        Some(Self {
+            dashboard,
+            at,
+            buttons: buttons.collect::<Option<_>>()?,
+        })
+    }
+
+    fn feed(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        if self.dashboard != (input.viewport_id == dashboard_window::id()) {
+            return;
+        }
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::PointerMoved(_)
+                    | egui::Event::PointerGone
+                    | egui::Event::PointerButton { .. }
+            )
+        });
+        input.events.push(egui::Event::PointerMoved(self.at));
+        if !self.buttons.is_empty() {
+            input.events.push(egui::Event::PointerButton {
+                pos: self.at,
+                button: egui::PointerButton::Primary,
+                pressed: self.buttons.remove(0),
+                modifiers: egui::Modifiers::NONE,
+            });
+            ctx.request_repaint_of(input.viewport_id);
+        }
+    }
+}
+
 impl eframe::App for TrayApp {
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        if let Some(pointer) = &mut self.pointer {
+            pointer.feed(ctx, input);
+        }
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         self.chrome.clear()
     }
@@ -5342,6 +5421,13 @@ impl eframe::App for TrayApp {
                 Action::Reveal => self.set_visible(ctx, true),
                 Action::PreviewBubble(bounds) => self.preview_from_bubble(ctx, bounds),
                 Action::CollectionChange(change) => self.change_collection(change, ctx),
+                Action::Pointer(pointer) => {
+                    if self.benchmark {
+                        self.pointer = pointer;
+                        ctx.request_repaint();
+                        ctx.request_repaint_of(dashboard_window::id());
+                    }
+                }
                 Action::Settings
                 | Action::SettingsGeneral
                 | Action::SettingsTray
