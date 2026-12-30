@@ -1384,8 +1384,9 @@ mod tests {
         assert_eq!(page.painted[device.unwrap() - 1], "Devices");
         page.escape();
         page.click("Devices");
-        page.click("TEST-PC · 42 tok/s · Windows · 4.7K · 100%");
-        for text in ["42 tok/s", "Windows", "$1.28 + ?"] {
+        let system = crate::windows::system::NAME;
+        page.click(&format!("TEST-PC · 42 tok/s · {system} · 4.7K · 100%"));
+        for text in ["42 tok/s", system, "$1.28 + ?"] {
             assert!(page.shows(text), "{text}");
         }
     }

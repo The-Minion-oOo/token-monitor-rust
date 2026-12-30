@@ -506,7 +506,7 @@ mod tests {
         assert!(!destination.exists());
         let next = Preview::read(sources, today).unwrap();
         next.import(&destination).unwrap();
-        let data = if cfg!(windows) {
+        let data = if cfg!(app) {
             destination.join("usage")
         } else {
             destination.clone()

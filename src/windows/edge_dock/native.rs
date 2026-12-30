@@ -20,33 +20,22 @@ use crate::windows::{
     emit_benchmark,
     limit_history::{Chart, DAYS},
     limit_readings::Provider,
+    native::{HWND, NO_WINDOW},
     rate_chart,
     surface::{
-        Canvas, Display, Font, LAYOUT_CHANGED, Popup, Rect, client_animations_enabled, cursor,
-        displays, fill, fullscreen, popup_message, px, rect, seen, text,
+        Canvas, Display, Font, HDC, Handler, Message, POINT, Popup, RECT, Rect, Unseen, WHEEL_STEP,
+        button_held, capture_pointer, check_pointer, client_animations_enabled, clip, cursor,
+        displays, fill, focus, follow_pointer, fullscreen, is_none, is_shown, kill_timer, px,
+        raise, rect, release_pointer, seen, set_timer, text,
     },
 };
 use chrono::Utc;
 use eframe::egui::{Color32, Pos2};
-use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::ptr::null_mut;
-use std::sync::OnceLock;
 use std::time::Instant;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    HDC, IntersectClipRect, RestoreDC, SaveDC, SetBkMode, TRANSPARENT,
-};
-use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
-    TrackMouseEvent, VK_LBUTTON,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
-use windows_sys::w;
 
-const CLASS: windows_sys::core::PCWSTR = w!("TokenMonitorRustEdgeDock");
-const TITLE: windows_sys::core::PCWSTR = w!("Token Monitor Edge Dock");
+const CLASS: &str = "TokenMonitorRustEdgeDock";
+const TITLE: &str = "Token Monitor Edge Dock";
 const HOVER_TIMER: usize = 1;
 const RETRY_TIMER: usize = 2;
 const TURN_TIMER: usize = 3;
@@ -66,8 +55,6 @@ const OPEN_POLL_MS: u32 = 40;
 const MOTION_MS: u32 = 16;
 /// The wait before a dock that could not be drawn is tried again.
 const RETRY_MS: u32 = 2_000;
-/// The left button in the keys that come with a pointer move.
-const LEFT_HELD: WPARAM = 1;
 /// How far the pointer moves before a press becomes a drag.
 const DRAG_START: i32 = 4;
 
@@ -75,52 +62,6 @@ pub(super) struct Window {
     watch: Option<fullscreen::Watch>,
     _seen: seen::Watch,
     popup: Popup<State>,
-}
-
-/// One timer for all docks. It runs as often as the dock that needs it most.
-#[derive(Default)]
-struct PointerCheck {
-    timer: usize,
-    every: u32,
-    docks: Vec<(HWND, u32)>,
-}
-
-thread_local! {
-    static POINTER_CHECK: RefCell<PointerCheck> = RefCell::default();
-}
-
-/// Has a dock look for the pointer again and again, `every` so many milliseconds. `None` ends it for this dock.
-fn check_pointer(window: HWND, every: Option<u32>) {
-    POINTER_CHECK.with_borrow_mut(|check| {
-        check.docks.retain(|(dock, _)| *dock != window);
-        check.docks.extend(every.map(|every| (window, every)));
-        let every = check.docks.iter().map(|(_, every)| *every).min();
-        match every {
-            None if check.timer != 0 => {
-                unsafe { KillTimer(null_mut(), check.timer) };
-                check.timer = 0;
-            }
-            Some(every) if check.timer == 0 || check.every != every => {
-                let due = Some(pointer_due as _);
-                check.timer = unsafe { SetTimer(null_mut(), check.timer, every, due) };
-                check.every = every;
-            }
-            _ => (),
-        }
-    });
-}
-
-unsafe extern "system" fn pointer_due(_: HWND, _: u32, _: usize, _: u32) {
-    let docks = POINTER_CHECK.with_borrow(|check| check.docks.clone());
-    for (dock, _) in docks {
-        unsafe {
-            if IsWindow(dock) == 0 {
-                check_pointer(dock, None);
-            } else {
-                SendMessageW(dock, WM_TIMER, HOVER_TIMER, 0);
-            }
-        }
-    }
 }
 
 /// A press on the rail that is or can become a drag.
@@ -165,7 +106,7 @@ struct State {
     retries: u32,
     /// Whether the last try was in vain.
     undrawn: bool,
-    unseen: seen::Unseen,
+    unseen: Unseen,
     /// The step of the arcs, and whether they turn now.
     turn: u8,
     turning: bool,
@@ -176,8 +117,8 @@ struct State {
     /// Whether the app knows that someone can see the rail.
     seen: bool,
     fullscreen: HWND,
-    on_open: Box<dyn Fn(Item)>,
-    tell: Box<dyn Fn(Event)>,
+    on_open: Box<dyn Fn(Item) + Send>,
+    tell: Box<dyn Fn(Event) + Send>,
     benchmark: bool,
 }
 
@@ -185,18 +126,13 @@ impl Window {
     pub(super) fn new(
         benchmark: bool,
         home: Home,
-        on_open: impl Fn(Item) + 'static,
-        tell: impl Fn(Event) + 'static,
+        on_open: impl Fn(Item) + Send + 'static,
+        tell: impl Fn(Event) + Send + 'static,
     ) -> Option<Self> {
-        static REGISTERED: OnceLock<bool> = OnceLock::new();
         let capture =
             benchmark && std::env::var_os("TOKEN_MONITOR_BENCHMARK_DOCK_CAPTURE").is_some();
         let state = State::new(benchmark, home, Box::new(on_open), Box::new(tell));
-        let popup = Popup::open(&REGISTERED, CLASS, TITLE, Some(window_proc), capture, state)?;
-        unsafe {
-            let style = GetWindowLongPtrW(popup.window, GWL_EXSTYLE);
-            SetWindowLongPtrW(popup.window, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
-        }
+        let popup = Popup::surface(CLASS, TITLE, true, capture, state)?;
         Some(Self {
             watch: None,
             _seen: seen::Watch::new(popup.window),
@@ -247,11 +183,7 @@ impl Window {
                 .as_ref()
                 .is_none_or(|old| old.scope != data.scope)
             {
-                crate::windows::surface::label_window(
-                    window,
-                    "Token Monitor Edge Dock",
-                    data.scope,
-                );
+                crate::windows::surface::label_window(window, TITLE, data.scope);
             }
             if !changed
                 && !motion_changed
@@ -293,8 +225,8 @@ impl State {
     fn new(
         benchmark: bool,
         home: Home,
-        on_open: Box<dyn Fn(Item)>,
-        tell: Box<dyn Fn(Event)>,
+        on_open: Box<dyn Fn(Item) + Send>,
+        tell: Box<dyn Fn(Event) + Send>,
     ) -> Self {
         Self {
             home,
@@ -326,7 +258,7 @@ impl State {
             rolling: false,
             counting: false,
             seen: false,
-            fullscreen: null_mut(),
+            fullscreen: NO_WINDOW,
             on_open,
             tell,
             benchmark,
@@ -411,18 +343,10 @@ impl State {
         } = geometry.window;
         // Never focus the popup while showing or repositioning it. The DPI
         // callback posts a reflow because SetWindowPos can send it synchronously.
-        let before = if self.benchmark {
-            unsafe { GetForegroundWindow() }
-        } else {
-            null_mut()
-        };
+        let before = if self.benchmark { focus() } else { NO_WINDOW };
         self.geometry = Some(geometry);
         // The picture moves and sizes the window with its new content in one step.
-        let placed = self.drawn(window, geometry)
-            && unsafe {
-                let keep = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-                SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, keep) != 0
-            };
+        let placed = self.drawn(window, geometry) && raise(window);
         if !placed {
             self.geometry = None;
             self.sync_visibility(window, recheck_display);
@@ -437,7 +361,7 @@ impl State {
                 primary,
                 edge: place.edge.label(),
                 card: self.card_label(),
-                focus_preserved: before == unsafe { GetForegroundWindow() },
+                focus_preserved: before == focus(),
             });
         }
         self.sync_visibility(window, recheck_display);
@@ -450,7 +374,7 @@ impl State {
         if drawn {
             self.retries = 0;
         } else {
-            unsafe { SetTimer(window, RETRY_TIMER, self.retry_ms(), None) };
+            set_timer(window, RETRY_TIMER, self.retry_ms());
         }
         drawn
     }
@@ -478,7 +402,7 @@ impl State {
             return false;
         }
         // The handle is a plain line in the colour of the accent.
-        let open = self.hover.view != View::Peek && unsafe { IsWindowVisible(window) } != 0;
+        let open = self.hover.view != View::Peek && is_shown(window);
         if let Some(glass) = &mut self.glass {
             if !open {
                 glass.hide();
@@ -507,7 +431,7 @@ impl State {
 
     fn picture(&self, geometry: Geometry, data: &Readouts) -> Option<(Canvas, Vec<Outline>)> {
         let mut canvas = Canvas::new(geometry.window.width, geometry.window.height)?;
-        paint_content(canvas.dc, geometry, self, data);
+        paint_content(canvas.dc(), geometry, self, data);
         let row = self.hover.view.card();
         let row = row.map(|card| card.saturating_sub(self.first).min(geometry.rows - 1));
         let line = data.palette.outline();
@@ -586,9 +510,9 @@ impl State {
             let display = self.spot().map(|spot| spot.display);
             fullscreen::tracked_window(window, display, previous, recheck_display)
         } else {
-            null_mut()
+            NO_WINDOW
         };
-        if collapses && self.hover.set_auto_hide(!self.fullscreen.is_null()) {
+        if collapses && self.hover.set_auto_hide(!is_none(self.fullscreen)) {
             self.reflow(window, false);
             return;
         }
@@ -612,7 +536,7 @@ impl State {
                 focus_preserved,
             });
         }
-        if suppressed && previous.is_null() {
+        if suppressed && is_none(previous) {
             let previous_view = self.hover.view;
             self.hover.reset();
             self.handle = Handle::default();
@@ -655,24 +579,20 @@ impl State {
         let counting = shown && self.card_rows().iter().any(timed);
         if counting != self.counting {
             self.counting = counting;
-            unsafe {
-                if counting {
-                    SetTimer(window, MINUTE_TIMER, MINUTE_MS, None);
-                } else {
-                    KillTimer(window, MINUTE_TIMER);
-                }
+            if counting {
+                set_timer(window, MINUTE_TIMER, MINUTE_MS);
+            } else {
+                kill_timer(window, MINUTE_TIMER);
             }
         }
         let moves = self.has_arc() || self.rail_cells().any(|cell| cell.waiting);
         let turning = shown && moves && client_animations_enabled();
         if turning != self.turning {
             self.turning = turning;
-            unsafe {
-                if turning {
-                    SetTimer(window, TURN_TIMER, TURN_MS, None);
-                } else {
-                    KillTimer(window, TURN_TIMER);
-                }
+            if turning {
+                set_timer(window, TURN_TIMER, TURN_MS);
+            } else {
+                kill_timer(window, TURN_TIMER);
             }
         }
         let rolling = seen && self.numbers.active(Instant::now()) && client_animations_enabled();
@@ -681,18 +601,16 @@ impl State {
         }
         if rolling != self.rolling {
             self.rolling = rolling;
-            unsafe {
-                if rolling {
-                    SetTimer(window, ROLL_TIMER, MOTION_MS, None);
-                } else {
-                    KillTimer(window, ROLL_TIMER);
-                }
+            if rolling {
+                set_timer(window, ROLL_TIMER, MOTION_MS);
+            } else {
+                kill_timer(window, ROLL_TIMER);
             }
         }
     }
 
     fn suppressed(&self) -> bool {
-        !self.fullscreen.is_null() && self.layout.hides_on_fullscreen()
+        !is_none(self.fullscreen) && self.layout.hides_on_fullscreen()
     }
 
     fn schedule_hover(&self, window: HWND, now: Instant) {
@@ -715,7 +633,7 @@ impl State {
                     View::Rail => None,
                 })
         };
-        check_pointer(window, wait);
+        check_pointer(window, HOVER_TIMER, wait);
     }
 
     fn pointer(&self) -> Pointer {
@@ -730,7 +648,7 @@ impl State {
             return (Pointer::Away, false);
         };
         if self.hover.view == View::Peek {
-            let left_held = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
+            let left_held = button_held();
             let whole_rail = self.layout.trigger_range == TriggerRange::Rail;
             let own_press = self.pressed == Some((View::Peek, Pointer::Handle));
             return peek_pointer(
@@ -903,8 +821,8 @@ impl State {
 
     /// Ends a press on the rail, and gives the pointer back unless another window has it by now.
     fn release(&mut self, window: HWND) {
-        if self.drag.take().is_some() && unsafe { GetCapture() } == window {
-            unsafe { ReleaseCapture() };
+        if self.drag.take().is_some() {
+            release_pointer(window);
         }
     }
 
@@ -925,7 +843,7 @@ impl State {
                 grab: (held(beside), held(below)),
                 at: None,
             });
-            unsafe { SetCapture(window) };
+            capture_pointer(window);
         }
     }
 
@@ -1003,13 +921,7 @@ impl State {
             return;
         }
         if !self.tracking {
-            let mut track = TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: window,
-                dwHoverTime: 0,
-            };
-            self.tracking = unsafe { TrackMouseEvent(&mut track) } != 0;
+            self.tracking = follow_pointer(window);
         }
         self.update_hover(window);
     }
@@ -1084,91 +996,85 @@ fn wheel_rows(rest: &mut i32, delta: i16) -> isize {
         *rest = 0;
     }
     *rest += delta;
-    let rows = *rest / WHEEL_DELTA as i32;
-    *rest %= WHEEL_DELTA as i32;
+    let rows = *rest / WHEEL_STEP;
+    *rest %= WHEEL_STEP;
     -rows as isize
 }
 
-unsafe extern "system" fn window_proc(
-    window: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    unsafe {
-        popup_message::<State>(window, message, wparam, lparam, |state| {
-            match message {
-                LAYOUT_CHANGED => {
-                    // A drag to a display with another scale also ends up here, and so does
-                    // every change of a Windows setting.
-                    let places = |displays: &[Display]| {
-                        let place = |display: &Display| (display.bounds, display.work, display.dpi);
-                        displays.iter().map(place).collect::<Vec<_>>()
-                    };
-                    let moved = places(&displays()) != places(&state.displays);
-                    if moved && !state.dragging() {
-                        state.hover.reset();
-                        state.handle = Handle::default();
-                        state.pressed = None;
-                    }
-                    state.numbers.clear();
-                    state.displays = displays();
-                    state.reflow(window, true);
-                    if state.home.is_some() {
-                        (state.tell)(Event::Displays);
-                    }
+impl Handler for State {
+    fn handle(&mut self, window: HWND, message: Message) -> bool {
+        match message {
+            Message::LayoutChanged => {
+                // A drag to a display with another scale also ends up here, and so does
+                // every change of a Windows setting.
+                let places = |displays: &[Display]| {
+                    let place = |display: &Display| (display.bounds, display.work, display.dpi);
+                    displays.iter().map(place).collect::<Vec<_>>()
+                };
+                let moved = places(&displays()) != places(&self.displays);
+                if moved && !self.dragging() {
+                    self.hover.reset();
+                    self.handle = Handle::default();
+                    self.pressed = None;
                 }
-                fullscreen::VISIBILITY_CHANGED => state.sync_visibility(window, false),
-                WM_TIMER if wparam == fullscreen::PAUSE_CHECK_TIMER => {
-                    state.sync_visibility(window, false)
+                self.numbers.clear();
+                self.displays = displays();
+                self.reflow(window, true);
+                if self.home.is_some() {
+                    (self.tell)(Event::Displays);
                 }
-                WM_MOUSEMOVE => state.motion(window, wparam & LEFT_HELD != 0),
-                WM_MOUSELEAVE => {
-                    state.tracking = false;
-                    state.pressed = None;
-                    state.update_hover(window);
-                }
-                WM_MOUSEWHEEL => state.scroll(window, (wparam >> 16) as i16),
-                WM_TIMER if wparam == RETRY_TIMER => {
-                    KillTimer(window, RETRY_TIMER);
-                    state.retries += 1;
-                    state.reflow(window, true);
-                }
-                WM_TIMER if wparam == HOVER_TIMER => state.update_hover(window),
-                WM_TIMER if wparam == TURN_TIMER => {
-                    state.turn = (state.turn + 1) % TURNS;
-                    // A ring that only fades takes fewer pictures.
-                    let moved = state.turn.is_multiple_of(3) || state.has_arc();
-                    if let Some(geometry) = state.geometry.filter(|_| moved) {
-                        state.drawn(window, geometry);
-                    }
-                    // A dock that can't be drawn waits for its next try.
-                    state.sync_turning(window);
-                }
-                WM_TIMER if wparam == ROLL_TIMER => {
-                    state.sync_turning(window);
-                    if let Some(geometry) = state.geometry.filter(|_| state.seen) {
-                        state.drawn(window, geometry);
-                    }
-                }
-                WM_TIMER if wparam == MINUTE_TIMER => {
-                    if let Some(geometry) = state.geometry {
-                        state.drawn(window, geometry);
-                    }
-                    state.sync_turning(window);
-                }
-                WM_WTSSESSION_CHANGE | WM_POWERBROADCAST => {
-                    state.unseen.read(message, wparam, lparam);
-                    state.schedule_hover(window, Instant::now());
-                    state.sync_turning(window);
-                }
-                WM_LBUTTONDOWN => state.press(window),
-                WM_LBUTTONUP => state.click(window),
-                WM_CANCELMODE | WM_CAPTURECHANGED => state.cancel_drag(window),
-                _ => return false,
             }
-            true
-        })
+            Message::VisibilityChanged => self.sync_visibility(window, false),
+            Message::Moved { held } => self.motion(window, held),
+            Message::Left => {
+                self.tracking = false;
+                self.pressed = None;
+                self.update_hover(window);
+            }
+            Message::Wheel(delta) => self.scroll(window, delta),
+            Message::Timer(RETRY_TIMER) => {
+                kill_timer(window, RETRY_TIMER);
+                self.retries += 1;
+                self.reflow(window, true);
+            }
+            Message::Timer(HOVER_TIMER) => self.update_hover(window),
+            Message::Timer(TURN_TIMER) => {
+                self.turn = (self.turn + 1) % TURNS;
+                // A ring that only fades takes fewer pictures.
+                let moved = self.turn.is_multiple_of(3) || self.has_arc();
+                if let Some(geometry) = self.geometry.filter(|_| moved) {
+                    self.drawn(window, geometry);
+                }
+                // A dock that can't be drawn waits for its next try.
+                self.sync_turning(window);
+            }
+            Message::Timer(ROLL_TIMER) => {
+                self.sync_turning(window);
+                if let Some(geometry) = self.geometry.filter(|_| self.seen) {
+                    self.drawn(window, geometry);
+                }
+            }
+            Message::Timer(MINUTE_TIMER) => {
+                if let Some(geometry) = self.geometry {
+                    self.drawn(window, geometry);
+                }
+                self.sync_turning(window);
+            }
+            Message::Locked(_) | Message::Dark(_) => {
+                match message {
+                    Message::Locked(locked) => self.unseen.locked = locked,
+                    Message::Dark(dark) => self.unseen.dark = dark,
+                    _ => (),
+                }
+                self.schedule_hover(window, Instant::now());
+                self.sync_turning(window);
+            }
+            Message::Pressed => self.press(window),
+            Message::Released => self.click(window),
+            Message::Cancelled | Message::PointerLost => self.cancel_drag(window),
+            Message::Timer(_) | Message::Paint => return false,
+        }
+        true
     }
 }
 
@@ -1465,9 +1371,6 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     let value = font(if compact { 11.0 } else { 12.0 }, 600);
     let detail = font(9.5, 400);
     let more = font(if compact { 8.0 } else { 8.5 }, 600).1;
-    unsafe {
-        SetBkMode(dc, TRANSPARENT as i32);
-    }
     let rail = geometry.rail;
     let whole = Rect {
         x: 0,
@@ -1724,7 +1627,7 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
 
     let room = card.height as f32 / unit - (stack::TOP + stack::BOTTOM) as f32;
     let scrolled = state.scrolled as f32;
-    let whole = unsafe { SaveDC(dc) };
+    let clip = clip(dc);
     if stack.height > room + 1.0 {
         // Scrolled rows end at the head.
         let top = stack.head.height() * zoom + 4.0;
@@ -1733,7 +1636,7 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
             top,
             room - top + stack::BOTTOM as f32,
         );
-        unsafe { IntersectClipRect(dc, area.left, area.top, area.right, area.bottom) };
+        clip.to(area);
         let tall = room - top;
         let share = |points: f32| tall * points / (stack.height - top);
         let thumb = [width + side - 6.0, width + side - 4.0];
@@ -1960,13 +1863,18 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
             paint_history(dc, area, chart, color, palette, label);
         }
     }
-    unsafe { RestoreDC(dc, whole) };
 }
 
-#[cfg(test)]
+// These need the messages and pictures of Windows.
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::windows::appearance::Glass as Plain;
+    use std::cell::RefCell;
+    use std::ptr::null_mut;
+    use std::sync::{Arc, Mutex};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     #[test]
     fn the_painted_edge_takes_clicks_but_does_not_speed_up_dwell() {
@@ -2070,9 +1978,8 @@ mod tests {
     #[test]
     fn a_drag_moves_the_dock_and_is_saved_once_it_ends() {
         use crate::windows::surface::tests::{keep_off_screen, two_displays};
-        use std::{cell::RefCell, rc::Rc};
         for (home, expected) in [(None, "DISPLAY2"), (Some("DISPLAY1"), "DISPLAY1")] {
-            let told = Rc::new(RefCell::new(Vec::new()));
+            let told = Arc::new(Mutex::new(Vec::new()));
             let tell = told.clone();
             let dock = Window::new(
                 false,
@@ -2080,7 +1987,7 @@ mod tests {
                 |_| {},
                 move |event| {
                     if !matches!(event, Event::Seen) {
-                        tell.borrow_mut().push(event);
+                        tell.lock().unwrap().push(event);
                     }
                 },
             )
@@ -2123,13 +2030,13 @@ mod tests {
             // Windows took the pointer away, so the dock goes back.
             state.cancel_drag(window);
             assert_eq!(state.geometry.unwrap().window, first);
-            assert!(told.borrow().is_empty());
+            assert!(told.lock().unwrap().is_empty());
 
             state.drag = Some(hold());
             state.follow(window, far);
             let last = state.geometry.unwrap().window;
             assert!(state.drop_dock(window) && !state.drop_dock(window));
-            let told = told.borrow();
+            let told = told.lock().unwrap();
             let [Event::Moved(moved)] = told.as_slice() else {
                 panic!("{told:?}");
             };
@@ -2170,7 +2077,7 @@ mod tests {
                 grab: (0, 0),
                 at: None,
             });
-            unsafe { SetCapture(window) };
+            capture_pointer(window);
         };
         let held = || unsafe { GetCapture() } == window;
         press(&dock);
@@ -2214,9 +2121,7 @@ mod tests {
             assert!(state.geometry.is_some() && state.hover.auto_hides());
             state.schedule_hover(window, Instant::now());
         }
-        let scheduled = || {
-            POINTER_CHECK.with_borrow(|check| check.docks.iter().any(|(dock, _)| *dock == window))
-        };
+        let scheduled = || crate::windows::surface::looks_for_pointer(window);
         assert!(scheduled());
         unsafe { SendMessageW(window, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK as usize, 0) };
         assert!(!scheduled());
@@ -2407,10 +2312,9 @@ mod tests {
         use super::super::items::{cells, tests::style};
         use crate::windows::surface::tests::{keep_off_screen, two_displays};
         use crate::windows::surface_facts::tests::with_facts;
-        use std::rc::Rc;
-        let told = Rc::new(RefCell::new(Vec::<Event>::new()));
+        let told = Arc::new(Mutex::new(Vec::<Event>::new()));
         let tell = told.clone();
-        let tell = move |event| tell.borrow_mut().push(event);
+        let tell = move |event| tell.lock().unwrap().push(event);
         let dock = Window::new(false, None, |_| {}, tell).unwrap();
         let window = dock.popup.window;
         keep_off_screen(window);
@@ -2460,7 +2364,7 @@ mod tests {
         open(&mut state, 1);
         let point = on_card(&state, 5, 1);
         assert!(state.switch(window, point));
-        let told = told.borrow();
+        let told = told.lock().unwrap();
         assert!(matches!(
             told.last(),
             Some(Event::Unit { per_minute: true })
@@ -2546,8 +2450,8 @@ mod tests {
         use super::super::items::{cells, tests::style};
         use crate::windows::surface::tests::{keep_off_screen, two_displays};
         use crate::windows::surface_facts::tests::with_facts;
-        use std::{cell::Cell, rc::Rc};
-        let told = Rc::new(Cell::new(0));
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        let told = Arc::new(AtomicUsize::new(0));
         let tell = told.clone();
         let dock = Window::new(
             false,
@@ -2555,7 +2459,7 @@ mod tests {
             |_| {},
             move |event| {
                 assert!(matches!(event, Event::Seen));
-                tell.set(tell.get() + 1);
+                tell.fetch_add(1, Relaxed);
             },
         )
         .unwrap();
@@ -2579,7 +2483,7 @@ mod tests {
         let mut show = |view| {
             state.hover.view = view;
             state.reflow(window, false);
-            (state.seen, state.counting, told.get())
+            (state.seen, state.counting, told.load(Relaxed))
         };
         let before = show(View::Peek);
         assert!(!before.0 && !before.1);

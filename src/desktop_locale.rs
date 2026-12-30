@@ -191,7 +191,7 @@ impl Language {
         }
     }
 
-    fn font(self) -> Option<&'static [u8]> {
+    pub(crate) fn font(self) -> Option<&'static [u8]> {
         Some(match self {
             Self::TraditionalChinese => include_bytes!("desktop_locale/fonts/tc.otf"),
             Self::SimplifiedChinese => include_bytes!("desktop_locale/fonts/sc.otf"),
@@ -635,10 +635,16 @@ mod tests {
             "Linux"
         };
         for _ in 0..2 {
-            assert_eq!(for_this_system("Windows: Windows"), format!("{system}: {system}"));
+            assert_eq!(
+                for_this_system("Windows: Windows"),
+                format!("{system}: {system}")
+            );
         }
         // Only the name itself is replaced, so every translation has to keep it.
-        for row in catalog::PHRASES.iter().filter(|row| row[0].contains(WINDOWS)) {
+        for row in catalog::PHRASES
+            .iter()
+            .filter(|row| row[0].contains(WINDOWS))
+        {
             assert!(row.iter().all(|text| text.contains(WINDOWS)), "{}", row[0]);
         }
     }

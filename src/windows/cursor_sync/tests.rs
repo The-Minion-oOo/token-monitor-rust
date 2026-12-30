@@ -1,14 +1,21 @@
-//! A batch file stands in for the scanner, so nothing here reaches Cursor.
+//! A script stands in for the scanner, so nothing here reaches Cursor.
 
 use super::*;
 use crate::desktop_look::rows::drawn;
+use crate::platform::testing::stand_in;
 use crate::windows::tool_limits::Credential;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const CACHE: &str = r"%HOME%\.config\tokscale\cursor-cache\usage.json";
+const CACHE: [&str; 2] = [
+    r"%HOME%\.config\tokscale\cursor-cache\usage.json",
+    "$HOME/.config/tokscale/cursor-cache/usage.json",
+];
 /// Never ends within a test.
-const HANGS: &str = r#""%SystemRoot%\System32\ping.exe" -n 60 127.0.0.1 >nul"#;
+const HANGS: [&str; 2] = [
+    r#""%SystemRoot%\System32\ping.exe" -n 60 127.0.0.1 >nul"#,
+    "/bin/sleep 60",
+];
 
 struct Fixture {
     root: TempDir,
@@ -57,28 +64,39 @@ impl Fixture {
     }
 
     /// What the stand-in does after it noted how it was started.
-    fn scanner(&self, does: &str) {
-        let script = format!(
-            "@echo off\r\n\
-             >>\"%~dp0args.txt\" echo %*\r\n\
+    fn scanner(&self, [batch, shell]: [&str; 2]) {
+        let [cache, unix_cache] = CACHE;
+        let batch = format!(
+            ">>\"%~dp0args.txt\" echo %*\r\n\
              set >\"%~dp0env.txt\"\r\n\
              copy /y \"%HOME%\\.config\\tokscale\\cursor-credentials.json\" \"%~dp0sign-in.json\" >nul\r\n\
-             if exist \"{CACHE}\" copy /y \"{CACHE}\" \"%~dp0before.json\" >nul\r\n\
-             {does}\r\n"
+             if exist \"{cache}\" copy /y \"{cache}\" \"%~dp0before.json\" >nul\r\n\
+             {batch}"
         );
-        fs::write(self.path("scanner.cmd"), script).unwrap();
+        let shell = format!(
+            "echo \"$*\" >> \"$here/args.txt\"\n\
+             /usr/bin/env > \"$here/env.txt\"\n\
+             /bin/cp \"$HOME/.config/tokscale/cursor-credentials.json\" \"$here/sign-in.json\"\n\
+             [ -e \"{unix_cache}\" ] && /bin/cp \"{unix_cache}\" \"$here/before.json\"\n\
+             {shell}"
+        );
+        stand_in(&self.path("scanner.cmd"), &batch, &shell);
     }
 
     /// The stand-in leaves `usage` and prints `answer`.
     fn answers(&self, usage: Option<&Value>, answer: &str, exit: u8) {
         fs::write(self.path("answer.json"), answer).unwrap();
-        let mut does = String::new();
+        let mut does = [String::new(), String::new()];
         if let Some(usage) = usage {
             fs::write(self.path("new.json"), usage.to_string()).unwrap();
-            does = format!("copy /y \"%~dp0new.json\" \"{CACHE}\" >nul\r\n");
+            does = [
+                format!("copy /y \"%~dp0new.json\" \"{}\" >nul\r\n", CACHE[0]),
+                format!("/bin/cp \"$here/new.json\" \"{}\"\n", CACHE[1]),
+            ];
         }
-        does += &format!("type \"%~dp0answer.json\"\r\nexit /b {exit}");
-        self.scanner(&does);
+        does[0] += &format!("type \"%~dp0answer.json\"\r\nexit /b {exit}");
+        does[1] += &format!("/bin/cat \"$here/answer.json\"\nexit {exit}");
+        self.scanner(does.each_ref().map(String::as_str));
     }
 
     fn poll(&mut self, on: bool) -> Option<Duration> {

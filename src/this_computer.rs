@@ -63,10 +63,11 @@ pub(crate) fn folder() -> Option<PathBuf> {
 }
 
 /// The folder that an app with these settings shares with an agent. On Windows it is the same one,
-/// and elsewhere the app keeps its own files in a folder inside.
+/// and elsewhere the app keeps its own files in the folder `usage` inside.
 #[cfg(app)]
 pub(crate) fn shared(settings: &Path) -> PathBuf {
-    let outer = settings.parent().filter(|_| cfg!(not(windows)));
+    let inner = cfg!(not(windows)) && settings.ends_with("usage");
+    let outer = settings.parent().filter(|_| inner);
     outer.unwrap_or(settings).to_owned()
 }
 

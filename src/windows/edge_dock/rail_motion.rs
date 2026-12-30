@@ -1,11 +1,9 @@
 //! Transient number motion for the visible rows of the native Edge Dock.
 
-#[cfg(windows)]
 mod roll;
 
 use crate::desktop_ui::Compact;
 use crate::windows::{currency, display_options::Numbers};
-#[cfg(windows)]
 pub(super) use roll::Motion;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

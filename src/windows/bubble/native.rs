@@ -1,26 +1,16 @@
 use super::{Content, Event, ICON_SIZE, Layout, Position, Readout, Trigger, dimensions, placement};
 use crate::windows::{
     BenchmarkEvent, composition, emit_benchmark,
+    native::{HWND, NO_WINDOW},
     surface::{
-        Display, Font, LAYOUT_CHANGED, Popup, Rect, cursor, displays, fill, fullscreen, invalidate,
-        label_window, paint, popup_message, px, rect, select_display, taskbar, text,
+        Display, Font, HDC, Handler, Message, POINT, Popup, RECT, Rect, button_held,
+        capture_pointer, cursor, displays, drag_distance, fill, follow_pointer, fullscreen, hide,
+        invalidate, is_none, kill_timer, label_window, paint, place, px, rect, release_pointer,
+        round, select_display, set_timer, taskbar, text,
     },
 };
-use std::ptr::null_mut;
-use std::sync::OnceLock;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, DeleteObject, HDC, SetBkMode, SetWindowRgn, TRANSPARENT,
-};
-use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
-    TrackMouseEvent, VK_LBUTTON, VK_RBUTTON,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
-use windows_sys::w;
 
+const TITLE: &str = "Token Monitor Floating Bubble";
 const DRAG_TIMER: usize = 1;
 const HOVER_TIMER: usize = 2;
 const HOVER_DELAY_MS: u32 = 250;
@@ -53,20 +43,18 @@ struct State {
     keep_above_taskbar: bool,
     press: Option<Press>,
     hovered: bool,
-    action: Box<dyn Fn(Event)>,
+    action: Box<dyn Fn(Event) + Send>,
     benchmark: bool,
 }
 
 impl Window {
-    pub(super) fn new(benchmark: bool, action: impl Fn(Event) + 'static) -> Option<Self> {
-        static REGISTERED: OnceLock<bool> = OnceLock::new();
+    pub(super) fn new(benchmark: bool, action: impl Fn(Event) + Send + 'static) -> Option<Self> {
         let capture =
             benchmark && std::env::var_os("TOKEN_MONITOR_BENCHMARK_BUBBLE_CAPTURE").is_some();
-        let popup = Popup::open(
-            &REGISTERED,
-            w!("TokenMonitorRustBubble"),
-            w!("Token Monitor Floating Bubble"),
-            Some(window_proc),
+        let popup = Popup::surface(
+            "TokenMonitorRustBubble",
+            TITLE,
+            false,
             capture,
             State {
                 layout: Layout::default(),
@@ -78,7 +66,7 @@ impl Window {
                 target: None,
                 bounds: None,
                 dpi: 96,
-                fullscreen: null_mut(),
+                fullscreen: NO_WINDOW,
                 keep_above_taskbar: false,
                 press: None,
                 hovered: false,
@@ -108,7 +96,7 @@ impl Window {
                 .as_ref()
                 .is_none_or(|old| old.scope != data.scope)
             {
-                label_window(window, "Token Monitor Floating Bubble", data.scope);
+                label_window(window, TITLE, data.scope);
             }
             let label = data.text(content);
             let redrawn = state
@@ -147,7 +135,7 @@ impl Window {
             if enabled {
                 taskbar::nudge(self.popup.window);
             } else {
-                unsafe { KillTimer(self.popup.window, taskbar::TIMER) };
+                kill_timer(self.popup.window, taskbar::TIMER);
             }
         }
     }
@@ -168,7 +156,7 @@ impl Window {
 impl State {
     fn restore(&mut self, window: HWND, layout: &Layout) {
         self.layout.clone_from(layout);
-        self.release_pointer(window);
+        self.let_go(window);
         self.reflow(window);
     }
 
@@ -178,7 +166,7 @@ impl State {
         let Some(display) = select_display(&self.displays, target_id) else {
             self.target = None;
             self.bounds = None;
-            unsafe { ShowWindow(window, SW_HIDE) };
+            hide(window);
             return;
         };
         // The window can still be on another display, so its own DPI doesn't count.
@@ -235,21 +223,10 @@ impl State {
             .bounds
             .is_none_or(|old| old.width != bounds.width || old.height != bounds.height);
         if self.bounds != Some(bounds) || target_changed {
-            let placed = unsafe {
-                SetWindowPos(
-                    window,
-                    HWND_TOPMOST,
-                    bounds.x,
-                    bounds.y,
-                    bounds.width,
-                    bounds.height,
-                    SWP_NOACTIVATE,
-                )
-            };
-            if placed == 0 {
+            if !place(window, bounds) {
                 self.target = None;
                 self.bounds = None;
-                unsafe { ShowWindow(window, SW_HIDE) };
+                hide(window);
                 return;
             }
             self.bounds = Some(bounds);
@@ -263,19 +240,7 @@ impl State {
                     self.dpi,
                 )
                 .min(bounds.width.min(bounds.height));
-                let region = unsafe {
-                    CreateRoundRectRgn(
-                        0,
-                        0,
-                        bounds.width + 1,
-                        bounds.height + 1,
-                        diameter,
-                        diameter,
-                    )
-                };
-                if !region.is_null() && unsafe { SetWindowRgn(window, region, 1) } == 0 {
-                    unsafe { DeleteObject(region) };
-                }
+                round(window, bounds.width, bounds.height, diameter);
                 invalidate(window);
             }
         }
@@ -288,7 +253,7 @@ impl State {
         let previous = self.fullscreen;
         let display = self.target.and_then(|target| self.displays.get(target));
         self.fullscreen = fullscreen::tracked_window(window, display, previous, new_display);
-        let suppressed = !self.fullscreen.is_null();
+        let suppressed = !is_none(self.fullscreen);
         let visible = self.bounds.is_some() && !suppressed;
         let changed = fullscreen::show(window, visible);
         if self.keep_above_taskbar && visible && changed.is_some() {
@@ -303,8 +268,8 @@ impl State {
                 focus_preserved,
             });
         }
-        if suppressed && previous.is_null() && self.press.is_some() {
-            self.release_pointer(window);
+        if suppressed && is_none(previous) && self.press.is_some() {
+            self.let_go(window);
             self.reflow(window);
         }
     }
@@ -314,17 +279,9 @@ impl State {
         if self.hovered || self.press.is_some() || self.layout.trigger != Trigger::Hover {
             return;
         }
-        let mut track = TRACKMOUSEEVENT {
-            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-            dwFlags: TME_LEAVE,
-            hwndTrack: window,
-            dwHoverTime: 0,
-        };
-        unsafe {
-            self.hovered = TrackMouseEvent(&mut track) != 0;
-            if self.hovered {
-                SetTimer(window, HOVER_TIMER, HOVER_DELAY_MS, None);
-            }
+        self.hovered = follow_pointer(window);
+        if self.hovered {
+            set_timer(window, HOVER_TIMER, HOVER_DELAY_MS);
         }
     }
 
@@ -339,7 +296,7 @@ impl State {
     }
 
     fn down(&mut self, window: HWND) {
-        unsafe { KillTimer(window, HOVER_TIMER) };
+        kill_timer(window, HOVER_TIMER);
         if let (Some(at), Some(bounds)) = (cursor(), self.bounds) {
             self.press = Some(Press {
                 start: at,
@@ -349,11 +306,9 @@ impl State {
                 },
                 moving: false,
             });
-            unsafe {
-                SetCapture(window);
-                // A background HWND is only guaranteed capture while the cursor is over it.
-                SetTimer(window, DRAG_TIMER, 16, None);
-            }
+            capture_pointer(window);
+            // A window in the background only surely has the pointer while that is over it.
+            set_timer(window, DRAG_TIMER, 16);
         }
     }
 
@@ -362,8 +317,7 @@ impl State {
             return;
         };
         if !press.moving {
-            let threshold_x = unsafe { GetSystemMetricsForDpi(SM_CXDRAG, self.dpi) }.max(3);
-            let threshold_y = unsafe { GetSystemMetricsForDpi(SM_CYDRAG, self.dpi) }.max(3);
+            let (threshold_x, threshold_y) = drag_distance(self.dpi);
             if (at.x - press.start.x).abs() < threshold_x
                 && (at.y - press.start.y).abs() < threshold_y
             {
@@ -399,20 +353,16 @@ impl State {
         }
     }
 
-    fn release_pointer(&mut self, window: HWND) {
+    fn let_go(&mut self, window: HWND) {
         self.press = None;
-        unsafe {
-            KillTimer(window, DRAG_TIMER);
-            if GetCapture() == window {
-                ReleaseCapture();
-            }
-        }
+        kill_timer(window, DRAG_TIMER);
+        release_pointer(window);
     }
 
     fn up(&mut self, window: HWND) {
         self.motion(window);
         let Some(press) = self.press else { return };
-        self.release_pointer(window);
+        self.let_go(window);
         let (Some(bounds), Some(target)) = (self.bounds, self.target) else {
             return;
         };
@@ -470,89 +420,65 @@ fn measured_cost_width(label: &str, dpi: u32) -> Option<i32> {
         .map(|width| width + px(20, dpi) + px(6, dpi) + px(2, dpi))
 }
 
-unsafe extern "system" fn window_proc(
-    window: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    unsafe {
-        popup_message::<State>(window, message, wparam, lparam, |state| {
-            match message {
-                LAYOUT_CHANGED => {
-                    // The pointer stays anchored when a drag crosses a DPI boundary.
-                    state.displays = displays();
-                    state.target = None;
-                    if state.press.is_some_and(|press| press.moving) {
-                        state.motion(window);
-                    } else {
-                        state.reflow(window);
-                    }
+impl Handler for State {
+    fn handle(&mut self, window: HWND, message: Message) -> bool {
+        match message {
+            Message::LayoutChanged => {
+                // The pointer stays anchored when a drag crosses a DPI boundary.
+                self.displays = displays();
+                self.target = None;
+                if self.press.is_some_and(|press| press.moving) {
+                    self.motion(window);
+                } else {
+                    self.reflow(window);
                 }
-                fullscreen::VISIBILITY_CHANGED => {
-                    state.sync_visibility(window, false);
-                    if state.keep_above_taskbar {
-                        taskbar::nudge(window);
-                    }
-                }
-                WM_TIMER if wparam == fullscreen::PAUSE_CHECK_TIMER => {
-                    state.sync_visibility(window, false);
-                    if state.keep_above_taskbar {
-                        taskbar::nudge(window);
-                    }
-                }
-                WM_TIMER if wparam == taskbar::TIMER => taskbar::settled(window),
-                WM_TIMER if wparam == DRAG_TIMER => {
-                    let button = if GetSystemMetrics(SM_SWAPBUTTON) == 0 {
-                        VK_LBUTTON
-                    } else {
-                        VK_RBUTTON
-                    };
-                    if GetAsyncKeyState(i32::from(button)) < 0 {
-                        state.motion(window);
-                    } else {
-                        state.up(window);
-                    }
-                }
-                WM_TIMER if wparam == HOVER_TIMER => {
-                    KillTimer(window, HOVER_TIMER);
-                    state.preview();
-                }
-                WM_LBUTTONDOWN => state.down(window),
-                WM_MOUSEMOVE => {
-                    state.hover(window);
-                    state.motion(window);
-                }
-                WM_MOUSELEAVE => {
-                    state.hovered = false;
-                    KillTimer(window, HOVER_TIMER);
-                }
-                WM_LBUTTONUP => state.up(window),
-                WM_CANCELMODE => {
-                    state.release_pointer(window);
-                    state.reflow(window);
-                }
-                WM_CAPTURECHANGED if state.press.is_some() => {
-                    state.release_pointer(window);
-                    state.reflow(window);
-                }
-                WM_PAINT => paint(window, |dc| {
-                    if let (Some(bounds), Some(data)) = (state.bounds, &state.data) {
-                        draw(
-                            dc,
-                            bounds.width,
-                            bounds.height,
-                            state.dpi,
-                            state.layout.content(),
-                            &state.label,
-                            data,
-                        );
-                    }
-                }),
-                _ => return false,
             }
-            true
-        })
+            Message::VisibilityChanged => {
+                self.sync_visibility(window, false);
+                if self.keep_above_taskbar {
+                    taskbar::nudge(window);
+                }
+            }
+            Message::Timer(taskbar::TIMER) => taskbar::settled(window),
+            Message::Timer(DRAG_TIMER) if button_held() => self.motion(window),
+            Message::Timer(DRAG_TIMER) | Message::Released => self.up(window),
+            Message::Timer(HOVER_TIMER) => {
+                kill_timer(window, HOVER_TIMER);
+                self.preview();
+            }
+            Message::Pressed => self.down(window),
+            Message::Moved { .. } => {
+                self.hover(window);
+                self.motion(window);
+            }
+            Message::Left => {
+                self.hovered = false;
+                kill_timer(window, HOVER_TIMER);
+            }
+            Message::Cancelled => {
+                self.let_go(window);
+                self.reflow(window);
+            }
+            Message::PointerLost if self.press.is_some() => {
+                self.let_go(window);
+                self.reflow(window);
+            }
+            Message::Paint => paint(window, |dc| {
+                if let (Some(bounds), Some(data)) = (self.bounds, &self.data) {
+                    draw(
+                        dc,
+                        bounds.width,
+                        bounds.height,
+                        self.dpi,
+                        self.layout.content(),
+                        &self.label,
+                        data,
+                    );
+                }
+            }),
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -580,7 +506,6 @@ fn draw(dc: HDC, width: i32, height: i32, dpi: u32, content: Content, label: &st
         return;
     }
     if matches!(content, Content::Icon | Content::Drawn) {
-        unsafe { SetBkMode(dc, TRANSPARENT as i32) };
         text(
             dc,
             &Font::new(scale(13), 700),
@@ -607,7 +532,6 @@ fn draw(dc: HDC, width: i32, height: i32, dpi: u32, content: Content, label: &st
         );
     }
     if width > scale(28) {
-        unsafe { SetBkMode(dc, TRANSPARENT as i32) };
         text(
             dc,
             &Font::new(scale(13), 600),
@@ -624,7 +548,8 @@ fn draw(dc: HDC, width: i32, height: i32, dpi: u32, content: Content, label: &st
     }
 }
 
-#[cfg(test)]
+// These need the messages and pictures of Windows.
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

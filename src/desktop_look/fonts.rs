@@ -12,6 +12,8 @@ use skrifa::MetadataProvider;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(all(app, not(windows)))]
+use std::sync::OnceLock;
 
 const BOLD: &str = "bold";
 const DISPLAY: &str = "display";
@@ -227,6 +229,28 @@ pub(crate) fn plain_face(bold: bool, mono: bool) -> FontData {
     let faces = faces.into_iter().flat_map(|(_, faces)| *faces);
     let mut found = faces.filter_map(|face| load(&folder, face));
     found.next().unwrap_or_else(|| FontData::from_static(HACK))
+}
+
+/// Other fonts that have this letter, for the same drawing.
+#[cfg(all(app, not(windows)))]
+pub(crate) fn others_with(letter: char) -> Option<Arc<FontData>> {
+    static EMBEDDED: OnceLock<Vec<Arc<FontData>>> = OnceLock::new();
+    static INSTALLED: OnceLock<super::fallback::Fallback> = OnceLock::new();
+    let embedded = EMBEDDED.get_or_init(|| {
+        let translations = Language::CHOICES.iter().filter_map(|known| known.font());
+        let files = std::iter::once(HACK).chain(translations);
+        files
+            .map(|file| Arc::new(FontData::from_static(file)))
+            .collect()
+    });
+    let has = |font: &&Arc<FontData>| usable(font.bytes(), font.index, letter);
+    embedded.iter().find(has).cloned().or_else(|| {
+        let installed = INSTALLED.get_or_init(|| {
+            let folder = folder().unwrap_or_default();
+            super::fallback::Fallback::new(folder, &[], false, Arc::default())
+        });
+        installed.with(letter).map(Arc::new)
+    })
 }
 
 /// egui panics on a face it cannot parse, so this reads the face the same way first and

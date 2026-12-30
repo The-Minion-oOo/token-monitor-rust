@@ -747,6 +747,7 @@ pub(super) mod tests {
 
     #[test]
     fn report_lists_generated_state_in_a_fixed_format() {
+        let (platform, name) = (system::PLATFORM, system::NAME);
         let now = Utc.with_ymd_and_hms(2026, 3, 4, 12, 0, 0).unwrap();
         let config = config(Path::new("generated"));
         let hub = State::default();
@@ -812,8 +813,8 @@ appVersion: {version}
 appRuntime: rust-desktop
 tokscaleVersion: 4.25.0
 tokscaleSource: custom
-platform: win32
-osName: Windows
+platform: {platform}
+osName: {name}
 osVersion: 10.0.26300
 architecture: {architecture}
 languageSetting: auto

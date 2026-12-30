@@ -1057,6 +1057,7 @@ pub(super) mod tests {
     use super::*;
     pub(in crate::windows) use crate::desktop_look::rows::clicked as frame;
 
+    #[cfg(windows)]
     #[test]
     fn network_folders_are_cleaned_without_opening_the_share() {
         for (saved, clean) in [
@@ -1079,19 +1080,24 @@ pub(super) mod tests {
 
     #[test]
     fn existing_path_and_its_children_are_covered_only_for_that_tool() {
-        let default = PathBuf::from(r"C:\Example\Codex\sessions");
-        let extra = PathBuf::from(r"C:\Backup\sessions");
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        let default = PathBuf::from(root).join("Example/Codex/sessions");
+        let extra = PathBuf::from(root).join("Backup/sessions");
         let defaults = [(Tool::Codex, default.clone())];
         let extras = [extra.clone()];
         for path in [
             default.join("2026"),
             extra.clone(),
-            PathBuf::from(r"c:\backup\SESSIONS\extra"),
+            if cfg!(windows) {
+                PathBuf::from(r"c:\backup\SESSIONS\extra")
+            } else {
+                extra.join("extra")
+            },
         ] {
             assert!(is_covered(&defaults, Tool::Codex, &path, &extras));
             assert!(!is_covered(&defaults, Tool::Claude, &path, &[]));
         }
-        let other = PathBuf::from(r"C:\Backup\sessions-old");
+        let other = PathBuf::from(root).join("Backup/sessions-old");
         let mut folders = vec![extra, other.clone()];
         remove_children(&mut folders, Path::new(r"c:\backup\sessions"));
         assert_eq!(folders, [other]);

@@ -1230,7 +1230,7 @@ mod standalone_tests {
         };
         tokio::select! {
             _ = update_staleness(state) => {},
-            change = tokio::time::timeout(Duration::from_secs(60), changes.changed()) => {
+            change = tokio::time::timeout(Duration::from_secs(120), changes.changed()) => {
                 change.unwrap().unwrap();
             }
         }

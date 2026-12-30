@@ -640,7 +640,7 @@ mod failure_tests {
             root.path().join("tokscale-managed")
         );
 
-        #[cfg(app)]
+        #[cfg(windows)]
         {
             let full = source.canonicalize().unwrap();
             assert!(same_folder(&full, &source));

@@ -376,6 +376,7 @@ impl Profiles {
 mod tests {
     use super::*;
     use crate::desktop_look::rows::clicked;
+    use crate::platform::testing::stand_in;
 
     struct Fixture {
         root: tempfile::TempDir,
@@ -398,10 +399,11 @@ mod tests {
         }
 
         /// Starts a sign-in with a stand-in for Codex.
-        fn sign_in(&mut self, does: &str) {
+        fn sign_in(&mut self, [batch, shell]: [&str; 2]) {
             let exe = self.root.path().join("codex.cmd");
-            let script = format!("@echo off\r\necho %*>\"%~dp0args.txt\"\r\n{does}\r\n");
-            fs::write(&exe, script).unwrap();
+            let batch = format!("echo %*>\"%~dp0args.txt\"\r\n{batch}");
+            let shell = format!("echo \"$*\" > \"$here/args.txt\"\n{shell}");
+            stand_in(&exe, &batch, &shell);
             self.profiles.sign_in(move || Some(exe), None, &self.ctx);
         }
 
@@ -432,12 +434,19 @@ mod tests {
         }
     }
 
-    const SIGNS_IN: &str = "echo Starting local login server on http://localhost:1455.\r\n\
-        echo https://auth.openai.com/oauth/authorize?state=fixture 1>&2\r\n\
-        echo {\"tokens\":\"fixture-token\"}>\"%CODEX_HOME%\\auth.json\"";
+    const SIGNS_IN: [&str; 2] = [
+        "echo Starting local login server on http://localhost:1455.\r\n\
+         echo https://auth.openai.com/oauth/authorize?state=fixture 1>&2\r\n\
+         echo {\"tokens\":\"fixture-token\"}>\"%CODEX_HOME%\\auth.json\"",
+        "echo Starting local login server on http://localhost:1455.\n\
+         echo 'https://auth.openai.com/oauth/authorize?state=fixture' >&2\n\
+         echo '{\"tokens\":\"fixture-token\"}' > \"$CODEX_HOME/auth.json\"",
+    ];
     /// Prints the link and stays until it is ended.
-    const WAITS: &str =
-        "echo https://auth.openai.com/oauth/authorize?state=fixture 1>&2\r\n:a\r\ngoto a";
+    const WAITS: [&str; 2] = [
+        "echo https://auth.openai.com/oauth/authorize?state=fixture 1>&2\r\n:a\r\ngoto a",
+        "echo 'https://auth.openai.com/oauth/authorize?state=fixture' >&2\nsleep 60",
+    ];
 
     #[test]
     fn a_sign_in_adds_an_account_in_a_folder_of_its_own() {
@@ -478,16 +487,11 @@ mod tests {
     fn review_a_a_successful_login_is_signed_out_when_saving_the_profile_fails() {
         let root = tempfile::tempdir().unwrap();
         let exe = root.path().join("codex.cmd");
-        fs::write(
+        stand_in(
             &exe,
-            concat!(
-                "@echo off\r\n",
-                "echo %*>>\"%~dp0args.txt\"\r\n",
-                "echo %CODEX_HOME%>>\"%~dp0homes.txt\"\r\n",
-                "exit /b 0\r\n",
-            ),
-        )
-        .unwrap();
+            "echo %*>>\"%~dp0args.txt\"\r\necho %CODEX_HOME%>>\"%~dp0homes.txt\"\r\nexit /b 0",
+            "echo \"$*\" >> \"$here/args.txt\"\necho \"$CODEX_HOME\" >> \"$here/homes.txt\"",
+        );
         let login_root = root.path().join("accounts");
         let mut login = Login::start(
             move || Some(exe),
@@ -527,7 +531,10 @@ mod tests {
     #[test]
     fn an_unfinished_sign_in_leaves_no_folder() {
         let mut test = Fixture::new();
-        test.sign_in("echo Codex says no\r\necho x>\"%CODEX_HOME%\\auth.json\"\r\nexit /b 1");
+        test.sign_in([
+            "echo Codex says no\r\necho x>\"%CODEX_HOME%\\auth.json\"\r\nexit /b 1",
+            "echo Codex says no\necho x > \"$CODEX_HOME/auth.json\"\nexit 1",
+        ]);
         assert!(!test.end());
         assert_eq!(test.profiles.message, Some(FAILED));
         assert!(test.profiles.beside().is_empty() && test.folders().is_empty());
@@ -569,7 +576,7 @@ mod tests {
     fn a_sign_in_takes_only_so_long_and_links_only_to_its_page() {
         let test = Fixture::new();
         let exe = test.root.path().join("codex.cmd");
-        fs::write(&exe, format!("@echo off\r\n{WAITS}")).unwrap();
+        stand_in(&exe, WAITS[0], WAITS[1]);
         let stop = AtomicBool::new(false);
         let ended = run(&exe, test.root.path(), None, Duration::ZERO, &stop, &|_| ());
         assert_eq!(ended.err(), Some("The sign-in took too long. Try again."));

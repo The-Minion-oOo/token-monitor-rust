@@ -134,3 +134,43 @@ pub(in crate::windows) fn place_cursor(at: (i32, i32)) {
 pub(super) fn placed_cursor() -> Option<(i32, i32)> {
     *PLACED.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// What a small window of the app is told.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::windows) enum Message {
+    /// The displays or their scale changed.
+    LayoutChanged,
+    /// Another window can fill a display now, or no longer.
+    VisibilityChanged,
+    Timer(usize),
+    /// The pointer moved in the window, with its main button `held` or not.
+    Moved {
+        held: bool,
+    },
+    Left,
+    /// A step of the wheel is [`WHEEL_STEP`].
+    Wheel(i16),
+    Pressed,
+    Released,
+    Cancelled,
+    /// Another window has the pointer now.
+    PointerLost,
+    Paint,
+    Locked(bool),
+    Dark(bool),
+}
+
+pub(in crate::windows) const WHEEL_STEP: i32 = 120;
+
+/// Whether nobody can see the windows now.
+#[derive(Default)]
+pub(in crate::windows) struct Unseen {
+    pub locked: bool,
+    pub dark: bool,
+}
+
+impl Unseen {
+    pub fn is_now(&self) -> bool {
+        self.locked || self.dark
+    }
+}

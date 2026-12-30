@@ -273,6 +273,7 @@ fn installed(families: &str) -> Option<[Arc<FontData>; 2]> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn an_installed_font_is_found_by_its_name() {
         let [regular, bold] = installed("No Such Font, 'segoe ui'").unwrap();
@@ -293,6 +294,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_font_in_use_is_not_read_again() {
         let root = tempfile::tempdir().unwrap();

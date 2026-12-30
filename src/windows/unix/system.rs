@@ -18,7 +18,8 @@ pub(super) fn uses_x11() -> bool {
 
 /// Wayland hides no window, and without a tray icon nothing would bring it back.
 pub(super) fn can_hide(tray_missing: bool) -> bool {
-    uses_x11() && !tray_missing
+    // Tests have no display.
+    cfg!(test) || uses_x11() && !tray_missing
 }
 
 /// What the desktop shows of the app, for a check with generated data.

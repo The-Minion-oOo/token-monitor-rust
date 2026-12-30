@@ -11,8 +11,8 @@ from fontTools.ttLib import TTFont
 
 
 FONTS = {
-    'tc': (1, '年月日', 'dce08bd4fd91aa8aa76ed8fea4b694c2dfb8550f67871e326843212ddbeb88b4'),
-    'sc': (2, '年月日', '2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b'),
+    'tc': (1, '年月日一二三四五六七八九十', 'dce08bd4fd91aa8aa76ed8fea4b694c2dfb8550f67871e326843212ddbeb88b4'),
+    'sc': (2, '年月日一二三四五六七八九十', '2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b'),
     'kr': (3, '년월일', '6bcb2a0703aa137e874fc2dffa85f6c21ba9a67fa329e81b8c801663af7e992a'),
     'jp': (4, '年月日', '68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5'),
 }
@@ -63,8 +63,10 @@ def main():
     parser.add_argument('source', type=Path)
     parser.add_argument('catalog', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--also', type=Path, action='append', default=[],
+                        help='another file with rows of the same seven languages')
     args = parser.parse_args()
-    rows = translations(args.catalog)
+    rows = [row for source in (args.catalog, *args.also) for row in translations(source)]
     args.output.mkdir(parents=True, exist_ok=True)
     for tag, (column, dates, expected) in FONTS.items():
         chars = {ord(ch) for ch in dates + ''.join(row[column] for row in rows) if ord(ch) >= 0x2E80}

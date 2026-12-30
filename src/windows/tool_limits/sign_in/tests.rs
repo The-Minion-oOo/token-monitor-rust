@@ -144,12 +144,7 @@ fn a_minimax_key_goes_to_the_region_its_variables_name() {
 fn a_sign_in_behind_a_link_is_not_read() {
     let link = |link: &Path, target: &Path| {
         fs::create_dir_all(link.parent().unwrap()).unwrap();
-        let made = std::process::Command::new("cmd")
-            .args(["/d", "/c", "mklink", "/J"])
-            .args([link, target])
-            .output()
-            .unwrap();
-        assert!(made.status.success());
+        crate::platform::testing::link_folder(target, link);
     };
     let real = Computer::new();
     real.write(".factory/.env", "FACTORY_API_KEY=fixture-key");
@@ -157,9 +152,14 @@ fn a_sign_in_behind_a_link_is_not_read() {
     assert!(real.key(Source::Factory).is_ok());
 
     let linked = Computer::new();
-    let at = |path: &str| linked.home.path().join(path.replace('/', "\\"));
+    let at = |path: &str| {
+        linked
+            .home
+            .path()
+            .join(path.replace('/', std::path::MAIN_SEPARATOR_STR))
+    };
     link(&at(".factory"), &real.home.path().join(".factory"));
-    link(&at("AppData/Local"), real.home.path());
+    link(&at(crate::platform::LOCAL_FOLDER), real.home.path());
     let workbuddy = Source::Web(web::Provider::WorkBuddyCn);
     assert_eq!(linked.key(Source::Factory), Err(Error::NoSignIn));
     // The marker behind the link isn't looked at. Read there it would say signed out.

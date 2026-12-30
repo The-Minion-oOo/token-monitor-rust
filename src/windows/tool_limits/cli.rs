@@ -451,7 +451,7 @@ pub(in crate::windows) fn run_with(
 mod tests {
     use super::*;
 
-    #[cfg(app)]
+    #[cfg(windows)]
     #[test]
     fn a_cli_finds_the_program_that_opens_the_browser() {
         let mut find = command(Path::new("where.exe"), &[]).unwrap();

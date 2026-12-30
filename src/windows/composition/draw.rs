@@ -4,14 +4,12 @@ use super::{Mark, Part, Size, Text, Typeface};
 use crate::desktop_look::marks;
 use crate::windows::{
     appearance::Palette,
-    surface::{Face, Font, coverage},
+    surface::{Face, Font, HDC, coverage},
 };
 use eframe::egui::{self, Color32};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-#[cfg(windows)]
-use windows_sys::Win32::Graphics::Gdi::HDC;
 
 /// The colour of text and bars, and how strong they are.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -311,7 +309,6 @@ impl Picture {
     }
 
     /// Draws the picture on a plain background.
-    #[cfg(windows)]
     pub fn paint(&self, dc: HDC, x: i32, y: i32, background: Color32) {
         let mixed: Vec<[u8; 4]> = self
             .pixels

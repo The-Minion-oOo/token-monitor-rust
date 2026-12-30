@@ -120,7 +120,7 @@ impl Limits {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use crate::platform::testing::stand_in;
     use std::time::Instant;
 
     #[test]
@@ -128,15 +128,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let exe = root.path().join("claude.cmd");
         let command = Command::stand_in(root.path().join("probe"), exe.clone());
-        let go = |script: &str, limit: Duration, cancel: bool| {
-            fs::write(&exe, format!("@echo off\r\n{script}\r\n")).unwrap();
+        let go = |[batch, shell]: [&str; 2], limit: Duration, cancel: bool| {
+            stand_in(&exe, batch, shell);
             run(&command, root.path(), limit, &AtomicBool::new(cancel))
         };
         let long = Duration::from_secs(20);
-        let asked = r#"if "%1 %2"=="auth login" (exit /b 0) else (exit /b 1)"#;
+        let asked = [
+            r#"if "%1 %2"=="auth login" (exit /b 0) else (exit /b 1)"#,
+            r#"[ "$1 $2" = "auth login" ]"#,
+        ];
         assert_eq!(go(asked, long, false), Ok(()));
-        assert_eq!(go("exit /b 1", long, false), Err(FAILED));
-        let waits = "ping -n 30 127.0.0.1 >nul";
+        assert_eq!(go(["exit /b 1", "exit 1"], long, false), Err(FAILED));
+        let waits = ["ping -n 30 127.0.0.1 >nul", "sleep 30"];
         let begun = Instant::now();
         assert_eq!(go(waits, long, true), Err("The sign-in was cancelled."));
         let short = Duration::from_millis(100);

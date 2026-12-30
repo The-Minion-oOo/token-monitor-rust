@@ -1,10 +1,9 @@
 mod cards;
 mod geometry;
-#[cfg(windows)]
+#[cfg_attr(not(windows), path = "unix/glass.rs")]
 mod glass;
 mod hover;
 mod items;
-#[cfg_attr(not(windows), path = "unix/dock.rs")]
 mod native;
 mod places;
 mod rail_motion;

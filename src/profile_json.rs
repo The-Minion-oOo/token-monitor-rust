@@ -42,7 +42,15 @@ pub(crate) fn lock_directory(path: &Path, name: &str) -> io::Result<DirectoryLoc
 
 pub(crate) fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match read_limited(path, FILE_LIMIT) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        // Unix has a word of its own for a file in the place of a folder.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(T::default())
+        }
         result => result,
     }
 }

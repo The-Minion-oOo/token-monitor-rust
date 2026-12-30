@@ -479,7 +479,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&lower, &fixture.project("/home/me/App")));
         let key = |path: &str| spell(path).unwrap().1;
         assert_eq!(key(r"\\server\share\Tools"), key("//SERVER/share/tools/"));
-        #[cfg(app)]
+        #[cfg(windows)]
         {
             let app = key("//wsl.localhost/ubuntu/home/me/App");
             assert_eq!(key(r"\\wsl$\Ubuntu\home\me\App"), app);

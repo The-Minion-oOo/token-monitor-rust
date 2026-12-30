@@ -1,16 +1,14 @@
-//! The rolling digits of a row, drawn by Windows.
+//! The rolling digits of a row.
 
 use super::super::items::Cell;
 use super::{Style, Value};
 use crate::windows::{
     display_options::Numbers,
     number_roll::{GLYPH, WAVE, native_frame},
-    surface::{Font, text},
+    surface::{Font, HDC, RECT, clip, text},
 };
 use eframe::egui::Color32;
 use std::time::Instant;
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::{HDC, IntersectClipRect, RestoreDC, SaveDC};
 
 struct Change {
     from: Value,
@@ -200,12 +198,8 @@ impl Canvas<'_> {
             .max(new.len())
             .saturating_sub(unchanged + 1)
             .max(1);
-        let safe = unsafe { SaveDC(self.dc) };
-        if safe == 0 {
-            return false;
-        }
-        let b = self.bounds;
-        unsafe { IntersectClipRect(self.dc, b.left, b.top, b.right, b.bottom) };
+        let clip = clip(self.dc);
+        clip.to(self.bounds);
         for &(glyph, range) in new.iter().take(unchanged) {
             self.glyph(glyph, range, 0.0, 1.0);
         }
@@ -218,7 +212,6 @@ impl Canvas<'_> {
                 }
             }
         }
-        unsafe { RestoreDC(self.dc, safe) };
         true
     }
 

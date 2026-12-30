@@ -18,8 +18,7 @@ pub(super) struct POINT {
     pub(super) y: i32,
 }
 
-/// No window, for a test that draws without one.
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 pub(super) const NO_WINDOW: HWND = std::ptr::null_mut();
-#[cfg(all(test, not(windows)))]
+#[cfg(not(windows))]
 pub(super) const NO_WINDOW: HWND = 0;

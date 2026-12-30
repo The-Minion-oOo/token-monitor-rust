@@ -233,6 +233,15 @@ impl Fallback {
         }
     }
 
+    /// The first installed font that has this letter.
+    #[cfg(all(app, not(windows)))]
+    pub(super) fn with(&self, letter: char) -> Option<FontData> {
+        let mut fonts = (0..self.fonts.len()).filter_map(|index| self.font(index));
+        fonts
+            .find(|font| usable(font.bytes(), font.index, letter))
+            .cloned()
+    }
+
     fn font(&self, index: usize) -> Option<&FontData> {
         let (face, font) = &self.fonts[index];
         font.get_or_init(|| self.open(*face)).as_ref()

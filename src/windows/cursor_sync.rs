@@ -633,6 +633,7 @@ impl Job {
             "LOCALAPPDATA",
             "TEMP",
             "TMP",
+            "TMPDIR",
         ] {
             command.env(name, home);
         }

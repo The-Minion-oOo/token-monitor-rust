@@ -1,11 +1,14 @@
 mod display_id;
 pub(super) mod fullscreen;
+mod host;
 pub(super) mod seen;
 mod shared;
 pub(super) mod taskbar;
 
+pub(super) use host::*;
 pub(super) use shared::{
-    Display, Rect, in_front, place_cursor, px, select_display, set_animations,
+    Display, Message, Rect, Unseen, WHEEL_STEP, in_front, place_cursor, px, select_display,
+    set_animations,
 };
 use shared::{chosen_animations, placed_cursor};
 
@@ -15,7 +18,9 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, SIZE, WPARAM};
+pub(super) use windows_sys::Win32::Foundation::{POINT, RECT};
+pub(super) use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -281,6 +286,10 @@ impl Canvas {
                 height,
             })
         }
+    }
+
+    pub fn dc(&self) -> HDC {
+        self.dc
     }
 
     /// The same bytes to change before the picture goes to a window with transparency.
@@ -576,7 +585,6 @@ pub(super) fn coverage(font: &Font, label: &str, width: i32, height: i32) -> Opt
         right: width,
         bottom: height,
     };
-    unsafe { SetBkMode(canvas.dc, TRANSPARENT as i32) };
     text(canvas.dc, font, bounds, label, Color32::WHITE, false);
     let pixels = canvas.pixels().as_chunks::<4>().0.iter();
     Some(pixels.map(|pixel| pixel[1]).collect())
@@ -595,6 +603,7 @@ pub(super) fn text(
     if wide.is_empty() {
         return;
     }
+    unsafe { SetBkMode(dc, TRANSPARENT as i32) };
     let align = if center { DT_CENTER } else { DT_LEFT };
     if font.natural && soft_text(dc, font, bounds, &wide, color, align) {
         return;
