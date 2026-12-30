@@ -260,7 +260,7 @@ def main():
     args = parser.parse_args()
     scanner = args.scanner.resolve()
     if hashlib.sha256(scanner.read_bytes()).hexdigest() != databases.SCANNER_SHA256:
-        raise SystemExit('Use the pinned Tokscale 4.27.1 scanner.')
+        raise SystemExit('Use the pinned Tokscale scanner.')
     tests = TESTS if args.earlier_scanner is None else (*TESTS, EARLIER)
     test = build_test()
     for module in (databases, desktop, ide, regional):

@@ -19,7 +19,7 @@ from windows_baseline import RenderEvents, port_for_run, repeat_until, roots_and
 from windows_model_pricing import fetch, periods
 
 
-SCANNER_SHA256 = '063a436e8cdc7b62ca01fd0b33f9acf8e8a5886fcf46a0a3eff470c5ffb5cecd'
+SCANNER_SHA256 = '0d04c11f7cef1871675a4710372a3c5a0007a6bd1beb2ea172832367732d1bc0'
 REFERENCE_HEAD = 'ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4'
 REFERENCE_FILES = {
     'src/shared/history.js': '331e2847011436c5f4c0b4e1e86eae3b9319db27',

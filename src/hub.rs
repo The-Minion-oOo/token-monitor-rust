@@ -1216,10 +1216,12 @@ async fn remove_device(
 mod standalone_tests {
     use super::*;
 
-    /// Waits for the change that the first age check makes.
-    pub(super) async fn next_age_check(
+    /// Checks ages until the snapshot is as expected. A running Hub can get there first with its own
+    /// check.
+    pub(super) async fn check_ages_until(
         latest: watch::Sender<LatestSnapshot>,
         uploads: Arc<Mutex<uploads::Uploads>>,
+        expected: impl FnMut(&LatestSnapshot) -> bool,
     ) {
         let mut changes = latest.subscribe();
         let state = ServerState {
@@ -1230,7 +1232,7 @@ mod standalone_tests {
         };
         tokio::select! {
             _ = update_staleness(state) => {},
-            change = tokio::time::timeout(Duration::from_secs(120), changes.changed()) => {
+            change = tokio::time::timeout(Duration::from_secs(120), changes.wait_for(expected)) => {
                 change.unwrap().unwrap();
             }
         }
@@ -1270,7 +1272,13 @@ mod standalone_tests {
             &uploads::Uploads::default()
         ));
         let latest = watch::Sender::new(latest);
-        next_age_check(latest.clone(), Arc::default()).await;
+        check_ages_until(latest.clone(), Arc::default(), |latest| {
+            latest
+                .frame
+                .as_ref()
+                .is_some_and(|frame| frame.day >= today)
+        })
+        .await;
         // A day can start while this runs.
         let day = latest.borrow().frame.as_ref().unwrap().day;
         assert!((today..=Local::now().date_naive()).contains(&day));
@@ -1557,16 +1565,19 @@ mod tests {
             sessions: vec![],
         };
         hub.publish_and_wait(&snapshot, Utc::now(), false);
+        let stale = |latest: &LatestSnapshot| {
+            latest.frame.as_ref().unwrap().published.stats["devices"][0]["stale"].clone()
+        };
+        assert_eq!(stale(&hub.latest.borrow()), false);
         hub.latest.send_modify(|latest| {
             latest.local.as_mut().unwrap().1.at -= TimeDelta::minutes(20);
         });
-        let stale = || {
-            hub.latest.borrow().frame.as_ref().unwrap().published.stats["devices"][0]["stale"]
-                .clone()
-        };
-        assert_eq!(stale(), false);
-        super::standalone_tests::next_age_check(hub.latest.clone(), Arc::clone(&hub.uploads)).await;
-        assert_eq!(stale(), true);
+        super::standalone_tests::check_ages_until(
+            hub.latest.clone(),
+            Arc::clone(&hub.uploads),
+            |latest| stale(latest) == true,
+        )
+        .await;
     }
 
     #[test]
