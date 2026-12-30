@@ -26,8 +26,10 @@ const PAYMENTS: usize = 3;
 /// The services named below the total.
 const NAMED: usize = 4;
 const MONTHS: u32 = 12;
-const HEAD: f32 = 46.0;
-const ROW: f32 = 40.0;
+const HEAD: f32 = 47.0;
+const ROW: f32 = 39.0;
+/// The height of an upcoming payment.
+const PAYMENT: f32 = 45.0;
 /// What a note or a missing account adds to a row.
 const LINE: f32 = 13.0;
 const FOLD: f32 = 31.0;
@@ -250,7 +252,7 @@ fn shares(ui: &mut Ui, data: Data<'_>, scope: Scope) {
         ui.painter().rect_filled(part, corners, color);
         left = part.right() + 2.0;
     }
-    ui.add_space(10.0);
+    ui.add_space(7.0);
     let small = font(ui, 9.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(11.0, 5.0);
@@ -403,7 +405,7 @@ fn worth(ui: &mut Ui, data: Data<'_>, scope: Scope) {
     let look = Look::of(ui);
     let language = desktop_locale::language(ui);
     let small = font(ui, 9.0);
-    let area = line(ui, scaled(ui, 36.0));
+    let area = line(ui, scaled(ui, 43.0));
     let color = if value.multiple() >= 1.0 {
         Palette::workspace(ui).success()
     } else {
@@ -461,13 +463,14 @@ fn payments(ui: &mut Ui, data: Data<'_>, press: &mut Option<Press>) {
     head(ui, "Upcoming renewals", &meta, false);
     ui.add_space(GAP);
     upcoming::runway(ui, entries, data);
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     for entry in entries.iter().take(PAYMENTS) {
         let edge = Stroke::new(1.0, Look::of(ui).line(0.06));
-        let top = ui.cursor().top();
+        let top = ui.cursor().top() + 0.5;
         ui.painter().hline(ui.max_rect().x_range(), top, edge);
+        ui.add_space(1.0);
         let id = ("subscriptions-payment", entry.record);
-        let row = drawer::click_row(ui, id, ROW - 1.0, "");
+        let row = drawer::click_row(ui, id, PAYMENT, "");
         let area = row.rect.shrink2(drawer::INSET);
         let name = paint_payment(ui, area, entry, true, [11.0, 9.0, 12.0], data);
         row.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
@@ -475,7 +478,7 @@ fn payments(ui: &mut Ui, data: Data<'_>, press: &mut Option<Press>) {
             *press = Some(Press::Open(entry.record));
         }
     }
-    ui.add_space(GAP);
+    ui.add_space(4.5);
 }
 
 /// One service: what it costs, and each of its records.

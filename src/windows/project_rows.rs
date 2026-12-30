@@ -84,9 +84,8 @@ impl Row<'_> {
         };
         let metrics_width =
             (measure(ui, count.clone()).max(measure(ui, cost.clone())) + 4.0).min(width * 0.5);
-        // A device sits two pixels closer to its bar than a project.
-        let closer = if self.system.is_some() { 2.0 } else { 0.0 };
-        let height = heading_height(ui) - closer;
+        const CLOSER: f32 = 3.0;
+        let height = heading_height(ui) - CLOSER;
         let (head, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
         let (track, _) =
             ui.allocate_exact_size(egui::vec2(width, BAR_HEIGHT), egui::Sense::hover());
@@ -130,7 +129,7 @@ impl Row<'_> {
         }
 
         let metrics_rect = Rect::from_min_max(
-            egui::pos2(metrics_left, head.top() + 2.0 - closer / 2.0),
+            egui::pos2(metrics_left, head.top() + 2.0 - CLOSER / 2.0),
             head.max,
         );
         let mut metrics = ui.new_child(
@@ -297,7 +296,7 @@ fn blend_quad(
 }
 
 pub(super) fn detail_step(ui: &Ui) -> f32 {
-    ui.text_style_height(&TextStyle::Small) + 10.0
+    ui.text_style_height(&TextStyle::Small) + 8.0
 }
 
 pub(super) struct Viewport {
@@ -323,7 +322,13 @@ impl Viewport {
     }
 
     fn detail_top(&self, row: usize) -> f32 {
-        (row + 1) as f32 * self.row_step - ROW_FOOTER
+        (row + 1) as f32 * self.row_step - ROW_FOOTER - 4.0
+    }
+
+    /// The line beside the opened details, from top to bottom.
+    pub(super) fn detail_line(&self, parent: usize) -> egui::Rangef {
+        let top = self.detail_top(parent);
+        egui::Rangef::new(top - 3.0, top + self.inserted_height() + 1.0)
     }
 
     fn inserted_height(&self) -> f32 {
@@ -367,7 +372,7 @@ impl Viewport {
     }
 
     pub(super) fn detail_bottom(&self, parent: usize) -> f32 {
-        self.detail_top(parent) + self.inserted_height() + 6.0
+        self.detail_top(parent) + self.inserted_height() + 10.0
     }
 
     pub(super) fn detail_row_top(&self, parent: usize, index: usize) -> f32 {
@@ -380,20 +385,27 @@ pub(super) fn show_share(ui: &mut Ui, share: &Share<'_>, total: u64) {
     let language = desktop_locale::language(ui);
     let mode = detail_tokens::Mode::read(ui);
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let look = Look::of(ui);
+        let body = TextStyle::Body.resolve(ui.style()).size;
+        let text = |text: &str, points: f32, color| {
+            RichText::new(text)
+                .monospace()
+                .size(body * points / 11.0)
+                .color(color)
+        };
         let count = mode.count(share.tokens, language);
-        mode.label(ui, RichText::new(count).monospace().small(), || {
-            format_tokens(share.tokens)
-        });
+        let count = text(&count, 11.0, look.text.gamma_multiply(0.85));
+        mode.label(ui, count, || format_tokens(share.tokens));
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(15.0);
             let (dot, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
-            ui.painter().circle_filled(dot.center(), 3.0, share.color);
+            let center = dot.center() + egui::vec2(1.5, 0.0);
+            ui.painter().circle_filled(center, 3.5, share.color);
             let denominator = u128::from(total.max(1));
             let percent = (u128::from(share.tokens) * 100 + denominator / 2) / denominator;
-            let percent = RichText::new(format!("{}%", language.count(percent)))
-                .monospace()
-                .small();
-            let name = RichText::new(share.label).monospace().small();
+            let percent = format!("{}%", language.count(percent));
+            let percent = text(&percent, 10.0, look.muted.gamma_multiply(0.6));
+            let name = text(share.label, 11.0, look.muted);
             let width = |text: RichText| {
                 egui::WidgetText::from(text)
                     .into_galley(
@@ -526,7 +538,7 @@ mod tests {
     fn viewport_skips_large_hidden_project_and_share_lists() {
         let viewport = Viewport::new(60.0, 25.0, 10_000, Some((200, 1_000)));
         assert_eq!(viewport.row_top(200), 12_000.0);
-        assert_eq!(viewport.detail_row_top(200, 0), 12_045.0);
+        assert_eq!(viewport.detail_row_top(200, 0), 12_041.0);
         assert_eq!(viewport.row_top(201), 37_060.0);
         assert_eq!(viewport.height(), 625_000.0);
         let before = 1_000.0..1_500.0;

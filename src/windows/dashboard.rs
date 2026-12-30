@@ -301,7 +301,11 @@ impl TrayApp {
         let separate_parts = totals
             .filter(|_| standalone)
             .map(|total| self.dashboard_token_parts(usage, period, &days, total, freshness));
-        let cost = dashboard_price(&range_usage);
+        let cost = dashboard_price(&range_usage).or_else(|| {
+            // The ranges between today and this month have their own reports.
+            let detail = usage.detail_for_period(period, freshness, &self.retained_history_days);
+            dashboard_price(&detail)
+        });
         let status = if range.is_none() {
             details
                 .model_error

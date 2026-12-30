@@ -1,4 +1,4 @@
-mod date_tabs;
+pub(super) mod date_tabs;
 pub(super) mod model_rows;
 pub(super) mod session_rows;
 pub(super) mod tool_rows;

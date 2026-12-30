@@ -654,6 +654,13 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                     };
                     Action::SyncMethod(sync_settings::Method::Host, Some(port))
                 }
+                line if line.starts_with("cursor ") => {
+                    let mut at = line.split_ascii_whitespace().skip(1).map(str::parse);
+                    if let (Some(Ok(x)), Some(Ok(y))) = (at.next(), at.next()) {
+                        surface::place_cursor((x, y));
+                    }
+                    continue;
+                }
                 "pointer off" => Action::Pointer(None),
                 line if line.starts_with("pointer ") => {
                     let Some(pointer) = TestPointer::parse(line) else {
@@ -2242,6 +2249,10 @@ impl ProjectView {
                 }
             }
             if let Some((position, _, _)) = &expanded {
+                let line = viewport.detail_line(*position);
+                let line = egui::Rangef::new(origin.y + line.min, origin.y + line.max);
+                let edge = egui::Stroke::new(1.0, Look::of(ui).overlay(0.08));
+                ui.painter().vline(origin.x + 4.5, line, edge);
                 project_rows::draw_rule(
                     ui,
                     egui::Rangef::new(origin.x, origin.x + width),
@@ -4367,6 +4378,25 @@ impl TrayApp {
 
     /// What a page shows below its total.
     fn page_ui(&mut self, ui: &mut Ui, frame: &eframe::Frame, page: Page) {
+        // Lists end just before the scroll bar.
+        let list = matches!(
+            page,
+            Page::Tools
+                | Page::Models
+                | Page::Projects
+                | Page::Devices
+                | Page::Subscriptions
+                | Page::TopUps
+                | Page::ProviderStatus
+        );
+        let mut area = ui.available_rect_before_wrap();
+        area.max.x -= if list { 2.0 } else { 0.0 };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+            self.page_content(ui, frame, page);
+        });
+    }
+
+    fn page_content(&mut self, ui: &mut Ui, frame: &eframe::Frame, page: Page) {
         match page {
             Page::Settings => self.settings_ui(ui, frame),
             Page::Sessions => {

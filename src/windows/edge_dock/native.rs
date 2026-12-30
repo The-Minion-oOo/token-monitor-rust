@@ -1359,7 +1359,8 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     };
     let compact = geometry.compact;
     let font = |points, weight| (size(points), Font::new(size(points), weight));
-    let label = font(9.0, 600);
+    // Windows spaces the bold letters of this size too far apart.
+    let label = font(9.0, 400);
     let value = font(if compact { 11.0 } else { 12.0 }, 600);
     let detail = font(9.5, 400);
     let more = font(if compact { 8.0 } else { 8.5 }, 600).1;
@@ -1380,11 +1381,17 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                  lines: &[(i32, &Font, &str, Color32, Option<usize>)]| {
         let mut top = bounds.start;
         for &(height, font, content, color, field) in lines {
+            // The value stands a little lower in its line, and the detail higher.
+            let down = match field {
+                Some(0) => scale(1),
+                Some(_) => -scale(1),
+                None => 0,
+            };
             let line = RECT {
                 left: rail.x + scale(4),
-                top: top - height / 2,
+                top: top + down - height / 2,
                 right: rail.x + rail.width - scale(4),
-                bottom: top + height + height / 2,
+                bottom: top + down + height + height / 2,
             };
             if let Some(field) = field {
                 state.numbers.draw(
@@ -1418,7 +1425,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         if let Some(provider) = cell.provider {
             let side = scale(if compact { 34 } else { 42 });
             let gap = scale(if compact { 2 } else { 7 });
-            let top = (row.start + row.end - side - gap - value.0) / 2;
+            let top = (row.start + row.end - side - gap - value.0) / 2 + scale(1);
             // A waiting ring keeps its full strength without animations.
             let moves = if cell.waiting {
                 state.turning
@@ -1452,7 +1459,8 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             let working = cell.working.as_deref().filter(|tools| !tools.is_empty());
             let below = working.map_or(0, |_| scale(if compact { 11 } else { 13 }) + gap);
             let height: i32 = texts.iter().map(|line| line.0 + gap).sum();
-            let top = (row.start + row.end - height - below + gap) / 2;
+            let top =
+                (row.start + row.end - height - below + gap) / 2 - working.map_or(0, |_| scale(1));
             lines(row_index, top..row.end, gap, &texts);
             if let Some(tools) = working {
                 let middle = top + height + (below - gap) / 2;
@@ -2531,7 +2539,7 @@ mod tests {
         use chrono::{TimeDelta, Utc};
 
         let font = |points: f32, weight| Font::new(points as i32, weight);
-        let [caption, detail] = [font(9.0, 600), font(9.5, 400)];
+        let [caption, detail] = [font(9.0, 400), font(9.5, 400)];
         let [title, row, small] = [font(16.0, 600), font(14.0, 400), font(12.0, 400)];
         let long = RefCell::new(Vec::new());
         let fits = |language, width: i32, room: i32, text: &str| {

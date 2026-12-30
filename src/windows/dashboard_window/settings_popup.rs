@@ -2,14 +2,19 @@ use super::{
     Action, Background, BenchmarkEvent, Palette, Text, WindowContent, dashboard_dates,
     dashboard_display_mode, dashboard_flow, dashboard_ribbon, desktop_locale, emit_benchmark,
 };
-use crate::desktop_look::rows::note;
-use crate::desktop_look::scaled;
+use crate::desktop_look::rows::{self, note};
+use crate::desktop_look::{Look, bold, icons, scaled};
+use crate::windows::home::date_tabs;
 use crate::windows::limits_view::list;
-use eframe::egui::{self, Align, ComboBox, Layout, Popup, Response, ScrollArea, Sense, Ui};
+use eframe::egui::{self, Align, Layout, Popup, Response, ScrollArea, Sense, Ui};
 use serde::Serialize;
 
 const OUTER_WIDTH: f32 = 320.0;
 const INSET: i8 = 14;
+/// The heights of the lines with a switch, a link and a menu.
+const SWITCH: f32 = 32.0;
+const LINK: f32 = 28.0;
+const SELECT: f32 = 40.6;
 const FRAME_WIDTH: f32 = 2.0 * (INSET as f32 + 1.0);
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
@@ -100,8 +105,14 @@ impl WindowContent {
                 1.0,
                 palette.secondary.gamma_multiply(0.30),
             ))
-            .corner_radius(10)
-            .inner_margin(INSET);
+            .corner_radius(7)
+            .inner_margin(INSET)
+            .shadow(egui::Shadow {
+                offset: [0, 10],
+                blur: 28,
+                spread: 0,
+                color: egui::Color32::from_black_alpha(51),
+            });
         let was_just_opened = trigger.clicked();
         let current_page = self.settings_popup.page;
         let shown = Popup::from_response(&trigger)
@@ -115,6 +126,8 @@ impl WindowContent {
             .show(|ui| {
                 ui.set_width(width - FRAME_WIDTH);
                 ui.set_max_height(height_limit);
+                rows::style(ui);
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let mut scroll = ScrollArea::vertical()
                     .id_salt(("dashboard-settings", self.settings_popup.page as u8))
                     .max_height(height_limit)
@@ -166,16 +179,16 @@ impl WindowContent {
 
     fn settings_home(&mut self, ui: &mut Ui, send: &impl Fn(Action)) -> bool {
         let language = desktop_locale::language(ui);
-        ui.label(
-            egui::RichText::new(language.text(Text::DashboardSettingsTitle))
-                .strong()
-                .size(scaled(ui, 14.0)),
-        );
-        ui.add_space(6.0);
+        let look = Look::of(ui);
+        let title = language.text(Text::DashboardSettingsTitle);
+        let title = bold(ui, title).size(scaled(ui, 14.0)).color(look.text);
+        let height = scaled(ui, 22.4);
+        rows::of_height(ui, height, |ui| ui.horizontal(|ui| ui.label(title)));
+        ui.add_space(10.0);
         group_heading(ui, Text::DashboardRangeButtons);
         let dates = self.preferences.date_buttons;
         let mut follow = dates.follow_main;
-        let follow_button = checkbox_row(ui, Text::DashboardFollowMain, &mut follow);
+        let follow_button = switch_row(ui, Text::DashboardFollowMain, &mut follow);
         if follow_button.changed() {
             send(Action::DashboardFollowMain(follow));
         }
@@ -184,45 +197,33 @@ impl WindowContent {
             follow_button.request_focus();
             follow_button.scroll_to_me(None);
         }
-        ui.horizontal_wrapped(|ui| {
+        let shown = |period| self.range_buttons.contains(&period);
+        date_tabs::chips(ui, |ui| {
             for (index, &range) in dashboard_dates::ORDER.iter().enumerate() {
-                if ui
-                    .add_enabled(
-                        dates.can_toggle(index),
-                        egui::Button::selectable(
-                            self.range_buttons.contains(&range),
-                            dashboard_dates::label(range, language),
-                        ),
-                    )
-                    .clicked()
-                {
+                let label = dashboard_dates::label(range, language);
+                let chip = date_tabs::chip(ui, label, shown(range));
+                if ui.add_enabled(dates.can_toggle(index), chip).clicked() {
                     send(Action::DashboardToggleRange(range));
                 }
             }
         });
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
+        group_line(ui);
         group_heading(ui, Text::Overview);
         let mut velocity = self.preferences.show_velocity;
-        if checkbox_row(ui, Text::DashboardLiveVelocity, &mut velocity).changed() {
+        if switch_row(ui, Text::DashboardLiveVelocity, &mut velocity).changed() {
             send(Action::DashboardVelocity(velocity));
         }
+        hairline(ui);
         let mut limits = self.preferences.show_limits;
-        if checkbox_row(ui, Text::Limits, &mut limits).changed() {
+        if switch_row(ui, Text::Limits, &mut limits).changed() {
             send(Action::DashboardLimitsVisible(limits));
         }
+        hairline(ui);
         let mut highlight = self.preferences.highlight_low_limits;
-        if checkbox_row(ui, Text::DashboardLimitsHighlight, &mut highlight).changed() {
+        if switch_row(ui, Text::DashboardLimitsHighlight, &mut highlight).changed() {
             send(Action::DashboardLimitsHighlight(highlight));
         }
-        let label = language.text(Text::DashboardLimitProviderOrder);
-        let order = ui
-            .add_sized(
-                [ui.available_width(), 28.0],
-                egui::Button::new(format!("{label}  ›")),
-            )
-            .accessible_name(label);
+        let order = page_link(ui, language.text(Text::DashboardLimitProviderOrder));
         if focus == Some(Focus::OrderLink) {
             order.request_focus();
             order.scroll_to_me(None);
@@ -246,6 +247,7 @@ impl WindowContent {
         if grouping != self.preferences.ribbon_grouping {
             send(Action::DashboardRibbon(grouping));
         }
+        hairline(ui);
         let mut animation = self.preferences.flow.animation;
         select_row(
             ui,
@@ -260,13 +262,12 @@ impl WindowContent {
         if animation != self.preferences.flow.animation {
             send(Action::DashboardFlowAnimation(animation));
         }
+        hairline(ui);
         let mut details = self.preferences.flow.hover_details;
-        if checkbox_row(ui, Text::DashboardFlowHoverDetails, &mut details).changed() {
+        if switch_row(ui, Text::DashboardFlowHoverDetails, &mut details).changed() {
             send(Action::DashboardFlowHover(details));
         }
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
+        group_line(ui);
         group_heading(ui, Text::Appearance);
         let mut mode = self.preferences.display_mode;
         select_row(
@@ -279,6 +280,7 @@ impl WindowContent {
         if mode != self.preferences.display_mode {
             send(Action::DashboardDisplayMode(mode));
         }
+        hairline(ui);
         let backdrop_available = self
             .background
             .is_some_and(|current| current.system_backdrop_available);
@@ -301,8 +303,8 @@ impl WindowContent {
         if background != self.preferences.background {
             send(Action::DashboardBackground(background));
         }
-        ui.add_space(6.0);
-        let open = ui.button(language.text(Text::OpenAppSettings)).clicked();
+        ui.add_space(10.0);
+        let open = settings_link(ui, language.text(Text::OpenAppSettings)).clicked();
         if open {
             send(Action::Settings);
         }
@@ -352,64 +354,97 @@ fn settings_trigger(ui: &mut Ui, name: &str) -> Response {
 }
 
 fn group_heading(ui: &mut Ui, text: Text) {
-    let palette = Palette::workspace(ui);
-    ui.label(
-        egui::RichText::new(desktop_locale::text(ui, text).to_uppercase())
-            .size(scaled(ui, 9.0))
-            .color(palette.secondary),
-    );
+    let title = desktop_locale::text(ui, text).to_uppercase();
+    let title = bold(ui, title).size(scaled(ui, 9.0));
+    let color = Look::of(ui).muted.gamma_multiply(0.9);
+    let title = title.color(color).extra_letter_spacing(1.35);
+    let height = scaled(ui, 14.4);
+    rows::of_height(ui, height, |ui| ui.horizontal(|ui| ui.label(title)));
 }
 
-fn checkbox_row(ui: &mut Ui, text: Text, value: &mut bool) -> Response {
+/// The line between two groups.
+fn group_line(ui: &mut Ui) {
+    ui.add_space(10.0);
+    rows::rule(ui);
+    ui.add_space(10.0);
+}
+
+/// A hairline above the next line of a group.
+fn hairline(ui: &Ui) {
+    let edge = egui::Stroke::new(1.0, Look::of(ui).line(0.08));
+    let top = ui.cursor().top() + 0.5;
+    ui.painter().hline(ui.max_rect().x_range(), top, edge);
+}
+
+/// One line of the popup. `add` gets the room for it.
+fn line<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let size = egui::vec2(ui.available_width(), scaled(ui, height));
+    let layout = Layout::right_to_left(Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_min_size(size);
+        add(ui)
+    })
+    .inner
+}
+
+fn switch_row(ui: &mut Ui, text: Text, on: &mut bool) -> Response {
     let label = desktop_locale::text(ui, text);
-    let palette = Palette::workspace(ui);
-    ui.horizontal(|ui| {
-        let caption_width = (ui.available_width() - 34.0 - ui.spacing().item_spacing.x).max(0.0);
-        let caption = ui.add_sized(
-            [caption_width, 32.0],
-            egui::Label::new(label).wrap().sense(Sense::CLICK),
-        );
-        let (track, mut switch) = ui.allocate_exact_size(egui::vec2(34.0, 20.0), Sense::click());
-        if caption.clicked() || switch.clicked() {
-            *value = !*value;
+    line(ui, SWITCH, |ui| {
+        let mut switch = rows::switch_response(ui, label, on);
+        let title = egui::RichText::new(label).color(Look::of(ui).text);
+        let title = egui::Label::new(title).truncate().sense(Sense::CLICK);
+        let left = Layout::left_to_right(Align::Center);
+        if ui.with_layout(left, |ui| ui.add(title)).inner.clicked() {
+            *on = !*on;
             switch.mark_changed();
             switch.request_focus();
         }
-        switch.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *value, label)
-        });
-        let border = if switch.has_focus() {
-            palette.accent
-        } else {
-            palette.secondary.gamma_multiply(0.32)
-        };
-        let background = if *value {
-            palette.accent.gamma_multiply(0.88)
-        } else {
-            palette.secondary.gamma_multiply(0.16)
-        };
-        crate::desktop_look::bordered(
-            ui.painter(),
-            track,
-            10,
-            background,
-            egui::Stroke::new(1.0, border),
-        );
-        let x = if *value {
-            track.right() - 10.0
-        } else {
-            track.left() + 10.0
-        };
-        let knob = if *value {
-            palette.panel
-        } else {
-            palette.secondary
-        };
-        ui.painter()
-            .circle_filled(egui::pos2(x, track.center().y), 7.0, knob);
         switch
     })
-    .inner
+}
+
+/// A line that opens another page of the popup.
+fn page_link(ui: &mut Ui, label: &str) -> Response {
+    line(ui, LINK, |ui| {
+        let link = ui.max_rect();
+        let id = ui.make_persistent_id("page-link");
+        let response = ui.interact(link.expand2(egui::vec2(4.0, 0.0)), id, Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let look = Look::of(ui);
+        if response.hovered() || response.has_focus() {
+            ui.painter()
+                .rect_filled(response.rect, 6, look.overlay(0.06));
+        }
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.painter().text(
+            link.left_center(),
+            egui::Align2::LEFT_CENTER,
+            label,
+            font,
+            look.text,
+        );
+        let mark = link.right_center() - egui::vec2(6.0, 0.0);
+        let mark = egui::Rect::from_center_size(mark, egui::Vec2::splat(12.0));
+        crate::desktop_look::paint(ui.painter(), icons::CHEVRON_RIGHT, mark, look.muted);
+        response
+    })
+}
+
+/// The quiet button at the end, as wide as the popup.
+fn settings_link(ui: &mut Ui, label: &str) -> Response {
+    line(ui, 27.6, |ui| {
+        let place = ui.max_rect();
+        let id = ui.make_persistent_id("open-app-settings");
+        let response = ui.interact(place, id, Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let look = Look::of(ui);
+        let lit = response.hovered() || response.has_focus();
+        let ink = look.text.gamma_multiply(if lit { 1.0 } else { 0.62 });
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let center = egui::Align2::CENTER_CENTER;
+        ui.painter().text(place.center(), center, label, font, ink);
+        response
+    })
 }
 
 fn select_row<T: Copy + PartialEq>(
@@ -420,31 +455,22 @@ fn select_row<T: Copy + PartialEq>(
     label: impl Fn(T) -> Text,
 ) {
     let language = desktop_locale::language(ui);
-    ui.horizontal(|ui| {
-        let width = ui.available_width();
-        let control_width = (width * 0.58).min(142.0);
-        let caption_width = (width - control_width - ui.spacing().item_spacing.x).max(0.0);
-        let name = ui.add_sized(
-            [caption_width, 32.0],
-            egui::Label::new(language.text(text)).wrap(),
-        );
-        ui.allocate_ui_with_layout(
-            egui::vec2(control_width, 32.0),
-            Layout::right_to_left(Align::Center),
-            |ui| {
-                ComboBox::from_id_salt(text as u32)
-                    .selected_text(language.text(label(*selected)))
-                    .width(control_width)
-                    .truncate()
-                    .show_ui(ui, |ui| {
-                        for choice in options {
-                            ui.selectable_value(selected, choice, language.text(label(choice)));
-                        }
-                    })
-                    .response
-                    .labelled_by(name.id)
-            },
-        );
+    let name = |choice| language.text(label(choice));
+    let shown = name(*selected);
+    line(ui, SELECT, |ui| {
+        let width = rows::menu_width(ui, shown).min(ui.available_width() * 0.6);
+        ui.spacing_mut().interact_size.y = scaled(ui, 29.6);
+        let menu = rows::combo(language.text(text), shown);
+        let menu = menu.width(width).truncate().show_ui(ui, |ui| {
+            for choice in options {
+                ui.selectable_value(selected, choice, name(choice));
+            }
+        });
+        let title = egui::RichText::new(language.text(text)).color(Look::of(ui).muted);
+        let title = egui::Label::new(title).truncate();
+        let left = Layout::left_to_right(Align::Center);
+        let title = ui.with_layout(left, |ui| ui.add(title)).inner;
+        _ = menu.response.labelled_by(title.id);
     });
 }
 
@@ -585,7 +611,7 @@ mod tests {
                 .any(|action| matches!(action, Action::DashboardBackground(Background::Acrylic)))
         );
 
-        let order = text_center(&frame, "Limit provider order  ›");
+        let order = text_center(&frame, "Limit provider order");
         frame = click(&mut content, order);
         assert_eq!(content.settings_popup.page, Page::ProviderOrder);
         click(&mut content, text_center(&frame, "‹  Dashboard settings"));

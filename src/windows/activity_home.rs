@@ -1,7 +1,7 @@
 use super::{
     ChartDay,
     appearance::Palette,
-    currency,
+    currency, dashboard_drawer as drawer,
     detail_tokens::compact,
     home::{ActiveDaysRange, jump_mark, usage_lines::heading_line},
 };
@@ -375,10 +375,11 @@ fn draw_grid(
                     && cell.contains(pointer)
                     && ui.rect_contains_pointer(cell)
                 {
-                    ui.interact(cell, ui.scope_id().with(day.date), egui::Sense::hover())
-                        .on_hover_ui_at_pointer(|ui| {
-                            day_tooltip(ui, day.date, total, None, false);
-                        });
+                    let id = ui.scope_id().with(day.date);
+                    let response = ui.interact(cell, id, egui::Sense::hover());
+                    chart_tooltip(&response, cell.center_top(), |ui| {
+                        day_tooltip(ui, day.date, total, None, false);
+                    });
                     paint.rect_stroke(
                         cell,
                         2.0,
@@ -456,7 +457,7 @@ fn day_tooltip(ui: &mut Ui, date: NaiveDate, total: u128, cost: Option<String>, 
         true => language.count(total),
         false => compact(ui.ctx()).count(total),
     };
-    let [large, small] = [11.0, 9.0].map(|size| scaled(ui, size));
+    let [large, small] = [10.0, 9.0].map(|size| scaled(ui, size));
     let tokens = bold(ui, tokens).size(large).color(look.text);
     let unit = format!(" {}", language.text(Text::Tokens));
     let unit = RichText::new(unit).size(large).color(look.muted);
@@ -499,18 +500,15 @@ pub(super) fn centered(ui: &mut Ui, lines: impl Iterator<Item = egui::WidgetText
     }
 }
 
-/// Shows `tooltip` under the pointer, or above `point` when the keyboard chose it.
+/// Shows `tooltip` above `point`.
 pub(super) fn chart_tooltip(response: &Response, point: Pos2, tooltip: impl FnOnce(&mut Ui)) {
-    if response.hovered() {
-        response.clone().on_hover_ui_at_pointer(tooltip);
-        return;
-    }
     let mut place = egui::Tooltip::for_widget(response);
     place.popup = place
         .popup
         .anchor(Rect::from_center_size(point, egui::vec2(1.0, 1.0)));
-    place.popup = place.popup.align(egui::RectAlign::TOP);
-    place.show(tooltip);
+    let frame = egui::Frame::new().inner_margin(drawer::HINT);
+    place.popup = place.popup.align(egui::RectAlign::TOP).frame(frame);
+    place.show(|ui| drawer::glass_hint(ui, tooltip));
 }
 
 fn trend_points(days: &[ChartDay]) -> Vec<(NaiveDate, u128)> {
@@ -611,12 +609,16 @@ fn draw_trend(
     paint_line(&paint, &points, chart.bottom(), palette.chart);
     if let Some(index) = active {
         let marker = points[index];
-        paint.vline(
-            marker.x,
-            chart.y_range(),
-            (1.0, palette.chart.gamma_multiply(0.5)),
-        );
-        paint.circle(marker, 3.5, palette.chart, (1.0, palette.panel));
+        paint.extend(egui::Shape::dashed_line(
+            &[
+                egui::pos2(marker.x, chart.top()),
+                egui::pos2(marker.x, chart.bottom()),
+            ],
+            (1.0, palette.chart.gamma_multiply(0.55)),
+            3.0,
+            3.0,
+        ));
+        paint.circle(marker, 3.0, palette.chart, (1.0, palette.panel));
         let (date, total) = days[index];
         chart_tooltip(&response, marker, |ui| {
             day_tooltip(ui, date, total, cost(date), exact);

@@ -20,7 +20,7 @@ use super::{
 };
 use crate::desktop_locale::{self, Language, Text, language, language_of, phrase};
 use crate::desktop_look::rows::{
-    card, hero, menu, note, slider, surface, undo, undo_choices, undo_switch,
+    card, hero, menu, note, slider, surface, undo, undo_choices, undo_menu, undo_switch,
 };
 use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, OFFSET, Place, Scales, rail_length};
@@ -574,12 +574,10 @@ impl Dock {
                 }
                 let all = &mut next.all_displays;
                 undo_switch(ui, "Show on all displays", all, first.all_displays);
-                if next.all_displays {
-                    note(
-                        ui,
-                        "Each display remembers where you drag its Dock. Screen edge sets the default.",
-                    );
-                }
+                note(
+                    ui,
+                    "Each display remembers where you drag its Dock. Screen edge sets the default.",
+                );
                 let edges = [Edge::Left, Edge::Right].map(|edge| (Some(edge), edge.label()));
                 let before = (!next.floats()).then(|| next.edge());
                 let mut edge = before;
@@ -608,9 +606,20 @@ impl Dock {
                     }
                     next.items = items;
                 }
-                let opens = &QuotaHistory::ALL;
+                let opens = QuotaHistory::ALL.map(|(opens, _)| opens);
+                let name = |shown| {
+                    let choice = QuotaHistory::ALL.iter().find(|(opens, _)| *opens == shown);
+                    choice.map_or("", |(_, name)| name)
+                };
                 let history = &mut next.quota_history;
-                undo_choices(ui, "Quota history", history, opens, first.quota_history);
+                undo_menu(
+                    ui,
+                    "Quota history",
+                    history,
+                    opens,
+                    name,
+                    first.quota_history,
+                );
                 let warn = &mut next.warn_colors;
                 undo_switch(
                     ui,

@@ -178,7 +178,7 @@ impl Trends {
         if !empty {
             // An arrow with a filled head, as a font draws it.
             let at = |x, y| line.right_center() + vec2(x, y);
-            let color = look.text.gamma_multiply(0.45);
+            let color = look.text.gamma_multiply(0.36);
             let painter = ui.painter();
             painter.line_segment([at(-8.5, 5.0), at(-3.0, -0.5)], (1.0, color));
             let head = vec![at(-5.0, -1.5), at(-1.5, -1.5), at(-1.5, 2.0)];

@@ -677,6 +677,7 @@ pub(super) fn editor(
         limit: MAX_ITEMS,
         marks: marks.collect(),
     };
+    ui.add_space(7.0);
     composer.show_with(
         ui,
         &mut next,

@@ -424,7 +424,7 @@ impl SessionView {
             && let Some(tool) = self.tool
             && let Some(selected) = report.tools[tool.index()]
         {
-            tool_subtotal(ui, tool, selected, report.total, currency);
+            ui.scope(|ui| tool_subtotal(ui, tool, selected, report.total, currency));
         }
         if self.home_target_missing {
             ui.small(phrase(
@@ -1139,9 +1139,13 @@ fn session_detail_heading(
             );
             let response = ui
                 .add(
-                    egui::Button::new(RichText::new(format!("‹ {title}")).monospace())
-                        .frame_when_inactive(false)
-                        .truncate(),
+                    egui::Button::new(
+                        RichText::new(format!("‹ {title}"))
+                            .monospace()
+                            .color(Look::of(ui).muted),
+                    )
+                    .frame_when_inactive(false)
+                    .truncate(),
                 )
                 .on_hover_text(&name);
             response
@@ -1259,13 +1263,13 @@ fn session_id_line(ui: &mut Ui, id: &str, palette: Palette) -> egui::Response {
     let copied = ui
         .data(|data| data.get_temp::<(egui::Id, f64)>(copy_state))
         .is_some_and(|(id, until)| id == current_id && now < until);
-    let copy_width = 20.0 + ui.spacing().item_spacing.x;
+    let copy_width = 14.0 + ui.spacing().item_spacing.x;
     let row_id = ui.make_persistent_id(("session-detail-id-line", id));
     ui.scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
         ui.horizontal(|ui| {
             let label_width = (ui.available_width() - copy_width).max(0.0);
             ui.allocate_ui_with_layout(
-                egui::vec2(label_width, ui.spacing().interact_size.y),
+                egui::vec2(label_width, ui.text_style_height(&egui::TextStyle::Small)),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.add(
@@ -1285,7 +1289,26 @@ fn session_id_line(ui: &mut Ui, id: &str, palette: Palette) -> egui::Response {
             } else {
                 (icons::COPY, phrase(ui, "Copy session ID"))
             };
-            let copy = rows::icon_button(ui, icon, label);
+            // The mark is as high as the text. It can be pressed a little around it.
+            let height = ui.text_style_height(&egui::TextStyle::Small);
+            let (_, place) = ui.allocate_space(egui::vec2(14.0, height));
+            let button = ui.make_persistent_id("copy");
+            let copy = ui.interact(place.expand(3.0), button, egui::Sense::click());
+            copy.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            let look = Look::of(ui);
+            let ink = if copy.hovered() || copy.has_focus() {
+                look.text
+            } else {
+                look.muted.gamma_multiply(0.72)
+            };
+            let mark = egui::Rect::from_center_size(place.center(), egui::Vec2::splat(9.0));
+            icons::paint(ui.painter(), icon, mark, ink);
+            if copy.has_focus() {
+                let ring = egui::Stroke::new(1.0, look.accent);
+                ui.painter()
+                    .rect_stroke(place.expand(2.0), 3, ring, egui::StrokeKind::Inside);
+            }
+            let copy = copy.on_hover_text(label);
             if copy.clicked() {
                 ui.ctx().copy_text(id.to_owned());
                 ui.data_mut(|data| data.insert_temp(copy_state, (current_id, now + 0.9)));
@@ -2057,6 +2080,9 @@ fn tool_subtotal(
         selected.tokens,
         selected.unpriced,
     );
+    let spacing = ui.spacing_mut();
+    spacing.item_spacing.y = 2.0;
+    spacing.interact_size.y = 0.0;
     let line = |ui: &mut Ui, left: RichText, right: RichText| {
         ui.horizontal(|ui| {
             ui.label(left.color(palette.secondary));
@@ -2078,7 +2104,11 @@ fn tool_subtotal(
         })),
         small(price.unwrap_or_else(|| "—".to_owned())).color(palette.secondary),
     );
-    ui.separator();
+    ui.add_space(8.0);
+    let edge = egui::Stroke::new(1.0, Look::of(ui).line(0.06));
+    let (area, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().hline(area.x_range(), area.center().y, edge);
 }
 
 fn session_row(
@@ -2327,7 +2357,7 @@ fn session_row(
             .on_hover_ui(|ui| status_tooltip(ui, live));
         return response;
     }
-    response.on_hover_text(name)
+    response
 }
 
 fn detail_row_height(ui: &Ui) -> f32 {
@@ -2420,6 +2450,8 @@ fn show_turns(
                     ui.set_min_height(height);
                     let spacing = ui.spacing_mut();
                     spacing.item_spacing.y = spacing.item_spacing.y.min(2.0);
+                    // The two lines of a prompt are only as high as their text.
+                    spacing.interact_size.y = 0.0;
                     let group_index = match groups.rows[position] {
                         DetailRow::Reply { index, number, .. } => {
                             let turn = &turns.rows[index];
@@ -2609,10 +2641,11 @@ fn show_turns(
                             );
                         });
                     });
-                    let (area, _) = ui.allocate_exact_size(
+                    let (mut area, _) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), 4.0),
                         egui::Sense::hover(),
                     );
+                    area.min.x += 20.0;
                     let ratio = group.tokens as f32 / peak as f32;
                     let ratio = motion::bar(ui, group.source, ratio, motion::watched(ui));
                     paint_bar(ui, area, ratio, palette.chart_bar);

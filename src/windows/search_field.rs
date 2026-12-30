@@ -54,6 +54,8 @@ impl SearchField {
         let id = ui.make_persistent_id(salt);
         let focused = ui.memory(|memory| memory.has_focus(id));
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+        // Closer to the button that opened it than to the list.
+        let rect = rect.translate(vec2(0.0, -8.0));
         let border = match focused {
             true => look.tint(look.accent, 0.45),
             false => look.line(0.22),
@@ -72,7 +74,7 @@ impl SearchField {
         let inside = inside.with_max_x(rect.right() - 4.0);
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         let inside = egui::UiBuilder::new().max_rect(inside).layout(layout);
-        ui.scope_builder(inside, |ui| {
+        let changed = ui.scope_builder(inside, |ui| {
             let has_query = !self.query.is_empty();
             ui.spacing_mut().item_spacing.x = 0.0;
             let width = ui.available_width() - if has_query { 22.0 } else { 0.0 };
@@ -104,8 +106,9 @@ impl SearchField {
                 input.request_focus();
             }
             input.changed() || clear || escape
-        })
-        .inner
+        });
+        ui.add_space(8.0);
+        changed.inner
     }
 }
 

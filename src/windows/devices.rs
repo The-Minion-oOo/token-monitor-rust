@@ -393,7 +393,6 @@ impl Device {
         let outer = ui.available_rect_before_wrap().x_range();
         ui.add_space(-project_rows::ROW_FOOTER);
         let top = ui.cursor().top();
-        ui.add_space(5.0);
         let divider = |ui: &mut Ui| {
             ui.add_space(6.0);
             let y = ui.cursor().top();

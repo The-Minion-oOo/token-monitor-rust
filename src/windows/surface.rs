@@ -9,8 +9,8 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -318,7 +318,17 @@ pub(super) fn label_window(window: HWND, title: &str, scope: Option<&str>) {
     unsafe { SetWindowTextW(window, title.as_ptr()) };
 }
 
+/// Where a check with generated data puts the pointer. The real one is elsewhere then.
+static PLACED: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+
+pub(super) fn place_cursor(at: (i32, i32)) {
+    *PLACED.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
+}
+
 pub(super) fn cursor() -> Option<POINT> {
+    if let Some((x, y)) = *PLACED.lock().unwrap_or_else(PoisonError::into_inner) {
+        return Some(POINT { x, y });
+    }
     let mut point = POINT::default();
     (unsafe { GetCursorPos(&mut point) } != 0).then_some(point)
 }

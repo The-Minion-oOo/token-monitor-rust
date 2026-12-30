@@ -365,7 +365,7 @@ pub(crate) fn hero(ui: &mut Ui, title: &str, intro: &str, summary: &str, enabled
     text_frame(ui, |ui| {
         let right = ui.max_rect().right();
         let text = ui.vertical(|ui| {
-            ui.set_max_width(ui.available_width() - 46.0);
+            ui.set_max_width(ui.available_width() - 42.0);
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.spacing_mut().interact_size.y = 0.0;
             ui.horizontal(|ui| {
