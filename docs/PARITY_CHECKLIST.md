@@ -4,7 +4,7 @@
 
 **Desktop Preview 6 is the newest download.** [Release notes](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.6) · [Desktop parity matrix](DESKTOP_PARITY.md)
 
-I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. The newer comparisons use v0.109.0 and v0.114.0, and the [releases up to v0.116.0](#javis-v01090-to-v01160) have their own list. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
+I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. The newer comparisons use v0.109.0 and v0.114.0, and the [releases up to v0.117.0](#javis-v01090-to-v01170) have their own list. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
 An unchecked step still has work or testing left. The issue tracks what remains, and the linked PR shows what has merged and how I tested it. I check off a step when the listed work has passed. A milestone is complete when all its steps are checked. [Project issues](https://github.com/The-Minion-oOo/token-monitor-rust/issues)
 
@@ -12,7 +12,7 @@ Before starting each step, I scan the Rust codebase built so far for duplicated 
 
 Each PR records what changed and how I checked it. For benchmark runs I put the measurements, test setup, and sample counts in the PR description. I keep new raw runs and local logs on the test machine. The Results links lead to published summaries and earlier generated test data.
 
-[Remaining work](#remaining-work) · [Newer Javis releases](#javis-v01090-to-v01160) · [Built and verified](#built-and-verified) · [Windows daily driver](#windows-daily-driver) · [Full desktop coverage](#full-desktop-coverage)
+[Remaining work](#remaining-work) · [Newer Javis releases](#javis-v01090-to-v01170) · [Built and verified](#built-and-verified) · [Windows daily driver](#windows-daily-driver) · [Full desktop coverage](#full-desktop-coverage)
 
 ## Remaining work
 
@@ -24,7 +24,7 @@ The counts above cover the original 90 development steps. The lettered follow-up
 
 A matched Windows check uses the same data, date range, theme, window size, and scaling in both builds. I keep the prior PRs and captures tied to the builds they tested. Open dependencies and any intentional differences stay visible in the [desktop parity matrix](DESKTOP_PARITY.md).
 
-## Javis v0.109.0 to v0.116.0
+## Javis v0.109.0 to v0.117.0
 
 These rows cover what changed in Javis’s app since v0.108.0. They aren’t part of the 90 steps counted above. A checked row is built and has automated tests with generated data. Where it still needs a real account, a Mac, a second monitor or a scaled display, the row says so. I have compared some of these screens side by side. The rest is one open row for each release, which says what is done. Changes that only concern Electron, his site or his packages aren’t listed. For macOS and Linux I name what is there.
 
@@ -106,6 +106,16 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 - [x] **Switch the account of Codex itself**, from the Limits page, the Edge Dock card, the settings and the tray menu. Checked with generated sign-ins. [Codex accounts](WINDOWS_CODEX_PROFILES.md#switch-codex-to-another-account)
 - [x] **Usage from the running Antigravity editor.** It starts off. Checked with a stand-in for the scanner. [Antigravity](WINDOWS_IDE_SOURCES.md#sessions-from-the-antigravity-editor)
 - [ ] **Try both with real accounts and a real editor.**
+
+### v0.117.0
+
+- [x] **System monitor.** A Dashboard page, a section on Home, items in the Edge Dock and the readings of other devices through a Hub. It starts off, and so does sharing. Compared side by side with generated usage and two made-up devices. [System monitor](SYSTEM_MONITOR.md)
+- [x] **Recap as a video.** It is made on the computer. Windows and macOS use their own encoder, and Linux needs GStreamer. [Yearly recap](WINDOWS_RECAP.md#the-video)
+- [x] **Rank trends.** The leaderboard can replay how the first people moved. Joining and uploading stay left out.
+- [x] **Live Flow.** Names and devices stay while there is room, the main card lists only the models of its own conversation, and ended sessions keep their order.
+- [x] **Device menu.** The menu of the Dashboard shows an icon, the tokens and the share of each device.
+- [x] **Hide the taskbar icon on Linux** with X11. Wayland has no way to ask for it.
+- [ ] **Try the system monitor and the video on a Mac and a Linux computer.** Hosted computers build and test them.
 
 ## What came later
 
