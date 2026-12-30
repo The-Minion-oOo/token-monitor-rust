@@ -2077,7 +2077,8 @@ mod tests {
                 labels.contains_key("Hide taskbar icon"),
             )
         };
-        assert_eq!(panel(true, false), (true, true));
+        // Not every system can hide it.
+        assert_eq!(panel(true, false), (true, cfg!(not(target_os = "linux"))));
         assert_eq!(panel(true, true), (true, false));
         assert_eq!(panel(false, true), (false, false));
     }

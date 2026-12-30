@@ -1398,7 +1398,10 @@ mod tests {
         profile_json::write(&path, &serde_json::json!({ "glassStyle": "mica" })).unwrap();
         let ctx = Context::default();
         let mut settings = Settings::open(root.path(), &ctx);
-        assert_eq!(settings.glass_tint_alpha(), 89);
+        assert_eq!(
+            settings.glass_tint_alpha(),
+            tint_alpha(DEFAULT_GLASS_OPACITY)
+        );
         settings.draft.glass_opacity = 70;
         assert_eq!(settings.glass_tint_alpha(), 179);
         settings.settle(&ctx);
