@@ -129,6 +129,9 @@ pub(super) fn draw(
         tab(Pane::Trends, language.text(Text::Trends)),
         tab(Pane::Subscriptions, language.text(Text::Subscriptions)),
     ];
+    if content.machines.is_some() {
+        tabs.push(tab(Pane::System, language.phrase("System")));
+    }
     if content.leaderboard.is_some() {
         tabs.push(tab(Pane::Leaderboard, language.text(Text::Leaderboard)));
     }

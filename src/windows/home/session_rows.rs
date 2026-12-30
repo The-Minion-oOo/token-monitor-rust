@@ -9,7 +9,7 @@ use crate::windows::{
     detail_tokens,
     model_settings::{Aliases, label as model_label},
     sessions::{RowLive, activity_name, paint_status},
-    surface::client_animations_enabled,
+    surface::{client_animations_enabled, uncovered},
 };
 use chrono::{DateTime, Utc};
 use eframe::egui::{self, Ui};
@@ -421,16 +421,24 @@ fn session_row(
         .then(|| Open::Session(*tool, id.clone()))
 }
 
-/// An open ring that turns while it can be seen, also beside the window in use. Fewer steps
-/// would make it blink instead of turn.
+/// An open ring that turns while it can be seen, also beside the window in use. Each step draws
+/// the whole window again, but with fewer of them it would blink instead of turn.
 fn running_ring(ui: &Ui, center: egui::Pos2, color: egui::Color32, animated: bool) {
     const TURN: f64 = 1.4;
-    const STEPS: f64 = 42.0;
+    const STEPS: f64 = 28.0;
     let shown = egui::Rect::from_center_size(center, egui::Vec2::splat(8.0));
-    let seen = ui.input(|input| input.viewport().visible() != Some(false));
-    let step = if seen && animated && ui.is_rect_visible(shown) {
+    let seen = animated
+        && ui.is_rect_visible(shown)
+        && ui.input(|input| input.viewport().visible() != Some(false));
+    let step = if seen {
+        // Under another window it looks now and then whether that is gone.
+        let wait = if uncovered(ui, center) {
+            TURN / STEPS
+        } else {
+            1.0
+        };
         ui.ctx()
-            .request_repaint_after(Duration::from_secs_f64(TURN / STEPS));
+            .request_repaint_after(Duration::from_secs_f64(wait));
         (ui.input(|input| input.time) / TURN * STEPS).floor() % STEPS
     } else {
         0.0
@@ -530,7 +538,7 @@ mod tests {
             }
             wait
         };
-        let step = Duration::from_millis(34);
+        let step = Duration::from_millis(51);
         assert!(wait(true, false, false, 50.0, true) <= step);
         assert!(wait(false, false, false, 50.0, true) <= step);
         for (state, wait) in [

@@ -14,7 +14,7 @@ pub(super) use canvas::{
 pub(super) use panels::*;
 pub(super) use shared::{
     Display, Message, Rect, Unseen, WHEEL_STEP, in_front, place_cursor, px, select_display,
-    set_animations,
+    set_animations, uncovered,
 };
 use shared::{chosen_animations, placed_cursor};
 

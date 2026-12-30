@@ -16,6 +16,8 @@ use linux as platform;
 use mac as platform;
 #[cfg(windows)]
 use windows as platform;
+#[cfg(windows)]
+pub(crate) use windows::Query;
 
 use serde_json::{Value, json};
 use std::collections::HashMap;

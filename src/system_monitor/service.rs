@@ -193,6 +193,11 @@ impl Monitor {
         }
     }
 
+    /// The name of this device.
+    pub(crate) fn device(&self) -> String {
+        self.0.lock().device().to_owned()
+    }
+
     /// Whether the monitor is on.
     pub(crate) fn on(&self) -> bool {
         self.0.lock().binding.is_some()

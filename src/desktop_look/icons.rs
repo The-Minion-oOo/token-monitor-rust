@@ -182,6 +182,11 @@ pub(crate) const REPLAY: Icon = Icon(
     1.4,
     "M12.5 8a4.5 4.5 0 1 1-1.6-3.4M11.2 2.2v2.6H8.6",
 );
+pub(crate) const SYSTEM_PAUSE: Icon = line(
+    "M15 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM6 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z",
+);
+pub(crate) const SYSTEM_PLAY: Icon =
+    line("M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z");
 // The setup's icons.
 pub(crate) const ONWARD: Icon = Icon(0.0, 14.0, 1.5, "M3.2 7h7.6M7.6 3.8L10.8 7l-3.2 3.2");
 pub(crate) const LOCK: Icon = Icon(
@@ -497,6 +502,8 @@ mod tests {
             POWER,
             RECAP_PAUSE,
             RECAP_STOP,
+            SYSTEM_PAUSE,
+            SYSTEM_PLAY,
             RECAP_COPY,
             REPLAY,
             CIRCLE,

@@ -354,6 +354,7 @@ impl TrayApp {
                     let today = self.discord_today(ui.ctx());
                     self.discord.settings(ui, today, self.all_devices.hub());
                 });
+                self.monitor_settings.general_ui(ui);
                 let (proxy_saved, replay) = self
                     .advanced_settings
                     .ui(ui, |ui| self.codex_limits.proxy_ui(ui));

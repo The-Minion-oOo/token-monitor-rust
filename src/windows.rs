@@ -131,6 +131,7 @@ mod sync_settings;
 #[cfg_attr(target_os = "linux", path = "windows/unix/system.rs")]
 #[cfg_attr(target_os = "macos", path = "windows/mac/system.rs")]
 mod system;
+mod system_monitor;
 mod theme;
 mod token_rate;
 mod tool_details;
@@ -197,6 +198,8 @@ pub(crate) const TITLE: &str = "Token Monitor Rust";
 enum Action {
     /// Where a check holds the pointer, or that it lets go of it.
     Pointer(Option<TestPointer>),
+    /// Opens the monitor in the Dashboard at a metric of this computer, or at all devices.
+    OpenSystem(Option<system_monitor::Metric>),
     Toggle,
     Shortcut,
     Show,
@@ -883,6 +886,10 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                         continue;
                     };
                     Action::DashboardActivityDay(Some(day))
+                }
+                "dashboard-window-system" => Action::OpenSystem(None),
+                "dashboard-window-system-cpu" => {
+                    Action::OpenSystem(Some(system_monitor::Metric::Cpu))
                 }
                 "dashboard-window-trends" => {
                     Action::DashboardWindowTab(dashboard_window::Pane::Trends)
@@ -2555,6 +2562,8 @@ struct TrayApp {
     /// The account names a benchmark last reported.
     reported_accounts: Vec<String>,
     leaderboard: Arc<std::sync::Mutex<leaderboard::Leaderboard>>,
+    monitor: crate::system_monitor::service::Monitor,
+    monitor_settings: system_monitor::Settings,
     provider_status: crate::desktop_status::Status,
     discord: crate::discord_presence::Presence,
     plugins: desktop_plugins::Plugins,
@@ -2734,6 +2743,9 @@ impl TrayApp {
             Arc::clone(&billing),
             Arc::clone(&leaderboard),
         );
+        let monitor = crate::system_monitor::service::Monitor::default();
+        dashboard_window.set_monitor(monitor.clone());
+        let monitor_settings = system_monitor::Settings::open(&state_root);
         #[cfg(target_os = "macos")]
         let companions = companions::Companions::open(
             &state_root,
@@ -2867,6 +2879,8 @@ impl TrayApp {
             readings_at: None,
             reported_accounts: Vec::new(),
             leaderboard,
+            monitor,
+            monitor_settings,
             provider_status: crate::desktop_status::Status::open(&state_root, options.benchmark),
             discord: crate::discord_presence::Presence::open(&state_root, options.benchmark),
             plugins: desktop_plugins::Plugins::open_windows(
@@ -3682,7 +3696,8 @@ impl TrayApp {
             && self.session_view.selected.is_none()
             && self.session_view.range != SessionRange::Yesterday
             && !self.hub_receiver.remote_sessions();
-        let separate_dashboard = self.dashboard_window.overview_period().is_some();
+        let separate_dashboard = self.dashboard_window.overview_period().is_some()
+            || self.dashboard_window.showing_system();
         let home_sessions = || {
             let mut sections = self.home_settings.sections();
             sections.any(|section| section == home::Section::Sessions)
@@ -4125,6 +4140,66 @@ impl TrayApp {
             let frame = self.recap_frame(ctx);
             self.dashboard_window.publish_recap(ctx, frame);
         }
+    }
+
+    /// The Hub that gets the readings of this device, and what it calls the device. One this app
+    /// is connected to comes before its own.
+    fn monitor_hub(&self) -> (Option<crate::hub_endpoint::Endpoint>, String) {
+        let own = self.hub.as_ref();
+        let hosted = own.map(|hub| hub.address);
+        if let Some(hub) = own.filter(|_| self.hub_receiver.shares_usage(hosted).is_none()) {
+            return (hub.endpoint(), crate::hub::LOCAL_DEVICE_ID.to_owned());
+        }
+        let device = self.hub_receiver.computer().to_owned();
+        (self.hub_receiver.endpoint(), device)
+    }
+
+    /// Tells the monitor whether it is on and where its readings may go.
+    fn sync_monitor(&mut self, ctx: &Context) {
+        if !self.monitor_settings.enabled() {
+            self.monitor.bind(None);
+            self.dashboard_window.offer_system(ctx, None);
+            return;
+        }
+        let (hub, device) = self.monitor_hub();
+        let target = hub.as_ref().map(|hub| system_monitor::target(hub, &device));
+        let share = self.monitor_settings.shares(target.as_deref());
+        self.monitor
+            .bind(Some(crate::system_monitor::service::Binding {
+                device: device.clone(),
+                hub,
+                share,
+            }));
+        let frame = if self.dashboard_window.showing_system() {
+            self.monitor_frame(device)
+        } else {
+            system_monitor::Frame::default()
+        };
+        self.dashboard_window.offer_system(ctx, Some(frame));
+    }
+
+    /// The devices with what their sessions do, for the page of the monitor.
+    fn monitor_frame(&mut self, device: String) -> system_monitor::Frame {
+        let scope = self.dashboard_window.devices();
+        let (now, tick) = (Utc::now(), Instant::now());
+        let velocity = self.live_rate.velocity(tick, |model| model);
+        let rate = velocity.current;
+        let rates = self
+            .dashboard_window
+            .scoped_rates(&scope, velocity, now, tick);
+        let sessions = self.home_sessions.iter();
+        let own = system_monitor::Machine {
+            id: device,
+            name: self.hub_receiver.computer().to_owned(),
+            kind: crate::device_kind::host(),
+            system: crate::this_system::release().0,
+            stale: false,
+            sessions: sessions
+                .filter(|session| session.state(now) != crate::session_activity::State::Idle)
+                .count(),
+            rate: rate.map(|(rate, _)| rate.value(crate::live_rate::RateUnit::TokensPerSecond)),
+        };
+        system_monitor::Frame::new(own, &scope, &rates.peers)
     }
 
     /// What the other devices share of their sessions and projects.
@@ -5926,6 +6001,13 @@ impl eframe::App for TrayApp {
                         self.sync_detail_visibility(ctx);
                     }
                 }
+                Action::OpenSystem(metric) => {
+                    if self.monitor_settings.enabled() {
+                        self.dashboard_window.open(ctx);
+                        self.sync_monitor(ctx);
+                        self.dashboard_window.open_system(ctx, metric);
+                    }
+                }
                 Action::DashboardWindowTab(pane) => {
                     self.dashboard_window.set_pane(ctx, pane);
                     self.sync_detail_visibility(ctx);
@@ -6140,6 +6222,7 @@ impl eframe::App for TrayApp {
                 self.hub.as_ref(),
             );
         }
+        self.sync_monitor(ctx);
         self.share_hub_usage(ctx);
         self.sync_subscriptions(ctx);
         if self.quitting && !self.export.in_progress() {

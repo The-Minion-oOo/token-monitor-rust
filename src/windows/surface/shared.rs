@@ -28,6 +28,37 @@ pub(in crate::windows) fn in_front(ui: &eframe::egui::Ui) -> bool {
     ui.input(|input| input.focused && input.viewport().visible() != Some(false))
 }
 
+/// Whether a place in the window can be seen: the window isn't hidden, and no window of another
+/// program lies over it. macOS and Linux tell the first when the second is so.
+pub(in crate::windows) fn uncovered(ui: &eframe::egui::Ui, at: eframe::egui::Pos2) -> bool {
+    let (visible, inner) = ui.input(|input| {
+        let viewport = input.viewport();
+        (viewport.visible() != Some(false), viewport.inner_rect)
+    });
+    #[cfg(windows)]
+    if let Some(inner) = inner.filter(|_| visible) {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowThreadProcessId, WindowFromPoint,
+        };
+        let place = (inner.min + at.to_vec2()) * ui.pixels_per_point();
+        let point = POINT {
+            x: place.x as i32,
+            y: place.y as i32,
+        };
+        let mut process = 0;
+        // SAFETY: Both only answer. Without a window there is none in the way.
+        let found = unsafe {
+            let window = WindowFromPoint(point);
+            !window.is_null() && GetWindowThreadProcessId(window, &mut process) != 0
+        };
+        return !found || process == std::process::id();
+    }
+    #[cfg(not(windows))]
+    let _ = (inner, at);
+    visible
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(in crate::windows) struct Rect {
     pub x: i32,
