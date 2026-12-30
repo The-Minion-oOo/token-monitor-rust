@@ -160,10 +160,13 @@ fn a_sign_in_behind_a_link_is_not_read() {
     };
     link(&at(".factory"), &real.home.path().join(".factory"));
     link(&at(crate::platform::LOCAL_FOLDER), real.home.path());
-    let workbuddy = Source::Web(web::Provider::WorkBuddyCn);
     assert_eq!(linked.key(Source::Factory), Err(Error::NoSignIn));
-    // The marker behind the link isn't looked at. Read there it would say signed out.
-    assert_eq!(linked.key(workbuddy), Err(Error::NoSignIn));
+    // The marker behind the link isn't looked at. Read there it would say signed out. Elsewhere
+    // people keep the folder of the app data in another place through a link.
+    if cfg!(windows) {
+        let workbuddy = Source::Web(web::Provider::WorkBuddyCn);
+        assert_eq!(linked.key(workbuddy), Err(Error::NoSignIn));
+    }
 }
 
 #[test]

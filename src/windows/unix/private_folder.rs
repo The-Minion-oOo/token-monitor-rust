@@ -108,11 +108,19 @@ pub(super) fn place(parent: &Path, prefix: &str, path: &Path) -> Place {
     }
 }
 
-/// An ordinary folder of this user, and no link to one.
+/// An ordinary folder of this user or the system, and no link to one. The folder it is in must be
+/// one too, or a link there would lead somewhere else.
 fn directory(path: &Path) -> io::Result<()> {
-    let found = fs::symlink_metadata(path)?;
-    let own = rustix::process::geteuid().as_raw();
-    if found.is_dir() && found.uid() == own {
+    let ours = |path: &Path| {
+        let found = fs::symlink_metadata(path)?;
+        let own = [0, rustix::process::geteuid().as_raw()].contains(&found.uid());
+        io::Result::Ok(found.is_dir() && own)
+    };
+    if ours(path)?
+        && path
+            .parent()
+            .is_none_or(|parent| ours(parent).is_ok_and(|ours| ours))
+    {
         Ok(())
     } else {
         Err(io::ErrorKind::PermissionDenied.into())

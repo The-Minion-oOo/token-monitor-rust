@@ -1099,7 +1099,12 @@ pub(super) mod tests {
         }
         let other = PathBuf::from(root).join("Backup/sessions-old");
         let mut folders = vec![extra, other.clone()];
-        remove_children(&mut folders, Path::new(r"c:\backup\sessions"));
+        let parent = if cfg!(windows) {
+            r"c:\backup\sessions"
+        } else {
+            "/Backup/sessions"
+        };
+        remove_children(&mut folders, Path::new(parent));
         assert_eq!(folders, [other]);
     }
 

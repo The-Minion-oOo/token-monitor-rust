@@ -582,6 +582,9 @@ pub(in crate::windows) fn paint(window: HWND, draw: impl FnOnce(HDC)) {
 
 /// How much of a pixel is inside a rectangle with round corners.
 fn corner(x: i32, y: i32, width: i32, height: i32, diameter: i32) -> f32 {
+    if diameter <= 0 {
+        return 1.0;
+    }
     let radius = diameter as f32 / 2.0;
     let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
     let (width, height) = (width as f32, height as f32);
