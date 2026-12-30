@@ -3,24 +3,15 @@ use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{note, switch_row, undo_menu};
 use crate::windows::{
     appearance::Palette,
+    file_picker::folder as choose_folder,
+    native::HWND,
     profile_json::{self, Stored},
 };
 use eframe::egui::{self, Context, RichText, Ui};
 use serde::{Deserialize, Serialize};
-use std::ffi::OsString;
 use std::io;
-use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::ptr::null;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
-};
-use windows_sys::Win32::UI::Shell::{
-    BIF_EDITBOX, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, GPFIDL_DEFAULT,
-    SHBrowseForFolderW, SHGetPathFromIDListEx,
-};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -245,46 +236,6 @@ impl Schedule {
 }
 
 pub(super) const SELECT_FOLDER: &str = "Select the export folder.";
-
-/// `title` is the instruction inside the Windows dialog.
-pub(super) fn choose_folder(owner: HWND, title: &str) -> Result<Option<PathBuf>, &'static str> {
-    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
-    let mut display = [0_u16; 260];
-    let mut path = vec![0_u16; 32_768];
-    let info = BROWSEINFOW {
-        hwndOwner: owner,
-        pszDisplayName: display.as_mut_ptr(),
-        lpszTitle: title.as_ptr(),
-        ulFlags: BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS | BIF_EDITBOX,
-        ..Default::default()
-    };
-    // Use STA on the owning window's thread. Shell owns the PIDL allocation
-    // until we free it, and the dialog only borrows the buffers during the call.
-    unsafe {
-        if CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) < 0 {
-            return Err("Could not open the folder picker.");
-        }
-        let item = SHBrowseForFolderW(&info);
-        let decoded = !item.is_null()
-            && SHGetPathFromIDListEx(item, path.as_mut_ptr(), path.len() as u32, GPFIDL_DEFAULT)
-                != 0;
-        if !item.is_null() {
-            CoTaskMemFree(item.cast());
-        }
-        CoUninitialize();
-        if item.is_null() {
-            return Ok(None);
-        }
-        if !decoded {
-            return Err("Choose a folder with a Windows file path.");
-        }
-    }
-    let length = path
-        .iter()
-        .position(|unit| *unit == 0)
-        .unwrap_or(path.len());
-    Ok(Some(PathBuf::from(OsString::from_wide(&path[..length]))))
-}
 
 #[cfg(test)]
 mod tests {

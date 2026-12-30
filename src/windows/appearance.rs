@@ -1,5 +1,6 @@
 use super::background_image::BackgroundImage;
 use super::dashboard_backdrop::Background;
+use super::native::HWND;
 use super::profile_json::{self, Saved};
 use super::theme::{self, Choice};
 use super::{color_picker, detail_tokens, display_options, tool_list};
@@ -12,7 +13,6 @@ use eframe::egui::{self, Color32, Context, RichText, Theme, ThemePreference, Ui}
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Foundation::HWND;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Palette {

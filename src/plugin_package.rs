@@ -178,7 +178,7 @@ struct Manifest {
     description: Value,
     #[serde(default)]
     author: Value,
-    #[cfg(windows)]
+    #[cfg(app)]
     #[serde(default)]
     identity_icon: Value,
     ui: Option<String>,
@@ -319,7 +319,7 @@ pub struct Report {
     pub(crate) description: String,
     pub(crate) author: String,
     /// The picture of the plugin as a data URL.
-    #[cfg(windows)]
+    #[cfg(app)]
     #[serde(skip)]
     pub(crate) icon: Option<String>,
     tm_api: u8,
@@ -333,7 +333,7 @@ pub struct Report {
     pub(crate) host_settings: bool,
     quota_alert_settings: Option<InternalSettings>,
     /// The text with the model scores of Model Intelligence.
-    #[cfg(windows)]
+    #[cfg(app)]
     #[serde(skip)]
     pub(crate) model_scores: Option<String>,
     pub(crate) limits_modules: usize,
@@ -540,7 +540,7 @@ fn quota_alert_settings(
 }
 
 /// The scores are data in a script, which is read and never run.
-#[cfg(windows)]
+#[cfg(app)]
 fn model_scores(id: &str, files: &BTreeMap<String, String>) -> Option<String> {
     let encoded = files
         .get("snapshot.mjs")
@@ -632,7 +632,7 @@ pub fn inspect(input: impl Read) -> io::Result<Report> {
         .ok_or_else(|| invalid("The plugin needs a usable name."))?;
     check_files(&manifest, &files)?;
     let quota_alert_settings = quota_alert_settings(&manifest, &files);
-    #[cfg(windows)]
+    #[cfg(app)]
     let model_scores = model_scores(&manifest.id, &files);
     let views = view_reports(manifest.views, &name, manifest.ui.is_some())?;
     Ok(Report {
@@ -641,7 +641,7 @@ pub fn inspect(input: impl Read) -> io::Result<Report> {
         name,
         description: shown(manifest.description, 240),
         author: shown(manifest.author, 80),
-        #[cfg(windows)]
+        #[cfg(app)]
         icon: manifest.identity_icon.as_str().map(ToOwned::to_owned),
         tm_api: 1,
         background_capable: manifest.background && manifest.backend.is_some(),
@@ -653,7 +653,7 @@ pub fn inspect(input: impl Read) -> io::Result<Report> {
         files: files.len(),
         views,
         quota_alert_settings,
-        #[cfg(windows)]
+        #[cfg(app)]
         model_scores,
         limits_modules: manifest.limits.len(),
         skins: manifest.skins.len(),

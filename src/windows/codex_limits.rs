@@ -1,9 +1,9 @@
 pub(super) mod accounts;
 pub(super) mod claude;
 pub(super) mod history;
-#[cfg(windows)]
+#[cfg(app)]
 mod login;
-#[cfg(windows)]
+#[cfg(app)]
 mod removal;
 mod rpc;
 
@@ -12,7 +12,7 @@ use super::limit_checks::{self, Failure, Job, Timing};
 use super::limit_readings::{
     Account, Provider, Quota, State as ProviderState, Status, Window, codex_plan,
 };
-#[cfg(windows)]
+#[cfg(app)]
 use super::{BenchmarkEvent, emit_benchmark};
 use super::{limit_settings, proxy};
 use crate::desktop_look::rows;
@@ -82,9 +82,9 @@ pub(super) struct Limits {
     accounts: Option<Profiles>,
     /// How Claude Code is asked in the background. Without it only its status line is read.
     command: Option<claude::command::Command>,
-    #[cfg(windows)]
+    #[cfg(app)]
     sign_in: Option<claude::sign_in::SignIn>,
-    #[cfg(windows)]
+    #[cfg(app)]
     sign_in_message: Option<&'static str>,
     proxy: Option<proxy::Settings>,
     switching: Option<Switch>,
@@ -240,9 +240,9 @@ impl Limits {
             outcome: None,
             accounts,
             command: None,
-            #[cfg(windows)]
+            #[cfg(app)]
             sign_in: None,
-            #[cfg(windows)]
+            #[cfg(app)]
             sign_in_message: None,
             proxy,
             switching: None,
@@ -342,7 +342,7 @@ impl Limits {
 
     /// Reads the limits again once the refresh interval has passed.
     pub fn refresh_when_due(&mut self, ctx: &Context) {
-        #[cfg(windows)]
+        #[cfg(app)]
         self.poll_sign_in();
         let now = Instant::now();
         let Some(due) = self.next_check(now) else {
@@ -565,7 +565,7 @@ impl Limits {
 
     /// Lets the installed Codex sign in to one more account or out of an added one, once that
     /// was clicked.
-    #[cfg(windows)]
+    #[cfg(app)]
     fn sign_in_or_out(&mut self, ctx: &Context) {
         let Some(accounts) = &mut self.accounts else {
             return;
@@ -687,7 +687,7 @@ impl Limits {
                     Some("Could not check this Codex profile. Verify its sign-in and try again.");
             }
         }
-        #[cfg(windows)]
+        #[cfg(app)]
         if benchmark {
             emit_benchmark(BenchmarkEvent::CodexProfile {
                 status,
@@ -700,7 +700,7 @@ impl Limits {
         status == "active"
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub fn benchmark_account(&mut self, command: accounts::BenchmarkCommand, ctx: &Context) {
         let Some(accounts) = &mut self.accounts else {
             return;
@@ -744,7 +744,7 @@ impl Limits {
             .map_or("inherited", proxy::Settings::source)
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub fn benchmark_proxy(&mut self, candidate: proxy::Saved, ctx: &Context) {
         let Some(settings) = &mut self.proxy else {
             return;
@@ -759,7 +759,7 @@ impl Limits {
         emit_benchmark(BenchmarkEvent::CodexProxy { status });
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(super) fn legacy_quota_alert(
         &self,
         now: DateTime<Utc>,
@@ -825,7 +825,7 @@ impl Limits {
     }
 
     /// Which profile is selected.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(super) fn active_slot(&self) -> Option<u64> {
         self.accounts.as_ref().map(Profiles::active_slot)
     }
@@ -936,7 +936,7 @@ impl Limits {
     fn poll(&mut self, benchmark: bool) -> bool {
         let received = self.receive();
         let switched = self.receive_switch(benchmark);
-        #[cfg(windows)]
+        #[cfg(app)]
         if let Some(accounts) = &mut self.accounts {
             // A switch names its profile by the place, which a removal can change.
             let removed = self.switching.is_none() && accounts.poll_removal();
@@ -956,7 +956,7 @@ impl Limits {
         {
             self.start_switch(action, ui.ctx());
         }
-        #[cfg(windows)]
+        #[cfg(app)]
         self.sign_in_or_out(ui.ctx());
         if let State::Failed(error) = &self.state {
             rows::note(ui, error.message(self.source));
@@ -965,7 +965,7 @@ impl Limits {
     }
 
     /// Tells a benchmark what the page shows of this provider.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub fn report(&mut self, accounts: &[super::limits_view::Account], ctx: &Context) {
         let mut history_samples = None;
         let status = match &self.state {

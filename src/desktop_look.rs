@@ -1,6 +1,6 @@
 //! The fonts, colors, icons and settings rows that give every window the same look.
 
-#[cfg(windows)]
+#[cfg(app)]
 mod expand;
 mod fallback;
 pub(crate) mod fonts;
@@ -9,10 +9,10 @@ pub(crate) mod marks;
 pub(crate) mod rows;
 
 use eframe::egui::{self, Color32, Context, Id, Rect, Response, Shape, Stroke, Theme, Ui};
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) use expand::follow_expand_requests;
 pub(crate) use fonts::{bold, bold_font, display, font, install};
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) use fonts::{
     capitals, draw_glyphs_anew, heavy_font, install_sans, is_sans, mark_font, outline, sans_style,
     scaled, set_text_scale,

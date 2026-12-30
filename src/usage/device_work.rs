@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-#[cfg(windows)]
+#[cfg(app)]
 #[derive(Clone, Copy)]
 pub(crate) struct Activity {
     pub(crate) at: DateTime<chrono::Utc>,
@@ -19,7 +19,7 @@ pub(crate) struct Activity {
     pub(crate) finished: bool,
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 fn remote_activity(row: &Value, session: &Session) -> Option<Activity> {
     use crate::session_activity::State;
     if row["archived"].as_bool() == Some(true) {
@@ -61,7 +61,7 @@ impl DevicesWork {
         let mut partial = range == ProjectRange::AllTime && !devices.is_empty();
         let mut sessions = Vec::new();
         let mut owners = Vec::new();
-        #[cfg(windows)]
+        #[cfg(app)]
         let mut activity = BTreeMap::new();
         let mut shared = Projects::default();
         for work in devices {
@@ -70,7 +70,7 @@ impl DevicesWork {
             for row in work.sessions.values() {
                 match read_session(&work.device, row) {
                     Some(session) => {
-                        #[cfg(windows)]
+                        #[cfg(app)]
                         if let Some(state) = remote_activity(row, &session) {
                             activity.insert(sessions.len(), state);
                         }
@@ -96,7 +96,7 @@ impl DevicesWork {
         rows.sort_by_key(|project| std::cmp::Reverse(project.tokens.total()));
         let projects = ProjectReport::new(day, range, rows, totals);
         let mut report = WorkReport::new(projects, sessions, Default::default(), false);
-        #[cfg(windows)]
+        #[cfg(app)]
         {
             report.remote_activity = activity;
         }
@@ -118,7 +118,7 @@ impl WorkReport {
     fn add(&mut self, other: &Self) {
         let first = self.sessions.len();
         self.sessions.extend(other.sessions.iter().cloned());
-        #[cfg(windows)]
+        #[cfg(app)]
         self.remote_activity.extend(
             other
                 .remote_activity

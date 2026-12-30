@@ -1,11 +1,11 @@
 use super::cards::{Kind, Line, Meter};
 use super::geometry::{Edge, Geometry, Place};
-use super::glass::{Glass, Outline};
+use super::glass::Glass;
 use super::hover::{Change, Handle, Hover, Pointer, View};
 use super::items::{Cell, Item};
 use super::places::{Home, Spot, nearest};
 use super::rail_motion::{self, Motion};
-use super::shape::{self, Tint};
+use super::shape::{self, Outline, Tint};
 use super::stack::{self, Head, Side, Stack};
 use super::{Event, Layout, QuotaHistory, Readouts, TriggerRange, Visibility};
 use crate::desktop_locale::Language;

@@ -1,6 +1,7 @@
 //! The blurred glass behind the dock. Windows blurs nothing behind a window that brings its own
 //! picture, so the glass is a window of its own just below the dock, cut to the same outline.
 
+use super::shape::Outline;
 use crate::windows::surface::Rect;
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -32,9 +33,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Interface, Ref, Result, implement, w};
 use windows_numerics::Vector2;
-
-/// The points around one part of the dock.
-pub(super) type Outline = Vec<[f32; 2]>;
 
 pub(super) struct Glass {
     window: HWND,

@@ -11,7 +11,7 @@ use std::fs::{File, TryLockError};
 use std::io;
 use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
+#[cfg(app)]
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use uuid::Uuid;
 
@@ -62,6 +62,14 @@ pub(crate) fn folder() -> Option<PathBuf> {
     }
 }
 
+/// The folder that an app with these settings shares with an agent. On Windows it is the same one,
+/// and elsewhere the app keeps its own files in a folder inside.
+#[cfg(app)]
+pub(crate) fn shared(settings: &Path) -> PathBuf {
+    let outer = settings.parent().filter(|_| cfg!(not(windows)));
+    outer.unwrap_or(settings).to_owned()
+}
+
 /// Where the app and the agent run Claude Code when they ask it for its limits.
 #[cfg(desktop)]
 pub(crate) fn claude_probe() -> Option<PathBuf> {
@@ -69,7 +77,7 @@ pub(crate) fn claude_probe() -> Option<PathBuf> {
 }
 
 /// Whether the agent can have made this file in the app's folder.
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) fn is_shared_file(name: &str) -> bool {
     [FILE, CLAUDE_PROBE].contains(&name) || name.starts_with(LOCK)
 }
@@ -134,7 +142,7 @@ pub(crate) fn device(folder: &Path) -> Option<String> {
 }
 
 /// The ID from Settings that this computer has instead of this `random` one.
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) fn chosen(folder: &Path, random: &str) -> Option<String> {
     let saved = profile_json::read::<Device>(&folder.join(FILE)).ok()?;
     let same = saved.id.is_some_and(|id| id.to_string() == random);
@@ -162,7 +170,7 @@ pub(crate) fn set_device(folder: &Path, id: &str) -> io::Result<()> {
 }
 
 /// Saves the ID from Settings together with the random one that earlier versions use.
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) fn set_chosen(folder: &Path, chosen: &str, random: &str) -> io::Result<()> {
     if self::chosen(folder, random).as_deref() == Some(chosen) {
         return Ok(());
@@ -177,7 +185,7 @@ pub(crate) fn set_chosen(folder: &Path, chosen: &str, random: &str) -> io::Resul
 
 /// The app's side for one Hub. The app opens either way, and only leaves its usage out while an
 /// agent sends it.
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) struct Sender {
     folder: PathBuf,
     /// The Hub it asked for.
@@ -185,7 +193,7 @@ pub(crate) struct Sender {
     right: Right,
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 enum Right {
     None,
     /// Another program has it. Its lock comes from here once that program ends.
@@ -196,7 +204,7 @@ enum Right {
     },
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 impl Sender {
     pub fn new(folder: PathBuf) -> Self {
         Self {
@@ -292,7 +300,7 @@ mod tests {
         assert!(!taken(&folder, "two") && !folder.join(lock_name("two")).exists());
         // The other Hub knows nothing of this one.
         drop(claim(&folder, "two").unwrap());
-        #[cfg(windows)]
+        #[cfg(app)]
         {
             let (woken, wakes) = channel();
             let wake = || {

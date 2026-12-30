@@ -5,7 +5,7 @@ pub(crate) use crate::language::Language;
 use crate::language::preferred_languages;
 use crate::profile_json;
 pub(crate) use catalog::Text;
-#[cfg(windows)]
+#[cfg(app)]
 use chrono::Datelike;
 use chrono::{DateTime, NaiveDate, Utc};
 use eframe::egui::{self, Context, Ui};
@@ -81,7 +81,7 @@ impl Language {
     }
 
     /// A date in figures, as in "1/9/27".
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn numeric_date(self, date: NaiveDate) -> String {
         let format = match self {
             Self::SimplifiedChinese | Self::TraditionalChinese => "%Y/%-m/%-d",
@@ -95,7 +95,7 @@ impl Language {
     }
 
     /// The day and the month of [`Self::numeric_date`].
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn numeric_day(self, date: NaiveDate) -> String {
         let format = match self {
             Self::Korean => "%-m. %-d.",
@@ -106,7 +106,7 @@ impl Language {
     }
 
     /// How a date is typed into a field, as chrono writes it.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn typed_date(self) -> &'static str {
         match self {
             Self::SimplifiedChinese | Self::TraditionalChinese | Self::Japanese => "%Y/%m/%d",
@@ -117,7 +117,7 @@ impl Language {
     }
 
     /// A day this year or next, as in "Sat, Dec 26".
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn weekday_date(self, date: NaiveDate) -> String {
         let weekday = date.weekday().num_days_from_monday() as usize;
         let mut names = self.phrase("Mon Tue Wed Thu Fri Sat Sun").split(' ');
@@ -134,7 +134,7 @@ impl Language {
     }
 
     /// A month, as in "December 2026".
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn month(self, date: NaiveDate) -> String {
         let (year, month) = (date.year(), date.month());
         match self {
@@ -152,7 +152,7 @@ impl Language {
     }
 
     /// The name of a month alone, as in "December".
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn month_name(self, date: NaiveDate) -> String {
         match self {
             Self::SimplifiedChinese => {
@@ -204,7 +204,7 @@ fn unfill<'a>(template: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a str)
 
 /// The weekday that This Week starts on. Synced devices all use Monday so their totals cover the
 /// same days. Otherwise the first Windows display language with a known week decides.
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) fn week_start(synced: bool) -> chrono::Weekday {
     let languages = if synced {
         Vec::new()
@@ -214,7 +214,7 @@ pub(crate) fn week_start(synced: bool) -> chrono::Weekday {
     first_weekday(&languages)
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 fn first_weekday(languages: &[String]) -> chrono::Weekday {
     let mut days = languages
         .iter()
@@ -319,13 +319,13 @@ impl Settings {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn choice(&self) -> Language {
         self.choice
     }
 
     /// Shows a language without saving it.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn preview(&mut self, choice: Language, ctx: &Context) {
         if choice != self.choice {
             self.apply(ctx, choice);
@@ -388,7 +388,7 @@ impl Settings {
     }
 
     /// The saved choice and the language it resolves to.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn tags(&self) -> [&'static str; 2] {
         [self.choice, self.active].map(Language::tag)
     }
@@ -429,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(app)]
     fn a_named_date_has_its_year_only_outside_this_one() {
         let day = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap();
         let today = day(2026, 12, 24);
@@ -589,7 +589,7 @@ mod tests {
                     ui.fonts_mut(|fonts| fonts.has_glyphs(&mono, selected.text(Text::TotalTokens)))
                 );
                 assert!(ui.fonts_mut(|fonts| fonts.has_glyphs(&body, &selected.date(date))));
-                #[cfg(windows)]
+                #[cfg(app)]
                 for month in (1..=12).filter_map(|month| date.with_month(month)) {
                     let name = selected.month_name(month);
                     assert!(

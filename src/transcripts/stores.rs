@@ -203,14 +203,14 @@ impl Stores {
                 source.ended = source.ended.or(fact.ended);
             }
         }
-        #[cfg(windows)]
+        #[cfg(app)]
         if config.scan_wsl && !config.hides_titles() {
             self.add_wsl_titles(config, sources, cancelled);
         }
         self.files.complete()
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     fn add_wsl_titles(
         &mut self,
         config: &Config,
@@ -503,7 +503,7 @@ fn database(
             antigravity::listed(db, ids, current)
         });
     }
-    #[cfg(windows)]
+    #[cfg(app)]
     if tool == Tool::OpenCode {
         return ["session_v2", "session"].into_iter().find_map(|table| {
             read_store(path, &[table], &stop, |db| {
@@ -920,7 +920,7 @@ mod tests {
                 let mut options = fs::File::options();
                 options.read(true);
                 // Windows only opens a folder with FILE_FLAG_BACKUP_SEMANTICS.
-                #[cfg(windows)]
+                #[cfg(app)]
                 std::os::windows::fs::OpenOptionsExt::custom_flags(
                     options.write(true),
                     0x0200_0000,

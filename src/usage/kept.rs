@@ -2662,7 +2662,7 @@ pub(super) fn complete_raw<T: Completed>(
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 pub(super) fn complete_today_tool(
     config: &Config,
     calendar: &super::Calendar,

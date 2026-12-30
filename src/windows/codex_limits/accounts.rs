@@ -68,9 +68,9 @@ pub(super) struct Profiles {
     pub message: Option<&'static str>,
     draft_label: String,
     draft_path: String,
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(super) logins: super::login::Logins,
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(super) removals: super::removal::Removals,
 }
 
@@ -98,7 +98,7 @@ impl Profile {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(super) fn managed(label: String, home: PathBuf) -> Self {
         Self {
             app_managed: true,
@@ -156,17 +156,17 @@ impl Profiles {
             message: (!readable).then_some("Could not read the saved Codex profiles."),
             draft_label: String::new(),
             draft_path: String::new(),
-            #[cfg(windows)]
+            #[cfg(app)]
             logins: Default::default(),
-            #[cfg(windows)]
+            #[cfg(app)]
             removals: Default::default(),
         };
-        #[cfg(windows)]
+        #[cfg(app)]
         profiles.clean_up_logins();
         profiles
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(super) fn count(&self) -> usize {
         self.saved.profiles.len() + 1
     }
@@ -190,7 +190,7 @@ impl Profiles {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(super) fn managed_home(&self, choice: Choice) -> Option<&Path> {
         let Choice::Saved(index) = choice else {
             return None;
@@ -324,7 +324,7 @@ impl Profiles {
         self.save(candidate)
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(super) fn save_login(
         &self,
     ) -> impl FnOnce(Profile) -> Result<Saved, &'static str> + Send + 'static {
@@ -340,7 +340,7 @@ impl Profiles {
     }
 
     /// Takes a profile that isn't the active one out of the list.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(super) fn forget(&mut self, choice: Choice) -> Result<(), &'static str> {
         let Choice::Saved(index) = choice else {
             return Ok(());
@@ -382,11 +382,11 @@ impl Profiles {
     pub fn ui(&mut self, ui: &mut Ui, pending: bool, reading: bool) -> Option<Action> {
         let mut action = None;
         let active = self.shown(ui, self.active());
-        #[cfg(windows)]
+        #[cfg(app)]
         let pending = pending || self.removing();
-        #[cfg(windows)]
+        #[cfg(app)]
         let can_edit = !pending && !self.signing_in();
-        #[cfg(not(windows))]
+        #[cfg(not(app))]
         let can_edit = !pending;
         let title = fill(ui, "Codex accounts · {active}", &[("active", &active)]);
         egui::CollapsingHeader::new(title)
@@ -465,11 +465,11 @@ impl Profiles {
                         if rows::switch_row(ui, &label, &mut on) {
                             self.message = self.set_beside(choice, on).err();
                         }
-                        #[cfg(windows)]
+                        #[cfg(app)]
                         self.removal_ui(ui, choice);
                     }
                 });
-                #[cfg(windows)]
+                #[cfg(app)]
                 ui.add_enabled_ui(!pending, |ui| self.login_ui(ui));
                 ui.add_enabled_ui(can_edit, |ui| {
                     ui.collapsing(phrase(ui, "Add an existing Codex profile"), |ui| {
@@ -493,9 +493,9 @@ impl Profiles {
                         }
                     });
                 });
-                #[cfg(windows)]
+                #[cfg(app)]
                 let checking = pending && !self.removing();
-                #[cfg(not(windows))]
+                #[cfg(not(app))]
                 let checking = pending;
                 if checking {
                     ui.label(phrase(ui, "Checking the selected Codex profile…"));

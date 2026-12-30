@@ -19,6 +19,7 @@ mod billing_upcoming;
 mod billing_widget;
 mod bubble;
 mod captures;
+#[cfg(windows)]
 pub(crate) mod child_job;
 mod chrome;
 mod codex_limits;
@@ -50,6 +51,7 @@ mod devices;
 mod display_options;
 mod edge_dock;
 mod export;
+#[cfg_attr(not(windows), path = "windows/unix/file_picker.rs")]
 pub(crate) mod file_picker;
 mod font_settings;
 mod footer;
@@ -60,6 +62,7 @@ mod http;
 mod hub_receiver;
 pub(crate) mod imported;
 mod installed_tools;
+#[cfg_attr(not(windows), path = "windows/unix/launch.rs")]
 mod launch;
 mod leaderboard;
 mod limit_checks;
@@ -69,19 +72,23 @@ mod limit_providers;
 mod limit_readings;
 mod limit_settings;
 mod limits_view;
+#[cfg_attr(not(windows), path = "windows/unix/main_placement.rs")]
 mod main_placement;
 mod model_chart;
 mod model_intelligence;
 mod model_settings;
 mod models_view;
 mod motion;
+mod native;
 mod number_roll;
 mod ordered_rows;
 mod outgoing;
 mod overflow_text;
 mod own_hub;
 mod page_header;
+#[cfg_attr(not(windows), path = "windows/unix/popover.rs")]
 mod popover;
+#[cfg_attr(not(windows), path = "windows/unix/private_folder.rs")]
 mod private_folder;
 mod project_rows;
 mod project_shares;
@@ -93,6 +100,7 @@ mod release_check;
 mod reset_forecast;
 mod scroll_fade;
 mod search_field;
+#[cfg_attr(not(windows), path = "windows/unix/secret_clipboard.rs")]
 mod secret_clipboard;
 mod service_icon;
 mod session_settings;
@@ -100,13 +108,18 @@ mod sessions;
 mod settings;
 mod setup;
 mod shared_limits;
+#[cfg_attr(not(windows), path = "windows/unix/shortcuts.rs")]
 mod shortcuts;
+#[cfg_attr(not(windows), path = "windows/unix/startup.rs")]
 mod startup;
 mod subscriptions;
 mod support_report;
+#[cfg_attr(not(windows), path = "windows/unix/surface.rs")]
 mod surface;
 mod surface_facts;
 mod sync_settings;
+#[cfg_attr(not(windows), path = "windows/unix/system.rs")]
+mod system;
 mod theme;
 mod token_rate;
 mod tool_details;
@@ -118,8 +131,10 @@ mod tray;
 mod trends;
 mod usage_query;
 mod usage_rows;
+#[cfg(windows)]
 pub(crate) mod windows_user;
 mod workspace_views;
+#[cfg_attr(not(windows), path = "windows/unix/wsl_panel.rs")]
 mod wsl_panel;
 
 use crate::desktop_import;
@@ -150,6 +165,7 @@ use codex_limits::history::archive::Archive;
 use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
 use limit_readings::Quota;
 use model_settings::{Aliases, label as model_label};
+pub(crate) use native::HWND;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use search_field::SearchField;
 use std::collections::{BTreeMap, BTreeSet};
@@ -164,10 +180,8 @@ use std::sync::{
 };
 use std::time::Instant;
 use std::{env, thread};
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
 
-const TITLE: &str = "Token Monitor Rust";
+pub(crate) const TITLE: &str = "Token Monitor Rust";
 
 enum Action {
     /// Where a check holds the pointer, or that it lets go of it.
@@ -360,31 +374,15 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             "--claude-history-profile requires --claude-statusline",
         ));
     }
-    let home = path_env("USERPROFILE")
+    let home = path_env(crate::platform::HOME_VARIABLE)
         .or_else(|| path_env("HOME"))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "Could not find the Windows profile",
-            )
-        })?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Could not find the home folder"))?;
     let home = std::path::absolute(home)?;
-    let app_data = std::path::absolute(
-        path_env("LOCALAPPDATA").unwrap_or_else(|| home.join(r"AppData\Local")),
-    )?;
-    let scanner_override = scanner.map(std::path::absolute).transpose()?;
+    let app_data = launch::app_data(&home)?;
+    let scanner_override = scanner.map(launch::scanner).transpose()?;
     let scanner = match &scanner_override {
         Some(path) => path.clone(),
-        None => {
-            let bundled = env::current_exe()?.with_file_name("tokscale.exe");
-            if bundled.is_file() {
-                bundled
-            } else {
-                app_data.join(
-                    r"Programs\token-monitor\resources\app.asar.unpacked\node_modules\@tokscale\cli-win32-x64-msvc\bin\tokscale.exe",
-                )
-            }
-        }
+        None => launch::bundled_scanner(&home)?,
     };
     let scanner_config = env::var("TOKSCALE_CONFIG_DIR")
         .ok()
@@ -394,9 +392,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
         .as_ref()
         .map(|root| root.join("tokscale"))
         .or_else(|| scanner_config.clone().filter(|_| benchmark));
-    let cache = std::path::absolute(
-        cache_override.unwrap_or_else(|| app_data.join(r"TokenMonitorRust\tokscale")),
-    )?;
+    let cache = std::path::absolute(cache_override.unwrap_or_else(|| app_data.join("tokscale")))?;
     let codex_home =
         std::path::absolute(path_env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")))?;
     let claude_home =
@@ -423,7 +419,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             .join("cursor-cache"),
     )?;
     let provider_cache = std::path::absolute(scanner_config.unwrap_or_else(|| {
-        if benchmark {
+        if benchmark && cfg!(windows) {
             path_env("APPDATA")
                 .unwrap_or_else(|| home.join("AppData/Roaming"))
                 .join("tokscale")
@@ -552,6 +548,8 @@ fn start() -> eframe::Result {
     options.new_profile = is_new_profile(&state_dir);
     std::fs::create_dir_all(&state_dir)
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    #[cfg(target_os = "linux")]
+    crate::linux::take_over(&state_dir);
     let instance = std::fs::File::options()
         .create(true)
         .truncate(false)
@@ -599,7 +597,8 @@ fn start() -> eframe::Result {
         placement.leave();
     }
     let native = eframe::NativeOptions {
-        viewport,
+        viewport: launch::window(viewport),
+        event_loop_builder: launch::event_loop(),
         ..Default::default()
     };
     let restart = Arc::new(AtomicBool::new(false));
@@ -2869,8 +2868,9 @@ impl TrayApp {
             snapshot_sequence: None,
             hub_choices: Default::default(),
             hub_stale: false,
-            usage_senders: [&state_root; 2]
-                .map(|folder| crate::this_computer::Sender::new(folder.clone())),
+            usage_senders: [&state_root; 2].map(|folder| {
+                crate::this_computer::Sender::new(crate::this_computer::shared(folder))
+            }),
             collection_error: None,
             hub_usage_version: 0,
             own_hub: own_hub::OwnHub::default(),
@@ -3319,7 +3319,7 @@ impl TrayApp {
     fn preview_from_bubble(&mut self, ctx: &Context, bubble: surface::Rect) {
         let floating = self.chrome.window_mode() == chrome::WindowMode::Floating;
         if let Some(window) = self.chrome.window()
-            && (!self.visible || unsafe { IsIconic(window) } != 0)
+            && (!self.visible || system::is_minimized(ctx, window))
             && self.popover.preview(window, bubble, floating)
         {
             self.chrome.refresh_native_on_show();
@@ -5480,11 +5480,8 @@ impl eframe::App for TrayApp {
         while let Ok(action) = self.actions.try_recv() {
             match action {
                 Action::Shortcut => {
-                    let was_focused = frame_window(frame).is_some_and(|window| unsafe {
-                        GetForegroundWindow() == window
-                            && IsWindowVisible(window) != 0
-                            && IsIconic(window) == 0
-                    });
+                    let was_focused =
+                        frame_window(frame).is_some_and(|window| system::is_in_front(ctx, window));
                     if self.benchmark {
                         emit_benchmark(BenchmarkEvent::Shortcut {
                             show: !was_focused,
@@ -6040,7 +6037,7 @@ impl eframe::App for TrayApp {
             self.report_plugins_after_draw = true;
         }
         if self.report_hidden {
-            if is_window_visible(frame) == Some(false) {
+            if frame_window(frame).is_some_and(|window| !system::is_visible(ctx, window)) {
                 self.report_hidden = false;
                 emit_benchmark(BenchmarkEvent::Hidden);
             } else {
@@ -6266,6 +6263,9 @@ impl eframe::App for TrayApp {
                 self.page_ui(ui, frame, page);
             });
         detail_tokens::finish_frame(ui.ctx());
+        if self.chrome.window_mode() != chrome::WindowMode::Desktop {
+            chrome::edges(ui.ctx());
+        }
         if free_escape(ui.ctx()) && self.bubble.shown() && !self.shortcuts.is_recording() {
             self.set_visible(ui.ctx(), false);
         }
@@ -6291,16 +6291,15 @@ fn free_escape(ctx: &Context) -> bool {
 
 fn frame_window(frame: &eframe::Frame) -> Option<HWND> {
     let handle = frame.window_handle().ok()?;
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return None;
-    };
-    Some(handle.hwnd.get() as HWND)
-}
-
-fn is_window_visible(frame: &eframe::Frame) -> Option<bool> {
-    let handle = frame_window(frame)?;
-    // The window handle is valid for the lifetime of this frame borrow.
-    Some(unsafe { IsWindowVisible(handle) } != 0)
+    #[cfg(windows)]
+    if let RawWindowHandle::Win32(handle) = handle.as_raw() {
+        return Some(handle.hwnd.get() as HWND);
+    }
+    #[cfg(not(windows))]
+    if !matches!(handle.as_raw(), RawWindowHandle::Win32(_)) {
+        return Some(native::WINDOW);
+    }
+    None
 }
 
 fn data_card<T>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> T) -> T {
@@ -6595,7 +6594,8 @@ mod tests {
         let address = port.local_addr().unwrap();
         drop(port);
         let name = crate::this_computer::hub_here(address.port());
-        let agent = crate::this_computer::claim(&state, &name).unwrap();
+        let agent =
+            crate::this_computer::claim(&crate::this_computer::shared(&state), &name).unwrap();
         // Home with every section.
         let layout = serde_json::json!({
             "order": ["summary", "models", "activity", "trends"], "hidden": ([false; 4]),

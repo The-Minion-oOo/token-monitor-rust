@@ -1,3 +1,4 @@
+use super::native::HWND;
 use super::{appearance::Palette, file_picker};
 use crate::desktop_look::rows::{note_row, text_width};
 use crate::{atomic_file, desktop_import};
@@ -7,7 +8,6 @@ use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::{fs, thread};
-use windows_sys::Win32::Foundation::HWND;
 
 const MAX_SOURCE_BYTES: u64 = 12 * 1024 * 1024;
 const MAX_SAVED_BYTES: u64 = 8 * 1024 * 1024;

@@ -202,7 +202,7 @@ fn fixed_watch_roots(config: &Config) -> impl Iterator<Item = (Tool, PathBuf)> +
         .chain(caches)
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 pub(super) fn windows_wal_roots(config: &Config) -> Vec<super::watch_fallback::Root> {
     use super::watch_fallback::{Root, append_wal, database_wal, is_wal};
 
@@ -712,7 +712,7 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 /// The variables that say where a tool keeps its data.
-#[cfg(windows)]
+#[cfg(app)]
 const DATA_VARIABLES: [&str; 43] = [
     "APPDATA",
     "BB_DATA_DIR",
@@ -761,14 +761,42 @@ const DATA_VARIABLES: [&str; 43] = [
 
 /// Whether the environment or one of these paths leads to where the signed-in Windows user
 /// keeps data, whatever USERPROFILE says.
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) fn personal<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> bool {
     let set = DATA_VARIABLES.into_iter().filter_map(nonblank_path);
     paths.into_iter().any(|path| own_data(path)) || set.into_iter().any(|path| own_data(&path))
 }
 
-/// The home folder itself, its folders with a dot, and the app data without its Temp folder.
+/// The two folders of app data, wherever Windows has them.
 #[cfg(windows)]
+fn app_data(home: &Path, generated: Option<&Path>) -> [PathBuf; 2] {
+    [
+        (&FOLDERID_LocalAppData, "appdata/local"),
+        (&FOLDERID_RoamingAppData, "appdata/roaming"),
+    ]
+    .map(|(id, usual)| {
+        let moved = known_folder(id).map(|own| resolved(&own));
+        let real = |own: &PathBuf| !generated.is_some_and(|root| own.starts_with(root));
+        moved.filter(real).unwrap_or_else(|| home.join(usual))
+    })
+}
+
+/// They are folders with a dot here, unless the environment names others.
+#[cfg(all(app, not(windows)))]
+fn app_data(_home: &Path, generated: Option<&Path>) -> [PathBuf; 2] {
+    let own = [
+        crate::platform::local_app_data(),
+        crate::platform::roaming_app_data(),
+    ];
+    own.map(|own| {
+        let own = own.map(|own| resolved(&own));
+        let real = |own: &PathBuf| !generated.is_some_and(|root| own.starts_with(root));
+        own.filter(real).unwrap_or_else(|| "/nowhere".into())
+    })
+}
+
+/// The home folder itself, its folders with a dot, and the app data without its Temp folder.
+#[cfg(app)]
 fn own_data(path: &Path) -> bool {
     let Some(home) = user_home().map(|home| resolved(&home)) else {
         return true;
@@ -778,15 +806,7 @@ fn own_data(path: &Path) -> bool {
     let generated = nonblank_path("USERPROFILE")
         .map(|profile| resolved(&profile))
         .filter(|profile| *profile != home);
-    let app_data = [
-        (&FOLDERID_LocalAppData, "appdata/local"),
-        (&FOLDERID_RoamingAppData, "appdata/roaming"),
-    ]
-    .map(|(id, usual)| {
-        let moved = known_folder(id).map(|own| resolved(&own));
-        let real = |own: &PathBuf| !generated.as_ref().is_some_and(|root| own.starts_with(root));
-        moved.filter(real).unwrap_or_else(|| home.join(usual))
-    });
+    let app_data = app_data(&home, generated.as_deref());
     if path.starts_with(app_data[0].join("temp")) {
         return false;
     }
@@ -798,7 +818,7 @@ fn own_data(path: &Path) -> bool {
 }
 
 /// The path as Windows knows it, in lower case. Its last folders may not exist yet.
-#[cfg(windows)]
+#[cfg(app)]
 fn resolved(path: &Path) -> PathBuf {
     let path = absolute(path).unwrap_or_else(|_| path.into());
     let known = path.ancestors().find_map(|known| {
@@ -1336,7 +1356,7 @@ mod tests {
                 .iter()
                 .all(|folder| running.contains(&folder.join("opencode.db")))
         );
-        #[cfg(windows)]
+        #[cfg(app)]
         assert_eq!(
             found(RunningDistributions::without(home.path())),
             [""; 0].map(PathBuf::from)

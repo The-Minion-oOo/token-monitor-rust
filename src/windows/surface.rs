@@ -1,16 +1,20 @@
 mod display_id;
 pub(super) mod fullscreen;
 pub(super) mod seen;
+mod shared;
 pub(super) mod taskbar;
 
-use crate::desktop_locale::Language;
+pub(super) use shared::{
+    Display, Rect, in_front, place_cursor, px, select_display, set_animations,
+};
+use shared::{chosen_animations, placed_cursor};
+
 use eframe::egui::Color32;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -21,9 +25,6 @@ use windows_sys::w;
 
 pub(super) const LAYOUT_CHANGED: u32 = WM_APP + 1;
 
-/// The choice in Appearance: 0 follows Windows, 1 shows animations, 2 doesn't.
-static ANIMATIONS: AtomicU8 = AtomicU8::new(0);
-
 /// For an error before there is any window.
 pub(super) fn show_error(message: &str) {
     let message: Vec<_> = message.encode_utf16().chain([0]).collect();
@@ -31,16 +32,9 @@ pub(super) fn show_error(message: &str) {
     unsafe { MessageBoxW(null_mut(), message.as_ptr(), w!("Token Monitor"), flags) };
 }
 
-/// `None` follows Windows.
-pub(super) fn set_animations(shown: Option<bool>) {
-    let choice = shown.map_or(0, |shown| if shown { 1 } else { 2 });
-    ANIMATIONS.store(choice, Ordering::Relaxed);
-}
-
 pub(super) fn client_animations_enabled() -> bool {
-    let choice = ANIMATIONS.load(Ordering::Relaxed);
-    if choice != 0 {
-        return choice == 1;
+    if let Some(shown) = chosen_animations() {
+        return shown;
     }
     let mut enabled = 1_i32;
     unsafe {
@@ -54,25 +48,6 @@ pub(super) fn client_animations_enabled() -> bool {
     enabled != 0
 }
 
-/// Whether the window is in use, so that something may move in it.
-pub(super) fn in_front(ui: &eframe::egui::Ui) -> bool {
-    ui.input(|input| input.focused && input.viewport().visible() != Some(false))
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
-
-impl Rect {
-    pub fn contains(self, x: i32, y: i32) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
-    }
-}
-
 impl Rect {
     pub fn from_native(bounds: RECT) -> Self {
         Self {
@@ -82,76 +57,13 @@ impl Rect {
             height: bounds.bottom - bounds.top,
         }
     }
-
-    pub fn values(self) -> [i32; 4] {
-        [self.x, self.y, self.width, self.height]
-    }
 }
 
-pub(super) fn px(points: i32, dpi: u32) -> i32 {
-    (points * dpi as i32 + 48) / 96
-}
-
-#[derive(Debug)]
-pub(super) struct Display {
-    name: String,
-    ids: BTreeSet<String>,
-    pub primary: bool,
-    pub work: Rect,
-    pub bounds: Rect,
-    pub monitor: HMONITOR,
-    pub dpi: u32,
-}
-
-impl Display {
-    pub fn matches(&self, stored: &str) -> bool {
-        self.name.eq_ignore_ascii_case(stored)
-            || self.ids.iter().any(|id| id.eq_ignore_ascii_case(stored))
-    }
-
-    pub fn preferred_id(&self) -> &str {
-        self.ids.first().map_or(&self.name, String::as_str)
-    }
-
-    /// What a place for this display can be saved under. The number that Windows gives a
-    /// display can move to another one, so it only counts without an ID.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        let name = self.ids.is_empty().then_some(self.name.as_str());
-        self.ids.iter().map(String::as_str).chain(name)
-    }
-
-    #[cfg(test)]
-    pub fn fixture(
-        name: &str,
-        ids: &[&str],
-        primary: bool,
-        bounds: Rect,
-        work: Rect,
-        dpi: u32,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            ids: ids.iter().map(|&id| id.to_owned()).collect(),
-            primary,
-            work,
-            bounds,
-            monitor: null_mut(),
-            dpi,
-        }
-    }
-
-    pub fn label(&self, language: Language) -> String {
-        let name = self
-            .name
-            .rsplit_once("DISPLAY")
-            .map_or(self.name.as_str(), |(_, id)| id);
-        let text = if self.primary {
-            "Display {name} (primary)"
-        } else {
-            "Display {name}"
-        };
-        language.fill(text, &[("name", &name)])
-    }
+pub(super) fn display_scale(display: &Display) -> Option<eframe::egui::Vec2> {
+    let (mut x, mut y) = (0, 0);
+    // The monitor handle remains valid during the synchronous DPI query.
+    let result = unsafe { GetDpiForMonitor(display.monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    (result >= 0 && x > 0 && y > 0).then(|| eframe::egui::vec2(x as f32, y as f32) / 96.0)
 }
 
 pub(super) fn displays() -> Vec<Display> {
@@ -202,13 +114,6 @@ pub(super) fn displays() -> Vec<Display> {
     }
     list.sort_unstable_by_key(|display| (!display.primary, display.work.x, display.work.y));
     list
-}
-
-pub(super) fn select_display<'a>(list: &'a [Display], target: Option<&str>) -> Option<&'a Display> {
-    list.iter()
-        .find(|item| target.is_some_and(|target| item.matches(target)))
-        .or_else(|| list.iter().find(|item| item.primary))
-        .or_else(|| list.first())
 }
 
 pub(super) struct Popup<S> {
@@ -318,15 +223,8 @@ pub(super) fn label_window(window: HWND, title: &str, scope: Option<&str>) {
     unsafe { SetWindowTextW(window, title.as_ptr()) };
 }
 
-/// Where a check with generated data puts the pointer. The real one is elsewhere then.
-static PLACED: Mutex<Option<(i32, i32)>> = Mutex::new(None);
-
-pub(super) fn place_cursor(at: (i32, i32)) {
-    *PLACED.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
-}
-
 pub(super) fn cursor() -> Option<POINT> {
-    if let Some((x, y)) = *PLACED.lock().unwrap_or_else(PoisonError::into_inner) {
+    if let Some((x, y)) = placed_cursor() {
         return Some(POINT { x, y });
     }
     let mut point = POINT::default();
@@ -666,6 +564,22 @@ impl Drop for Font {
             }
         }
     }
+}
+
+/// How much of each pixel the text covers, from the left in the middle of `height`. It draws
+/// white on black and takes the brightness.
+pub(super) fn coverage(font: &Font, label: &str, width: i32, height: i32) -> Option<Vec<u8>> {
+    let canvas = Canvas::new(width, height)?;
+    let bounds = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    unsafe { SetBkMode(canvas.dc, TRANSPARENT as i32) };
+    text(canvas.dc, font, bounds, label, Color32::WHITE, false);
+    let pixels = canvas.pixels().as_chunks::<4>().0.iter();
+    Some(pixels.map(|pixel| pixel[1]).collect())
 }
 
 pub(super) fn text(

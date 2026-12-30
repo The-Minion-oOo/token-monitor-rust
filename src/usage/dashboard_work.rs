@@ -14,7 +14,7 @@ const TITLE_CANDIDATES: usize = 48;
 pub struct WorkReport {
     pub(crate) projects: Arc<ProjectReport>,
     pub(crate) sessions: Vec<Row>,
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) remote_activity: std::collections::BTreeMap<usize, super::device_work::Activity>,
     /// The latest model and effort of each session.
     pub(crate) setups: Vec<Setup>,
@@ -109,7 +109,7 @@ impl WorkReport {
         Self {
             projects: Arc::new(projects),
             sessions,
-            #[cfg(windows)]
+            #[cfg(app)]
             remote_activity: Default::default(),
             setups: details.into_iter().map(|(setup, _)| setup).collect(),
             entries,
@@ -128,7 +128,7 @@ impl WorkReport {
         members.map(|&row| self.sessions[row].session.total()).sum()
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn entry_device(&self, entry: &Entry) -> Option<Option<&str>> {
         let mut owners = entry
             .members

@@ -479,7 +479,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&lower, &fixture.project("/home/me/App")));
         let key = |path: &str| spell(path).unwrap().1;
         assert_eq!(key(r"\\server\share\Tools"), key("//SERVER/share/tools/"));
-        #[cfg(windows)]
+        #[cfg(app)]
         {
             let app = key("//wsl.localhost/ubuntu/home/me/App");
             assert_eq!(key(r"\\wsl$\Ubuntu\home\me\App"), app);
@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn a_worktree_is_followed_only_into_folders_that_can_be_opened() {
-        #[cfg(windows)]
+        #[cfg(app)]
         {
             let running = RunningDistributions::fixture(&["Ubuntu"]);
             assert!(running.holds(Path::new("//wsl.localhost/Ubuntu/home/me/repo/.git")));

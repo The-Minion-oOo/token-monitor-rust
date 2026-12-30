@@ -1,5 +1,5 @@
 pub(in crate::windows) mod command;
-#[cfg(windows)]
+#[cfg(app)]
 pub(super) mod sign_in;
 
 use super::history::Account;

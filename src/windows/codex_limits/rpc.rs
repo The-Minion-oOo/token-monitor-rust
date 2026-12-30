@@ -270,7 +270,7 @@ fn parse(value: &Value) -> Result<Vec<Window>, Error> {
 }
 
 #[cfg(unix)]
-fn executable() -> Option<PathBuf> {
+pub(super) fn executable() -> Option<PathBuf> {
     let bundled = PathBuf::from("/Applications/Codex.app/Contents/Resources/codex");
     crate::windows::tool_limits::cli::executable("codex")
         .or_else(|| bundled.is_file().then_some(bundled))
@@ -313,7 +313,7 @@ pub(super) fn in_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut Comm
         .env_remove("CODEX_ACCESS_TOKEN")
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 pub(super) fn in_managed_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
     in_home(command, home).args(["-c", "cli_auth_credentials_store=\"file\""])
 }

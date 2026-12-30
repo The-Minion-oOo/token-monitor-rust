@@ -64,7 +64,7 @@ mod installed {
         Some(font_data(Arc::new(bytes), &face))
     }
 }
-#[cfg(windows)]
+#[cfg(app)]
 pub(super) use installed::bold_font;
 
 #[cfg(target_os = "macos")]
@@ -160,6 +160,20 @@ mod installed {
             _ => &[],
         }
     }
+
+    /// The bold letters of a language that has none in the window's own fonts.
+    pub(in crate::desktop_look) fn bold_font(
+        folder: &Path,
+        language: Language,
+    ) -> Option<FontData> {
+        let regular = cjk(language).first()?.1;
+        let faces = [
+            Face("NotoSansCJK-Bold.ttc", regular, None),
+            Face("NotoSansCJK-VF.ttc", regular, Some(700.0)),
+        ];
+        let folders = folders(folder);
+        faces.iter().find_map(|face| open(folder, &folders, face))
+    }
 }
 
 /// Chinese, Japanese and Korean share characters that each of them draws differently.
@@ -238,25 +252,30 @@ impl Fallback {
 
     fn open(&self, face: Face) -> Option<FontData> {
         let folders = self.folders.get_or_init(|| folders(&self.folder));
-        // Some systems install one variable font for all weights.
-        let names = [
-            face.0.to_owned(),
-            face.0.replace("-Regular", "[wght]"),
-            face.0.replace("-Regular", "[wdth,wght]"),
-        ];
-        let mut paths = folders
-            .iter()
-            .flat_map(|folder| names.iter().map(|name| folder.join(name)));
-        paths.find_map(|path| {
-            let file = File::open(path).ok()?;
-            if !same_disk(&self.folder, &file.metadata().ok()?) {
-                return None;
-            }
-            let bytes = map(file)?;
-            intact(&bytes, face.1)?;
-            Some(font_data(Arc::new(bytes), &face))
-        })
+        open(&self.folder, folders, &face)
     }
+}
+
+/// Maps a face from the first of the `folders` below `root` that has its file.
+fn open(root: &Path, folders: &[PathBuf], face: &Face) -> Option<FontData> {
+    // Some systems install one variable font for all weights.
+    let names = [
+        face.0.to_owned(),
+        face.0.replace("-Regular", "[wght]"),
+        face.0.replace("-Regular", "[wdth,wght]"),
+    ];
+    let mut paths = folders
+        .iter()
+        .flat_map(|folder| names.iter().map(|name| folder.join(name)));
+    paths.find_map(|path| {
+        let file = File::open(path).ok()?;
+        if !same_disk(root, &file.metadata().ok()?) {
+            return None;
+        }
+        let bytes = map(file)?;
+        intact(&bytes, face.1)?;
+        Some(font_data(Arc::new(bytes), face))
+    })
 }
 
 fn map(font: File) -> Option<Mmap> {

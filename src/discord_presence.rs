@@ -195,7 +195,7 @@ impl Presence {
         self.saved.enabled && !matches!(self.endpoint, Endpoint::Disabled)
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn counts_all(&self) -> bool {
         self.saved.all_devices
     }

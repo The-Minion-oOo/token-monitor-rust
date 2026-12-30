@@ -1,8 +1,6 @@
 use std::fs::File;
 use std::io;
 use std::path::Path;
-#[cfg(any(windows, target_os = "macos"))]
-use std::path::PathBuf;
 
 pub(super) fn open_package(path: &Path) -> io::Result<File> {
     if !path.is_absolute()
@@ -63,8 +61,8 @@ fn open_local(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-#[cfg(windows)]
-pub(crate) fn choose(owner: windows_sys::Win32::Foundation::HWND) -> Option<PathBuf> {
+#[cfg(app)]
+pub(crate) fn choose(owner: crate::windows::HWND) -> Option<std::path::PathBuf> {
     crate::windows::file_picker::choose(
         owner,
         "Choose a plugin package",
@@ -74,7 +72,7 @@ pub(crate) fn choose(owner: windows_sys::Win32::Foundation::HWND) -> Option<Path
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn choose() -> Option<PathBuf> {
+pub(crate) fn choose() -> Option<std::path::PathBuf> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
     use objc2_foundation::ns_string;
@@ -88,5 +86,5 @@ pub(crate) fn choose() -> Option<PathBuf> {
     if panel.runModal() != NSModalResponseOK {
         return None;
     }
-    Some(PathBuf::from(panel.URL()?.path()?.to_string()))
+    Some(std::path::PathBuf::from(panel.URL()?.path()?.to_string()))
 }

@@ -139,7 +139,7 @@ fn a_minimax_key_goes_to_the_region_its_variables_name() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 #[test]
 fn a_sign_in_behind_a_link_is_not_read() {
     let link = |link: &Path, target: &Path| {

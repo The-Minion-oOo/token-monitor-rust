@@ -1,7 +1,7 @@
-use crate::dpapi;
 use crate::hub_client::Endpoint;
 use crate::hub_client::names;
 use crate::hub_client::titles::{Intent, Job};
+use crate::secrets;
 use crate::this_computer::{self, valid_id};
 use crate::windows::profile_json;
 use serde::{Deserialize, Serialize};
@@ -192,7 +192,7 @@ fn scope(id: u64, address: &str) -> String {
 fn endpoint(id: u64, address: &str, protected_secret: &[u8]) -> Result<Endpoint, &'static str> {
     let scope = scope(id, address);
     let secret = Zeroizing::new(
-        dpapi::unprotect(protected_secret, Some(scope.as_bytes())).map_err(|_| SECRET_ERROR)?,
+        secrets::unprotect(protected_secret, Some(scope.as_bytes())).map_err(|_| SECRET_ERROR)?,
     );
     let secret = std::str::from_utf8(&secret).map_err(|_| SECRET_ERROR)?;
     Endpoint::new(address, secret).map_err(|_| SECRET_ERROR)
@@ -452,6 +452,7 @@ impl ProfileFile {
 
 /// Tells the agent the ID, and earlier versions the random one.
 fn remember(root: &Path, id: &str, random: Option<&str>) -> std::io::Result<()> {
+    let root = &this_computer::shared(root);
     match random.filter(|random| *random != id) {
         Some(random) if !this_computer::random_id(id) => {
             this_computer::set_chosen(root, id, random)
@@ -482,7 +483,7 @@ impl Profiles {
         if let Some(file) = &mut file
             && file.device_id.is_none()
             && let Some(random) = &file.producer_id
-            && let Some(chosen) = this_computer::chosen(root, random)
+            && let Some(chosen) = this_computer::chosen(&this_computer::shared(root), random)
         {
             file.device_id = Some(chosen);
             file.retire_random(None);
@@ -491,7 +492,7 @@ impl Profiles {
         }
         let own = file.as_ref().and_then(ProfileFile::own_id).cloned();
         let computer = own
-            .or_else(|| this_computer::device(root))
+            .or_else(|| this_computer::device(&this_computer::shared(root)))
             .unwrap_or_else(new_uuid);
         if let Some(file) = &mut file {
             // An ID that is in use again stays.
@@ -610,7 +611,10 @@ impl Profiles {
         let own = Some(self.computer.clone());
         let known = own.filter(|id| valid_uuid(id));
         known
-            .or_else(|| this_computer::random(self.root()).filter(|id| valid_uuid(id)))
+            .or_else(|| {
+                this_computer::random(&this_computer::shared(self.root()))
+                    .filter(|id| valid_uuid(id))
+            })
             .unwrap_or_else(new_uuid)
     }
 
@@ -1116,7 +1120,7 @@ impl Profiles {
         } else {
             let endpoint = Endpoint::new(&record.address, secret)?;
             let scope = record.scope();
-            record.protected_secret = dpapi::protect(secret.as_bytes(), Some(scope.as_bytes()))
+            record.protected_secret = secrets::protect(secret.as_bytes(), Some(scope.as_bytes()))
                 .map_err(|_| SAVE_ERROR)?;
             if let Some(index) = previous {
                 next.end_extras(index);
@@ -1621,7 +1625,10 @@ mod tests {
         profiles.choose_id("Desk PC").unwrap();
         // Its first start and one with only the file of the agent end up the same.
         for _ in 0..2 {
-            assert_eq!(this_computer::random(&root.0).as_deref(), Some(&*random));
+            assert_eq!(
+                this_computer::random(&this_computer::shared(&root.0)).as_deref(),
+                Some(&*random)
+            );
             assert_eq!(profiles.computer(), "Desk PC");
             let _ = fs::remove_file(&profiles.path);
             profiles = Profiles::open(&root.0);
@@ -1634,7 +1641,7 @@ mod tests {
             serde_json::from_slice(&fs::read(&profiles.path).unwrap()).unwrap();
         assert_eq!(saved["producer_id"], *random);
         assert_eq!(
-            this_computer::chosen(&root.0, &random).as_deref(),
+            this_computer::chosen(&this_computer::shared(&root.0), &random).as_deref(),
             Some("Desk PC")
         );
         // Without any earlier random ID, both files get the same new one.
@@ -1644,7 +1651,10 @@ mod tests {
         let hub = profiles.save(None, "First", FIRST, "fixture-first-secret");
         profiles.share_usage(hub.unwrap().0, true).unwrap();
         let producer = profiles.random_id().unwrap();
-        assert_eq!(this_computer::random(&root.0).as_deref(), Some(producer));
+        assert_eq!(
+            this_computer::random(&this_computer::shared(&root.0)).as_deref(),
+            Some(producer)
+        );
     }
 
     #[test]
@@ -1769,7 +1779,7 @@ mod tests {
         assert_eq!(job.owner, owner);
         assert_eq!(job.device, device);
         assert_eq!(
-            dpapi::unprotect(
+            secrets::unprotect(
                 &job.protected_secret,
                 Some(scope(id, original.as_str()).as_bytes())
             )
@@ -1777,7 +1787,7 @@ mod tests {
             b"fixture-first-secret",
         );
         assert!(
-            dpapi::unprotect(
+            secrets::unprotect(
                 &job.protected_secret,
                 Some(scope(id, changed.as_str()).as_bytes())
             )

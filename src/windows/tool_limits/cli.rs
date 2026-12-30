@@ -451,7 +451,7 @@ pub(in crate::windows) fn run_with(
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
+    #[cfg(app)]
     #[test]
     fn a_cli_finds_the_program_that_opens_the_browser() {
         let mut find = command(Path::new("where.exe"), &[]).unwrap();
@@ -564,7 +564,7 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     #[test]
     fn a_timed_out_command_ends_its_children_and_a_finished_one_leaves_them() {
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};

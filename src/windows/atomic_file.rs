@@ -1,8 +1,12 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+#[cfg(not(windows))]
+use std::os::unix::fs::OpenOptionsExt;
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
@@ -65,6 +69,13 @@ fn stage_if_changed(path: &Path, bytes: &[u8]) -> io::Result<Option<Staged>> {
     stage(path, |file| file.write_all(bytes)).map(Some)
 }
 
+/// Only Windows keeps a file that another program has open from being replaced.
+#[cfg(not(windows))]
+fn check_replaceable(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(windows)]
 fn check_replaceable(path: &Path) -> io::Result<()> {
     // The probe checks delete-sharing and closes before the rename.
     match OpenOptions::new()
@@ -109,11 +120,11 @@ fn stage(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Re
         if staging == path {
             continue;
         }
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staging)
-        {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(not(windows))]
+        options.mode(0o600);
+        match options.open(&staging) {
             Ok(file) => break (Staged(staging), file),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),

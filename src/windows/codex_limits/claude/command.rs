@@ -67,7 +67,7 @@ impl Command {
     }
 
     /// The installed Claude Code in its own empty folder, ready for its arguments.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(super) fn process(&self, home: &Path) -> Result<std::process::Command, Error> {
         let exe = self.program().ok_or(Error::Missing)?;
         prepare(&self.folder).map_err(|_| Error::Start)?;

@@ -1,19 +1,12 @@
+use super::system;
 use super::tool_limits::read_cli_version;
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{button_row, fold_card, note};
 use eframe::egui::{self, Context, Ui, ViewportId};
 use semver::Version;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
-use windows_sys::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
-};
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows_sys::w;
 
 enum VersionCheck {
     Unchecked,
@@ -115,7 +108,7 @@ fn open_profile(path: &Path) -> bool {
     path.is_absolute() && std::fs::create_dir_all(path).is_ok() && open_folder(path)
 }
 
-/// Shows a folder in Explorer, or the one that a file is in.
+/// Shows a folder in the file manager, or the one that a file is in.
 pub(super) fn open_folder(path: &Path) -> bool {
     let folder = if path.is_dir() {
         Some(path)
@@ -125,28 +118,7 @@ pub(super) fn open_folder(path: &Path) -> bool {
     let Some(path) = folder.filter(|folder| folder.is_absolute()) else {
         return false;
     };
-    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    // Shell extensions use the calling thread's apartment. Pass the terminated
-    // folder path separately from the optional command arguments.
-    unsafe {
-        let initialized = CoInitializeEx(
-            null(),
-            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
-        );
-        if initialized < 0 {
-            return false;
-        }
-        let result = ShellExecuteW(
-            null_mut(),
-            w!("open"),
-            path.as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        );
-        CoUninitialize();
-        result as isize > 32
-    }
+    system::open(path)
 }
 
 #[cfg(test)]

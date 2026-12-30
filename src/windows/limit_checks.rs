@@ -633,7 +633,7 @@ impl Checks {
     }
 
     /// The same for one account.
-    #[cfg(any(windows, test))]
+    #[cfg(any(app, test))]
     pub(super) fn refresh_account(&mut self, check: &'static str, slot: Option<u64>) -> u64 {
         self.again(Again::Account(check, slot))
     }
@@ -646,14 +646,14 @@ impl Checks {
     }
 
     /// Whether this account has a check of its own.
-    #[cfg(any(windows, test))]
+    #[cfg(any(app, test))]
     pub(super) fn holds(&self, check: &str, slot: Option<u64>) -> bool {
         let mut wanted = self.configured.0.iter();
         wanted.any(|own| own.check == check && own.slot() == slot)
     }
 
     /// Whether a check of a refresh hasn't ended yet.
-    #[cfg(any(windows, test))]
+    #[cfg(any(app, test))]
     pub(super) fn waits(&self, refresh: u64, own: impl Fn(Provider, Option<u64>) -> bool) -> bool {
         let shown = self.shown.lock().expect("Limit checks");
         let begun = shown.begun >= refresh || self.messages.is_none();

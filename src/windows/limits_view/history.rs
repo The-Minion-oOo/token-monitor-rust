@@ -160,6 +160,7 @@ pub(super) fn attach(ui: &Ui, area: Rect, account: &Account, windows: &[Window],
         .with_inner_size(place.size());
     let style = Arc::clone(ui.style());
     let content = (account.clone(), windows.to_vec());
+    let builder = crate::windows::launch::window(builder);
     ui.show_viewport_deferred(viewport(), builder, move |ui, _| {
         ui.set_style(Arc::clone(&style));
         let look = Look::of(ui);

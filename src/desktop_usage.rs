@@ -202,7 +202,7 @@ fn config(scanner: PathBuf, profile: &Path) -> io::Result<Config> {
         .unwrap_or_else(|| home.join(".config/tokscale"));
     let exports = tokscale.unwrap_or_else(|| Config::default_tokscale_config(&home));
     Ok(Config {
-        #[cfg(windows)]
+        #[cfg(app)]
         agent_archive: None,
         scanner: program(scanner),
         cache: crate::usage::tokscale_inputs::isolated_cache(

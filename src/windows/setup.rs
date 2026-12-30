@@ -10,8 +10,9 @@ use super::appearance::Restyle;
 use super::collection_settings::Change;
 use super::dashboard_backdrop::{self, Background};
 use super::edge_dock::Shortcut;
+use super::native::HWND;
 use super::theme::{self, Choice};
-use super::{Action, Period, TrayApp, UsageView, chrome, dashboard_display_mode, tray};
+use super::{Action, Period, TrayApp, UsageView, chrome, dashboard_display_mode, system, tray};
 use crate::collection::Cadence;
 use crate::desktop_locale::Language;
 use crate::desktop_look::install_sans;
@@ -27,12 +28,6 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use view::View;
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
-use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW,
-};
-use windows_sys::w;
 
 const TITLE: &str = "Token Monitor Rust Setup";
 const VERSION: u32 = 1;
@@ -362,6 +357,7 @@ impl Setup {
             .with_inner_size(view::SIZE);
         let view = Arc::clone(view);
         let sender = self.sender.clone();
+        let builder = super::launch::window(builder);
         ctx.show_viewport_deferred(id(), builder, move |ui, _| {
             let event = view.lock().expect("Setup").window(ui);
             if let Some(event) = event
@@ -390,8 +386,7 @@ impl Setup {
         if self.window.is_none() {
             self.window = dashboard_display_mode::find_titled(root, TITLE);
             if let Some(window) = self.window {
-                chrome::attribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-                chrome::set_icon(window);
+                chrome::decorate(window);
             }
         }
         let Some(window) = self.window else {
@@ -408,19 +403,6 @@ impl Setup {
         self.edit(ctx, |view| {
             std::mem::replace(&mut view.alpha, alpha) != alpha
         });
-    }
-}
-
-fn wsl_installed() -> bool {
-    let mut key = std::ptr::null_mut();
-    let path = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Lxss");
-    // Only asks whether the key exists. No distribution is read or started.
-    unsafe {
-        let found = RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, KEY_READ, &mut key) == ERROR_SUCCESS;
-        if found {
-            RegCloseKey(key);
-        }
-        found
     }
 }
 
@@ -453,7 +435,7 @@ impl TrayApp {
         let wsl = if self.collection_settings.config().scan_wsl {
             Some(true)
         } else {
-            (!cfg!(test) && wsl_installed()).then_some(false)
+            (!cfg!(test) && system::wsl_installed()).then_some(false)
         };
         self.setup.show(ctx, choices, wsl);
         self.try_setup(ctx);

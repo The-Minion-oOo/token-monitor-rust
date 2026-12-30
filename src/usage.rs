@@ -21,7 +21,7 @@ mod home_sessions;
 pub(crate) mod kept;
 mod live_totals;
 mod project_roots;
-#[cfg(windows)]
+#[cfg(app)]
 mod today_retry;
 pub use dashboard_work::WorkReport;
 #[cfg(test)]
@@ -33,7 +33,7 @@ pub(crate) mod opencode_claims;
 mod prices;
 mod source_paths;
 pub(crate) mod tokscale_inputs;
-#[cfg(windows)]
+#[cfg(app)]
 mod watch_fallback;
 #[cfg_attr(not(windows), path = "usage/without_wsl.rs")]
 pub(crate) mod wsl;
@@ -49,7 +49,7 @@ use crate::transcripts::{self, TitleCache, Transcript, Turns};
 use crate::tray_quota::{self, Observation};
 use chrono::{Datelike, Local, NaiveDate, Utc};
 use home_sessions::HomeSessions;
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) use home_sessions::saved_home_sessions;
 pub(crate) use home_sessions::{
     ClaudeProcessSession, HOME_DEFAULT_ROWS, HOME_MAX_ROWS, HomeSession, SessionPreviews,
@@ -74,7 +74,7 @@ use std::time::{Duration, Instant, SystemTime};
 #[cfg(windows)]
 pub(crate) use crate::platform::known_folder;
 pub(crate) use agent_sources::pi_header;
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) use source_paths::personal;
 pub(crate) use source_paths::{
     ToolSource, buddy_roots, codebuddy_extension_roots, dsh_sessions, reasonix_state,
@@ -119,7 +119,7 @@ const SESSION_GROUP: &str = "client,session,model";
 const SESSION_WORKSPACE_GROUP: &str = "client,workspace,session,model";
 
 fn scanner_clients(config: &Config, cursor_ready: bool) -> String {
-    #[cfg(windows)]
+    #[cfg(app)]
     if let Some(scope) = &config.agent_archive {
         return scope.clients_for(|tool| {
             config.tracks(tool)
@@ -243,7 +243,7 @@ pub struct Snapshot {
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(windows, derive(serde::Serialize))]
+#[cfg_attr(app, derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 struct Report {
     group_by: String,
@@ -252,12 +252,12 @@ struct Report {
     sessions: Rows<SessionTime>,
     #[serde(default)]
     workspaces: Vec<Workspace>,
-    #[cfg_attr(windows, serde(skip_serializing))]
+    #[cfg_attr(app, serde(skip_serializing))]
     error: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
-#[cfg_attr(windows, derive(serde::Serialize))]
+#[cfg_attr(app, derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 struct Workspace {
     workspace_key: String,
@@ -452,7 +452,7 @@ impl OverviewCounts {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn with_fallback(self, other: Self) -> Self {
         Self {
             messages: self.messages.or(other.messages),
@@ -522,9 +522,9 @@ pub(crate) struct LifetimeOverview {
     pub counts: OverviewCounts,
     pub peak_tokens: u128,
     pub active_dates: Box<[NaiveDate]>,
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) dates_complete: bool,
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) date_tokens: Arc<BTreeMap<NaiveDate, u128>>,
     pub current_streak: usize,
     pub favorite_model: Option<String>,
@@ -533,7 +533,7 @@ pub(crate) struct LifetimeOverview {
     pub year: Option<YearUsage>,
     /// The last year by day and model, when the daily prices are verified.
     pub days: Option<DailyUsage>,
-    #[cfg(windows)]
+    #[cfg(app)]
     pub archive: Option<Arc<crate::hub_wire::ArchiveHistory>>,
     /// What the recap can only learn about a year during it.
     pub recap_note: Option<(i32, recap::YearNote)>,
@@ -664,7 +664,7 @@ fn lifetime_overview(
         counts = counts.add(day.counts);
     }
     let complete = totals == models.tool_totals();
-    let dated_activity = cfg!(windows)
+    let dated_activity = cfg!(app)
         && report_complete
         && coverage == GraphCoverage::DatedSubset
         && !graph.partial()
@@ -695,16 +695,16 @@ fn lifetime_overview(
         counts,
         peak_tokens,
         active_dates,
-        #[cfg(windows)]
+        #[cfg(app)]
         dates_complete: complete,
-        #[cfg(windows)]
+        #[cfg(app)]
         date_tokens: Arc::new(dates),
         current_streak,
         favorite_model,
         activity_prices,
         year: year.map(YearUsage::new),
         days,
-        #[cfg(windows)]
+        #[cfg(app)]
         archive: (graph_prices_match && report_complete)
             .then(|| crate::hub_wire::ArchiveHistory::read(graph, models).map(Arc::new))
             .flatten(),
@@ -800,7 +800,7 @@ fn lifetime_from_graph(
     day: NaiveDate,
 ) -> Result<LifetimeReport, &'static str> {
     let report_complete = report.entries.left_out().is_empty();
-    #[cfg(windows)]
+    #[cfg(app)]
     let report_complete = report_complete && !report.retained_partial;
     let (models, coverage) =
         read_model_report_with_coverage(report, graph.iter().flat_map(|g| &g.contributions), day)?;
@@ -942,7 +942,7 @@ fn recent_from_graph(
 pub struct Config {
     pub scanner: PathBuf,
     pub cache: PathBuf,
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) agent_archive: Option<Arc<AgentArchiveScope>>,
     pub(crate) tokscale_inputs: Arc<tokscale_inputs::Inputs>,
     pub home: PathBuf,
@@ -1018,7 +1018,7 @@ impl Config {
         source_paths::has_cursor_exports(private)
     }
     pub fn state_root(&self) -> PathBuf {
-        #[cfg(windows)]
+        #[cfg(app)]
         if let Some(scope) = &self.agent_archive {
             return scope.state.clone();
         }
@@ -1157,7 +1157,7 @@ impl Config {
     }
 }
 
-#[cfg(any(test, windows))]
+#[cfg(any(test, app))]
 impl Config {
     #[cfg(test)]
     pub(crate) fn fixture(root: &Path) -> Self {
@@ -1177,7 +1177,7 @@ impl Config {
             antigravity_cache: cache.with_file_name("antigravity-cache"),
             amp_exports: cache.with_file_name("amp-cache"),
             cache,
-            #[cfg(windows)]
+            #[cfg(app)]
             agent_archive: None,
             scanner_home: home.clone(),
             cursor_error: None,
@@ -1290,14 +1290,14 @@ impl AgentWsl {
     }
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) struct AgentArchiveScope {
     clients: Vec<crate::scanner_report::ScannerClient>,
     environment: Vec<(&'static str, OsString)>,
     state: PathBuf,
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 impl AgentArchiveScope {
     fn clients_for(&self, includes: impl Fn(Tool) -> bool) -> String {
         self.clients
@@ -1309,10 +1309,10 @@ impl AgentArchiveScope {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(app, test)))]
 pub(crate) struct AgentArchive(Config);
 
-#[cfg(windows)]
+#[cfg(any(windows, all(app, test)))]
 impl AgentArchive {
     pub(crate) fn open(
         scanner: PathBuf,
@@ -1434,7 +1434,7 @@ fn scan_today(
     read_today(report, calendar.day, live_rate)
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 fn scan_tool_today(
     config: &Config,
     calendar: &Calendar,
@@ -2523,7 +2523,7 @@ fn limit_threads(
 }
 
 /// Runs the scanner while `read` takes its output on another thread.
-#[cfg(windows)]
+#[cfg(app)]
 fn agent_report_in_scope(outline: &Outline, clients: &str) -> bool {
     outline.tools.as_ref().is_none_or(|tools| {
         tools
@@ -2551,7 +2551,7 @@ fn read_scanner<T: Output + Send + 'static>(
         .prepare(&config.cache, &paths, &running)
         .map_err(|_| "Could not prepare Tokscale’s scanner settings.")?;
     let extra = config.scan_path_env(wsl.scan_paths());
-    #[cfg(windows)]
+    #[cfg(app)]
     if let Some(scope) = &config.agent_archive {
         command
             .env_clear()
@@ -2571,11 +2571,11 @@ fn read_scanner<T: Output + Send + 'static>(
         command.env_remove("TOKSCALE_HEADLESS_DIR");
     }
     let inherit = {
-        #[cfg(windows)]
+        #[cfg(app)]
         {
             config.agent_archive.is_none()
         }
-        #[cfg(not(windows))]
+        #[cfg(not(app))]
         {
             true
         }
@@ -2638,7 +2638,7 @@ fn read_scanner<T: Output + Send + 'static>(
     let ended = result?;
     let outline = value.outline();
     let strict = mode == ScanMode::Isolated;
-    #[cfg(windows)]
+    #[cfg(app)]
     let strict = strict || config.agent_archive.is_some();
     if strict && (!ended || outline.error) {
         return Err("The scanner could not finish this report.");
@@ -2646,7 +2646,7 @@ fn read_scanner<T: Output + Send + 'static>(
     if mode == ScanMode::Isolated && (outline.tools.is_none() || !outline.left_out.is_empty()) {
         return Err("The scan could not verify this tool's usage.");
     }
-    #[cfg(windows)]
+    #[cfg(app)]
     if strict {
         let clients = arguments
             .windows(2)
@@ -2850,7 +2850,7 @@ fn scan_recap(
     })
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) struct ToolScan {
     pub tool: Tool,
     pub sequence: u64,
@@ -2859,7 +2859,7 @@ pub(crate) struct ToolScan {
     pub models: Option<Box<ModelReport>>,
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 impl ToolScan {
     fn merge(self, fresh: TodayScan) -> Result<TodayScan, &'static str> {
         let mut today = TodayScan {
@@ -2874,7 +2874,7 @@ impl ToolScan {
     }
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 impl TodayScan {
     fn empty(day: NaiveDate) -> Result<Self, &'static str> {
         let report = serde_json::json!({ "groupBy": SESSION_GROUP, "entries": [] });
@@ -2991,7 +2991,7 @@ fn tool_scan_replaces_one_complete_report_even_at_zero() {
 }
 
 enum Request {
-    #[cfg(windows)]
+    #[cfg(app)]
     ToolScan(Box<ToolScan>),
     RefreshPrices,
     PriceSchedule,
@@ -3141,7 +3141,7 @@ impl FullScanProgress {
 
 pub enum Update {
     FullScan(FullScan),
-    #[cfg(windows)]
+    #[cfg(app)]
     ToolScan(Tool, Result<(), &'static str>),
     ArchiveCleared(bool),
     Lifetime(u64, Result<LifetimeReport, &'static str>),
@@ -3155,11 +3155,11 @@ pub enum Update {
         snapshot: Snapshot,
         partial: bool,
         /// The combined scan timed out and was retried in complete tool partitions.
-        #[cfg(windows)]
+        #[cfg(app)]
         isolated: bool,
         /// The last [`Collector::refresh`] asked for before the scan started.
         refresh: u64,
-        #[cfg(windows)]
+        #[cfg(app)]
         sequence: u64,
         /// Today by model with the scanner's unverified costs, and the price
         /// revision they were read at.
@@ -3283,7 +3283,7 @@ impl Collector {
         let worker = {
             let left_behind = Arc::clone(&left_behind);
             thread::spawn(move || {
-                let mut uncached_start = cfg!(windows) && previous.is_none();
+                let mut uncached_start = cfg!(app) && previous.is_none();
                 if let Some((worker, updates)) = previous {
                     // A settings change must finish the old scans before loading the new scope.
                     worker.finish(STOP_WAIT);
@@ -3311,7 +3311,7 @@ impl Collector {
                 let pending_event = Arc::clone(&pending);
                 let reset = Arc::new(AtomicBool::new(false));
                 let reset_event = Arc::clone(&reset);
-                #[cfg(windows)]
+                #[cfg(app)]
                 let native_error = Arc::new(AtomicBool::new(false));
                 let mut roots = source_paths::watch_roots(&config);
                 let codex_db_dir = config.codex_home.join("sqlite");
@@ -3330,7 +3330,7 @@ impl Collector {
                 let title_event = Arc::clone(&title_pending);
                 let source_changed = Arc::new(move |paths: &[PathBuf], usage: bool| {
                     quota_events.note_changes(&quota_root, paths);
-                    if (cfg!(windows) && paths.is_empty())
+                    if (cfg!(app) && paths.is_empty())
                         || paths.iter().any(|path| title_file(&codex_home, path))
                     {
                         if smart {
@@ -3353,33 +3353,33 @@ impl Collector {
                     }
                 });
                 let start_watcher = {
-                    #[cfg(windows)]
+                    #[cfg(app)]
                     let native_error = Arc::clone(&native_error);
                     let source_changed = Arc::clone(&source_changed);
                     let codex_home = config.codex_home.clone();
                     move || {
                         let dynamic = Arc::clone(&dynamic_events);
-                        #[cfg(windows)]
+                        #[cfg(app)]
                         let native_error = Arc::clone(&native_error);
                         let reset = Arc::clone(&reset_event);
                         let changed = Arc::clone(&source_changed);
                         let fixed = event_roots.clone();
                         let title_dir = title_dir.clone();
                         let codex_home = codex_home.clone();
-                        #[cfg(windows)]
+                        #[cfg(app)]
                         let mut native_wals = watch_fallback::NativeWals::default();
                         notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                             let Ok(mut event) = event else {
                                 reset.store(true, Ordering::Relaxed);
-                                #[cfg(windows)]
+                                #[cfg(app)]
                                 if !native_error.swap(true, Ordering::Relaxed) {
                                     changed(&[], true);
                                 }
-                                #[cfg(not(windows))]
+                                #[cfg(not(app))]
                                 changed(&[], true);
                                 return;
                             };
-                            #[cfg(windows)]
+                            #[cfg(app)]
                             if request_watch_rescan(&event, &reset) {
                                 changed(&[], true);
                                 return;
@@ -3389,7 +3389,7 @@ impl Collector {
                             }
                             let empty = event.paths.is_empty();
                             event.paths.retain(|path| !watch_shm(path));
-                            #[cfg(windows)]
+                            #[cfg(app)]
                             {
                                 let removal = matches!(event.kind, EventKind::Remove(_));
                                 event.paths.retain(|path| native_wals.keep(path, removal));
@@ -3428,7 +3428,7 @@ impl Collector {
                 };
                 let watch_sources = config.cadence.watches_sources();
                 let mut watcher = watch_sources.then(&start_watcher).flatten();
-                #[cfg(windows)]
+                #[cfg(app)]
                 let mut fallback = watch_sources.then(|| {
                     let changed = Arc::clone(&source_changed);
                     let home = config.codex_home.clone();
@@ -3442,9 +3442,9 @@ impl Collector {
                         },
                     )
                 });
-                #[cfg(windows)]
+                #[cfg(app)]
                 let mut retry_watch = None;
-                #[cfg(windows)]
+                #[cfg(app)]
                 let mut watch_cooldown = Instant::now();
                 let mut watched = BTreeMap::new();
                 let mut native_coverage = false;
@@ -3475,9 +3475,9 @@ impl Collector {
                 let mut unmatched_scans = [0_u32; 2];
                 let mut model_failures = [0_u32; 2];
                 let mut today_failures = 0_u32;
-                #[cfg(windows)]
+                #[cfg(app)]
                 let mut today_sequence = 0u64;
-                #[cfg(windows)]
+                #[cfg(app)]
                 let mut today_retry = today_retry::Retry::default();
                 let mut history_failures = 0;
                 let mut details = [DetailDemand::default(); DetailSurface::ALL.len()];
@@ -3550,7 +3550,7 @@ impl Collector {
                                 Ok(Request::FullScan) => {
                                     send(Update::FullScan(FullScan::Failed));
                                 }
-                                #[cfg(windows)]
+                                #[cfg(app)]
                                 Ok(Request::ToolScan(scan)) => {
                                     send(Update::ToolScan(scan.tool, Err(message)))
                                 }
@@ -3602,7 +3602,7 @@ impl Collector {
                             retained_days: Vec::new(),
                         });
                         home.clear(calendar.day);
-                        #[cfg(windows)]
+                        #[cfg(app)]
                         {
                             today_retry = today_retry::Retry::default();
                         }
@@ -3631,13 +3631,13 @@ impl Collector {
                         }
                     }
                     let collect_today = now >= next_today;
-                    #[cfg(windows)]
+                    #[cfg(app)]
                     let refresh_watches = collect_today
                         || retry_watch.is_some_and(|due| now >= due)
                         || (now >= watch_cooldown
                             && (reset.load(Ordering::Relaxed)
                                 || native_error.load(Ordering::Relaxed)));
-                    #[cfg(not(windows))]
+                    #[cfg(not(app))]
                     let refresh_watches = collect_today;
                     let mut stable_watches = false;
                     if collect_today || watch_sources && refresh_watches {
@@ -3655,7 +3655,7 @@ impl Collector {
                         *previous = next_roots;
                         drop(previous);
                         let rebuild = reset.swap(false, Ordering::Relaxed);
-                        #[cfg(windows)]
+                        #[cfg(app)]
                         let restarted = if now >= watch_cooldown {
                             let broken = native_error.swap(false, Ordering::Relaxed);
                             if broken {
@@ -3679,7 +3679,7 @@ impl Collector {
                         );
                         stable_watches = coverage.stable && !moved;
                         native_coverage = coverage.complete;
-                        #[cfg(windows)]
+                        #[cfg(app)]
                         if let Some(fallback) = &mut fallback {
                             retry_watch =
                                 (watcher.is_none() || !coverage.missed.is_empty()).then(|| {
@@ -3709,19 +3709,19 @@ impl Collector {
                         let revision = rate_requested.load(Ordering::Relaxed);
                         let enabled = revision % 2 == 1;
                         let prices = price_requested.load(Ordering::Relaxed);
-                        #[cfg(windows)]
+                        #[cfg(app)]
                         let read_pricing = || {
                             today_retry::Pricing::read(
                                 &config,
                                 price_requested.load(Ordering::Relaxed),
                             )
                         };
-                        #[cfg(windows)]
+                        #[cfg(app)]
                         let pricing = today_retry::Pricing::read(&config, prices);
                         let cold_start = std::mem::take(&mut uncached_start);
                         let update =
                             scan_today(&config, calendar, &stop_worker, enabled, cold_start);
-                        #[cfg(windows)]
+                        #[cfg(app)]
                         let (update, isolated) = match update {
                             Err(SCAN_TIMED_OUT) if read_pricing() == pricing => {
                                 let update = today_retry.scan(
@@ -3748,7 +3748,7 @@ impl Collector {
                         }
                         match update {
                             Ok(today) => {
-                                #[cfg(windows)]
+                                #[cfg(app)]
                                 if (!today.partial || isolated) && read_pricing() == pricing {
                                     today_retry.remember(key.as_deref(), pricing, &today);
                                 }
@@ -3760,9 +3760,9 @@ impl Collector {
                                     models,
                                     counters,
                                 } = today;
-                                #[cfg(windows)]
+                                #[cfg(app)]
                                 let retry_today = isolated && partial;
-                                #[cfg(not(windows))]
+                                #[cfg(not(app))]
                                 let retry_today = false;
                                 today_failures = if retry_today {
                                     today_failures.saturating_add(1)
@@ -3771,7 +3771,7 @@ impl Collector {
                                 };
                                 models_current = ModelWatch::Off as u8;
                                 let sample = enabled && !partial;
-                                #[cfg(windows)]
+                                #[cfg(app)]
                                 let sample = sample && !isolated;
                                 let rate = sample.then_some(RateReport {
                                     counters,
@@ -3780,17 +3780,17 @@ impl Collector {
                                 });
                                 home.today(&snapshot);
                                 next_home = Some(Instant::now());
-                                #[cfg(windows)]
+                                #[cfg(app)]
                                 {
                                     today_sequence = today_sequence.wrapping_add(1);
                                 }
                                 send(Update::Data {
                                     snapshot,
                                     partial,
-                                    #[cfg(windows)]
+                                    #[cfg(app)]
                                     isolated,
                                     refresh,
-                                    #[cfg(windows)]
+                                    #[cfg(app)]
                                     sequence: today_sequence,
                                     models: models.map(|models| (prices, models)),
                                     archived: archived.map(Box::new),
@@ -3992,7 +3992,7 @@ impl Collector {
                     // Reuse one report only while native watches cover its source scope. Unwatched
                     // inputs can change without advancing the revision.
                     let daily_revision = || {
-                        #[cfg(windows)]
+                        #[cfg(app)]
                         if native_error.load(Ordering::Relaxed) {
                             return None;
                         }
@@ -4513,7 +4513,7 @@ impl Collector {
                         .flatten()
                         .fold(next_today, Instant::min)
                     };
-                    #[cfg(windows)]
+                    #[cfg(app)]
                     let wake_at = [
                         retry_watch,
                         (reset.load(Ordering::Relaxed) || native_error.load(Ordering::Relaxed))
@@ -4552,7 +4552,7 @@ impl Collector {
                             refresh_prices = true;
                         }
                         Ok(Request::PriceSchedule) => (),
-                        #[cfg(windows)]
+                        #[cfg(app)]
                         Ok(Request::ToolScan(scan)) => {
                             let tool = scan.tool;
                             let prices = price_requested.load(Ordering::Relaxed);
@@ -4727,14 +4727,14 @@ impl Collector {
         refresh
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn scan_tool(&self, scan: ToolScan) -> bool {
         self.requests
             .send(Request::ToolScan(Box::new(scan)))
             .is_ok()
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn price_revision(&self) -> u64 {
         self.price_revision.load(Ordering::Relaxed)
     }
@@ -4895,7 +4895,7 @@ fn scanner_key(config: &Config) -> Option<String> {
     .ok()
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 fn request_watch_rescan(event: &notify::Event, reset: &AtomicBool) -> bool {
     let lost = event.need_rescan();
     if lost {
@@ -4906,7 +4906,7 @@ fn request_watch_rescan(event: &notify::Event, reset: &AtomicBool) -> bool {
 
 /// Windows also reports the folder of a file that was written, sometimes only when a scan opens
 /// that folder much later. The file has an event of its own.
-#[cfg(windows)]
+#[cfg(app)]
 fn drop_folder_changes(event: &mut notify::Event) {
     if matches!(event.kind, EventKind::Modify(ModifyKind::Any)) {
         event.paths.retain(|path| !path.is_dir());
@@ -4917,11 +4917,11 @@ fn watch_shm(path: &std::path::Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
-            #[cfg(windows)]
+            #[cfg(app)]
             {
                 name.to_ascii_lowercase().ends_with("-shm")
             }
-            #[cfg(not(windows))]
+            #[cfg(not(app))]
             {
                 name.ends_with(".db-shm")
             }
@@ -4931,7 +4931,7 @@ fn watch_shm(path: &std::path::Path) -> bool {
 struct WatchCoverage {
     stable: bool,
     complete: bool,
-    #[cfg(windows)]
+    #[cfg(app)]
     missed: Vec<watch_fallback::Root>,
 }
 
@@ -4944,7 +4944,7 @@ fn update_watches(
 ) -> WatchCoverage {
     let mut desired = BTreeMap::new();
     let mut reachable_roots = true;
-    #[cfg(windows)]
+    #[cfg(app)]
     let mut required = Vec::with_capacity(roots.len());
     // Watching a folder in a stopped distribution would start it.
     let running = wsl::RunningDistributions::default();
@@ -4961,7 +4961,7 @@ fn update_watches(
         if directory {
             desired.insert(root.clone(), RecursiveMode::Recursive);
         }
-        #[cfg(windows)]
+        #[cfg(app)]
         required.push((
             watch_fallback::Root::tree(root.clone()),
             directory.then_some(root.as_path()).or(parent),
@@ -4974,7 +4974,7 @@ fn update_watches(
                 .entry(dir.clone())
                 .or_insert(RecursiveMode::NonRecursive);
         }
-        #[cfg(windows)]
+        #[cfg(app)]
         if let Some(home) = dir.parent() {
             let anchor = if home.is_dir() {
                 desired
@@ -5031,7 +5031,7 @@ fn update_watches(
     WatchCoverage {
         stable,
         complete: reachable_roots && expected > 0 && watched.len() == expected,
-        #[cfg(windows)]
+        #[cfg(app)]
         missed: required
             .into_iter()
             .filter_map(|(root, path, anchor)| {
@@ -6100,7 +6100,7 @@ exec cat "${0%/*}/$kind.json""#;
             parse_lifetime(&bytes, Some(&serde_json::to_vec(graph).unwrap()), day).unwrap()
         };
         let result = parse(&graph).overview.unwrap();
-        #[cfg(windows)]
+        #[cfg(app)]
         {
             assert!(result.archive.is_some());
             let mut partial = report.clone();
@@ -6638,7 +6638,7 @@ exec cat "${0%/*}/$kind.json""#;
         assert_eq!(usage.unpriced_tokens, 11);
         assert_eq!(usage.cost_usd, 0.00123456789);
 
-        #[cfg(windows)]
+        #[cfg(app)]
         {
             let day = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
             let dated = parse_lifetime(

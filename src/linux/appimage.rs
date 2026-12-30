@@ -3,13 +3,13 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-pub(super) struct AppImage {
-    pub(super) file: Option<PathBuf>,
-    pub(super) scanner: PathBuf,
+pub(crate) struct AppImage {
+    pub(crate) file: Option<PathBuf>,
+    pub(crate) scanner: PathBuf,
 }
 
 impl AppImage {
-    pub(super) fn detect(exe: &Path) -> Option<Self> {
+    pub(crate) fn detect(exe: &Path) -> Option<Self> {
         let directory = PathBuf::from(std::env::var_os("APPDIR")?);
         let file = std::env::var_os("APPIMAGE").map(PathBuf::from);
         Self::from_paths(exe, &directory, file.as_deref())

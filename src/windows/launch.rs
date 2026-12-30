@@ -1,14 +1,49 @@
-//! Lets a second launch show the window that already runs for the same profile.
+//! Where the app finds its files at the start. It also lets a second launch show the window that
+//! already runs for the same profile.
 
+use eframe::egui::ViewportBuilder;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null;
+use std::{env, io};
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, SetEvent, WaitForSingleObject,
 };
+
+/// The folder with everything that the app keeps.
+pub(super) fn app_data(home: &Path) -> io::Result<PathBuf> {
+    let local = super::path_env("LOCALAPPDATA").unwrap_or_else(|| home.join(r"AppData\Local"));
+    std::path::absolute(local.join("TokenMonitorRust"))
+}
+
+/// The scanner that somebody chose.
+pub(super) fn scanner(path: PathBuf) -> io::Result<PathBuf> {
+    std::path::absolute(path)
+}
+
+/// The scanner beside this program, or the one of an installed Token Monitor.
+pub(super) fn bundled_scanner(home: &Path) -> io::Result<PathBuf> {
+    let bundled = env::current_exe()?.with_file_name("tokscale.exe");
+    if bundled.is_file() {
+        return Ok(bundled);
+    }
+    let local = super::path_env("LOCALAPPDATA").unwrap_or_else(|| home.join(r"AppData\Local"));
+    std::path::absolute(local.join(
+        r"Programs\token-monitor\resources\app.asar.unpacked\node_modules\@tokscale\cli-win32-x64-msvc\bin\tokscale.exe",
+    ))
+}
+
+/// Windows needs nothing more for a window of the app.
+pub(super) fn window(window: ViewportBuilder) -> ViewportBuilder {
+    window
+}
+
+pub(super) fn event_loop() -> Option<eframe::EventLoopBuilderHook> {
+    None
+}
 
 pub(super) struct Signal(OwnedHandle);
 

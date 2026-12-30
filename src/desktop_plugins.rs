@@ -1,12 +1,12 @@
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) mod model_intelligence;
 mod picker;
-#[cfg(windows)]
+#[cfg(app)]
 mod quota_alerts;
-#[cfg(windows)]
+#[cfg(app)]
 mod windows_settings;
 
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) use quota_alerts::{
     Alert as QuotaAlert, Kind as QuotaKind, LegacyCodex, Reading as QuotaReading,
 };
@@ -72,19 +72,19 @@ impl Plugin {
 
     /// Only the Windows app has the Dashboard window and the OpenAI credits so far.
     fn available(self) -> bool {
-        cfg!(windows) || self == Self::QuotaAlerts
+        cfg!(app) || self == Self::QuotaAlerts
     }
 }
 
 /// A page that a plugin adds to the Dashboard window.
-#[cfg(windows)]
+#[cfg(app)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum DashboardPage {
     ModelIntelligence,
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 impl DashboardPage {
     pub(crate) fn title(self) -> &'static str {
         match self {
@@ -94,7 +94,7 @@ impl DashboardPage {
 }
 
 /// How long the Limits page shows an alert.
-#[cfg(windows)]
+#[cfg(app)]
 const ALERT_TIME: std::time::Duration = std::time::Duration::from_secs(12);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -124,7 +124,7 @@ struct Installation {
     enabled: bool,
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 impl Installation {
     /// Whether this version of the app has the plugin of the package. A newer version, or a copied
     /// settings file, can name another one. It stays saved, but it doesn't run.
@@ -253,14 +253,14 @@ pub(crate) enum Command {
     Threshold(u8),
     LowQuota(bool),
     Recovery(bool),
-    #[cfg(windows)]
+    #[cfg(app)]
     Delivery(bool),
-    #[cfg(windows)]
+    #[cfg(app)]
     Enable(bool),
-    #[cfg(windows)]
+    #[cfg(app)]
     EnableAll(bool),
     /// Returns from the plugin's settings to the installed list.
-    #[cfg(windows)]
+    #[cfg(app)]
     List,
 }
 
@@ -275,26 +275,26 @@ impl Command {
             "plugin-low-off" => Self::LowQuota(false),
             "plugin-recovery-on" => Self::Recovery(true),
             "plugin-recovery-off" => Self::Recovery(false),
-            #[cfg(windows)]
+            #[cfg(app)]
             "plugin-delivery-on" => Self::Delivery(true),
-            #[cfg(windows)]
+            #[cfg(app)]
             "plugin-delivery-off" => Self::Delivery(false),
-            #[cfg(windows)]
+            #[cfg(app)]
             "plugin-enable" => Self::Enable(true),
-            #[cfg(windows)]
+            #[cfg(app)]
             "plugin-disable" => Self::Enable(false),
-            #[cfg(windows)]
+            #[cfg(app)]
             "plugin-all-on" => Self::EnableAll(true),
-            #[cfg(windows)]
+            #[cfg(app)]
             "plugin-all-off" => Self::EnableAll(false),
-            #[cfg(windows)]
+            #[cfg(app)]
             "plugin-list" => Self::List,
             other => Self::Threshold(other.strip_prefix("plugin-threshold ")?.parse().ok()?),
         })
     }
 
     pub(crate) fn edits_settings(self) -> bool {
-        #[cfg(windows)]
+        #[cfg(app)]
         if matches!(
             self,
             Self::Delivery(_) | Self::Enable(_) | Self::EnableAll(_) | Self::List
@@ -312,14 +312,14 @@ impl Command {
 /// this happens on the thread of the review.
 struct Checked {
     report: Report,
-    #[cfg(windows)]
+    #[cfg(app)]
     scores: Option<model_intelligence::Scores>,
-    #[cfg(windows)]
+    #[cfg(app)]
     icon: Option<eframe::egui::ColorImage>,
 }
 
 impl From<Report> for Checked {
-    #[cfg(windows)]
+    #[cfg(app)]
     fn from(mut report: Report) -> Self {
         let source = report.model_scores.take();
         let scores = source.and_then(|source| model_intelligence::Scores::packaged(&source));
@@ -332,7 +332,7 @@ impl From<Report> for Checked {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(app))]
     fn from(report: Report) -> Self {
         Self { report }
     }
@@ -354,28 +354,28 @@ pub(crate) struct Plugins {
     path_input: String,
     pending: Option<Pending>,
     preview: Option<Report>,
-    #[cfg(windows)]
+    #[cfg(app)]
     scores: Option<model_intelligence::Scores>,
     review_error: bool,
     settings_error: Option<&'static str>,
     threshold_draft: String,
     focus_settings: bool,
     settings_drawn: bool,
-    #[cfg(windows)]
+    #[cfg(app)]
     quota: quota_alerts::Monitor,
-    #[cfg(windows)]
+    #[cfg(app)]
     page_alert: Option<(QuotaAlert, std::time::Instant)>,
-    #[cfg(windows)]
+    #[cfg(app)]
     notifies: bool,
-    #[cfg(windows)]
+    #[cfg(app)]
     test: bool,
-    #[cfg(windows)]
+    #[cfg(app)]
     forget_session: bool,
-    #[cfg(windows)]
+    #[cfg(app)]
     models: model_intelligence::Monitor,
-    #[cfg(windows)]
+    #[cfg(app)]
     view: windows_settings::View,
-    #[cfg(windows)]
+    #[cfg(app)]
     safe_mode: bool,
 }
 
@@ -401,37 +401,37 @@ impl Plugins {
             path_input: String::new(),
             pending: None,
             preview: None,
-            #[cfg(windows)]
+            #[cfg(app)]
             scores: None,
             review_error: false,
             settings_error: (!valid_settings).then_some("Could not read plugin settings."),
             threshold_draft,
             focus_settings: false,
             settings_drawn: false,
-            #[cfg(windows)]
+            #[cfg(app)]
             quota: quota_alerts::Monitor::new(profile.join(if benchmark {
                 "quota-alerts-fixture.json"
             } else {
                 "quota-alerts.json"
             })),
-            #[cfg(windows)]
+            #[cfg(app)]
             page_alert: None,
-            #[cfg(windows)]
+            #[cfg(app)]
             notifies: false,
-            #[cfg(windows)]
+            #[cfg(app)]
             test: false,
-            #[cfg(windows)]
+            #[cfg(app)]
             forget_session: false,
-            #[cfg(windows)]
+            #[cfg(app)]
             models: model_intelligence::Monitor::new(profile),
-            #[cfg(windows)]
+            #[cfg(app)]
             view: windows_settings::View::default(),
-            #[cfg(windows)]
+            #[cfg(app)]
             safe_mode: false,
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn open_windows(profile: &Path, benchmark: bool, safe_mode: bool) -> Self {
         let mut plugins = Self::open(profile, benchmark);
         plugins.safe_mode = safe_mode;
@@ -448,7 +448,7 @@ impl Plugins {
     }
 
     fn adopt(&mut self, saved: Saved) {
-        #[cfg(windows)]
+        #[cfg(app)]
         if saved.quota() != self.saved.quota() {
             self.quota.stop();
         }
@@ -519,7 +519,7 @@ impl Plugins {
     fn clear_preview(&mut self) {
         self.preview = None;
         self.review_error = false;
-        #[cfg(windows)]
+        #[cfg(app)]
         {
             self.scores = None;
             self.view.icon = None;
@@ -583,7 +583,7 @@ impl Plugins {
 
     fn look_at(&mut self, checked: Checked) {
         self.preview = Some(checked.report);
-        #[cfg(windows)]
+        #[cfg(app)]
         {
             self.scores = checked.scores;
             self.view.icon = checked.icon.map(Into::into);
@@ -620,7 +620,7 @@ impl Plugins {
         self.reviewed().is_some_and(|(plugin, _)| self.has(plugin))
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     fn installed_version(&self, plugin: Plugin) -> &'static str {
         let installed = self.saved.installation(plugin);
         installed
@@ -654,13 +654,13 @@ impl Plugins {
 
     /// Saves what the plugin needs from the package being looked at.
     fn prepare(&mut self, plugin: Plugin) -> bool {
-        #[cfg(windows)]
+        #[cfg(app)]
         if plugin == Plugin::ModelIntelligence && self.models.install(self.scores.as_ref()).is_err()
         {
             self.settings_error = Some("Could not save the model scores of the plugin.");
             return false;
         }
-        #[cfg(not(windows))]
+        #[cfg(not(app))]
         let _ = plugin;
         true
     }
@@ -707,25 +707,25 @@ impl Plugins {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     fn known(&self, plugin: Plugin) -> bool {
         let installed = self.saved.installation(plugin);
         installed.is_some_and(|installed| installed.known(plugin))
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     fn enabled(&self, plugin: Plugin) -> bool {
         let installed = self.saved.installation(plugin);
         installed.is_some_and(|installed| installed.enabled && installed.known(plugin))
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     fn running(&self, plugin: Plugin) -> bool {
         !self.safe_mode && self.saved.plugins_enabled && self.enabled(plugin)
     }
 
     /// The pages of the running plugins in the Dashboard window.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn dashboard_pages(&self) -> Vec<DashboardPage> {
         let shown = self.valid_settings && self.running(Plugin::ModelIntelligence);
         Vec::from_iter(shown.then_some(DashboardPage::ModelIntelligence))
@@ -733,7 +733,7 @@ impl Plugins {
 
     /// What the page of Model Intelligence shows while it is `visible`. Its thread ends and
     /// nothing stays in memory after that.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn watch_models(
         &mut self,
         visible: bool,
@@ -748,7 +748,7 @@ impl Plugins {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     fn enable(&mut self, plugin: Plugin, enabled: bool) {
         if self.saved.plugins_enabled && self.known(plugin) {
             self.edit(|saved| {
@@ -760,7 +760,7 @@ impl Plugins {
     }
 
     /// Whether a plugin may read the tokens of each model now.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn reads_models(&self, plugin: Plugin) -> bool {
         let allowed = match plugin {
             Plugin::ModelIntelligence => self.saved.model_usage,
@@ -770,7 +770,7 @@ impl Plugins {
     }
 
     /// Starts Model Intelligence with the answers to its questions.
-    #[cfg(windows)]
+    #[cfg(app)]
     fn enable_models(&mut self, updates: bool, usage: bool) {
         self.edit(|saved| {
             if let Some(installed) = &mut saved.model_intelligence {
@@ -782,12 +782,12 @@ impl Plugins {
         });
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     fn enable_all(&mut self, enabled: bool) {
         self.edit(|saved| saved.plugins_enabled = enabled);
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     fn uninstall(&mut self, plugin: Plugin, keep_data: bool) {
         self.remove(plugin);
         if plugin == Plugin::ModelIntelligence
@@ -813,7 +813,7 @@ impl Plugins {
     }
 
     /// Where the alerts show: on the Limits page and as notifications.
-    #[cfg(windows)]
+    #[cfg(app)]
     fn set_delivery(&mut self, page: bool, notifications: bool) {
         if self.installed() {
             self.edit(|saved| {
@@ -824,7 +824,7 @@ impl Plugins {
     }
 
     /// Whether OpenAI API Credits runs, and then whether it only shows the balance.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn credits(&self) -> Option<bool> {
         let runs = self.valid_settings && self.running(Plugin::OpenAiCredits);
         runs.then_some(self.saved.credits_as_balance)
@@ -832,17 +832,17 @@ impl Plugins {
 
     /// Whether the plugin was uninstalled with its data since the last call. The session is saved
     /// with the other credentials.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn take_forgotten_session(&mut self) -> bool {
         std::mem::take(&mut self.forget_session)
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn report_error(&mut self, message: &'static str) {
         self.settings_error = Some(message);
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     fn chosen(&self, delivery: bool) -> bool {
         self.running(Plugin::QuotaAlerts)
             && delivery
@@ -850,19 +850,19 @@ impl Plugins {
     }
 
     /// Whether the readings of the limits are wanted for notifications.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn alerts(&self) -> bool {
         self.chosen(self.saved.quota_notifications)
     }
 
     /// Whether anything looks at the readings now. The Limits page does only while it is `open`.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn watches(&self, open: bool) -> bool {
         self.alerts() && self.notifies || self.chosen(self.saved.windows_quota_delivery) && open
     }
 
     /// The alert of the Limits page, until it was there for a moment.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn show_quota_alert(&mut self, ui: &mut Ui) {
         let Some((alert, until)) = &self.page_alert else {
             return;
@@ -882,14 +882,14 @@ impl Plugins {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn close_quota_alert(&mut self) {
         self.page_alert = None;
     }
 
     /// The notifications for the readings, or `None` if there is no newer one. Without a yes to
     /// notifications only Codex is looked at, for the Limits page.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn observe_quota(
         &mut self,
         mut readings: Vec<QuotaReading>,
@@ -932,13 +932,13 @@ impl Plugins {
     }
 
     /// Whether the system shows notifications of the app now.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn set_notifies(&mut self, notifies: bool) {
         self.notifies = notifies;
     }
 
     /// Whether the test notification was asked for since the last call.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn take_test(&mut self) -> bool {
         std::mem::take(&mut self.test)
     }
@@ -953,7 +953,7 @@ impl Plugins {
     }
 
     pub(crate) fn leave_settings(&mut self) {
-        #[cfg(windows)]
+        #[cfg(app)]
         self.close_detail();
         self.threshold_draft = self.saved.preferences.threshold.to_string();
         self.focus_settings = false;
@@ -989,13 +989,13 @@ impl Plugins {
             Command::Recovery(value) => {
                 self.change_preferences(|preferences| preferences.recovery = value);
             }
-            #[cfg(windows)]
+            #[cfg(app)]
             Command::Delivery(value) => self.set_delivery(false, value),
-            #[cfg(windows)]
+            #[cfg(app)]
             Command::Enable(value) => self.enable(Plugin::QuotaAlerts, value),
-            #[cfg(windows)]
+            #[cfg(app)]
             Command::EnableAll(value) => self.enable_all(value),
-            #[cfg(windows)]
+            #[cfg(app)]
             Command::List => self.leave_settings(),
             _ => {}
         }
@@ -1088,9 +1088,9 @@ impl Plugins {
         let Some(report) = &self.preview else {
             return;
         };
-        #[cfg(windows)]
+        #[cfg(app)]
         self.package_identity(ui, report);
-        #[cfg(not(windows))]
+        #[cfg(not(app))]
         {
             ui.label(egui::RichText::new(format!("{} {}", report.name, report.version)).strong());
             for text in [&report.author, &report.description] {
@@ -1136,7 +1136,7 @@ impl Plugins {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(app))]
     pub(crate) fn settings(&mut self, ui: &mut Ui) {
         if !self.installed() {
             ui.label("Add a supported package from Plugins.");
@@ -1205,7 +1205,7 @@ impl Plugins {
             "preferences": self.saved.preferences,
             "revision": self.saved.revision,
         });
-        #[cfg(windows)]
+        #[cfg(app)]
         {
             let mut status = status;
             status["enabled"] = json!(self.enabled(Plugin::QuotaAlerts));
@@ -1215,7 +1215,7 @@ impl Plugins {
             status["quotaAlerts"] = self.quota.evidence();
             status
         }
-        #[cfg(not(windows))]
+        #[cfg(not(app))]
         status
     }
 }
@@ -1234,7 +1234,7 @@ fn surface_label(ui: &Ui, surface: Surface) -> &'static str {
     phrase(ui, name)
 }
 
-#[cfg(windows)]
+#[cfg(app)]
 pub(crate) use picker::choose as choose_windows;
 #[cfg(target_os = "macos")]
 pub(crate) use picker::choose as choose_mac;
@@ -1276,7 +1276,7 @@ pub(crate) mod tests {
     }
 
     /// Model Intelligence with generated scores, which may read what each model used.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn install_models(plugins: &mut Plugins) {
         let scores = model_intelligence::tests::scores("2026-12-10");
         plugins.models.install(Some(&scores)).unwrap();

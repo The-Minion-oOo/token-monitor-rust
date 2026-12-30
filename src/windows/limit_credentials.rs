@@ -4,10 +4,7 @@
 use super::limit_providers;
 use super::profile_json::{self, Stored};
 use super::tool_limits::{self, Credential};
-#[cfg(windows)]
-pub(super) use crate::dpapi as vault;
-#[cfg(unix)]
-pub(super) use crate::keyring as vault;
+pub(super) use crate::secrets as vault;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;

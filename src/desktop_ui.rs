@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 
 // Windows Appearance has its own presets.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(app, allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ThemeChoice {
@@ -17,7 +17,7 @@ pub(crate) enum ThemeChoice {
     System,
 }
 
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(app, allow(dead_code))]
 impl ThemeChoice {
     pub(crate) const CHOICES: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 
@@ -49,7 +49,7 @@ impl ThemeChoice {
     }
 }
 
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(app, allow(dead_code))]
 pub(crate) fn token_total(ui: &mut Ui, total: u128, text: Color32, secondary: Color32) {
     let language = desktop_locale::language(ui);
     // It keeps its size when the other texts grow.
@@ -118,7 +118,7 @@ impl Compact {
     }
 
     /// A rate with one decimal under 1, and from there as the tray writes a count.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(app), allow(dead_code))]
     pub(crate) fn rate(self, rate: f64) -> String {
         if rate <= 0.0 {
             "0".to_owned()
@@ -134,13 +134,13 @@ impl Compact {
     }
 
     /// `None` for an amount that is too small for a unit.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(app), allow(dead_code))]
     pub(crate) fn amount(self, amount: f64) -> Option<String> {
         self.short(amount, false, None)
     }
 
     /// Like `amount`, with exactly this many decimals.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(app), allow(dead_code))]
     pub(crate) fn amount_to(self, amount: f64, decimals: u8) -> Option<String> {
         self.short(amount, false, Some(decimals))
     }

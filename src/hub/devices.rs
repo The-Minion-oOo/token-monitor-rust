@@ -527,7 +527,7 @@ pub(crate) struct DeviceSummary {
     pub name: String,
     pub system: String,
     /// What sort of computer it is, for the icon beside its name.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(app), allow(dead_code))]
     pub kind: Kind,
     pub today: Option<u64>,
     pub received_at: Option<DateTime<Utc>>,
@@ -652,7 +652,7 @@ fn read_models<'a>(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DeviceAccounting {
     pub tokens: u64,
-    #[cfg(windows)]
+    #[cfg(app)]
     pub counts: crate::usage::OverviewCounts,
     pub cost_usd: Option<serde_json::Number>,
     pub unpriced_tokens: Option<u64>,
@@ -676,7 +676,7 @@ impl DeviceAccounting {
         usd.and_then(serde_json::Number::as_f64).unwrap_or(0.0)
     }
 
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn unknown_components(&self) -> u64 {
         let known = [self.cache_read, self.cache_write, self.output]
             .into_iter()
@@ -714,7 +714,7 @@ impl DeviceAccounting {
         );
         Self {
             tokens,
-            #[cfg(windows)]
+            #[cfg(app)]
             counts: crate::usage::OverviewCounts {
                 messages: count(field(row, "messages", "messageCount")),
                 active_ms: count(field(row, "activeTimeMs", "active_time_ms")),
@@ -754,7 +754,7 @@ impl DeviceSummary {
     }
 
     /// Whether the device never used anything, so that it has no history to wait for.
-    #[cfg(windows)]
+    #[cfg(app)]
     pub(crate) fn unused(&self) -> bool {
         let known = self.raw_accounting("allTime");
         known.is_some_and(|usage| usage.tokens == 0)

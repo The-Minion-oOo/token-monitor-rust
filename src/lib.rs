@@ -1,5 +1,5 @@
 // macOS and Linux use only a part of this so far. Windows builds still name what nothing uses.
-#![cfg_attr(all(desktop, not(windows)), allow(dead_code, unused_imports))]
+#![cfg_attr(all(desktop, not(app)), allow(dead_code, unused_imports))]
 
 mod agent;
 mod calendar;
@@ -35,12 +35,12 @@ mod desktop_plugins;
 mod desktop_status;
 #[cfg(desktop)]
 mod desktop_ui;
-#[cfg(all(desktop, any(not(windows), test)))]
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(all(desktop, any(not(app), test)))]
+#[cfg_attr(app, allow(dead_code))]
 mod desktop_usage;
 #[cfg(desktop)]
 mod discord_presence;
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(app, target_os = "macos", test))]
 mod edge_geometry;
 #[cfg(any(target_os = "macos", test))]
 mod icloud_device;
@@ -70,7 +70,7 @@ mod session_activity;
 )]
 mod source_stamp;
 
-#[cfg(windows)]
+#[cfg(app)]
 #[path = "windows/atomic_file.rs"]
 mod atomic_file;
 #[cfg(desktop)]
@@ -83,6 +83,11 @@ mod history;
 mod hub_client;
 #[cfg(all(desktop, not(windows)))]
 mod keyring;
+/// What encrypts a secret before it is saved: Windows itself, or a key from the keyring.
+#[cfg(windows)]
+use dpapi as secrets;
+#[cfg(all(desktop, not(windows)))]
+use keyring as secrets;
 #[cfg(desktop)]
 mod live_rate;
 #[cfg(desktop)]
@@ -97,10 +102,10 @@ mod transcripts;
 mod tray_quota;
 #[cfg(desktop)]
 mod usage;
-#[cfg(windows)]
+#[cfg(app)]
 mod windows;
-/// The limits of the Windows app. macOS and Linux build nothing else of it yet.
-#[cfg(all(desktop, not(windows)))]
+/// The limits of the app. macOS builds nothing else of it yet.
+#[cfg(all(desktop, not(app)))]
 #[path = "windows/limits_only.rs"]
 mod windows;
 
@@ -109,12 +114,10 @@ pub fn run_desktop() -> eframe::Result {
     if let Some(result) = desktop_import::command() {
         return result.map_err(|error| eframe::Error::AppCreation(Box::new(error)));
     }
-    #[cfg(windows)]
+    #[cfg(app)]
     let result = windows::run();
     #[cfg(target_os = "macos")]
     let result = macos::run();
-    #[cfg(target_os = "linux")]
-    let result = linux::run();
     result
 }
 

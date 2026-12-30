@@ -1,6 +1,5 @@
-use crate::desktop_usage::TITLE;
 use crate::profile_json;
-use serde::Serialize;
+use crate::windows::TITLE;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -11,9 +10,8 @@ use super::{APP_ID, xdg_home};
 const MAX_ENTRY: u64 = 16 * 1024;
 const MARKER: &str = "\nX-TokenMonitorRust-Managed=";
 
-#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum State {
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum State {
     Off,
     On,
     EarlierEntry,
@@ -21,33 +19,28 @@ pub(super) enum State {
     Unavailable,
 }
 
-pub(super) struct Entry {
+pub(crate) struct Entry {
     path: PathBuf,
     content: String,
-    pub(super) state: State,
+    pub(crate) state: State,
 }
 
 impl Entry {
-    pub(super) fn open(program: &Path, scanner: Option<&Path>) -> io::Result<Self> {
+    pub(crate) fn open(program: &Path) -> io::Result<Self> {
         let config = xdg_home("XDG_CONFIG_HOME", ".config")
             .ok_or_else(|| io::Error::other("The Linux configuration folder is unavailable."))?;
         let path = config.join("autostart").join(format!("{APP_ID}.desktop"));
-        let scanner = scanner.map(scanner_argument).transpose()?;
-        Self::new(path, program, scanner.as_deref())
+        Self::new(path, program)
     }
 
-    fn new(path: PathBuf, program: &Path, scanner: Option<&Path>) -> io::Result<Self> {
+    fn new(path: PathBuf, program: &Path) -> io::Result<Self> {
         if !program.is_absolute() || program.as_os_str().as_encoded_bytes().contains(&b'=') {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "The sign-in program needs an absolute path without '='.",
             ));
         }
-        let mut command = argument(program)?;
-        if let Some(scanner) = scanner {
-            command.push_str(" --scanner ");
-            command.push_str(&argument(scanner)?);
-        }
+        let command = argument(program)? + " --start-in-tray";
         let body = format!(
             "[Desktop Entry]\nType=Application\nName={TITLE}\nExec={command}\nTerminal=false"
         );
@@ -89,7 +82,7 @@ impl Entry {
         })
     }
 
-    pub(super) fn set(&mut self, enable: bool) -> io::Result<()> {
+    pub(crate) fn set(&mut self, enable: bool) -> io::Result<()> {
         let folder = self.path.parent().expect("autostart directory");
         let _lock = profile_json::lock_directory(folder, ".token-monitor-rust.lock")?;
         let result = match (self.read_state()?, enable) {
@@ -124,22 +117,10 @@ fn owned(bytes: &[u8]) -> bool {
     })
 }
 
-fn scanner_argument(path: &Path) -> io::Result<PathBuf> {
-    if path.as_os_str().as_encoded_bytes().contains(&b'/') {
-        std::path::absolute(path)
-    } else {
-        Ok(path.to_owned())
-    }
-}
-
 fn argument(path: &Path) -> io::Result<String> {
     let source = path
         .to_str()
-        .filter(|value| {
-            (path.is_absolute() || !value.contains('/'))
-                && !value.is_empty()
-                && !value.chars().any(char::is_control)
-        })
+        .filter(|value| path.is_absolute() && !value.chars().any(char::is_control))
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -178,23 +159,10 @@ mod tests {
     }
 
     #[test]
-    fn preserves_path_lookup_for_a_bare_scanner_name() {
-        let scanner = scanner_argument(Path::new("tokscale")).unwrap();
-        assert_eq!(scanner, Path::new("tokscale"));
-        assert_eq!(argument(&scanner).unwrap(), "\"tokscale\"");
-        assert!(
-            scanner_argument(Path::new("./tokscale"))
-                .unwrap()
-                .is_absolute()
-        );
-    }
-
-    #[test]
     fn opt_in_does_not_replace_or_remove_a_different_entry() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("autostart/token-monitor-rust.desktop");
-        let mut entry =
-            Entry::new(file.clone(), Path::new("/opt/token-monitor-rust"), None).unwrap();
+        let mut entry = Entry::new(file.clone(), Path::new("/opt/token-monitor-rust")).unwrap();
         assert!(!file.exists());
         entry.set(true).unwrap();
         assert!(entry.state == State::On);
@@ -211,14 +179,12 @@ mod tests {
     }
 
     #[test]
-    fn can_remove_older_entry_after_the_scanner_path_changes() {
+    fn can_remove_an_older_entry_after_the_app_moved() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("token-monitor-rust.desktop");
-        let program = Path::new("/opt/token-monitor-rust");
-        let mut original =
-            Entry::new(file.clone(), program, Some(Path::new("/opt/scanner"))).unwrap();
+        let mut original = Entry::new(file.clone(), Path::new("/opt/earlier")).unwrap();
         original.set(true).unwrap();
-        let mut updated = Entry::new(file.clone(), program, None).unwrap();
+        let mut updated = Entry::new(file.clone(), Path::new("/opt/token-monitor-rust")).unwrap();
         assert!(updated.state == State::EarlierEntry);
         updated.set(false).unwrap();
         assert!(!file.exists());
@@ -226,7 +192,7 @@ mod tests {
         original.set(true).unwrap();
         let edited = fs::read_to_string(&file)
             .unwrap()
-            .replace("/opt/scanner", "/opt/other");
+            .replace("/opt/earlier", "/opt/other");
         fs::write(&file, &edited).unwrap();
         assert!(updated.set(false).is_err());
         assert_eq!(fs::read_to_string(file).unwrap(), edited);

@@ -1,3 +1,4 @@
+#[cfg_attr(not(windows), path = "unix/bubble.rs")]
 mod native;
 
 use super::{

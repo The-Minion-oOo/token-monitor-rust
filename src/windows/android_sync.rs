@@ -2,13 +2,14 @@ use super::appearance::Palette;
 use super::hub_receiver::{SPEND, lifetime_history_row, spend_row};
 use super::own_hub::Choices;
 use super::secret_clipboard;
+use super::system;
 use crate::desktop_locale::{self, Language, fill, phrase};
 use crate::desktop_look::rows::{self, menu, note, rule, switch_row};
 use crate::desktop_look::{Look, icons};
-use crate::dpapi;
 use crate::hub::{self, Hub, HubSettings};
 use crate::hub_client::Endpoint;
 use crate::profile_json;
+use crate::secrets;
 use eframe::egui::{self, Color32, RichText, Ui};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -17,11 +18,7 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use std::{mem, ptr, slice, str};
-use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
-use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetIpAddrTable, MIB_IPADDR_DELETED, MIB_IPADDR_DISCONNECTED, MIB_IPADDRROW_XP, MIB_IPADDRTABLE,
-};
+use std::{mem, str};
 use zeroize::Zeroizing;
 
 const SETTINGS_VERSION: u8 = 1;
@@ -110,7 +107,7 @@ impl SavedPairing {
     }
 
     fn secret(&self) -> io::Result<Zeroizing<String>> {
-        let bytes = Zeroizing::new(dpapi::unprotect(&self.protected_secret, None)?);
+        let bytes = Zeroizing::new(secrets::unprotect(&self.protected_secret, None)?);
         if bytes.len() != 26 || !bytes.iter().all(|byte| SECRET_ALPHABET.contains(byte)) {
             return Err(invalid_settings());
         }
@@ -166,7 +163,7 @@ fn https_address(typed: &str) -> Result<String, &'static str> {
 
 fn new_secret() -> io::Result<Zeroizing<String>> {
     let mut random = Zeroizing::new([0u8; 26]);
-    dpapi::random(&mut *random)?;
+    secrets::random(&mut *random)?;
     let mut secret = Zeroizing::new(String::with_capacity(random.len()));
     secret.extend(
         random
@@ -182,49 +179,11 @@ fn is_tailscale(address: Ipv4Addr) -> bool {
 }
 
 fn local_addresses() -> io::Result<Vec<Ipv4Addr>> {
-    let mut size = 0;
-    let mut result = unsafe { GetIpAddrTable(ptr::null_mut(), &mut size, 0) };
-    for _ in 0..3 {
-        if result != ERROR_INSUFFICIENT_BUFFER {
-            return Err(io::Error::from_raw_os_error(result as i32));
-        }
-        let offset = mem::offset_of!(MIB_IPADDRTABLE, table);
-        let mut bytes = vec![0u32; (size as usize).div_ceil(mem::size_of::<u32>())];
-        let table = bytes.as_mut_ptr().cast::<MIB_IPADDRTABLE>();
-        // The buffer is aligned for the table's u32 members. The API may ask
-        // for a larger buffer if the adapters change between the two calls.
-        result = unsafe { GetIpAddrTable(table, &mut size, 0) };
-        if result != 0 {
-            continue;
-        }
-        let count = bytes.first().copied().unwrap_or_default() as usize;
-        let capacity = (size as usize).saturating_sub(offset) / mem::size_of::<MIB_IPADDRROW_XP>();
-        if (size as usize) < offset
-            || count > capacity
-            || size as usize > mem::size_of_val(bytes.as_slice())
-        {
-            return Err(invalid_settings());
-        }
-        // The API returns count initialized rows after the count field.
-        let rows = unsafe {
-            slice::from_raw_parts(
-                table.cast::<u8>().add(offset).cast::<MIB_IPADDRROW_XP>(),
-                count,
-            )
-        };
-        let mut addresses: Vec<_> = rows
-            .iter()
-            .filter(|row| {
-                u32::from(row.wType) & (MIB_IPADDR_DELETED | MIB_IPADDR_DISCONNECTED) == 0
-            })
-            .map(|row| Ipv4Addr::from(row.dwAddr.to_ne_bytes()))
-            .filter(|address| !address.is_loopback() && hub::allowed_bind(*address))
-            .collect();
-        addresses.sort_unstable_by_key(|address| (!is_tailscale(*address), *address));
-        addresses.dedup();
-        return Ok(addresses);
-    }
-    Err(io::Error::from_raw_os_error(result as i32))
+    let mut addresses = system::addresses()?;
+    addresses.retain(|address| !address.is_loopback() && hub::allowed_bind(*address));
+    addresses.sort_unstable_by_key(|address| (!is_tailscale(*address), *address));
+    addresses.dedup();
+    Ok(addresses)
 }
 
 fn address_label(address: Ipv4Addr, language: Language) -> String {
@@ -452,7 +411,7 @@ impl AndroidSync {
             saved.protected_secret.clone()
         } else {
             let secret = new_secret().map_err(|_| "Could not generate a pairing secret.")?;
-            dpapi::protect(secret.as_bytes(), None)
+            secrets::protect(secret.as_bytes(), None)
                 .map_err(|_| "Windows could not protect the pairing secret.")?
         };
         self.tried_port = port;
@@ -540,7 +499,7 @@ impl AndroidSync {
             .as_mut()
             .ok_or("Host the hub to set up a secret first.")?;
         let secret = new_secret().map_err(|_| "Could not generate a pairing secret.")?;
-        let protected = dpapi::protect(secret.as_bytes(), None)
+        let protected = secrets::protect(secret.as_bytes(), None)
             .map_err(|_| "Windows could not protect the pairing secret.")?;
         let previous = mem::replace(&mut saved.protected_secret, protected);
         if saved.save(&self.path).is_err() {
@@ -812,7 +771,7 @@ impl AndroidSync {
             } else if toggle || copy {
                 match saved.secret() {
                     Ok(secret) if copy => {
-                        if secret_clipboard::copy(&secret).is_err() {
+                        if secret_clipboard::copy(ui.ctx(), &secret).is_err() {
                             self.message = Some((true, "Could not copy the secret. Try again."));
                         }
                     }
@@ -1061,7 +1020,7 @@ mod tests {
             version: SETTINGS_VERSION,
             enabled,
             address: SocketAddrV4::new(ip, port),
-            protected_secret: dpapi::protect(new_secret().unwrap().as_bytes(), None).unwrap(),
+            protected_secret: secrets::protect(new_secret().unwrap().as_bytes(), None).unwrap(),
             accept_titles: false,
             share_spend: false,
             share_lifetime_history: false,
@@ -1311,7 +1270,7 @@ mod tests {
     fn title_permission_starts_off_for_older_files_and_survives_a_restart() {
         let profile = profile();
         let path = profile.0.join("android-sync.json");
-        let secret = dpapi::protect(new_secret().unwrap().as_bytes(), None).unwrap();
+        let secret = secrets::protect(new_secret().unwrap().as_bytes(), None).unwrap();
         let older = serde_json::json!({
             "version": 1, "enabled": false, "address": "127.0.0.1:17324",
             "protected_secret": secret,

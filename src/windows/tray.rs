@@ -3,7 +3,7 @@ use super::{
     appearance::Palette,
     chrome::{Chrome, WindowMode},
     composition::{self, Drawn, Look, Part, Reader, Typing},
-    currency, dashboard_backdrop, dispatch, edge_dock,
+    currency, dispatch, edge_dock,
     limit_readings::{self, Provider, Quota},
     limit_settings, ordered_rows, profile_json,
     surface::Rect,
@@ -16,6 +16,9 @@ use crate::edge_geometry::Edge;
 use crate::usage::Tool;
 use chrono::Utc;
 use eframe::egui::{Context, Ui};
+#[cfg(not(windows))]
+use native::tray_icon;
+use native::{icon_size, light_taskbar, notify};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::fmt::Write;
@@ -28,14 +31,9 @@ use tray_icon::menu::{
     Submenu,
 };
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-use windows_sys::Win32::UI::Shell::{
-    NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SM_CXSMICON};
-use windows_sys::w;
+
+#[cfg_attr(not(windows), path = "unix/tray.rs")]
+mod native;
 
 const TOOLTIP_LENGTH: usize = 127;
 const UNREADABLE: &str = "Could not read saved tray layout.";
@@ -850,25 +848,9 @@ fn app_icon(size: i32, light: bool) -> Result<Icon, tray_icon::BadIcon> {
     )
 }
 
-fn light_taskbar() -> bool {
-    dashboard_backdrop::theme_choice(w!("SystemUsesLightTheme")) == Some(1)
-}
-
 /// The taskbar's colours and its icon size in pixels.
 fn taskbar(palette: Palette) -> (Look, i32) {
     (Look::on_taskbar(palette, light_taskbar()), icon_size())
-}
-
-fn icon_size() -> i32 {
-    let size = unsafe {
-        let taskbar = FindWindowW(w!("Shell_TrayWnd"), std::ptr::null());
-        let dpi = match GetDpiForWindow(taskbar) {
-            0 => 96,
-            dpi => dpi,
-        };
-        GetSystemMetricsForDpi(SM_CXSMICON, dpi)
-    };
-    size.clamp(16, 64)
 }
 
 pub(super) struct Surface {
@@ -996,7 +978,7 @@ impl Surface {
             && let Some(icon) = &self.icon
         {
             let title = language.phrase("Refresh failed");
-            notify(icon.window_handle(), title, language.phrase(error), true);
+            notify(icon, title, language.phrase(error), true);
         }
     }
 
@@ -1007,7 +989,7 @@ impl Surface {
 
     pub(super) fn notify(&self, title: &str, text: &str, warning: bool) {
         if let Some(icon) = self.icon.as_ref().filter(|_| self.notifies()) {
-            notify(icon.window_handle(), title, text, warning);
+            notify(icon, title, text, warning);
         }
     }
 
@@ -1256,43 +1238,6 @@ impl Surface {
         let failed = !icon.is_none_or(shown);
         self.tooltip_retry = failed.then(|| Instant::now() + Duration::from_secs(5));
     }
-}
-
-/// Shows a notification from the tray icon of this window.
-fn notify(window: HWND, title: &str, text: &str, warning: bool) {
-    let kind = if warning { NIIF_WARNING } else { NIIF_INFO };
-    let mut data = NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: window,
-        uFlags: NIF_INFO,
-        dwInfoFlags: kind | NIIF_RESPECT_QUIET_TIME,
-        ..Default::default()
-    };
-    write_text(&mut data.szInfoTitle, title);
-    write_text(&mut data.szInfo, text);
-    // tray-icon numbers its icons from 1 and doesn't tell the number. The app makes a single
-    // icon when it starts, which keeps its number while it is hidden and when Explorer starts
-    // again, so the first few are enough. Windows only takes the one that belongs to this window.
-    for id in 1..=8 {
-        data.uID = id;
-        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } != 0 {
-            break;
-        }
-    }
-}
-
-/// Writes as many whole characters as fit before the final zero.
-fn write_text(space: &mut [u16], text: &str) {
-    let mut at = 0;
-    for letter in text.chars() {
-        let end = at + letter.len_utf16();
-        if end >= space.len() {
-            break;
-        }
-        letter.encode_utf16(&mut space[at..end]);
-        at = end;
-    }
-    space[at..].fill(0);
 }
 
 fn window_settings(ui: &mut Ui, presence: &mut Presence, chrome: &mut Chrome) {
