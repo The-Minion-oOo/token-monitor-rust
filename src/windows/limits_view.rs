@@ -8,6 +8,7 @@ mod history;
 pub(super) mod list;
 pub(super) mod plan;
 pub(super) mod refresh;
+mod switch;
 
 use super::TrayApp;
 use super::appearance::Palette;
@@ -50,10 +51,12 @@ impl TrayApp {
             .into_iter()
             .filter(|notice| self.limit_providers.enabled(notice.provider))
             .collect();
+        let switches = switch::Switches::new(self.codex_limits.switch_buttons());
         let mut billing = self.billing.lock().expect("Billing");
         let refresh = billing.with_data(&ui.ctx().clone(), frame, |data| {
             let plans = data.map(|data| plan::Plans { data, computer });
             let refreshes = &self.refreshes;
+            let switches = Some(&switches);
             page(
                 ui,
                 &self.limit_accounts,
@@ -61,10 +64,14 @@ impl TrayApp {
                     plans,
                     refreshes,
                     notices: &notices,
+                    switches,
                 },
             )
         });
         drop(billing);
+        if let Some(slot) = switches.clicked.take() {
+            self.codex_limits.switch_account(slot, ui.ctx());
+        }
         if let Some(index) = refresh {
             self.refresh_account(ui.ctx(), index);
         }
@@ -758,6 +765,7 @@ pub(super) struct Beside<'a> {
     plans: Option<Plans<'a>>,
     refreshes: &'a [Refresh],
     notices: &'a [&'a Notice],
+    switches: Option<&'a switch::Switches>,
 }
 
 /// The Limits page. Returns the place of the account to check again.
@@ -899,6 +907,10 @@ fn provider(ui: &mut Ui, own: &[Account], beside: Beside<'_>) -> Option<usize> {
             }
             if account.signed_in {
                 signed_in(ui, title, account);
+            } else if entry.id == CODEX
+                && let Some(switches) = beside.switches
+            {
+                switches.ui(ui, account, title);
             }
             let center = title.right_center() + vec2(12.0, 0.0);
             place = Some(Rect::from_center_size(center, vec2(10.0, 10.0)));

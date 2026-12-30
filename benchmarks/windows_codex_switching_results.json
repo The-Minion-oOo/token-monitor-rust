@@ -1,65 +1,65 @@
 {
-  "exe_sha256": "2ab9628adb717b101cbe9624a590452ea955a8091ca1999fdd7dad98902200d6",
+  "exe_sha256": "435124cc2754a943e1bcfb7cc544c9344756e33b064331006e3ab92f293feca4",
   "observations": [
     {
       "scenario": "register Work",
       "result": "saved",
       "selected": "Default",
-      "elapsed_ms": 13.4
+      "elapsed_ms": 3.7
     },
     {
       "scenario": "register Signed out",
       "result": "saved",
       "selected": "Default",
-      "elapsed_ms": 243.8
+      "elapsed_ms": 3.1
     },
     {
       "scenario": "reject a non-local profile folder",
       "result": "failed",
       "selected": "Default",
-      "elapsed_ms": 1.5
+      "elapsed_ms": 7.5
     },
     {
       "scenario": "preview keeps default selection",
       "result": "preview",
       "selected": "Default",
-      "elapsed_ms": 40.7
+      "elapsed_ms": 254.5
     },
     {
       "scenario": "cancel preview",
       "result": "cancelled",
       "selected": "Default",
-      "elapsed_ms": 12.4
+      "elapsed_ms": 0.9
     },
     {
       "scenario": "preview work before identity drift",
       "result": "preview",
       "selected": "Default",
-      "elapsed_ms": 39.8
+      "elapsed_ms": 37.9
     },
     {
       "scenario": "account drift cancels confirmation",
       "result": "failed",
       "selected": "Default",
-      "elapsed_ms": 39.6
+      "elapsed_ms": 43.7
     },
     {
       "scenario": "preview before a persistence failure",
       "result": "preview",
       "selected": "Default",
-      "elapsed_ms": 40.1
+      "elapsed_ms": 47.2
     },
     {
       "scenario": "failed settings save keeps default",
       "result": "failed",
       "selected": "Default",
-      "elapsed_ms": 50.0
+      "elapsed_ms": 51.0
     },
     {
       "scenario": "verified preview before switching",
       "result": "preview",
       "selected": "Default",
-      "elapsed_ms": 28.5
+      "elapsed_ms": 54.5
     },
     {
       "scenario": "confirm work",
@@ -67,7 +67,7 @@
       "selected": {
         "Saved": 0
       },
-      "elapsed_ms": 45.2
+      "elapsed_ms": 83.3
     },
     {
       "scenario": "signed-out profile cannot replace work",
@@ -75,7 +75,7 @@
       "selected": {
         "Saved": 0
       },
-      "elapsed_ms": 31.4
+      "elapsed_ms": 272.1
     },
     {
       "scenario": "restart restores work",
@@ -97,18 +97,37 @@
       "selected": {
         "Saved": 0
       },
-      "elapsed_ms": 39.4
+      "elapsed_ms": 60.7
     },
     {
       "scenario": "confirm default again",
       "result": "active",
       "selected": "Default",
-      "elapsed_ms": 42.2
+      "elapsed_ms": 41.8
     },
     {
       "scenario": "confirmed default rejects replaced account",
       "result": "failed",
       "selected": "Default"
+    },
+    {
+      "scenario": "default and managed authentication files unchanged",
+      "result": "preserved"
+    },
+    {
+      "scenario": "codex gets the added account",
+      "result": "switched",
+      "elapsed_ms": 26.1
+    },
+    {
+      "scenario": "back, with the renewed sign-in kept",
+      "result": "switched",
+      "elapsed_ms": 16.6
+    },
+    {
+      "scenario": "a password store is left alone",
+      "result": "not-switched",
+      "elapsed_ms": 26.0
     }
   ]
 }

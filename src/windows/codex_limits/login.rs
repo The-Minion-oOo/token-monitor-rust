@@ -1,5 +1,5 @@
 //! Adds a Codex account with the sign-in of the installed Codex, in a new folder of its own.
-//! What Codex writes into the folder is never opened here.
+//! Nothing here opens what Codex writes into the folder. Only [`super::account_switch`] does.
 
 use super::accounts::{Profile, Profiles, Saved, TAKEN};
 use super::rpc::{self, Error};
@@ -133,6 +133,28 @@ fn end_setup(exe: &Path, home: &Path, route: Option<&proxy::Route>) {
 
 pub(super) const FAILED: &str = "Codex didn’t finish the sign-in.";
 
+/// Makes a folder for one account, which goes when it isn't kept. The second part holds its
+/// place until it is dropped.
+pub(super) fn new_home(root: &Path) -> std::io::Result<(PrivateFolder, Vec<fs::File>)> {
+    let parent = root.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let _parent = private_folder::hold(parent)?;
+    match fs::create_dir(root) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+        result => result?,
+    }
+    let folder = PrivateFolder::create(root, PENDING)?;
+    private_folder::mark_owned(folder.path())?;
+    let held = private_folder::hold(folder.path())?;
+    std::io::Write::write_all(
+        &mut fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(folder.path().join("config.toml"))?,
+        b"cli_auth_credentials_store = \"file\"\n",
+    )?;
+    Ok((folder, held))
+}
+
 fn run(
     exe: &Path,
     root: &Path,
@@ -141,27 +163,8 @@ fn run(
     cancelled: &AtomicBool,
     say: &(impl Fn(Event) + Clone + Send + 'static),
 ) -> Result<PrivateFolder, &'static str> {
-    let prepare = || -> std::io::Result<_> {
-        let parent = root.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-        let _parent = private_folder::hold(parent)?;
-        match fs::create_dir(root) {
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
-            result => result?,
-        }
-        let folder = PrivateFolder::create(root, PENDING)?;
-        private_folder::mark_owned(folder.path())?;
-        let held = private_folder::hold(folder.path())?;
-        std::io::Write::write_all(
-            &mut fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(folder.path().join("config.toml"))?,
-            b"cli_auth_credentials_store = \"file\"\n",
-        )?;
-        Ok((folder, held))
-    };
     let (folder, held) =
-        prepare().map_err(|_| "Could not create a folder for the Codex account.")?;
+        new_home(root).map_err(|_| "Could not create a folder for the Codex account.")?;
     let mut command = Command::new(exe);
     rpc::in_managed_home(&mut command, folder.path())
         .arg("login")
@@ -281,7 +284,7 @@ impl Profiles {
         route: Option<proxy::Route>,
         ctx: &Context,
     ) {
-        if self.signing_in() || self.removing() {
+        if self.signing_in() || self.removing() || self.switching() {
             return;
         }
         let mut label = self.logins.label.trim().to_owned();

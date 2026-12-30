@@ -1,4 +1,3 @@
-use super::amp_sync;
 use super::cursor_sync::Sync;
 use super::display_options::Options;
 use super::installed_tools::Finder;
@@ -7,6 +6,7 @@ use super::profile_json::{self, Stored};
 use super::tool_details::{Details, Press, UNREAD, Usage};
 use super::tool_list::{self, Found, SavedTool};
 use super::wsl_panel::Panel;
+use super::{amp_sync, antigravity_sync};
 use crate::collection::{Cadence, DEFAULT_TREND_MINUTES, TREND_MINUTES};
 use crate::desktop_locale::{self, Language, fill, phrase};
 use crate::desktop_look::rows::{
@@ -155,6 +155,9 @@ struct Profile {
     /// Whether Amp's program may be asked for the threads of its account.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     amp_sync: bool,
+    /// Ask the running editor for the sessions that only it can read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    antigravity_sync: bool,
     /// The folder of the synced usage. After deleting it another one begins, because the
     /// archive keeps the days of each folder apart.
     #[serde(skip_serializing_if = "is_zero")]
@@ -195,6 +198,7 @@ impl Default for Profile {
             cursor_source: CursorSource::default(),
             cursor_sync: false,
             amp_sync: false,
+            antigravity_sync: false,
             cursor_folder: 0,
         }
     }
@@ -238,6 +242,7 @@ pub(super) struct Settings {
     saved: Stored<Profile>,
     cursor: Sync,
     amp: amp_sync::Sync,
+    antigravity: antigravity_sync::Sync,
     /// Why Cursor isn't collected.
     cursor_error: Option<&'static str>,
     /// Some synced usage couldn't be deleted.
@@ -294,6 +299,7 @@ impl Settings {
         Self {
             cursor: Sync::open(base.scanner.clone(), base.state_root()),
             amp: amp_sync::Sync::default(),
+            antigravity: antigravity_sync::Sync::default(),
             cursor_error: base.cursor_error,
             cursor_kept: false,
             saved,
@@ -381,20 +387,25 @@ impl Settings {
         self.cursor.poll(on, &folder, credentials, Utc::now(), wake)
     }
 
-    /// Gets the threads of Amp's account when that is turned on and due. Returns when to look
-    /// again and whether new ones came.
-    pub(super) fn sync_amp(
+    /// Gets the threads of Amp's account and the sessions of Antigravity's editor when that is
+    /// turned on and due. Returns when to look again and whether new ones came.
+    pub(super) fn sync_tools(
         &mut self,
         allowed: bool,
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Clone + Send + 'static,
     ) -> (Option<Duration>, bool) {
         let saved = &self.saved.value;
-        let on = allowed && saved.amp_sync && !saved.untracked().contains(&Tool::Amp);
-        self.amp.poll(on, &self.base, wake)
+        let tracked = |tool| allowed && !saved.untracked().contains(&tool);
+        let amp = saved.amp_sync && tracked(Tool::Amp);
+        let antigravity = saved.antigravity_sync && tracked(Tool::Antigravity);
+        let (next, threads) = self.amp.poll(amp, &self.base, wake.clone());
+        let (soon, sessions) = self.antigravity.poll(antigravity, &self.base, wake);
+        (next.into_iter().chain(soon).min(), threads || sessions)
     }
 
-    pub(super) fn refresh_amp(&mut self) {
+    pub(super) fn refresh_tools(&mut self) {
         self.amp.refresh();
+        self.antigravity.refresh();
     }
 
     /// Asks Cursor again at the next look, if that is turned on.
@@ -781,6 +792,17 @@ impl Settings {
                 self.amp.ui(ui);
             });
         }
+        if !next.untracked().contains(&Tool::Antigravity) {
+            card(ui, "Antigravity usage", |ui| {
+                let switch = "Ask the Antigravity editor for its sessions";
+                switch_row(ui, switch, &mut next.antigravity_sync);
+                note(
+                    ui,
+                    "Some sessions of the editor are in files only it can read. While it is open, the scanner asks it for them on this computer and keeps a copy. Nothing goes to the internet. The editor has no official way for this, so an update of it can end it.",
+                );
+                self.antigravity.ui(ui, &self.base);
+            });
+        }
         card(ui, "WSL", |ui| {
             switch_row(ui, "Scan tools inside WSL", &mut next.scan_wsl);
             note(
@@ -811,10 +833,11 @@ impl Settings {
         // Adding a folder above can load newer settings, which an untouched copy must not replace.
         let before = self.saved.value.clone();
         if next != shown && self.save(|profile| *profile = next) {
-            // Whether Cursor is asked is nothing the collector knows.
+            // Whether these are asked is nothing the collector knows.
             let collected = Profile {
                 cursor_sync: before.cursor_sync,
                 amp_sync: before.amp_sync,
+                antigravity_sync: before.antigravity_sync,
                 ..self.saved.value.clone()
             };
             if collected != before {

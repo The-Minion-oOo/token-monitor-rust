@@ -488,6 +488,12 @@ pub(super) mod tray_icon {
                 CHANGED.notify_one();
             }
 
+            fn remove(&self, item: &dyn IsMenuItem) {
+                let node = item.node().0.clone();
+                let other = |shown: &Node| !Arc::ptr_eq(&shown.0, &node.0);
+                self.change(|entry| entry.entries.retain(other));
+            }
+
             fn shown(&self) -> ksni::MenuItem<Item> {
                 let entry = lock(&self.0);
                 let id = entry.id.clone();
@@ -618,6 +624,10 @@ pub(super) mod tray_icon {
                     .change(|entry| entry.text = text.as_ref().to_owned());
             }
 
+            pub(in crate::windows::tray) fn set_enabled(&self, enabled: bool) {
+                self.0.0.change(|entry| entry.enabled = enabled);
+            }
+
             pub(in crate::windows::tray) fn is_checked(&self) -> bool {
                 lock(&self.0.0.0).checked
             }
@@ -646,6 +656,11 @@ pub(super) mod tray_icon {
             pub(in crate::windows::tray) fn append(&self, item: &dyn IsMenuItem) -> Result<()> {
                 let node = item.node().0.clone();
                 self.0.0.change(|entry| entry.entries.push(node));
+                Ok(())
+            }
+
+            pub(in crate::windows::tray) fn remove(&self, item: &dyn IsMenuItem) -> Result<()> {
+                self.0.0.remove(item);
                 Ok(())
             }
         }
@@ -682,9 +697,7 @@ pub(super) mod tray_icon {
             }
 
             pub(in crate::windows::tray) fn remove(&self, item: &dyn IsMenuItem) -> Result<()> {
-                let node = item.node().0.clone();
-                let other = |shown: &Node| !Arc::ptr_eq(&shown.0, &node.0);
-                self.0.0.change(|entry| entry.entries.retain(other));
+                self.0.0.remove(item);
                 Ok(())
             }
 
