@@ -9,7 +9,7 @@ The app has two sources for this and shows the newer reading: Claude Code’s ow
 With **Settings → AI Tool Limits → Claude → Ask Claude Code for its limits** on, the app runs the `/usage` command of the installed Claude Code at the interval under **Refresh**, also while the Limits page is closed. It needs no status line. A new profile with Claude Code starts with it on, and turning Claude on turns it on too. An earlier profile keeps only its status line until then.
 
 - It needs Claude Code 2.1.178 or later, signed in with a subscription. With an older version, only the status line is read.
-- Claude Code uses its own sign-in. The app doesn’t read its credentials file, its Keychain entry or a claude.ai session. When that sign-in has expired, **Sign in with Claude Code** appears under Claude in **AI Tool Limits**. It starts Claude Code’s own login, which opens the browser.
+- Claude Code uses its own sign-in. The app doesn’t read its credentials file or its Keychain entry. When that sign-in has expired, **Sign in with Claude Code** appears under Claude in **AI Tool Limits**. It starts Claude Code’s own login, which opens the browser.
 - The command starts no conversation and saves no session. It runs without tools, hooks, MCP servers and project settings, in an empty folder of the app.
 - While the status line has a reading that is newer than the refresh interval, or than five minutes, Claude Code isn’t started.
 - A check ends after 43 seconds at the latest, together with everything it started.
@@ -18,6 +18,19 @@ With **Settings → AI Tool Limits → Claude → Ask Claude Code for its limits
 The arguments and the text rules are those of the Claude CLI fallback in Javis v0.114.0. Javis also has a way for older versions, which types into an interactive session. I left that out. [Reference source](https://github.com/Javis603/token-monitor/blob/v0.114.0/src/shared/providers/claude/limits.js)
 
 I tested this with generated usage text and a stand-in program. A check with a real Claude Code sign-in is still open.
+
+## Add a claude.ai account
+
+Under **Settings → AI Tool Limits → Claude**, choose **Add Claude account**, open Claude in the browser with the button and follow the steps there. The app needs the `sessionKey` cookie of claude.ai, which starts with `sk-ant-`. An API key or the token of Claude Code isn't accepted.
+
+- The app asks claude.ai for the organizations of that sign-in, for the account and for the usage of each organization. Who the account is stays known for an hour. The prepaid balance is asked for every ten minutes, or once an hour while nothing was ever paid.
+- It shows the five-hour and weekly windows, the week of Fable, usage credits, the prepaid balance and saved resets.
+- Every organization has its own card. Enter a name or an ID under **Organization** to see only that one. One that is only for the API is left out.
+- When claude.ai gives the session a new key, the app keeps the new one.
+- The key is encrypted for my Windows account and is sent only to claude.ai.
+- An account that Claude Code also reports appears once, with what claude.ai says. For that, the app reads the account and organization IDs in `.claude.json`. They stay on this computer.
+
+I tested this with made-up answers. A check with a real session key is still open.
 
 ## Set up the Claude Code status line
 
