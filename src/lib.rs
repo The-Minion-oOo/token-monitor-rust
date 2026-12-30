@@ -16,6 +16,8 @@ pub mod plugin_package;
 mod profile_json;
 mod scanner_report;
 mod standalone;
+// The agent only shares the readings, and shows none.
+#[cfg_attr(not(desktop), allow(dead_code))]
 mod system_monitor;
 mod this_computer;
 mod this_system;

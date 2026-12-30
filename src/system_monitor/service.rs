@@ -481,7 +481,7 @@ fn client(hub: &Endpoint) -> Option<Client> {
     #[cfg(not(desktop))]
     let client = {
         let _ = hub;
-        Client::builder()
+        Client::builder().no_proxy()
     };
     // The secret goes to no other place than the Hub.
     let client = client.redirect(reqwest::redirect::Policy::none());
@@ -570,6 +570,46 @@ mod tests {
         assert!(state.take(&Method::PUT, &json!({"ok": true, "watched": false})));
         assert!(state.unwatched);
         assert!(state.take(&Method::PUT, &json!({"ok": true})) && !state.unwatched);
+    }
+
+    /// Two devices with a Hub between them.
+    #[cfg(desktop)]
+    #[test]
+    fn a_device_sees_what_another_one_shares() {
+        let settings = crate::hub::HubSettings::new("127.0.0.1:0", "a-shared-secret".into());
+        let hub = crate::hub::Hub::start(settings.unwrap()).unwrap();
+        let bind = |monitor: &Monitor, device: &str, share| {
+            monitor.bind(Some(Binding {
+                device: device.into(),
+                hub: hub.endpoint(),
+                share,
+            }));
+        };
+        let (tower, laptop) = (Monitor::default(), Monitor::default());
+        bind(&tower, "tower", true);
+        bind(&laptop, "laptop", false);
+        let need = Need {
+            fleet: true,
+            ..Need::default()
+        };
+        let start = Instant::now();
+        let seen = loop {
+            let wake = || -> Arc<dyn Fn() + Send + Sync> { Arc::new(|| ()) };
+            let seen = laptop.look(1, need, wake, |state| {
+                assert!(!state.failed());
+                let mut remote = state.remote();
+                remote.next().map(|(id, row)| (id.to_owned(), row.clone()))
+            });
+            if let Some(seen) = seen.unwrap() {
+                break seen;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(seen.0, "tower");
+        assert!(seen.1.ram > 0.0 && seen.1.cpu.is_some());
+        // Nobody else hears about the one that shares nothing.
+        assert!(tower.0.lock().remote.is_empty());
     }
 
     #[test]

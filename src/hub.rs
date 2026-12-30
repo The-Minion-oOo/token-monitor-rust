@@ -44,6 +44,7 @@ pub(crate) mod projects;
 mod refusals;
 pub(crate) mod shared_settings;
 pub(crate) mod subscriptions;
+mod system;
 pub(crate) mod titles;
 mod tracked;
 mod uploads;
@@ -444,6 +445,7 @@ struct ServerState {
     subscribers: Arc<Semaphore>,
     uploads: Arc<Mutex<uploads::Uploads>>,
     upload_slots: Arc<Semaphore>,
+    systems: system::Readings,
 }
 
 impl ServerState {
@@ -568,6 +570,7 @@ impl Server {
             subscribers: Arc::new(Semaphore::new(MAX_SUBSCRIBERS)),
             uploads: Arc::new(Mutex::new(uploads)),
             upload_slots: uploads::slots(),
+            systems: system::Readings::default(),
         };
         Ok(Self { listener, state })
     }
@@ -1000,6 +1003,7 @@ fn routes(state: ServerState) -> Router {
             get(subscriptions::get).put(subscriptions::outdated),
         )
         .route("/api/v2/subscriptions", put(subscriptions::put))
+        .route("/api/system", get(system::get).put(system::put))
         .route("/api/stats/stream", get(stream))
         .layer(axum::middleware::from_fn_with_state(
             Arc::default(),
@@ -1229,6 +1233,7 @@ mod standalone_tests {
             subscribers: Arc::new(Semaphore::new(1)),
             uploads,
             upload_slots: Arc::new(Semaphore::new(1)),
+            systems: system::Readings::default(),
         };
         tokio::select! {
             _ = update_staleness(state) => {},

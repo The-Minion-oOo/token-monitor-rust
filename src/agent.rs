@@ -53,7 +53,7 @@ Without a terminal and with the secret in the environment, it ignores what setup
 
 With options, the agent uses only these and nothing from setup:
 
-  token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--share-lifetime-history | --no-history] [--watch] [--wsl] [--projects] [--session-archive] [--once | --dry-run]";
+  token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--system] [--share-lifetime-history | --no-history] [--watch] [--wsl] [--projects] [--session-archive] [--once | --dry-run]";
 
 struct Options {
     hub: String,
@@ -65,6 +65,8 @@ struct Options {
     limits: Vec<&'static str>,
     /// Whether they have what was spent from balances.
     limits_spend: bool,
+    /// Whether the Hub hears how busy this computer is.
+    system: bool,
     share_lifetime_history: bool,
     history: bool,
     #[cfg_attr(not(desktop), allow(dead_code))]
@@ -81,6 +83,11 @@ struct Options {
     dry_run: bool,
 }
 
+/// Whether the environment asks to share how busy this computer is, as for the agent of Javis.
+fn environment_system() -> bool {
+    std::env::var("TOKEN_MONITOR_SYSTEM").is_ok_and(|on| on == "1")
+}
+
 impl Options {
     fn parse(mut args: impl Iterator<Item = OsString>) -> io::Result<Option<Self>> {
         let mut options = Self {
@@ -91,6 +98,7 @@ impl Options {
             clients: parse_clients("codex,claude")?,
             limits: Vec::new(),
             limits_spend: false,
+            system: environment_system(),
             share_lifetime_history: false,
             history: true,
             watch: false,
@@ -129,6 +137,7 @@ impl Options {
                     options.interval = Duration::from_secs(seconds);
                 }
                 Some("--once") => options.once = true,
+                Some("--system") => options.system = true,
                 Some("--share-lifetime-history") => options.share_lifetime_history = true,
                 Some("--no-history") => options.history = false,
                 Some("--watch") if cfg!(desktop) => options.watch = true,
@@ -822,6 +831,15 @@ impl Sender {
         let scanner = self.scanner()?;
         // Another program asks the tools until it is the turn of this one.
         let _claim = self.turn.wait(report).await?;
+        let monitor = crate::system_monitor::service::Monitor::default();
+        let hub = self.endpoint.clone();
+        if let Some(hub) = hub.filter(|_| self.options.system && !once) {
+            monitor.bind(Some(crate::system_monitor::service::Binding {
+                device: self.device.clone(),
+                hub: Some(hub),
+                share: true,
+            }));
+        }
         let limits = self.limits()?;
         let collect = async || {
             report.scan().await;
