@@ -55,6 +55,8 @@ struct Cell {
     price: Option<Price>,
 }
 
+/// The flat calendar as Javis draws it, before it fills the width.
+const CELL: f32 = 12.0;
 const CELL_GAP: f32 = 3.0;
 const MONTH_HEIGHT: f32 = 16.0;
 /// The light around the pointer fades out before this radius.
@@ -598,10 +600,12 @@ impl View {
         }
         let language = desktop_locale::language(ui);
         let weeks = frame.cells.len().div_ceil(7) as f32;
-        let size = ((ui.available_width() - 4.0) / weeks - CELL_GAP).clamp(8.0, 20.0);
-        let pitch = size + CELL_GAP;
-        let height = MONTH_HEIGHT + 7.0 * pitch - CELL_GAP;
-        let width = weeks * pitch - CELL_GAP;
+        let whole = weeks * (CELL + CELL_GAP) - CELL_GAP;
+        let scale = (ui.available_width() / whole).clamp(8.0 / CELL, 20.0 / CELL);
+        let size = CELL * scale;
+        let height = (7.0 * (CELL + CELL_GAP) - CELL_GAP + MONTH_HEIGHT) * scale;
+        let width = whole * scale;
+        let month = desktop_look::Look::of(ui).line(0.55);
         let mut index = self
             .focus
             .and_then(|date| frame.index(date))
@@ -662,11 +666,11 @@ impl View {
                     }
                     if day.day.day() == 1 {
                         ui.painter().text(
-                            egui::pos2(cell.left(), grid_origin.y + 7.0 * pitch),
-                            egui::Align2::LEFT_TOP,
+                            egui::pos2(cell.left(), rect.bottom()),
+                            egui::Align2::LEFT_BOTTOM,
                             language.short_month(day.day),
-                            desktop_look::font(ui, 9.0),
-                            palette.secondary,
+                            desktop_look::font(ui, 10.0 * scale),
+                            month,
                         );
                     }
                     let level = frame.level(day, metric);
@@ -765,7 +769,7 @@ fn bright(palette: Palette, level: usize) -> Color32 {
 }
 
 fn tile(origin: Pos2, index: usize, size: f32) -> Rect {
-    let pitch = size + CELL_GAP;
+    let pitch = size * (1.0 + CELL_GAP / CELL);
     Rect::from_min_size(
         origin + egui::vec2((index / 7) as f32 * pitch, (index % 7) as f32 * pitch),
         egui::Vec2::splat(size),

@@ -1032,6 +1032,11 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                     captures.save(&ctx, dashboard_window::id(), path);
                     continue;
                 }
+                line if line.starts_with("capture-history ") => {
+                    let path = line["capture-history ".len()..].into();
+                    captures.save(&ctx, limits_view::history_viewport(), path);
+                    continue;
+                }
                 "replay-setup" => Action::Setup(setup::Event::Replay),
                 line if line.starts_with("capture-setup ") => {
                     let path = line["capture-setup ".len()..].into();

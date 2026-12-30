@@ -292,7 +292,7 @@ fn draw_grid(
     let mut selected = None;
     let mut last = ui.data(|data| data.get_temp::<Place>(Place::id()));
     // Elsewhere on the page it is another scroll area, which begins at its left end.
-    let name = "home-activity-grid";
+    let name = egui::IdSalt::new("home-activity-grid");
     let known = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(name)).is_some();
     if let Some(last) = last.as_mut().filter(|_| !known) {
         last.limit = f32::NAN;

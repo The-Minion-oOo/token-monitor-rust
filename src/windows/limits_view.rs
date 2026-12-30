@@ -144,6 +144,8 @@ fn in_order<'a>(
     })
 }
 
+pub(super) use history::viewport as history_viewport;
+
 /// One account of a provider with its last reading. A provider without a reading has one
 /// row that says why.
 #[derive(Clone, Debug, PartialEq)]
@@ -1101,7 +1103,7 @@ fn updated(ui: &mut Ui, account: &Account, quota: &Quota, font: &FontId) -> Rect
         );
         hint.on_hover_text(phrase(ui, problem));
     }
-    Rect::from_center_size(egui::pos2(end + 12.0, rect.center().y), vec2(10.0, 10.0))
+    Rect::from_center_size(egui::pos2(end + 9.0, rect.center().y), vec2(10.0, 10.0))
 }
 
 fn window_title(

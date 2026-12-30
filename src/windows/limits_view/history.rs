@@ -39,11 +39,15 @@ struct Open {
     left: Option<f64>,
 }
 
+/// How high the card was drawn last.
+#[derive(Clone, Copy, PartialEq)]
+struct Height(f32);
+
 fn open_id() -> Id {
     Id::unique("quota-history-card")
 }
 
-fn viewport() -> ViewportId {
+pub(in crate::windows) fn viewport() -> ViewportId {
     ViewportId::from_hash_of("quota-history-card")
 }
 
@@ -146,7 +150,8 @@ pub(super) fn attach(ui: &Ui, area: Rect, account: &Account, windows: &[Window],
         .with_position(place.min)
         .with_inner_size(place.size());
     let style = Arc::clone(ui.style());
-    let (height, inside) = ui.show_viewport_immediate(viewport(), builder, |ui, _| {
+    let content = (account.clone(), windows.to_vec());
+    ui.show_viewport_deferred(viewport(), builder, move |ui, _| {
         ui.set_style(Arc::clone(&style));
         let look = Look::of(ui);
         let frame = egui::Frame::new()
@@ -154,12 +159,19 @@ pub(super) fn attach(ui: &Ui, area: Rect, account: &Account, windows: &[Window],
             .stroke(Stroke::new(1.0, look.line(0.13)))
             .corner_radius(12)
             .inner_margin(12);
+        let (account, windows) = &content;
         let frame = frame.show(ui, |ui| card(ui, account, windows, color));
-        let inside = ui.input(|input| input.pointer.hover_pos().is_some());
-        (frame.response.rect.height().ceil(), inside)
+        let height = Height(frame.response.rect.height().ceil());
+        let known: Option<Height> = ui.data(|data| data.get_temp(open_id()));
+        if known != Some(height) {
+            ui.data_mut(|data| data.insert_temp(open_id(), height));
+            ui.request_repaint_of(ViewportId::ROOT);
+        }
     });
-    open.height = height.min(open.work.height() - 2.0 * GAP);
-    let on = click || inside || response.hovered() || on_the_way(ui, app, area, place);
+    if let Some(Height(height)) = ui.data(|data| data.get_temp(open_id())) {
+        open.height = height.min(open.work.height() - 2.0 * GAP);
+    }
+    let on = click || response.hovered() || on_the_way(ui, app, area, place);
     open.left = open.left.filter(|_| !on).or((!on).then_some(now));
     // Nothing tells the app where the pointer is between the two windows.
     ui.request_repaint_after(Duration::from_millis(100));

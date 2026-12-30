@@ -195,11 +195,12 @@ pub(super) fn button(ui: &Ui, account: &Account, rect: Rect, hovered: bool, mark
     });
     let look = Look::of(ui);
     if mark == Mark::Busy {
-        motion::spinner(ui, rect.center(), 11.0, look.muted, motion::allowed());
+        motion::spinner(ui, rect.center(), 8.0, look.muted, motion::allowed());
     } else if hovered || button.has_focus() || !failed.is_empty() {
         let lit = button.hovered() || button.has_focus();
         let color = if lit { look.text } else { look.muted };
-        paint(ui.painter(), icons::REFRESH, rect, color);
+        let sign = Rect::from_center_size(rect.center(), vec2(7.5, 7.5));
+        paint(ui.painter(), icons::REFRESH, sign, color);
     }
     if !failed.is_empty() {
         let color = match mark {
