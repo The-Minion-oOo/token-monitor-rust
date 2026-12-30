@@ -6,7 +6,6 @@ use crate::hub_endpoint::{Endpoint, read_json};
 use reqwest::{Client, Method, header};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
@@ -198,11 +197,6 @@ impl Monitor {
         self.0.lock().device().to_owned()
     }
 
-    /// Whether the monitor is on.
-    pub(crate) fn on(&self) -> bool {
-        self.0.lock().binding.is_some()
-    }
-
     /// Looks at the readings. `wake` is called with every new one, as long as the surface with
     /// this key keeps looking.
     pub(crate) fn look<T>(
@@ -248,7 +242,7 @@ impl Monitor {
             match runtime {
                 Ok(runtime) => {
                     let tasks = tokio::task::LocalSet::new();
-                    tasks.block_on(&runtime, run(Rc::new(shared)));
+                    tasks.block_on(&runtime, run(shared));
                 }
                 Err(_) => shared.lock().running = false,
             }
@@ -271,7 +265,7 @@ fn due(last: Option<Instant>, each: Duration, now: Instant) -> bool {
     last.is_none_or(|last| now.duration_since(last) >= each)
 }
 
-async fn run(shared: Rc<Arc<Shared>>) {
+async fn run(shared: Arc<Shared>) {
     let mut sampler = None;
     let mut last = Last {
         seen: Some(Instant::now()),
@@ -406,7 +400,7 @@ impl Requests {
 
     fn send(
         &mut self,
-        shared: &Rc<Arc<Shared>>,
+        shared: &Arc<Shared>,
         hub: &Endpoint,
         method: Method,
         body: Option<Value>,
@@ -422,7 +416,7 @@ impl Requests {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let (shared, hub, kind) = (Rc::clone(shared), hub.clone(), method.clone());
+        let (shared, hub, kind) = (Arc::clone(shared), hub.clone(), method.clone());
         let request = tokio::task::spawn_local(async move {
             let exchange = exchange(&client, &hub, method.clone(), body);
             let answer = tokio::time::timeout(PATIENCE, exchange).await;
@@ -662,6 +656,6 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(60));
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(!monitor.on() && look(need).is_none());
+        assert!(look(need).is_none());
     }
 }

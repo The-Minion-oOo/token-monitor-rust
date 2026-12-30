@@ -100,13 +100,16 @@ impl Row {
     }
 }
 
+/// The first sample of a process among all, and its figures since then.
+type Track = (usize, VecDeque<[f32; 5]>);
+
 /// What each process and each app did before.
 #[derive(Default)]
 struct Past {
     times: VecDeque<i64>,
     /// How many samples there ever were.
     count: usize,
-    tracks: HashMap<(bool, Identity), (usize, VecDeque<[f32; 5]>)>,
+    tracks: HashMap<(bool, Identity), Track>,
 }
 
 impl Past {
@@ -1223,45 +1226,51 @@ fn tabs(ui: &mut Ui, right: Pos2, value: &mut Field, options: &[(Field, &'static
     rect
 }
 
-/// What stands for a program without an icon.
-pub(super) fn fallback_icon(ui: &Ui, rect: Rect, name: &str) {
-    let look = Look::of(ui);
+/// What stands for a program without an icon: its logo, or a sign on a square.
+pub(super) fn stand_in(name: &str) -> Result<Tool, String> {
     let lower = name.to_lowercase();
     let lower = lower.strip_suffix(".exe").unwrap_or(&lower);
     let tool = match lower {
-        "claude" => Some(Tool::Claude),
-        "codex" => Some(Tool::Codex),
-        "opencode" => Some(Tool::OpenCode),
-        "cursor" => Some(Tool::Cursor),
-        "copilot" => Some(Tool::Copilot),
-        "kiro" => Some(Tool::Kiro),
-        _ => None,
+        "claude" => Tool::Claude,
+        "codex" => Tool::Codex,
+        "opencode" => Tool::OpenCode,
+        "cursor" => Tool::Cursor,
+        "copilot" => Tool::Copilot,
+        "kiro" => Tool::Kiro,
+        _ => {
+            const PLAIN: [&str; 13] = [
+                "node", "python", "bash", "zsh", "sh", "tokscale", "git", "cargo", "ruby", "java",
+                "deno", "bun", "dotnet",
+            ];
+            let word = |start: &&str| {
+                let rest = lower.strip_prefix(start);
+                rest.is_some_and(|rest| {
+                    rest.is_empty()
+                        || rest.starts_with(|next: char| next == '.' || next.is_ascii_digit())
+                })
+            };
+            return Err(if PLAIN.iter().any(word) {
+                "›_".to_owned()
+            } else {
+                let first = name.chars().next();
+                first.map_or_else(String::new, |first| first.to_uppercase().to_string())
+            });
+        }
     };
-    if let Some(tool) = tool {
-        let mark = marks::Mark::Tool(tool);
-        marks::paint(ui, mark, rect.center(), rect.width(), look.text);
-        return;
-    }
+    Ok(tool)
+}
+
+pub(super) fn fallback_icon(ui: &Ui, rect: Rect, name: &str) {
+    let look = Look::of(ui);
+    let sign = match stand_in(name) {
+        Ok(tool) => {
+            let mark = marks::Mark::Tool(tool);
+            marks::paint(ui, mark, rect.center(), rect.width(), look.text);
+            return;
+        }
+        Err(sign) => sign,
+    };
     ui.painter().rect_filled(rect, 5, look.line(0.1));
-    const PLAIN: [&str; 13] = [
-        "node", "python", "bash", "zsh", "sh", "tokscale", "git", "cargo", "ruby", "java", "deno",
-        "bun", "dotnet",
-    ];
-    let word = |start: &&str| {
-        let rest = lower.strip_prefix(start);
-        rest.is_some_and(|rest| {
-            rest.is_empty() || rest.starts_with(|next: char| next == '.' || next.is_ascii_digit())
-        })
-    };
-    let letter = name
-        .chars()
-        .next()
-        .map(|first| first.to_uppercase().to_string());
-    let sign = if PLAIN.iter().any(word) {
-        "›_".to_owned()
-    } else {
-        letter.unwrap_or_default()
-    };
     let size = rect.width() * 0.55;
     let sign = cut(ui, &sign, bold_font(ui, size), look.text, rect.width());
     put(ui, rect.center(), Align2::CENTER_CENTER, sign);

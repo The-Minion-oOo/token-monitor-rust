@@ -167,6 +167,7 @@ struct Answers {
 }
 
 /// Asks the thread and keeps what it found.
+#[derive(Default)]
 pub(super) struct Facts {
     questions: Option<Sender<Question>>,
     answers: Arc<Mutex<Answers>>,
@@ -178,23 +179,6 @@ pub(super) struct Facts {
     asked_sensors: Option<Instant>,
     pub device: Option<(Option<Device>, Instant)>,
     asked_device: bool,
-}
-
-impl Default for Facts {
-    fn default() -> Self {
-        Self {
-            questions: None,
-            answers: Arc::default(),
-            table: None,
-            asked_table: 0,
-            icons: HashMap::new(),
-            asked_icons: Vec::new(),
-            sensors: None,
-            asked_sensors: None,
-            device: None,
-            asked_device: false,
-        }
-    }
 }
 
 impl Facts {

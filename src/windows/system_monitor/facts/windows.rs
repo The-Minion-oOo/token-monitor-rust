@@ -401,7 +401,7 @@ pub(super) fn device() -> Device {
         gpus: Some(graphics()).filter(|gpus| !gpus.is_empty()),
         // SAFETY: It only answers.
         uptime: unsafe { GetTickCount64() } as f64 / 1000.0,
-        storage: (known != 0 && total > 0).then(|| [total as f64, free as f64]),
+        storage: (known != 0 && total > 0).then_some([total as f64, free as f64]),
         ..Device::default()
     }
 }

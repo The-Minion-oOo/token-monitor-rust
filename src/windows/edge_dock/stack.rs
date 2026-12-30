@@ -22,11 +22,14 @@ pub(super) enum Head {
     Switch,
     /// The logo and the name of a provider, and its plan.
     Provider,
+    /// The mark and the name of a part of the computer.
+    System,
 }
 
 impl Head {
     pub(super) fn of(cell: &Cell) -> Self {
         match (cell.provider, cell.models.is_empty()) {
+            _ if cell.system.is_some() => Self::System,
             (Some(_), _) => Self::Provider,
             (None, false) => Self::Switch,
             (None, true) => Self::Plain,
@@ -38,6 +41,7 @@ impl Head {
             Self::Plain => 13.0,
             Self::Switch => 24.0,
             Self::Provider => 14.0,
+            Self::System => 18.0,
         }
     }
 }
@@ -74,6 +78,12 @@ fn height(line: &Line) -> f32 {
     match line.kind {
         Kind::Rate => 52.0,
         Kind::Reading => 30.0,
+        Kind::Plot => 92.0,
+        Kind::Strip => 34.0,
+        Kind::Task | Kind::Quiet => 15.0,
+        Kind::Amounts => 27.0,
+        Kind::Stats => 32.0,
+        Kind::Device => 20.0,
         Kind::Total if line.note.is_empty() => 31.5,
         Kind::Total => 50.7,
         Kind::Part => 25.2,
@@ -97,11 +107,18 @@ fn gap(head: Head, above: Option<&Line>, line: &Line) -> (f32, bool) {
             Head::Plain if line.kind == Kind::Figure => (8.0, false),
             Head::Provider if line.moment.is_some() => (2.0, false),
             Head::Plain if session => (2.0 * RULE, true),
+            Head::System if line.kind == Kind::Device => (12.0, false),
+            Head::System => (9.0, false),
             _ => (10.0, false),
         };
     };
     match (above.kind, line.kind) {
         (_, Kind::Section) => (2.0 * RULE, true),
+        (_, Kind::Stats) => (18.0, true),
+        (_, Kind::Strip) => (6.0, false),
+        (Kind::Amounts, Kind::Plot) | (Kind::Task | Kind::Quiet, _) => (9.0, false),
+        (Kind::Stats, _) => (10.0, false),
+        (Kind::Strip, _) => (12.0, false),
         (_, Kind::Below) => (2.0, false),
         (Kind::Total, _) | (Kind::Part, Kind::Part) => (12.0, false),
         (Kind::Rate, _) => (12.0, false),

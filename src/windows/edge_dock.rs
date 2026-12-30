@@ -22,11 +22,14 @@ use super::{
     profile_json, session_settings,
     surface::{Display, Rect, displays},
     surface_facts::{self, Facts},
+    system_monitor::{Metric, dock::Watch},
 };
 use crate::desktop_locale::{self, Language, Text, language, language_of, phrase};
 use crate::desktop_look::rows::{
     card, hero, menu, note, slider, surface, undo, undo_choices, undo_menu, undo_switch,
 };
+use crate::system_monitor::service::{Monitor, Need};
+pub(super) use cards::{Kind, Line, Meter};
 use eframe::egui::{Context, Ui};
 use geometry::{Card, Edge, OFFSET, Place, Scales, rail_length};
 use items::{Cell, Item};
@@ -293,7 +296,8 @@ impl Layout {
     /// Whether each cell of the rail has a ring.
     fn rings(&self) -> Vec<bool> {
         let items = self.items();
-        let ring = |item: &Item| matches!(item, Item::Limits { .. });
+        let ring =
+            |item: &Item| matches!(item, Item::Limits { .. } | Item::System { metric: Some(_) });
         items.iter().map(ring).collect()
     }
 
@@ -410,6 +414,9 @@ pub(super) struct Dock {
     )>,
     last_forecast: Option<String>,
     codex: Vec<(u64, Button)>,
+    /// Whether the monitor of the system is on.
+    monitored: bool,
+    system: Watch,
     expiry: Option<Instant>,
     dirty: bool,
     benchmark: bool,
@@ -437,6 +444,8 @@ impl Dock {
             last_style: None,
             last_forecast: None,
             codex: Vec::new(),
+            monitored: false,
+            system: Watch::default(),
             expiry: None,
             dirty: true,
             benchmark,
@@ -472,6 +481,41 @@ impl Dock {
             _ => false,
         };
         self.is_seen() && self.saved.items().iter().any(listed)
+    }
+
+    /// Follows the monitor of the system while someone can see what it reads. `None` is off, and
+    /// `names` tells the names of the devices beside `own`.
+    pub(super) fn follow_system(
+        &mut self,
+        ctx: &Context,
+        monitor: Option<&Monitor>,
+        own: &str,
+        names: impl FnOnce() -> BTreeMap<String, String>,
+    ) {
+        if self.monitored != monitor.is_some() {
+            self.monitored = monitor.is_some();
+            self.invalidate();
+        }
+        let Some(monitor) = monitor.filter(|_| self.enabled()) else {
+            self.system = Watch::default();
+            return;
+        };
+        if !self.is_seen() {
+            return;
+        }
+        let mut need = Need::default();
+        let mut wanted = false;
+        for item in self.saved.items() {
+            if let Item::System { metric } = item {
+                wanted = true;
+                need.processes |= metric.is_some_and(Metric::has_programs);
+                need.io |= !matches!(metric, Some(Metric::Cpu | Metric::Memory));
+                need.fleet |= metric.is_none();
+            }
+        }
+        if wanted && self.system.follow(ctx, monitor, need, own, names) {
+            self.invalidate();
+        }
     }
 
     fn is_seen(&self) -> bool {
@@ -651,8 +695,15 @@ impl Dock {
             card(ui, "Items & indicators", |ui| {
                 let (items, new) = (next.items(), next.is_new());
                 let hidden = &mut next.hidden_accounts;
-                if let Some(items) = items::editor(ui, &items, new, &self.providers, quotas, hidden)
-                {
+                if let Some(items) = items::editor(
+                    ui,
+                    &items,
+                    new,
+                    &self.providers,
+                    quotas,
+                    self.monitored,
+                    hidden,
+                ) {
                     if items.is_none() {
                         next.order = None;
                     }
@@ -824,7 +875,12 @@ impl Dock {
         self.dirty = false;
         self.last_style = Some(style);
         self.last_forecast.clone_from(&forecast);
-        let items = self.saved.items();
+        let mut layout = self.saved.clone();
+        // They come back with the monitor.
+        if let Some(items) = layout.items.as_mut().filter(|_| !self.monitored) {
+            items.retain(|item| !matches!(item, Item::System { .. }));
+        }
+        let items = layout.items();
         let style = items::Style {
             palette,
             context_left,
@@ -837,6 +893,7 @@ impl Dock {
             mask_emails: masked,
             hidden: self.saved.hidden_accounts.clone(),
             codex: self.codex.clone(),
+            system: self.system.view(),
         };
         let facts = facts();
         let items::Cells { cells, next } = items::cells(&items, &facts, &style);
@@ -864,7 +921,7 @@ impl Dock {
             glass,
         };
         for window in self.windows.values_mut() {
-            window.update(&self.saved, readouts.clone(), motion);
+            window.update(&layout, readouts.clone(), motion);
         }
     }
 
@@ -888,6 +945,7 @@ impl Dock {
                 let action = match item {
                     Item::Sessions { .. } => Action::Sessions,
                     Item::Refresh => Action::RefreshTray,
+                    Item::System { metric } => Action::OpenSystem(metric),
                     _ => Action::Show,
                 };
                 dispatch(&sender, &wake, action);

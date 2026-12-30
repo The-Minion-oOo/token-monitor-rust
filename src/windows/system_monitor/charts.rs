@@ -2,6 +2,7 @@
 //! the newest part of a line comes in at the edge instead of jumping there.
 
 use super::{Metric, amount, clock, cut, put, second_ink};
+use crate::desktop_locale::Language;
 use crate::desktop_look::{Look, font};
 use crate::system_monitor::{Field, Reading};
 use eframe::egui::{Align2, Color32, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
@@ -20,8 +21,19 @@ pub(super) enum Line {
     Small,
     /// With a scale, the time and a value under the pointer.
     Large,
-    /// The same in the bubble of the Edge Dock, where nothing is under the pointer.
-    Bubble,
+}
+
+/// A part of a line without a gap.
+type Run = Vec<[f32; 2]>;
+
+/// A line of a card in the Edge Dock, from 0 to 1 across and down.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::windows) struct Plot {
+    /// The parts of each line with its colour, and whether the room under it is filled.
+    pub lines: Vec<(Color32, bool, Vec<Run>)>,
+    pub most: String,
+    pub start: String,
+    pub end: String,
 }
 
 /// The readings of a device over the last minutes.
@@ -111,6 +123,48 @@ impl Chart<'_> {
         runs
     }
 
+    /// The largest value a line has room for.
+    fn most(&self, metric: Metric, start: i64) -> f64 {
+        let (field, second) = metric.fields();
+        match (metric, second) {
+            (Metric::Memory, _) => self.history.last().map_or(1.0, |row| row.total),
+            (_, None) => 100.0,
+            (_, Some((other, _))) => {
+                let rows = self.history.iter();
+                let rows = rows.filter(|row| row.at >= start - self.gap());
+                let values = rows.flat_map(|row| [row.get(field), row.get(other)]);
+                values.flatten().fold(1.0, f64::max) * 1.15
+            }
+        }
+    }
+
+    /// The same for the Edge Dock, which draws by other means.
+    pub(super) fn plot(&self, metric: Metric, language: Language) -> Plot {
+        let (end, _) = self.end(chrono::Utc::now().timestamp_millis());
+        let span = self.minutes * 60_000;
+        let start = end - span;
+        let most = self.most(metric, start);
+        let (field, second) = metric.fields();
+        let first = Some((field, metric.ink(true)));
+        let other = second.map(|(field, _)| (field, second_ink(true)));
+        let lines = [first, other].into_iter().flatten().map(|(field, ink)| {
+            let runs = self.runs(field, [start, end]).into_iter().map(|run| {
+                let point = |(at, value): (i64, f64)| {
+                    let across = (at - start) as f32 / span as f32;
+                    [across, 1.0 - (value / most) as f32]
+                };
+                run.into_iter().map(point).collect()
+            });
+            (ink, second.is_none(), runs.collect())
+        });
+        Plot {
+            lines: lines.collect(),
+            most: amount(field, Some(most), false),
+            start: clock(start),
+            end: language.phrase("Now").to_owned(),
+        }
+    }
+
     pub(super) fn draw(&self, ui: &mut Ui, rect: Rect, metric: Metric, line: Line) {
         let look = Look::of(ui);
         let dark = ui.visuals().dark_mode;
@@ -136,23 +190,7 @@ impl Chart<'_> {
             Some((field, metric.ink(dark))),
             second.map(|(field, _)| (field, second_ink(dark))),
         ];
-        let most = match (metric, second) {
-            (Metric::Memory, _) => self.history.last().map_or(1.0, |row| row.total),
-            (_, None) => 100.0,
-            _ => {
-                let rows = self
-                    .history
-                    .iter()
-                    .filter(|row| row.at >= start - self.gap());
-                let values = rows.flat_map(|row| {
-                    fields
-                        .iter()
-                        .flatten()
-                        .filter_map(|(field, _)| row.get(*field))
-                });
-                values.fold(1.0, f64::max) * 1.15
-            }
-        };
+        let most = self.most(metric, start);
         let place = |at: i64, value: f64| {
             let across = 1.0 - (end - at) as f32 / span as f32;
             let up = (value / most) as f32;

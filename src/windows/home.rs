@@ -157,11 +157,13 @@ pub(super) enum Section {
     Tools,
     Devices,
     Subscriptions,
+    /// Only there while the monitor is on.
+    System,
 }
 
 /// Every section in the order of a new profile. Usage trends and the activity calendar are one
 /// section in Javis.
-const ORDER: [Section; 8] = [
+const ORDER: [Section; 9] = [
     Section::Limits,
     Section::Tools,
     Section::Models,
@@ -170,20 +172,23 @@ const ORDER: [Section; 8] = [
     Section::Activity,
     Section::Trends,
     Section::Subscriptions,
+    Section::System,
 ];
 
 /// Javis starts without Tools and Devices too.
-const DEFAULT_HIDDEN: [bool; ORDER.len()] = [false, true, false, false, true, false, false, false];
+const DEFAULT_HIDDEN: [bool; ORDER.len()] =
+    [false, true, false, false, true, false, false, false, true];
 
 /// The sections that an older version can't read, with the names their places are saved under.
 /// A profile without them gets them last, in this order.
-const LATER: [(Section, [&str; 2]); 3] = [
+const LATER: [(Section, [&str; 2]); 4] = [
     (Section::Tools, ["toolsPosition", "toolsHidden"]),
     (Section::Devices, ["devicesPosition", "devicesHidden"]),
     (
         Section::Subscriptions,
         ["subscriptionsPosition", "subscriptionsHidden"],
     ),
+    (Section::System, ["systemPosition", "systemHidden"]),
 ];
 
 impl Section {
@@ -201,6 +206,7 @@ impl Section {
             Self::Tools => "Tools",
             Self::Devices => "Devices",
             Self::Subscriptions => "Subscriptions",
+            Self::System => "System",
         }
     }
 }
@@ -366,6 +372,7 @@ pub(super) fn imported(
                 "device" => vec![Section::Devices],
                 "trends" => vec![Section::Activity, Section::Trends],
                 "subscriptions" => vec![Section::Subscriptions],
+                "system" => vec![Section::System],
                 _ => return None,
             })
         };
@@ -386,7 +393,12 @@ pub(super) fn imported(
             place.is_some_and(|place| DEFAULT_HIDDEN[place])
         }),
     };
-    if layout.hidden == [true; ORDER.len()] {
+    // The monitor may be off, so its section alone is no Home.
+    let shown = layout
+        .visible()
+        .filter(|section| *section != Section::System);
+    let shown = shown.count();
+    if shown == 0 {
         return None;
     }
     let count = |key: &str| row_count(&source.get("homeModuleCounts")?[key]);
@@ -405,7 +417,6 @@ pub(super) fn imported(
     {
         layout.middle_range = middle;
     }
-    let shown = layout.hidden.iter().filter(|hidden| !**hidden).count();
     Some((layout.to_file().ok()?, shown))
 }
 
@@ -587,6 +598,7 @@ pub(super) struct Settings {
     message: Option<&'static str>,
     date_tabs_save_failed: bool,
     live_rate_save_failed: bool,
+    monitor: bool,
 }
 
 impl Settings {
@@ -604,6 +616,7 @@ impl Settings {
             message: unreadable.then_some("Could not read the saved settings."),
             date_tabs_save_failed: false,
             live_rate_save_failed: false,
+            monitor: false,
         }
     }
 
@@ -728,7 +741,14 @@ impl Settings {
     }
 
     pub(super) fn sections(&self) -> impl Iterator<Item = Section> + use<> {
-        self.saved.visible()
+        let monitor = self.monitor;
+        let sections = self.saved.visible();
+        sections.filter(move |section| *section != Section::System || monitor)
+    }
+
+    /// Whether the monitor is on, without which its section isn't there.
+    pub(super) fn set_monitor(&mut self, on: bool) {
+        self.monitor = on;
     }
 
     pub(super) fn shows(&self, wanted: Section) -> bool {
@@ -899,6 +919,9 @@ impl Settings {
         });
         let mut movement = None;
         for (index, section) in self.draft.order.into_iter().enumerate() {
+            if section == Section::System && !self.monitor {
+                continue;
+            }
             let id = ui.make_persistent_id(("home-section", section.label()));
             ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
                 let (open, moved) = self.section_row(ui, index, section);
@@ -917,8 +940,18 @@ impl Settings {
                 }
             });
         }
-        if let Some((from, to)) = movement {
-            self.draft.move_row(from, to);
+        if let Some((from, mut to)) = movement {
+            // A step past the section that isn't there is no step anyone sees.
+            if !self.monitor && self.draft.order[to] == Section::System {
+                to = if to > from {
+                    to + 1
+                } else {
+                    to.wrapping_sub(1)
+                };
+            }
+            if to < self.draft.order.len() {
+                self.draft.move_row(from, to);
+            }
         }
         if self.draft != self.saved {
             self.save_draft();
@@ -942,7 +975,7 @@ impl Settings {
             Section::Activity => "Cost",
             Section::Trends if draft.show_exact_trend_tokens => "Exact",
             Section::Trends => "Compact",
-            Section::Subscriptions => return None,
+            Section::Subscriptions | Section::System => return None,
         };
         Some(phrase(ui, name).to_owned())
     }
@@ -1097,7 +1130,7 @@ impl Settings {
             Section::Models => (&mut draft.model_rows, first.model_rows),
             Section::Devices => (&mut draft.device_rows, first.device_rows),
             Section::Sessions => (&mut draft.session_rows, first.session_rows),
-            Section::Subscriptions => return false,
+            Section::Subscriptions | Section::System => return false,
         };
         undo_number(ui, "Items shown", count, 1..=HOME_MAX_ROWS, first_count);
         if section == Section::Sessions {
@@ -1538,7 +1571,12 @@ mod tests {
         assert_eq!(untouched.default_range, Period::Month);
         assert_eq!((untouched.order, untouched.hidden), (ORDER, DEFAULT_HIDDEN));
         assert_eq!((untouched.tool_rows, untouched.device_rows), (5, 4));
-        let last = [Section::Tools, Section::Devices, Section::Subscriptions];
+        let last = [
+            Section::Tools,
+            Section::Devices,
+            Section::Subscriptions,
+            Section::System,
+        ];
         for changes in [
             json!({"hidden": [false, true, false, false]}),
             json!({"showLimits": false}),
@@ -1546,7 +1584,7 @@ mod tests {
         ] {
             let layout = write(changes.clone());
             assert_eq!(layout.order[5..], last, "{changes}");
-            assert_eq!(layout.hidden[5..], [false; 3], "{changes}");
+            assert_eq!(layout.hidden[5..], [false; 4], "{changes}");
         }
         let counts = write(json!({"toolRows": 90, "deviceRows": 0}));
         assert_eq!((counts.tool_rows, counts.device_rows), (HOME_MAX_ROWS, 1));

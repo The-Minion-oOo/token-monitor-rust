@@ -4156,6 +4156,8 @@ impl TrayApp {
 
     /// Tells the monitor whether it is on and where its readings may go.
     fn sync_monitor(&mut self, ctx: &Context) {
+        self.home_settings
+            .set_monitor(self.monitor_settings.enabled());
         if !self.monitor_settings.enabled() {
             self.monitor.bind(None);
             self.dashboard_window.offer_system(ctx, None);
@@ -4178,26 +4180,43 @@ impl TrayApp {
         self.dashboard_window.offer_system(ctx, Some(frame));
     }
 
+    /// Opens the monitor in the Dashboard at a metric of this computer, or at all devices.
+    fn open_system(&mut self, ctx: &Context, metric: Option<system_monitor::Metric>) {
+        if self.monitor_settings.enabled() {
+            self.dashboard_window.open(ctx);
+            self.sync_monitor(ctx);
+            self.dashboard_window.open_system(ctx, metric);
+        }
+    }
+
     /// The devices with what their sessions do, for the page of the monitor.
     fn monitor_frame(&mut self, device: String) -> system_monitor::Frame {
         let scope = self.dashboard_window.devices();
         let (now, tick) = (Utc::now(), Instant::now());
         let velocity = self.live_rate.velocity(tick, |model| model);
         let rate = velocity.current;
+        let unit = crate::live_rate::RateUnit::TokensPerSecond;
+        let mut models: Vec<_> = velocity
+            .models
+            .iter()
+            .map(|row| (row.model.clone(), unit.of(row.usage)))
+            .collect();
+        models.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let rates = self
             .dashboard_window
             .scoped_rates(&scope, velocity, now, tick);
         let sessions = self.home_sessions.iter();
         let own = system_monitor::Machine {
             id: device,
-            name: self.hub_receiver.computer().to_owned(),
+            name: devices::computer_name().to_owned(),
             kind: crate::device_kind::host(),
             system: crate::this_system::release().0,
             stale: false,
             sessions: sessions
                 .filter(|session| session.state(now) != crate::session_activity::State::Idle)
                 .count(),
-            rate: rate.map(|(rate, _)| rate.value(crate::live_rate::RateUnit::TokensPerSecond)),
+            rate: rate.map(|(rate, _)| rate.value(unit)),
+            models,
         };
         system_monitor::Frame::new(own, &scope, &rates.peers)
     }
@@ -4769,6 +4788,7 @@ impl TrayApp {
         let mut destination = None;
         let mut sessions_destination = None;
         let mut recap = false;
+        let mut system = false;
         // The first section starts a little lower than the other views.
         ui.add_space(2.0);
         let fade = scroll_fade::Fade::begin(ui);
@@ -4832,6 +4852,9 @@ impl TrayApp {
                             {
                                 destination = Some(Page::Subscriptions);
                             }
+                        }
+                        home::Section::System => {
+                            system |= system_monitor::home::show(ui, &self.monitor);
                         }
                         home::Section::Models => {
                             let unavailable = match self.period {
@@ -4898,6 +4921,8 @@ impl TrayApp {
         }
         if recap {
             self.open_recap(ui.ctx());
+        } else if system {
+            self.open_system(ui.ctx(), Some(system_monitor::Metric::Cpu));
         } else if let Some(target) = sessions_destination {
             let mut process = None;
             let chosen = match target {
@@ -6002,11 +6027,7 @@ impl eframe::App for TrayApp {
                     }
                 }
                 Action::OpenSystem(metric) => {
-                    if self.monitor_settings.enabled() {
-                        self.dashboard_window.open(ctx);
-                        self.sync_monitor(ctx);
-                        self.dashboard_window.open_system(ctx, metric);
-                    }
+                    self.open_system(ctx, metric);
                 }
                 Action::DashboardWindowTab(pane) => {
                     self.dashboard_window.set_pane(ctx, pane);
@@ -6432,6 +6453,23 @@ impl eframe::App for TrayApp {
             facts,
         );
         self.edge_dock.set_codex(self.codex_limits.switch_buttons());
+        let monitor = self.monitor_settings.enabled().then_some(&self.monitor);
+        self.edge_dock
+            .follow_system(ctx, monitor, devices::computer_name(), || {
+                let hosted = self.hub.as_ref();
+                let feed = self
+                    .hub_receiver
+                    .dashboard_devices(hosted.map(|hub| hub.address));
+                let devices = match (feed, hosted) {
+                    (Some(feed), _) => feed.devices,
+                    (None, Some(hub)) => hub.devices().into(),
+                    (None, None) => return BTreeMap::new(),
+                };
+                let names = devices.iter();
+                names
+                    .map(|device| (device.id.clone(), device.name.clone()))
+                    .collect()
+            });
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), facts);
         let language = desktop_locale::language_of(ctx);
@@ -7116,9 +7154,8 @@ mod tests {
             app.live_rate.observe(used(500), ended);
             assert!(rests(&mut app, true, &rarely).is_some(), "the last rate");
 
-            // The ring of a running session turns ten times a second in front, and rests behind
-            // another window or without animations in Windows, where only its age follows the
-            // clock.
+            // The ring of a running session turns wherever it can be seen, twenty times a second.
+            // Without animations in Windows it rests, and only its age follows the clock.
             let mut running = session();
             let active = Utc::now() - chrono::TimeDelta::seconds(35);
             running.last_active_ms = Some(active.timestamp_millis());
@@ -7131,15 +7168,18 @@ mod tests {
                 ..Default::default()
             };
             publish.send(Update::HomeSessions(today, sessions)).unwrap();
-            let wait = rests(&mut app, true, &|| Duration::from_millis(80));
-            let most = if surface::client_animations_enabled() {
-                Duration::from_millis(100)
-            } else {
-                Duration::from_secs(60)
-            };
-            assert!(wait.is_some_and(|wait| wait <= most), "{wait:?}");
-            let wait = rests(&mut app, false, &rarely);
-            assert!(wait.is_some_and(|wait| wait.as_secs() < 60), "{wait:?}");
+            let turns = surface::client_animations_enabled();
+            for focused in [true, false] {
+                let wait = rests(&mut app, focused, &|| {
+                    if turns {
+                        Duration::from_millis(40)
+                    } else {
+                        rarely()
+                    }
+                });
+                let most = Duration::from_millis(if turns { 50 } else { 60_000 });
+                assert!(wait.is_some_and(|wait| wait <= most), "{wait:?}");
+            }
             let sessions = crate::usage::SessionPreviews {
                 recorded: vec![HomeSession::new(&session())],
                 ..Default::default()

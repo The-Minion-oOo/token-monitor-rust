@@ -2,7 +2,9 @@
 //! parts of it on Home and in the Edge Dock.
 
 mod charts;
+pub(super) mod dock;
 mod facts;
+pub(super) mod home;
 mod panel;
 mod settings;
 
@@ -12,15 +14,20 @@ use crate::device_kind::Kind;
 use crate::live_rate::{Rate, RateUnit};
 use crate::system_monitor::service::{Monitor, Need, State};
 use crate::system_monitor::{Field, Reading};
+use crate::vendors::model_vendor;
 use crate::windows::dashboard_window::{DeviceMode, DeviceState};
 use crate::windows::{device_icons, motion};
 use charts::{Chart, Line};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Galley, Pos2, Rect, Response, Role, ScrollArea, Sense,
-    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, epaint::text::TextWrapping, pos2, vec2,
+    Align2, Color32, Context, FontId, Galley, Margin, Popup, PopupCloseBehavior, Pos2, Rect,
+    RectAlign, Response, RichText, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    WidgetInfo,
+    epaint::{RectShape, text::TextWrapping},
+    pos2, vec2,
 };
 use panel::Panel;
+use serde::{Deserialize, Serialize};
 pub(super) use settings::{Settings, target};
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -28,7 +35,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// Something the monitor shows.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) enum Metric {
     Cpu,
     Memory,
@@ -202,6 +210,8 @@ pub(super) struct Machine {
     pub sessions: usize,
     /// Tokens per second, once it is known.
     pub rate: Option<f64>,
+    /// What each model writes, the fastest first. Other devices tell their sum alone.
+    pub models: Vec<(String, f64)>,
 }
 
 /// Which devices the Dashboard shows.
@@ -243,6 +253,7 @@ impl Frame {
                 system: peer.system.clone(),
                 stale: peer.stale,
                 sessions: 0,
+                models: Vec::new(),
                 rate: rates
                     .get(&peer.id)
                     .map(|(rate, _)| rate.value(RateUnit::TokensPerSecond)),
@@ -480,15 +491,55 @@ impl Page {
     }
 
     /// The sessions at work on a device and how fast they write.
-    fn activity(&self, ui: &Ui, mut at: Pos2, machine: &Machine, look: Look) {
-        if machine.sessions > 0 {
-            at.x = session_count(ui, at, machine.sessions, look.readable()) + 10.0;
+    /// A click lists the models.
+    fn activity(&self, ui: &mut Ui, at: Pos2, machine: &Machine, look: Look) {
+        let rate = machine.rate.filter(|rate| rate.round() > 0.0);
+        if machine.sessions == 0 && rate.is_none() {
+            return;
         }
-        if let Some(rate) = machine.rate.filter(|rate| rate.round() > 0.0) {
+        let behind = ui.painter().add(Shape::Noop);
+        let mut next = at;
+        if machine.sessions > 0 {
+            next.x = session_count(ui, at, machine.sessions, look.readable()) + 10.0;
+        }
+        if let Some(rate) = rate {
             let words = format!("{:.0} tok/s", rate.round());
             let words = cut(ui, &words, bold_font(ui, 12.0), look.success, f32::INFINITY);
-            put(ui, at, Align2::LEFT_CENTER, words);
+            next.x = put(ui, next, Align2::LEFT_CENTER, words).right() + 6.0;
+        } else {
+            next.x -= 4.0;
         }
+        let rect = Rect::from_x_y_ranges(at.x - 5.0..=next.x + 17.0, at.y - 11.0..=at.y + 11.0);
+        let trigger = ui.interact(rect, ui.scope_id().with("sessions"), Sense::click());
+        let name = format!("{} {}", phrase(ui, "Sessions"), machine.sessions);
+        trigger.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+        let id = Popup::default_response_id(&trigger);
+        let open = Popup::is_id_open(ui.ctx(), id);
+        if open || trigger.hovered() {
+            let fill = RectShape::filled(rect, 6, look.line(0.06));
+            ui.painter().set(behind, fill);
+        }
+        focus_ring(ui, &trigger, rect, 6);
+        let arrow = Rect::from_center_size(next + vec2(6.0, 0.0), Vec2::splat(12.0));
+        let icon = if open {
+            icons::CHEVRON_UP
+        } else {
+            icons::CHEVRON_DOWN
+        };
+        icons::paint(ui.painter(), icon, arrow, look.readable());
+        let width = (ui.ctx().content_rect().width() - 16.0).min(320.0);
+        let frame = eframe::egui::Frame::popup(ui.style()).inner_margin(Margin::symmetric(10, 8));
+        Popup::menu(&trigger)
+            .align(RectAlign::BOTTOM_END)
+            .gap(6.0)
+            .frame(frame)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .accessible_name(phrase(ui, "Live rate"))
+            .show(|ui| {
+                ui.set_width(width - 20.0);
+                let rows = ScrollArea::vertical().max_height(224.0);
+                rows.show(ui, |ui| models_ui(ui, machine, rate.is_some()));
+            });
     }
 
     fn pause_button(&mut self, ui: &mut Ui, rect: Rect) {
@@ -800,6 +851,39 @@ fn on_line(ui: &Ui, at: Pos2, galley: Arc<Galley>) -> Rect {
     let glyph = row.and_then(|row| row.glyphs.first());
     let ascent = glyph.map_or(galley.size().y, |glyph| glyph.pos.y);
     put(ui, at - vec2(0.0, ascent), Align2::LEFT_TOP, galley)
+}
+
+/// The models of a device with how fast they write.
+fn models_ui(ui: &mut Ui, machine: &Machine, live: bool) {
+    let look = Look::of(ui);
+    let quiet = look.readable();
+    ui.spacing_mut().item_spacing.y = 8.0;
+    if machine.models.is_empty() {
+        let words = if live {
+            "Unavailable"
+        } else {
+            "Waiting for readings"
+        };
+        let words = RichText::new(phrase(ui, words)).font(font(ui, 12.0));
+        ui.label(words.color(quiet));
+    }
+    for (model, rate) in &machine.models {
+        let (_, row) = ui.allocate_space(vec2(ui.available_width(), 16.0));
+        let mark = marks::Mark::Vendor(model_vendor(model));
+        let at = row.left_center() + vec2(6.0, 0.0);
+        marks::paint(ui, mark, at, 12.0, look.text);
+        let rate = format!("{rate:.0} tok/s");
+        let rate = cut(ui, &rate, font(ui, 12.0), quiet, 120.0);
+        let rate = put(ui, row.right_center(), Align2::RIGHT_CENTER, rate);
+        let room = rate.left() - row.left() - 28.0;
+        let name = cut(ui, model, font(ui, 12.0), look.text, room);
+        put(
+            ui,
+            row.left_center() + vec2(20.0, 0.0),
+            Align2::LEFT_CENTER,
+            name,
+        );
+    }
 }
 
 /// How many sessions are at work, after their icon. Returns where it ends.
