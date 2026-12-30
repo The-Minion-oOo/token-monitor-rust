@@ -236,6 +236,8 @@ struct Place {
     week: Option<f32>,
     shown: f32,
     limit: f32,
+    /// Where on the page it is.
+    area: egui::Id,
     /// The scroll area only accepts a place beyond its last limit in the frame after.
     settled: bool,
 }
@@ -246,12 +248,13 @@ impl Place {
     }
 
     /// Where the grid belongs in a view of this size, once that changed.
-    fn restore(last: Option<Self>, limit: f32) -> (Self, bool) {
+    fn restore(last: Option<Self>, limit: f32, area: egui::Id) -> (Self, bool) {
         let week = last.and_then(|last| last.week);
         let place = Self {
             week,
             shown: week.map_or(limit, |week| week.min(limit)),
             limit,
+            area,
             settled: last.is_some_and(|last| last.limit == limit),
         };
         match last {
@@ -292,12 +295,11 @@ fn draw_grid(
     let mut selected = None;
     let mut last = ui.data(|data| data.get_temp::<Place>(Place::id()));
     // Elsewhere on the page it is another scroll area, which begins at its left end.
-    let name = egui::IdSalt::new("home-activity-grid");
-    let known = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(name)).is_some();
-    if let Some(last) = last.as_mut().filter(|_| !known) {
+    let area = ui.scope_id();
+    if let Some(last) = last.as_mut().filter(|last| last.area != area) {
         last.limit = f32::NAN;
     }
-    let (mut place, changed) = Place::restore(last, (width - view.width()).max(0.0));
+    let (mut place, changed) = Place::restore(last, (width - view.width()).max(0.0), area);
     let mut area = egui::ScrollArea::horizontal();
     let rubber_band = ui.spacing().scroll.kinetic.rubber_band;
     if changed {
@@ -306,7 +308,7 @@ fn draw_grid(
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
     }
     let area = area
-        .id_salt(name)
+        .id_salt("home-activity-grid")
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false])
         .max_height(height);
