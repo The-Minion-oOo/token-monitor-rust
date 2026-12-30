@@ -1,5 +1,5 @@
+use super::Reports;
 use super::usage_totals::Totals;
-use crate::desktop_usage::Reports;
 use crate::profile_json;
 use crate::scanner_report::{ModelReport, Tool};
 use objc2_foundation::{NSBundle, NSFileManager, ns_string};

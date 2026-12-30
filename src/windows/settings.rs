@@ -436,6 +436,10 @@ impl TrayApp {
                     }
                     WindowSection::Bubble => self.bubble.ui(ui, &self.surface_readings.0),
                 };
+                #[cfg(target_os = "macos")]
+                if self.settings.window == WindowSection::Main {
+                    self.companions.display_ui(ui);
+                }
                 if update_quota {
                     self.sync_quota_sources();
                 }

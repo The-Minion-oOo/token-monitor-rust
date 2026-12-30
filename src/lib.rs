@@ -58,6 +58,8 @@ mod platform;
 mod screen_geometry;
 #[cfg(any(desktop, test))]
 mod session_activity;
+#[cfg(all(desktop, not(windows)))]
+mod small_app;
 #[cfg_attr(
     not(any(
         target_os = "macos",

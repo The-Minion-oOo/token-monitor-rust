@@ -272,8 +272,10 @@ impl TextSize {
     }
 }
 
+/// Linux has no materials to choose.
+const LINUX: bool = cfg!(target_os = "linux");
 /// Without the blur of a material the window has to carry the text.
-const DEFAULT_GLASS_OPACITY: u8 = if cfg!(windows) { 35 } else { 68 };
+const DEFAULT_GLASS_OPACITY: u8 = if LINUX { 68 } else { 35 };
 const SOLID_OPACITY: u8 = 96;
 const DEFAULT_BACKGROUND_IMAGE_OPACITY: u8 = 28;
 
@@ -490,13 +492,16 @@ impl Restyle {
     fn applied(self, mut profile: Profile) -> Profile {
         if let Some(material) = self.material {
             let solid = material == Background::Solid;
-            profile.system_glass = !solid;
+            profile.system_glass = match material {
+                Background::Transparent => LINUX,
+                _ => !solid,
+            };
             profile.glass_opacity = if solid {
                 SOLID_OPACITY
             } else {
                 DEFAULT_GLASS_OPACITY
             };
-            // Elsewhere there is no style to choose, only whether something shows through.
+            // Elsewhere there is no style to choose.
             if cfg!(windows) {
                 profile.glass_style = material;
             }
@@ -620,10 +625,15 @@ impl Settings {
             _ => Choice::Dark,
         };
         let material = match (self.draft.system_glass, self.draft.glass_style) {
-            (glass, _) if cfg!(not(windows)) => Some(if glass {
+            (glass, _) if LINUX => Some(if glass {
                 Background::Transparent
             } else {
                 Background::Solid
+            }),
+            (glass, _) if cfg!(target_os = "macos") => Some(if glass {
+                Background::Acrylic
+            } else {
+                Background::Transparent
             }),
             (true, Background::MicaAlt) => Some(Background::Mica),
             (true, style) => Some(style),
@@ -948,7 +958,7 @@ impl Settings {
     }
 
     fn glass_ui(&mut self, ui: &mut Ui, language: Language, owner: HWND) {
-        if cfg!(windows) {
+        if !LINUX {
             self.material_ui(ui, language);
         }
         let draft = &mut self.draft;
@@ -1004,7 +1014,7 @@ impl Settings {
         {
             draft.system_glass = true;
         }
-        if draft.system_glass {
+        if draft.system_glass && cfg!(windows) {
             let title = language.text(Text::WindowsGlassStyle);
             undo_menu(
                 ui,

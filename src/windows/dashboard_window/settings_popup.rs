@@ -293,8 +293,9 @@ impl WindowContent {
                 .into_iter()
                 .filter(|choice| backdrop_available || !choice.needs_system_backdrop())
                 .filter(|choice| {
-                    cfg!(any(windows, test))
-                        || matches!(choice, Background::Inherit | Background::Solid)
+                    let plain = matches!(choice, Background::Inherit | Background::Solid);
+                    let frosted = cfg!(target_os = "macos") && *choice == Background::Acrylic;
+                    cfg!(any(windows, test)) || plain || frosted
                 }),
             |choice| {
                 if !backdrop_available && choice.needs_system_backdrop() {

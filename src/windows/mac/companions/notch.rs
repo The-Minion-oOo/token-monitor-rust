@@ -1,3 +1,4 @@
+use crate::desktop_locale::{self, Language};
 use crate::desktop_ui::format_tokens;
 use crate::notch_geometry::{Layout, NotchMode, Pose, Screen, layout};
 use crate::screen_geometry::Rect;
@@ -17,7 +18,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::panel::{AccessibleControl, NativePanel, bounds, rect};
-use super::platform::active_screen;
 
 const POLL: Duration = Duration::from_secs(2);
 const LEAVE_DELAY: Duration = Duration::from_millis(100);
@@ -87,6 +87,7 @@ struct Rendered {
     pose: Pose,
     activity: Activity,
     today: Option<u128>,
+    language: Language,
 }
 
 fn screen(native: &NSScreen) -> Screen {
@@ -131,18 +132,29 @@ impl Panel {
         self.running.setFrame(rect(0.0, text_y, edge, 18.0));
         self.waiting
             .setFrame(rect(edge + camera_gap, text_y, edge, 18.0));
-        self.running.setStringValue(&NSString::from_str(&format!(
-            "{} running",
-            next.activity.running
+        let language = next.language;
+        let counted = |text, count: usize| language.fill(text, &[("count", &count)]);
+        self.running.setStringValue(&NSString::from_str(&counted(
+            "{count} running",
+            next.activity.running,
         )));
-        self.waiting.setStringValue(&NSString::from_str(&format!(
-            "{} waiting",
-            next.activity.waiting
+        self.waiting.setStringValue(&NSString::from_str(&counted(
+            "{count} waiting",
+            next.activity.waiting,
         )));
         if next.pose == Pose::Open {
             let total = next.today.map_or_else(
-                || "Today usage unavailable".to_owned(),
-                |total| format!("{} tokens today", format_tokens(total)),
+                || {
+                    language
+                        .phrase("Today\u{2019}s usage is unavailable")
+                        .to_owned()
+                },
+                |total| {
+                    language.fill(
+                        "{tokens} tokens today",
+                        &[("tokens", &format_tokens(total))],
+                    )
+                },
             );
             self.total.setFrame(rect(0.0, 17.0, frame.width, 20.0));
             self.total.setStringValue(&NSString::from_str(&total));
@@ -209,7 +221,7 @@ impl Notch {
     pub(super) fn update(
         &mut self,
         ctx: &Context,
-        frame: &eframe::Frame,
+        native: Option<&NSScreen>,
         mode: NotchMode,
         today: Option<u128>,
     ) -> bool {
@@ -269,9 +281,7 @@ impl Notch {
                 ctx.request_repaint_after(close_at - now);
             }
         }
-        let Some(layout) =
-            active_screen(frame).and_then(|native| layout(screen(&native), mode, self.pose))
-        else {
+        let Some(layout) = native.and_then(|native| layout(screen(native), mode, self.pose)) else {
             return panel.hide();
         };
         panel.show(Rendered {
@@ -279,6 +289,7 @@ impl Notch {
             pose: self.pose,
             activity: self.activity,
             today: today.filter(|_| self.pose == Pose::Open),
+            language: desktop_locale::language_of(ctx),
         })
     }
 

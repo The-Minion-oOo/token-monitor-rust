@@ -74,8 +74,11 @@ fn method_ui(ui: &mut Ui, method: Method, can_host: bool) -> Option<Method> {
             }
             note(ui, detail);
         }
-        ui.add_enabled(false, Button::selectable(false, "iCloud Drive"));
-        note(ui, "iCloud Drive sync is available on macOS only");
+        // On a Mac this has a card of its own, beside any of the methods.
+        if cfg!(not(target_os = "macos")) {
+            ui.add_enabled(false, Button::selectable(false, "iCloud Drive"));
+            note(ui, "iCloud Drive sync is available on macOS only");
+        }
     });
     rule(ui);
     if method == Method::Local {
@@ -222,6 +225,8 @@ impl TrayApp {
             }
             renamed = self.hub_receiver.device_id_ui(ui, self.hub.as_ref());
         });
+        #[cfg(target_os = "macos")]
+        self.companions.icloud_ui(ui);
         if let Some(method) = chosen {
             self.set_sync_method(method, ui.ctx());
             ui.ctx().request_repaint();

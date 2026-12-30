@@ -6,12 +6,7 @@ use crate::windows::appearance::{Settings as Appearance, TextSize};
 use eframe::egui::{Event as Input, Key, Modifiers, Pos2, RawInput, Rect, Shape};
 use std::sync::mpsc;
 
-/// Two materials that the setup offers here.
-const MATERIALS: [Background; 2] = if cfg!(windows) {
-    [Background::Accent, Background::Mica]
-} else {
-    [Background::Transparent, Background::Solid]
-};
+const MATERIALS: &[Background] = Background::MATERIALS;
 
 const CHOICES: Choices = Choices {
     language: Language::English,

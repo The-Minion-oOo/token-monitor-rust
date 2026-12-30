@@ -25,6 +25,9 @@ mod chrome;
 mod codex_limits;
 mod collection_settings;
 mod color_picker;
+#[cfg(target_os = "macos")]
+#[path = "windows/mac/companions/mod.rs"]
+mod companions;
 mod composition;
 mod currency;
 mod cursor_sync;
@@ -289,6 +292,8 @@ enum Action {
     Hide,
     #[cfg(not(windows))]
     StartAtLogin(bool),
+    #[cfg(target_os = "macos")]
+    Companion(companions::Command),
     Refresh,
     RefreshTray,
     RestartWithoutPlugins,
@@ -557,8 +562,8 @@ fn start() -> eframe::Result {
     options.new_profile = is_new_profile(&state_dir);
     std::fs::create_dir_all(&state_dir)
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
-    #[cfg(target_os = "linux")]
-    crate::linux::take_over(&state_dir);
+    #[cfg(not(windows))]
+    crate::small_app::take_over(&state_dir);
     let instance = std::fs::File::options()
         .create(true)
         .truncate(false)
@@ -651,6 +656,11 @@ fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
 fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ctx: Context) {
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
+            #[cfg(target_os = "macos")]
+            if let Some(command) = companions::Command::parse(&line) {
+                dispatch(&sender, &ctx, Action::Companion(command));
+                continue;
+            }
             let action = match line.as_str() {
                 "show" => Action::Show,
                 "settings" => Action::Settings,
@@ -1087,6 +1097,12 @@ enum BenchmarkEvent {
     Desktop {
         #[serde(flatten)]
         shown: system::Shown,
+    },
+    /// The notch panel, the widgets and iCloud Drive.
+    #[cfg(target_os = "macos")]
+    Mac {
+        #[serde(flatten)]
+        state: serde_json::Value,
     },
     /// The size of a saved frame, or nothing when it could not be written to a new file.
     Captured {
@@ -2495,6 +2511,13 @@ struct TrayApp {
     quit_after_dashboard: bool,
     #[cfg(not(windows))]
     reported_desktop: Option<system::Shown>,
+    #[cfg(target_os = "macos")]
+    companions: companions::Companions,
+    /// What these were told last: the usage by its number, and whether it is current.
+    #[cfg(target_os = "macos")]
+    companions_told: Option<(u64, bool)>,
+    #[cfg(target_os = "macos")]
+    reported_companions: serde_json::Value,
     shortcuts: shortcuts::Settings,
     startup: startup::Settings,
     quota: Option<Observation>,
@@ -2702,6 +2725,14 @@ impl TrayApp {
             Arc::clone(&billing),
             Arc::clone(&leaderboard),
         );
+        #[cfg(target_os = "macos")]
+        let companions = companions::Companions::open(
+            &state_root,
+            options.config.codex_home.clone(),
+            options.benchmark,
+            options.isolated_profile,
+            &ctx,
+        );
         let mut limit_settings = limit_settings::Settings::open(&state_root);
         let hide_titles = Arc::clone(&options.config.hide_titles);
         let session_settings = session_settings::Settings::open(&state_root, &ctx, hide_titles);
@@ -2800,6 +2831,12 @@ impl TrayApp {
             quit_after_dashboard: false,
             #[cfg(not(windows))]
             reported_desktop: None,
+            #[cfg(target_os = "macos")]
+            companions,
+            #[cfg(target_os = "macos")]
+            companions_told: None,
+            #[cfg(target_os = "macos")]
+            reported_companions: serde_json::Value::Null,
             shortcuts,
             startup,
             quota: None,
@@ -3411,6 +3448,35 @@ impl TrayApp {
                 self.popover.leave_tray(window);
             }
             self.set_visible(ctx, true);
+        }
+    }
+
+    /// Hands new usage to the notch panel, the widgets and iCloud Drive.
+    #[cfg(target_os = "macos")]
+    fn follow_companions(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        let today = Local::now().date_naive();
+        let reports = self.recent_models.as_ref().zip(self.lifetime.as_ref());
+        let current = self.collection_error.is_none()
+            && self.recent_models_error.is_none()
+            && self.lifetime_error.is_none()
+            && !self.snapshot_saved
+            && reports.is_some_and(|(recent, all)| recent.today.day == today && all.day == today);
+        let told = Some((self.usage_revision, current));
+        if self.companions_told != told {
+            self.companions_told = told;
+            let reports = reports.filter(|_| current);
+            let reports = reports
+                .map(|(recent, all)| [&recent.today, &recent.month, all].map(ModelReport::clone));
+            self.companions.take(reports);
+        }
+        let window = frame_window(frame).unwrap_or(native::NO_WINDOW);
+        self.companions.update(ctx, window);
+        if self.benchmark {
+            let state = self.companions.evidence();
+            if self.reported_companions != state {
+                self.reported_companions.clone_from(&state);
+                emit_benchmark(BenchmarkEvent::Mac { state });
+            }
         }
     }
 
@@ -5137,6 +5203,8 @@ impl eframe::App for TrayApp {
         }
         #[cfg(not(windows))]
         self.follow_desktop(ctx, frame);
+        #[cfg(target_os = "macos")]
+        self.follow_companions(ctx, frame);
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
         self.chrome.connected = self.snapshot.is_some()
@@ -5951,6 +6019,12 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, true);
                 }
                 Action::Hide => self.set_visible(ctx, false),
+                #[cfg(target_os = "macos")]
+                Action::Companion(command) => {
+                    if self.benchmark {
+                        self.companions.run(command);
+                    }
+                }
                 #[cfg(not(windows))]
                 Action::StartAtLogin(enable) => {
                     if self.benchmark {

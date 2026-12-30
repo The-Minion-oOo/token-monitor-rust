@@ -33,6 +33,14 @@ pub(super) enum Background {
 }
 
 impl Background {
+    /// What the setup offers, and the first one is what it starts with.
+    #[cfg(windows)]
+    pub(super) const MATERIALS: &[Self] = &[Self::Accent, Self::Acrylic, Self::Mica];
+    #[cfg(target_os = "macos")]
+    pub(super) const MATERIALS: &[Self] = &[Self::Acrylic, Self::Transparent];
+    #[cfg(target_os = "linux")]
+    pub(super) const MATERIALS: &[Self] = &[Self::Transparent, Self::Solid];
+
     pub(super) const ALL: [Self; 6] = [
         Self::Inherit,
         Self::Solid,
@@ -65,6 +73,7 @@ impl Background {
             Self::Inherit => Text::DashboardBackgroundInherit,
             Self::Solid => Text::DashboardBackgroundSolid,
             Self::Transparent => Text::GlassBackdropTransparent,
+            Self::Acrylic if cfg!(target_os = "macos") => Text::FrostedGlass,
             Self::Acrylic => Text::DashboardBackgroundAcrylic,
             Self::Mica => Text::DashboardBackgroundMica,
             Self::MicaAlt => Text::DashboardBackgroundMicaAlt,

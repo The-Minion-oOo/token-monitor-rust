@@ -1,15 +1,14 @@
 mod store;
 
-use crate::desktop_locale::Language;
+use super::Reports;
+use crate::desktop_locale::{fill, language, phrase};
+use crate::desktop_look::rows::{button_row, note, switch_row};
 use crate::desktop_ui::format_tokens;
-use crate::desktop_usage::Reports;
 use crate::icloud_subscriptions::{Choice, Subscriptions, Summary as Shared};
 use crate::profile_json;
+use crate::windows::file_picker;
 use chrono::Utc;
-use eframe::egui::{Context, Ui};
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
-use objc2_foundation::ns_string;
+use eframe::egui::{Align, Context, Layout, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -72,6 +71,7 @@ pub(super) struct Sync {
 impl Sync {
     pub(super) fn open(
         profile: &Path,
+        settings: &Path,
         fixture: bool,
         default_profile: bool,
         ctx: &Context,
@@ -101,6 +101,8 @@ impl Sync {
             subscriptions: config.subscriptions,
             ..Request::default()
         });
+        // The list of the app itself, which a check with generated data has too.
+        let billing = settings.to_owned();
         let result = Arc::new(Mutex::new(View::default()));
         let output = result.clone();
         let ctx = ctx.clone();
@@ -113,7 +115,7 @@ impl Sync {
             .spawn(move || {
                 // Whatever this thread waits for, no other window writes beside it.
                 let _lock: profile_json::DirectoryLock = lock;
-                runtime.block_on(run(state, inbox, output, ctx));
+                runtime.block_on(run(state, billing, inbox, output, ctx));
             })
             .ok()?;
         Some(Self {
@@ -230,76 +232,73 @@ impl Sync {
     }
 
     pub(super) fn settings(&mut self, ui: &mut Ui, reports: Option<&Reports>) {
-        ui.heading("iCloud Drive");
-        if ui.button("Choose Folder…").clicked()
-            && let Some(path) = select_in_finder()
-        {
-            self.choose_folder(&path);
+        let name = self.config.folder.as_ref().and_then(Folder::name);
+        let name = name.map(str::to_owned);
+        let title = name.as_deref().unwrap_or("Folder in iCloud Drive");
+        if button_row(ui, title, "Choose Folder…", true).clicked() {
+            let message = phrase(ui, "Choose a folder in iCloud Drive");
+            if let Ok(Some(path)) = file_picker::folder(0, message) {
+                self.choose_folder(&path);
+            }
         }
-        if let Some(folder) = &self.config.folder {
-            ui.label(folder.name().unwrap_or("Selected folder"));
+        if self.config.folder.is_none() {
+            note(
+                ui,
+                "Choose a folder in iCloud Drive to share usage totals with your Macs.",
+            );
+        } else {
             let mut enabled = self.config.enabled;
-            if ui
-                .checkbox(&mut enabled, "Sync usage between Macs")
-                .changed()
-            {
+            if switch_row(ui, "Sync usage between Macs", &mut enabled) {
                 self.set_enabled(enabled, reports);
             }
-        } else {
-            ui.label("Choose a folder in iCloud Drive to share usage totals with your Macs.");
         }
         if self.config.enabled {
-            ui.label(self.status());
-            if ui.button("Check for Updates").clicked() {
-                self.refresh();
-            }
-            ui.label("Turning off sync leaves what was last shared in the folder.");
-            ui.separator();
+            note(ui, self.status());
+            self.totals(ui);
+            note(
+                ui,
+                "Turning off sync leaves what was last shared in the folder.",
+            );
             let mut subscriptions = self.config.subscriptions;
-            if ui
-                .checkbox(&mut subscriptions, "Sync subscriptions between Macs")
-                .changed()
-            {
+            if switch_row(ui, "Sync subscriptions between Macs", &mut subscriptions) {
                 self.share_subscriptions(subscriptions, reports);
             }
-            ui.label("Every Mac with this folder can then read and change the list: plans, prices, dates, notes and account names.");
+            note(
+                ui,
+                "Every Mac with this folder can then read and change the list: plans, prices, dates, notes and account names.",
+            );
             if self.config.subscriptions {
                 self.subscriptions(ui);
             }
         }
         if let Some(notice) = self.notice {
-            ui.label(notice);
+            note(ui, notice);
         }
     }
 
     fn subscriptions(&mut self, ui: &mut Ui) {
         let shared = &self.current.subscriptions;
-        if *shared == Shared::default() {
-            return;
-        }
-        ui.label("Shared subscriptions");
-        for name in &shared.names {
-            ui.label(name);
-        }
         let mut choice = None;
         if shared.aside > 0 {
-            ui.label(format!(
-                "{} record(s) on this Mac are missing from the shared list or differ from it. Adding the same plan on two Macs would count it twice, so this is yours to decide.",
-                shared.aside
-            ));
+            let text = "{count} records on this Mac are missing from the shared list or differ from it. Adding the same plan on two Macs would count it twice, so this is yours to decide.";
+            let text = fill(ui, text, &[("count", &shared.aside)]);
+            ui.label(text);
             let ready = self.current.answered == self.choices;
             ui.add_enabled_ui(ready, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Add them to the shared list").clicked() {
+                    if ui
+                        .button(phrase(ui, "Add them to the shared list"))
+                        .clicked()
+                    {
                         choice = Some(Choice::Add);
-                    } else if ui.button("Discard").clicked() {
+                    } else if ui.button(phrase(ui, "Discard")).clicked() {
                         choice = Some(Choice::Discard);
                     }
                 });
             });
         }
         if let Some(notice) = shared.notice {
-            ui.label(notice);
+            note(ui, notice);
         }
         if let Some(choice) = choice {
             self.choices += 1;
@@ -309,45 +308,44 @@ impl Sync {
     }
 
     fn status(&self) -> &'static str {
-        if !self.config.enabled {
-            "Off"
-        } else if self.current.waiting {
+        if self.current.waiting {
             "Waiting for the selected folder"
-        } else if self.current.ready {
-            if self.current.summary.ahead > 0 {
-                "The newest totals of another Mac don't count because a clock is wrong. Check the date and time on both Macs."
-            } else if self.current.summary.delayed {
-                "Showing the last received totals"
-            } else {
-                "In sync with the selected folder"
-            }
-        } else {
+        } else if !self.current.ready {
             "Checking the selected folder"
+        } else if self.current.summary.ahead > 0 {
+            "The newest totals of another Mac don't count because a clock is wrong. Check the date and time on both Macs."
+        } else if self.current.summary.delayed {
+            "Showing the last received totals"
+        } else {
+            "In sync with the selected folder"
         }
     }
 
-    pub(super) fn show(&self, ui: &mut Ui, period: usize) {
-        if !self.config.enabled || self.current.summary.devices == 0 {
+    /// The three totals of all Macs together.
+    fn totals(&self, ui: &mut Ui) {
+        let summary = &self.current.summary;
+        if summary.devices == 0 {
             return;
         }
-        let summary = &self.current.summary;
-        let total = &summary.periods[period];
-        ui.separator();
-        ui.label(format!(
-            "All Macs · {} {}",
-            summary.devices,
-            if summary.devices == 1 { "Mac" } else { "Macs" }
-        ));
-        let cost =
-            if !total.cost.is_finite() || (total.tokens > 0 && total.unpriced == total.tokens) {
+        let language = language(ui);
+        note(
+            ui,
+            fill(ui, "All Macs: {count}", &[("count", &summary.devices)]),
+        );
+        let periods = ["Today", "This Month", "All Time"];
+        for (period, total) in periods.into_iter().zip(&summary.periods) {
+            let unknown = total.tokens > 0 && total.unpriced == total.tokens;
+            let cost = if !total.cost.is_finite() || unknown {
                 "—".to_owned()
             } else {
                 let partial = if total.unpriced > 0 { "+" } else { "" };
-                format!("${}{partial}", Language::English.money(total.cost, 2))
+                format!("${}{partial}", language.money(total.cost, 2))
             };
-        ui.label(format!("{} tokens · {cost}", format_tokens(total.tokens)));
-        if self.current.waiting || summary.delayed {
-            ui.label("Showing the last received totals");
+            let value = format!("{} · {cost}", format_tokens(total.tokens));
+            ui.horizontal(|ui| {
+                ui.label(phrase(ui, period));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(value));
+            });
         }
     }
 
@@ -375,6 +373,7 @@ impl Drop for Sync {
 
 async fn run(
     state: PathBuf,
+    billing: PathBuf,
     mut input: watch::Receiver<Request>,
     output: Arc<Mutex<View>>,
     ctx: Context,
@@ -395,7 +394,7 @@ async fn run(
             if store.is_none() {
                 store = Store::open(&state, folder, machine()).ok().map(|store| {
                     let writer = store.writer();
-                    let subscriptions = Subscriptions::new(&state, &writer);
+                    let subscriptions = Subscriptions::new(&billing, &writer);
                     (store, writer, subscriptions)
                 });
             }
@@ -419,7 +418,7 @@ async fn run(
                 if *writer != store.writer() {
                     // Another Mac had the same name, and its documents are not from here.
                     *writer = store.writer();
-                    *subscriptions = Subscriptions::new(&state, writer);
+                    *subscriptions = Subscriptions::new(&billing, writer);
                 }
                 if current.subscriptions
                     && let Ok(shelf) = store.shelf(active)
@@ -448,19 +447,4 @@ async fn run(
             _ = tokio::time::sleep(POLL), if store.is_some() || view.waiting => {},
         }
     }
-}
-
-fn select_in_finder() -> Option<PathBuf> {
-    let panel = NSOpenPanel::openPanel(MainThreadMarker::new()?);
-    panel.setCanChooseDirectories(true);
-    panel.setCanChooseFiles(false);
-    panel.setAllowsMultipleSelection(false);
-    panel.setMessage(Some(ns_string!(
-        "Choose a folder in iCloud Drive for Token Monitor Rust."
-    )));
-    panel.setPrompt(Some(ns_string!("Choose")));
-    if panel.runModal() != NSModalResponseOK {
-        return None;
-    }
-    Some(PathBuf::from(panel.URL()?.path()?.to_string()))
 }

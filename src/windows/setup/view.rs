@@ -35,10 +35,6 @@ const MARKS: usize = 7;
 /// How long a step takes to appear, in seconds.
 const APPEAR: f64 = 0.36;
 
-#[cfg(windows)]
-const MATERIALS: &[Background] = &[Background::Accent, Background::Acrylic, Background::Mica];
-#[cfg(not(windows))]
-const MATERIALS: &[Background] = &[Background::Transparent, Background::Solid];
 const THEMES: [Choice; 3] = [Choice::System, Choice::Dark, Choice::Light];
 const SURFACES: [Surface; 3] = [Surface::Main, Surface::Dock, Surface::Tray];
 
@@ -643,8 +639,8 @@ impl View {
         let half = (area.width() - 12.0) / 2.0;
         let left = pickers.with_max_x(pickers.left() + half);
         let right = pickers.with_min_x(pickers.right() - half);
-        let places = thumbs(ui, left, "Material", MATERIALS.len(), look);
-        for (&material, place) in MATERIALS.iter().zip(places) {
+        let places = thumbs(ui, left, "Material", Background::MATERIALS.len(), look);
+        for (&material, place) in Background::MATERIALS.iter().zip(places) {
             let name = text(ui, material.label());
             let on = self.now.material == Some(material);
             let art = |painter: &egui::Painter, area| scenes::material(painter, area, material);
