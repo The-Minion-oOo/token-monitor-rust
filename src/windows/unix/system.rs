@@ -22,6 +22,12 @@ pub(super) fn can_hide(tray_missing: bool) -> bool {
     cfg!(test) || uses_x11() && !tray_missing
 }
 
+/// Whether the dock and the bubble have windows here. Wayland places no window where the app
+/// wants it.
+pub(super) fn has_small_windows() -> bool {
+    cfg!(test) || uses_x11()
+}
+
 /// What the desktop shows of the app, for a check with generated data.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(super) struct Shown {

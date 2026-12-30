@@ -9,7 +9,7 @@ repository = "https://github.com/The-Minion-oOo/token-monitor-rust"
 default-run = "token-monitor-rust"
 
 [features]
-linux-desktop = ["dep:aws-lc-rs", "dep:chrono-tz", "dep:copilot-sdk", "dep:eframe", "dep:image", "dep:ksni", "dep:libsqlite3-sys", "dep:memmap2", "dep:notify", "dep:percent-encoding", "dep:quick-xml", "dep:raw-window-handle", "dep:resvg", "dep:secret-service", "dep:sha1", "dep:skrifa", "dep:vello_cpu", "dep:winit", "dep:x11rb", "dep:zbus", "dep:zeroize", "dep:zstd"]
+linux-desktop = ["dep:aws-lc-rs", "dep:chrono-tz", "dep:copilot-sdk", "dep:eframe", "dep:global-hotkey", "dep:image", "dep:ksni", "dep:libsqlite3-sys", "dep:memmap2", "dep:notify", "dep:percent-encoding", "dep:quick-xml", "dep:raw-window-handle", "dep:resvg", "dep:secret-service", "dep:sha1", "dep:skrifa", "dep:vello_cpu", "dep:winit", "dep:x11rb", "dep:zbus", "dep:zeroize", "dep:zstd"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
@@ -50,6 +50,7 @@ aws-lc-rs = { version = "1", optional = true, default-features = false, features
 chrono-tz = { version = "0.10", optional = true }
 copilot-sdk = { version = "=2.0.12", optional = true, default-features = false }
 eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "glow", "links", "wayland", "x11"] }
+global-hotkey = { version = "0.11", optional = true }
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png"] }
 ksni = { version = "0.3.9", optional = true }
 # SQLite itself, so every distribution reads the databases with the same version.

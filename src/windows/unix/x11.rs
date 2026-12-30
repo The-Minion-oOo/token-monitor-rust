@@ -837,6 +837,11 @@ fn scale_of(resources: &str) -> u32 {
         .unwrap_or(96.0) as u32
 }
 
+/// Every Wayland desktop mixes windows with transparency, and X11 with a compositor.
+pub(in crate::windows) fn mixes_windows() -> bool {
+    cfg!(test) || !crate::windows::system::uses_x11() || host().is_some_and(Host::mixes)
+}
+
 /// Windows of other apps that fill a display.
 pub(in crate::windows) mod fullscreen {
     use super::*;

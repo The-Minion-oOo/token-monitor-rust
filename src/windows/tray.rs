@@ -785,7 +785,9 @@ impl MenuCommands {
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&self.display)?;
         menu.append(&self.window)?;
-        menu.append(&self.dock)?;
+        if crate::windows::system::has_small_windows() {
+            menu.append(&self.dock)?;
+        }
         menu.append(&PredefinedMenuItem::separator())?;
         for row in rows {
             menu.append(row)?;

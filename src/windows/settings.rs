@@ -693,11 +693,17 @@ fn window_tabs(ui: &mut Ui, selected: WindowSection, surfaces: [Option<bool>; 4]
 
     const TAB_HEIGHT: f32 = 54.0;
     let language = desktop_locale::language(ui);
-    let tabs = WindowSection::TABS;
+    let small = super::system::has_small_windows();
+    let shown =
+        |section| small || !matches!(section, WindowSection::EdgeDock | WindowSection::Bubble);
+    // Each tab with the dot that says whether it is on.
+    let tabs: Vec<_> = (WindowSection::TABS.into_iter().zip(surfaces))
+        .filter(|((section, ..), _)| shown(*section))
+        .collect();
     let spacing = 5.0;
     ui.spacing_mut().item_spacing.x = spacing;
     let available = ui.available_width();
-    let width = ((available - 3.0 * spacing) / 4.0).max(1.0);
+    let width = ((available + spacing) / tabs.len() as f32 - spacing).max(1.0);
     let base = ui.make_persistent_id("window-surface");
     let tab_id = |section| base.with(section);
     let mut focus = None;
@@ -711,7 +717,7 @@ fn window_tabs(ui: &mut Ui, selected: WindowSection, surfaces: [Option<bool>; 4]
             .layout(Layout::left_to_right(Align::Center))
             .accessibility_role(Role::TabList),
         |ui| {
-            for (index, (section, key, short)) in tabs.into_iter().enumerate() {
+            for (index, &((section, key, short), on)) in tabs.iter().enumerate() {
                 let label = language.text(key);
                 let id = tab_id(section);
                 let active = selected == section;
@@ -748,7 +754,7 @@ fn window_tabs(ui: &mut Ui, selected: WindowSection, surfaces: [Option<bool>; 4]
                         .find_map(|(key, index)| {
                             input
                                 .consume_key(Modifiers::NONE, key)
-                                .then_some(tabs[index].0)
+                                .then_some(tabs[index].0.0)
                         })
                     }) {
                         focus = Some(next);
@@ -758,7 +764,7 @@ fn window_tabs(ui: &mut Ui, selected: WindowSection, surfaces: [Option<bool>; 4]
                     focus = Some(section);
                 }
                 paint_window_tab(ui, section, language.text(short), &response, active);
-                if let Some(on) = surfaces[index] {
+                if let Some(on) = on {
                     let color = if on {
                         Palette::workspace(ui).success()
                     } else {

@@ -272,7 +272,9 @@ impl TextSize {
     }
 }
 
-const DEFAULT_GLASS_OPACITY: u8 = 35;
+/// Without the blur of a material the window has to carry the text.
+const DEFAULT_GLASS_OPACITY: u8 = if cfg!(windows) { 35 } else { 68 };
+const SOLID_OPACITY: u8 = 96;
 const DEFAULT_BACKGROUND_IMAGE_OPACITY: u8 = 28;
 
 fn tint_alpha(percent: u8) -> u8 {
@@ -487,9 +489,17 @@ pub(super) struct Restyle {
 impl Restyle {
     fn applied(self, mut profile: Profile) -> Profile {
         if let Some(material) = self.material {
-            profile.glass_style = material;
-            profile.system_glass = true;
-            profile.glass_opacity = DEFAULT_GLASS_OPACITY;
+            let solid = material == Background::Solid;
+            profile.system_glass = !solid;
+            profile.glass_opacity = if solid {
+                SOLID_OPACITY
+            } else {
+                DEFAULT_GLASS_OPACITY
+            };
+            // Elsewhere there is no style to choose, only whether something shows through.
+            if cfg!(windows) {
+                profile.glass_style = material;
+            }
         }
         if let Some(theme) = self.theme {
             profile.theme.choose(theme);
@@ -609,13 +619,16 @@ impl Settings {
             _ if theme::is_light(colors[theme::BACKGROUND]) => Choice::Light,
             _ => Choice::Dark,
         };
-        let material = self
-            .draft
-            .system_glass
-            .then_some(match self.draft.glass_style {
-                Background::MicaAlt => Background::Mica,
-                style => style,
-            });
+        let material = match (self.draft.system_glass, self.draft.glass_style) {
+            (glass, _) if cfg!(not(windows)) => Some(if glass {
+                Background::Transparent
+            } else {
+                Background::Solid
+            }),
+            (true, Background::MicaAlt) => Some(Background::Mica),
+            (true, style) => Some(style),
+            (false, _) => None,
+        };
         (material, shown, colors[theme::ACCENT])
     }
 
@@ -935,6 +948,44 @@ impl Settings {
     }
 
     fn glass_ui(&mut self, ui: &mut Ui, language: Language, owner: HWND) {
+        if cfg!(windows) {
+            self.material_ui(ui, language);
+        }
+        let draft = &mut self.draft;
+        slider(
+            ui,
+            [Text::GlassTint, Text::ResetGlassTint],
+            &mut draft.glass_opacity,
+            0..=100,
+            1.0,
+            DEFAULT_GLASS_OPACITY,
+        );
+        slider(
+            ui,
+            [Text::GlassDepth, Text::ResetGlassDepth],
+            &mut draft.glass_depth,
+            0..=100,
+            1.0,
+            0,
+        );
+        self.background_image.settings(ui, owner);
+        if self.background_image.active() {
+            slider(
+                ui,
+                [
+                    Text::BackgroundImageOpacity,
+                    Text::ResetBackgroundImageOpacity,
+                ],
+                &mut draft.background_image_opacity,
+                0..=100,
+                1.0,
+                DEFAULT_BACKGROUND_IMAGE_OPACITY,
+            );
+        }
+    }
+
+    /// The materials that Windows draws behind the window.
+    fn material_ui(&mut self, ui: &mut Ui, language: Language) {
         let draft = &mut self.draft;
         let title = language.text(Text::GlassBackdrop);
         let undo = reset_label(language, title, !draft.system_glass);
@@ -968,36 +1019,6 @@ impl Settings {
                     "Accent Blur is unavailable on this system, so Acrylic is being used.";
                 ui.small(RichText::new(language.phrase(missing)).color(ui.visuals().warn_fg_color));
             }
-        }
-        slider(
-            ui,
-            [Text::GlassTint, Text::ResetGlassTint],
-            &mut draft.glass_opacity,
-            0..=100,
-            1.0,
-            DEFAULT_GLASS_OPACITY,
-        );
-        slider(
-            ui,
-            [Text::GlassDepth, Text::ResetGlassDepth],
-            &mut draft.glass_depth,
-            0..=100,
-            1.0,
-            0,
-        );
-        self.background_image.settings(ui, owner);
-        if self.background_image.active() {
-            slider(
-                ui,
-                [
-                    Text::BackgroundImageOpacity,
-                    Text::ResetBackgroundImageOpacity,
-                ],
-                &mut draft.background_image_opacity,
-                0..=100,
-                1.0,
-                DEFAULT_BACKGROUND_IMAGE_OPACITY,
-            );
         }
     }
 

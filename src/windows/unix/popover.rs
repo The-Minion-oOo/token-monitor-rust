@@ -5,6 +5,8 @@ use super::native::{HWND, POINT};
 use super::surface::Rect;
 use std::time::{Duration, Instant};
 
+/// What the preview of the bubble would do, which has no place to open here.
+#[allow(dead_code)]
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Preview {
     Open,

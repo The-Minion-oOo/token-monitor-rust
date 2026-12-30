@@ -124,8 +124,10 @@ impl Source {
             (true, true) => DISPLAY,
         };
         let (_, faces) = FACES.into_iter().find(|(face, _)| *face == name)?;
-        let data = faces.iter().find_map(|face| load(folder, face))?;
-        Some(Arc::new(data))
+        let data = faces.iter().find_map(|face| load(folder, face));
+        #[cfg(target_os = "linux")]
+        let data = data.or_else(|| preferred(name));
+        data.map(Arc::new)
     }
 
     fn is_mono(&self, app: bool) -> bool {
@@ -228,7 +230,43 @@ pub(crate) fn plain_face(bold: bool, mono: bool) -> FontData {
     let folder = folder().unwrap_or_default();
     let faces = faces.into_iter().flat_map(|(_, faces)| *faces);
     let mut found = faces.filter_map(|face| load(&folder, face));
-    found.next().unwrap_or_else(|| FontData::from_static(HACK))
+    let found = found.next();
+    #[cfg(target_os = "linux")]
+    let found = found.or_else(|| preferred(wanted));
+    found.unwrap_or_else(|| FontData::from_static(HACK))
+}
+
+/// The font that this desktop prefers in this place, where the usual ones aren't installed.
+#[cfg(target_os = "linux")]
+fn preferred(name: &str) -> Option<FontData> {
+    type File = Option<(PathBuf, u32)>;
+    static KNOWN: OnceLock<[File; 4]> = OnceLock::new();
+    if cfg!(test) {
+        return None;
+    }
+    let ask = |pattern: &str| {
+        let mut command = std::process::Command::new("fc-match");
+        let answer = command.args(["-f", "%{file}\n%{index}", pattern]).output();
+        let answer = String::from_utf8(answer.ok()?.stdout).ok()?;
+        let (file, index) = answer.split_once('\n')?;
+        // The upper half counts the named styles of a variable font.
+        Some((file.into(), index.trim().parse::<u32>().ok()? & 0xffff))
+    };
+    let known = KNOWN.get_or_init(|| {
+        [
+            "monospace",
+            "monospace:bold",
+            "sans-serif",
+            "sans-serif:bold",
+        ]
+        .map(ask)
+    });
+    let place = ["interface", BOLD, SANS, DISPLAY]
+        .iter()
+        .position(|place| *place == name)?;
+    let (file, index) = known[place].as_ref()?;
+    let weight = if place % 2 == 1 { 700.0 } else { 400.0 };
+    own_face(Arc::new(read(file)?), *index, weight)
 }
 
 /// Other fonts that have this letter, for the same drawing.
@@ -296,7 +334,7 @@ pub(super) fn font_data(bytes: Blob, face: &Face) -> FontData {
 
 /// A font from its whole `file`, at this weight if it has several. In a collection it is the one
 /// with these `names`, the table of that kind.
-#[cfg(app)]
+#[cfg(windows)]
 pub(crate) fn own(file: Blob, names: &[u8], weight: f32) -> Option<FontData> {
     use skrifa::Tag;
 

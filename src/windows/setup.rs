@@ -423,7 +423,11 @@ impl TrayApp {
                     dock: false,
                     tray: true,
                 },
-                material: Some(Background::Accent),
+                material: Some(if cfg!(windows) {
+                    Background::Accent
+                } else {
+                    Background::Transparent
+                }),
                 theme: Choice::System,
                 accent: Some(0),
                 cadence: Cadence::Live,

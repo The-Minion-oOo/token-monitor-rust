@@ -135,7 +135,8 @@ pub(super) fn placed_cursor() -> Option<(i32, i32)> {
     *PLACED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What a small window of the app is told.
+/// What a small window of the app is told. Not every system says all of it.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 pub(in crate::windows) enum Message {
     /// The displays or their scale changed.

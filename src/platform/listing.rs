@@ -11,6 +11,7 @@ pub(super) fn start_ticks(stat: &str) -> Option<i64> {
 }
 
 /// The start in what `ps -o stat=,lstart=` prints, as `recorded_start` reads it.
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn printed_start(line: &str) -> Option<String> {
     let mut words = line.split_whitespace();
     let state = words.next()?;

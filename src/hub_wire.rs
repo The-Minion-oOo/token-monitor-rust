@@ -1018,7 +1018,7 @@ pub(crate) fn add_projects(
     add_project_period(device, "allTime", projects, details, MAX_PROJECT_BYTES);
 }
 
-#[cfg(app)]
+#[cfg(windows)]
 pub(crate) fn add_agent_projects(
     device: &mut Value,
     projects: Option<&[crate::hub::projects::ProjectReport; 3]>,

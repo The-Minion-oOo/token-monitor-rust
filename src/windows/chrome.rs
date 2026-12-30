@@ -47,6 +47,8 @@ struct CaptionPixels {
     mark: u16,
 }
 
+// Linux and macOS move the window themselves.
+#[cfg_attr(not(windows), allow(dead_code))]
 impl CaptionPixels {
     fn scaled(controls: f32, pixels_per_point: f32) -> Self {
         Self {
@@ -209,7 +211,7 @@ impl Chrome {
                 "Desktop pinned keeps the widget below other apps and locks drag/resize while staying clickable.",
             );
         }
-        if self.window_mode == WindowMode::Floating || bubble {
+        if cfg!(windows) && (self.window_mode == WindowMode::Floating || bubble) {
             let mut keep_above = self.keep_above_taskbar;
             if switch_row(ui, "Keep above taskbar (Experimental)", &mut keep_above) {
                 if profile_json::write(&self.keep_above_path, &keep_above).is_ok() {
@@ -230,6 +232,10 @@ impl Chrome {
     }
 
     pub(super) fn taskbar_settings(&mut self, ui: &mut Ui) {
+        // Nothing asks a Linux desktop for that in a way that all of them follow.
+        if cfg!(target_os = "linux") {
+            return;
+        }
         let mut hidden = self.hide_taskbar;
         if switch_row(ui, "Hide taskbar icon", &mut hidden) {
             self.save_taskbar_visibility(hidden);

@@ -34,6 +34,7 @@ pub(super) fn clear_accent(_window: HWND) -> bool {
     true
 }
 
+/// Whether the desktop mixes windows. A transparent one would be black without that.
 pub(super) fn system_transparency() -> bool {
-    true
+    crate::windows::surface::mixes_windows()
 }

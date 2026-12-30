@@ -109,7 +109,6 @@ mod sessions;
 mod settings;
 mod setup;
 mod shared_limits;
-#[cfg_attr(not(windows), path = "windows/unix/shortcuts.rs")]
 mod shortcuts;
 #[cfg_attr(not(windows), path = "windows/unix/startup.rs")]
 mod startup;

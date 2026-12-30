@@ -52,6 +52,11 @@ pub(super) fn can_hide(_tray_missing: bool) -> bool {
     true
 }
 
+/// Whether the dock and the bubble have windows here.
+pub(super) fn has_small_windows() -> bool {
+    true
+}
+
 /// What Node.js calls this system.
 pub(super) const PLATFORM: &str = "win32";
 pub(super) const NAME: &str = "Windows";

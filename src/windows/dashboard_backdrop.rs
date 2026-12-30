@@ -13,7 +13,9 @@ use std::{
 #[cfg_attr(not(windows), path = "unix/backdrop.rs")]
 mod system;
 
-pub(super) use system::*;
+#[cfg(windows)]
+pub(super) use system::theme_choice;
+use system::*;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -81,6 +83,12 @@ impl Background {
             inherited
         } else {
             self
+        };
+        // Only Windows has materials. Elsewhere a window lets through what is behind it.
+        let selected = match selected {
+            Self::Inherit | Self::Solid => selected,
+            _ if cfg!(not(any(windows, test))) => Self::Transparent,
+            _ => selected,
         };
         match selected {
             Self::Inherit | Self::Solid => Surface::Solid,
@@ -157,6 +165,7 @@ pub(super) fn wake_on_policy_change(ctx: &Context) {
 }
 
 /// Windows sends WM_SETTINGCHANGE for transparency, contrast and animation changes.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn settings_changed() {
     POLICY_CHANGES.fetch_add(1, Ordering::Relaxed);
     if let Some(ctx) = POLICY_WAKE.get() {

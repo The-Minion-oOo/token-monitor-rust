@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 pub(crate) struct AppImage {
     pub(crate) file: Option<PathBuf>,
-    pub(crate) scanner: PathBuf,
 }
 
 impl AppImage {
@@ -25,7 +24,6 @@ impl AppImage {
         }
         Some(Self {
             file: file.and_then(image_file),
-            scanner: bin.join("tokscale"),
         })
     }
 }
@@ -61,7 +59,6 @@ mod tests {
 
         assert!(AppImage::from_paths(&image, &directory, Some(&image)).is_none());
         let extracted = AppImage::from_paths(&exe, &directory, Some(&image)).unwrap();
-        assert_eq!(extracted.scanner, bin.join("tokscale"));
         assert!(extracted.file.is_none());
 
         fs::set_permissions(&image, fs::Permissions::from_mode(0o755)).unwrap();

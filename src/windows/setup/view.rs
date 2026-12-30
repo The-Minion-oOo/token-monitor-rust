@@ -35,7 +35,10 @@ const MARKS: usize = 7;
 /// How long a step takes to appear, in seconds.
 const APPEAR: f64 = 0.36;
 
-const MATERIALS: [Background; 3] = [Background::Accent, Background::Acrylic, Background::Mica];
+#[cfg(windows)]
+const MATERIALS: &[Background] = &[Background::Accent, Background::Acrylic, Background::Mica];
+#[cfg(not(windows))]
+const MATERIALS: &[Background] = &[Background::Transparent, Background::Solid];
 const THEMES: [Choice; 3] = [Choice::System, Choice::Dark, Choice::Light];
 const SURFACES: [Surface; 3] = [Surface::Main, Surface::Dock, Surface::Tray];
 
@@ -569,7 +572,10 @@ impl View {
             stage.min + vec2(size.x + 12.0, 0.0),
             stage.min + vec2((size.x + 12.0) / 2.0, size.y + 12.0),
         ];
-        for (surface, place) in SURFACES.into_iter().zip(places) {
+        let shown = |surface: &Surface| {
+            !matches!(surface, Surface::Dock) || crate::windows::system::has_small_windows()
+        };
+        for (surface, place) in SURFACES.into_iter().filter(shown).zip(places) {
             let place = Rect::from_min_size(place, size);
             let name = match surface {
                 Surface::Main => text(ui, Text::MainWindow),
@@ -637,8 +643,8 @@ impl View {
         let half = (area.width() - 12.0) / 2.0;
         let left = pickers.with_max_x(pickers.left() + half);
         let right = pickers.with_min_x(pickers.right() - half);
-        for (index, place) in thumbs(ui, left, "Material", look).into_iter().enumerate() {
-            let material = MATERIALS[index];
+        let places = thumbs(ui, left, "Material", MATERIALS.len(), look);
+        for (&material, place) in MATERIALS.iter().zip(places) {
             let name = text(ui, material.label());
             let on = self.now.material == Some(material);
             let art = |painter: &egui::Painter, area| scenes::material(painter, area, material);
@@ -646,11 +652,8 @@ impl View {
                 self.now.material = Some(material);
             }
         }
-        for (index, place) in thumbs(ui, right, "Appearance", look)
-            .into_iter()
-            .enumerate()
-        {
-            let theme = THEMES[index];
+        let places = thumbs(ui, right, "Appearance", THEMES.len(), look);
+        for (theme, place) in THEMES.into_iter().zip(places) {
             let name = match theme {
                 Choice::System => phrase(ui, "Auto"),
                 Choice::Light => text(ui, Text::Light),
@@ -913,14 +916,20 @@ fn ghost(ui: &mut Ui, look: Look, at: egui::Pos2, side: Align2, name: &str) -> b
 }
 
 /// A card with a name and the places of its three choices.
-fn thumbs(ui: &mut Ui, place: Rect, name: &str, look: Look) -> [Rect; 3] {
+fn thumbs(
+    ui: &mut Ui,
+    place: Rect,
+    name: &str,
+    count: usize,
+    look: Look,
+) -> impl Iterator<Item = Rect> + use<> {
     card(ui, place, 14.0, look);
     let inside = place.shrink(13.0);
     let label = bold(ui, phrase(ui, name)).size(11.5).color(look.muted);
     let line = Layout::left_to_right(Align::Center);
     within(ui, inside.with_max_y(inside.top() + 16.0), line, label);
-    let width = (inside.width() - 16.0) / 3.0;
-    std::array::from_fn(|index| {
+    let width = (inside.width() + 8.0) / count as f32 - 8.0;
+    (0..count).map(move |index| {
         let left = inside.left() + index as f32 * (width + 8.0);
         Rect::from_min_max(
             pos2(left, inside.top() + 24.0),

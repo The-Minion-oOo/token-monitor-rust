@@ -80,7 +80,7 @@ impl Today {
         })
     }
 
-    #[cfg(unix)]
+    #[cfg(not(app))]
     pub(crate) fn from_report(report: &crate::scanner_report::ModelReport) -> Option<Self> {
         let counts = report
             .tools

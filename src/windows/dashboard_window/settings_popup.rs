@@ -291,7 +291,11 @@ impl WindowContent {
             &mut background,
             Background::ALL
                 .into_iter()
-                .filter(|choice| backdrop_available || !choice.needs_system_backdrop()),
+                .filter(|choice| backdrop_available || !choice.needs_system_backdrop())
+                .filter(|choice| {
+                    cfg!(any(windows, test))
+                        || matches!(choice, Background::Inherit | Background::Solid)
+                }),
             |choice| {
                 if !backdrop_available && choice.needs_system_backdrop() {
                     Background::Acrylic.label()
