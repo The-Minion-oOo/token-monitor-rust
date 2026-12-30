@@ -4,7 +4,7 @@ use super::{Foreground, Raise, State};
 use crate::windows::native::{HWND, handle_of, window};
 use crate::windows::surface::{Rect, from_points, to_points};
 use objc2::{ClassType, MainThreadMarker, msg_send};
-use objc2_app_kit::{NSApplication, NSPanel, NSWindowStyleMask};
+use objc2_app_kit::{NSApplication, NSPanel, NSWindowCollectionBehavior, NSWindowStyleMask};
 
 pub(in crate::windows) fn foreground(own: HWND) -> Foreground {
     let Some(mtm) = MainThreadMarker::new() else {
@@ -20,6 +20,16 @@ pub(in crate::windows) fn foreground(own: HWND) -> Foreground {
         Some(_) => Foreground::Other,
         None if app.isActive() => Foreground::Nothing,
         None => Foreground::Other,
+    }
+}
+
+/// Lets the window open on the space in front, also beside a full-screen app.
+pub(super) fn open_everywhere(own: HWND) {
+    if let Some(window) = window(own) {
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::MoveToActiveSpace
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+        );
     }
 }
 

@@ -80,6 +80,8 @@ impl Popover {
         self.shown = Some(Instant::now());
         self.focused = false;
         self.away = None;
+        #[cfg(target_os = "macos")]
+        native::open_everywhere(window);
         if let Some(bounds) = restore(window) {
             self.home.get_or_insert((bounds.x, bounds.y));
         }
