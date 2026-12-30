@@ -3,11 +3,12 @@
 //! cost is there unless its owner takes it off.
 
 use super::bar::{HEIGHT, LABEL, strip};
-use super::caption::{Room, button, button_size, cut};
+use super::caption::{Dress, Room, button, button_size, cut};
 use super::engine::{Canvas, From, Still};
 use super::page::{Film, Page, keep_arrows, legible};
 use super::stage;
 use super::story::Story;
+use super::video;
 use crate::desktop_locale::{Text, phrase, text};
 use crate::desktop_look::{Look, bold_font, font, icons, mark_font, paint, rows};
 use crate::recap::Range;
@@ -43,11 +44,16 @@ pub(super) enum Ratio {
 }
 
 impl Ratio {
-    const NAMES: [(Self, &str); 3] = [
+    pub(super) const NAMES: [(Self, &str); 3] = [
         (Self::Tall, "4:5"),
         (Self::Square, "1:1"),
         (Self::Wide, "16:9"),
     ];
+
+    pub(super) fn name(self) -> &'static str {
+        let name = Self::NAMES.iter().find(|(ratio, _)| *ratio == self);
+        name.map_or("", |(_, name)| name)
+    }
 
     fn size(self) -> [f64; 2] {
         match self {
@@ -264,7 +270,7 @@ impl Pen<'_> {
 
 /// The ink of the first letter: its left edge, its width, and how far it is over and under the
 /// baseline.
-fn ink_of(galley: &Galley) -> [f64; 4] {
+pub(super) fn ink_of(galley: &Galley) -> [f64; 4] {
     let glyph = galley.rows.first().and_then(|row| row.glyphs.first());
     let Some(glyph) = glyph else {
         return [0.0; 4];
@@ -546,6 +552,8 @@ struct Job {
 pub(super) struct Export {
     preview: Option<(Key, TextureHandle)>,
     shows: f32,
+    /// How far the name of the button without words has come in.
+    hint: f32,
     wish: Option<Send>,
     job: Option<Job>,
     done: Option<(Send, f64)>,
@@ -674,10 +682,9 @@ impl Export {
                     Range::Year(year) => year.to_string(),
                     Range::Rolling => "rolling365".to_owned(),
                 };
-                let ratio = Ratio::NAMES.iter().find(|(ratio, _)| *ratio == key.ratio);
-                let ratio = ratio.map_or("", |(_, name)| name).replace(':', "x");
+                let ratio = key.ratio.name().replace(':', "x");
                 let name = format!("token-monitor-{range}-{ratio}.png");
-                let title = phrase(ui, "Save PNG");
+                let title = phrase(ui, "Save image");
                 let Some(path) = file_picker::save(title, &name, ["PNG", "*.png", "png"]) else {
                     return;
                 };
@@ -767,18 +774,32 @@ struct Places {
     preview: Option<Rect>,
     /// The formats, the themes and the switch.
     picks: Vec<Rect>,
-    buttons: [Rect; 2],
+    /// Those that save the picture and the video, and the one that copies the picture.
+    buttons: [Rect; 3],
     status: Rect,
     height: f32,
 }
 
-const BUTTONS: [(Send, &str); 2] = [(Send::Save, "Save PNG"), (Send::Copy, "Copy PNG")];
+const COPY_SIZE: f32 = 32.0;
+/// The sign that something is done, with the gap to the word after it.
+const CHECK: f32 = 18.0;
 
-fn done_name(ui: &Ui, send: Send) -> &'static str {
-    match send {
-        Send::Save => phrase(ui, "Saved"),
-        Send::Copy => text(ui, Text::RecapCopied),
-    }
+/// Says in the place of a button that it is done, for some seconds more.
+fn say_done(ui: &Ui, place: Rect, words: &str, ink: Color32, seconds: f64) {
+    let words = cut(ui, words, font(ui, 12.0), ink, f32::INFINITY);
+    let wide = if words.is_empty() {
+        13.0
+    } else {
+        words.size().x + CHECK
+    };
+    let left = place.center().x - wide / 2.0;
+    let middle = place.center().y;
+    let check = Rect::from_center_size(pos2(left + 6.5, middle), Vec2::splat(13.0));
+    paint(ui.painter(), icons::CHECK, check, ink);
+    let at = pos2(left + CHECK, middle - words.size().y / 2.0);
+    ui.painter().galley(at, words, ink);
+    let left = std::time::Duration::from_secs_f64(seconds.max(0.0));
+    ui.ctx().request_repaint_after(left);
 }
 
 impl Choice {
@@ -786,7 +807,7 @@ impl Choice {
         [(false, phrase(ui, "Dark")), (true, phrase(ui, "Light"))]
     }
 
-    fn places(self, ui: &Ui, film: &Film, room: Room, width: f32) -> Places {
+    fn places(self, ui: &Ui, film: &Film, video: &video::Export, room: Room, width: f32) -> Places {
         let [w, h] = self.ratio.size();
         let beside = !room.narrow || room.upright;
         let preview = (!room.lowest).then(|| {
@@ -832,14 +853,21 @@ impl Choice {
             at.x += size.x + GAP;
             rect
         };
-        let mut buttons = BUTTONS.map(|(send, name)| {
-            let mut size = button_size(ui, phrase(ui, name));
-            size.x = size.x.max(button_size(ui, done_name(ui, send)).x + 18.0);
-            place(size)
-        });
-        let mut bottom = buttons[1].bottom();
+        // As wide as the longer of its words, so that nothing moves when it is done.
+        let saved = button_size(ui, phrase(ui, "Saved")).x + CHECK;
+        let mut wide = |name: &str| {
+            let size = button_size(ui, name);
+            place(vec2(size.x.max(saved), size.y))
+        };
+        let mut buttons = [
+            wide(phrase(ui, "Save image")),
+            wide(&video::button_name(ui, video)),
+            Rect::ZERO,
+        ];
+        buttons[2] = place(Vec2::splat(COPY_SIZE));
+        let mut bottom = buttons[2].bottom();
         let mut status = Rect::from_min_size(pos2(left, bottom + 6.0), vec2(width - left, 0.0));
-        if film.export.failed {
+        if film.export.failed || video.failed() {
             status.max.y += 18.0;
             bottom = status.max.y;
         }
@@ -866,8 +894,15 @@ impl Choice {
         }
     }
 
-    pub(super) fn height(self, ui: &Ui, film: &Film, room: Room, width: f32) -> f32 {
-        self.places(ui, film, room, width).height
+    pub(super) fn height(
+        self,
+        ui: &Ui,
+        film: &Film,
+        video: &video::Export,
+        room: Room,
+        width: f32,
+    ) -> f32 {
+        self.places(ui, film, video, room, width).height
     }
 }
 
@@ -888,13 +923,13 @@ fn pick<T: Copy + PartialEq>(
     }
 }
 
-/// Draws the preview, what can be chosen and the two buttons.
+/// Draws the preview, what can be chosen and the buttons.
 pub(super) fn controls(page: &mut Page, ui: &mut Ui, film: &mut Film, room: Room, rect: Rect) {
     // Clicks between the controls don't start anything else.
     ui.interact(rect, ui.scope_id().with("card"), Sense::click());
     let theme = film.theme;
     let look = Look::of(ui);
-    let places = page.card.places(ui, film, room, rect.width());
+    let places = page.card.places(ui, film, &page.video, room, rect.width());
     let at = |place: Rect| place.translate(rect.min.to_vec2());
     if let Some(place) = places.preview {
         let place = at(place);
@@ -947,40 +982,98 @@ pub(super) fn controls(page: &mut Page, ui: &mut Ui, film: &mut Film, room: Room
     }
     let now = ui.input(|input| input.time);
     film.export.done = film.export.done.filter(|(_, until)| *until > now);
-    for ((send, name), place) in BUTTONS.into_iter().zip(places.buttons) {
-        let place = at(place);
-        let done = film.export.done.filter(|(done, _)| *done == send);
-        let id = ui.scope_id().with(name);
-        let words = if done.is_some() { "" } else { phrase(ui, name) };
-        let pressed = button(ui, place, id, words, send == Send::Save);
-        keep_arrows(ui, &pressed, film);
-        if let Some((_, until)) = done {
-            let name = done_name(ui, send);
-            pressed.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-            let ink = if send == Send::Save {
-                theme.panel
-            } else {
-                theme.text
-            };
-            let words = cut(ui, name, font(ui, 12.0), ink, f32::INFINITY);
-            let left = place.center().x - (words.size().x + 18.0) / 2.0;
-            let middle = place.center().y;
-            let check = Rect::from_center_size(pos2(left + 6.5, middle), Vec2::splat(13.0));
-            paint(ui.painter(), icons::CHECK, check, ink);
-            let at = pos2(left + 18.0, middle - words.size().y / 2.0);
-            ui.painter().galley(at, words, ink);
-            let left = std::time::Duration::from_secs_f64((until - now).max(0.0));
-            ui.ctx().request_repaint_after(left);
-        }
-        if pressed.clicked() {
-            film.export.failed = false;
-            film.export.done = None;
-            film.export.wish = Some(send);
-        }
+    let [save, record, copy] = places.buttons.map(at);
+    let mut wish = None;
+
+    let done = film.export.done.filter(|(done, _)| *done == Send::Save);
+    let name = phrase(ui, "Save image");
+    let words = if done.is_some() { "" } else { name };
+    let id = ui.scope_id().with("save");
+    let pressed = button(ui, save, id, words, Dress::Primary);
+    keep_arrows(ui, &pressed, film);
+    if let Some((_, until)) = done {
+        let name = phrase(ui, "Saved");
+        pressed.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+        say_done(ui, save, name, theme.panel, until - now);
     }
-    if film.export.failed {
+    if pressed.clicked() {
+        wish = Some(Send::Save);
+    }
+
+    let busy = page.video.percent().is_some();
+    let done = page.video.done().filter(|_| !busy);
+    let name = video::button_name(ui, &page.video);
+    let words = if done.is_some() { "" } else { &name };
+    let dress = if busy { Dress::Busy } else { Dress::Plain };
+    let id = ui.scope_id().with("video");
+    let pressed = button(ui, record, id, words, dress);
+    keep_arrows(ui, &pressed, film);
+    if let Some(until) = done {
+        let name = phrase(ui, "Saved");
+        pressed.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+        say_done(ui, record, name, theme.text, until - now);
+    } else if busy {
+        let name = phrase(ui, "Cancel");
+        pressed.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    }
+    if pressed.clicked() && busy {
+        page.video.cancel();
+    } else if pressed.clicked() {
+        let wish = video::Wish {
+            frame: film.frame.clone(),
+            range: film.snap.range,
+            hide_names: page.hide_names,
+            hide_cost: page.card.hide_cost,
+            light: page.card.light.unwrap_or(theme.light),
+            ratio: page.card.ratio,
+        };
+        page.video.start(ui, wish);
+    }
+
+    let done = film.export.done.filter(|(done, _)| *done == Send::Copy);
+    let id = ui.scope_id().with("copy");
+    let pressed = button(ui, copy, id, "", Dress::Plain);
+    keep_arrows(ui, &pressed, film);
+    let name = if done.is_some() {
+        text(ui, Text::RecapCopied)
+    } else {
+        phrase(ui, "Copy image")
+    };
+    pressed.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    if let Some((_, until)) = done {
+        say_done(ui, copy, "", theme.text, until - now);
+    } else {
+        let middle = Rect::from_center_size(copy.center(), Vec2::splat(15.0));
+        paint(ui.painter(), icons::RECAP_COPY, middle, theme.text);
+    }
+    let over = pressed.hovered() || pressed.has_focus();
+    let shows = film.fades.step(&mut film.export.hint, over, 0.16);
+    let ink = theme.text.gamma_multiply(shows);
+    let hint = phrase(ui, "Copy image");
+    let hint = cut(ui, hint, bold_font(ui, 10.5), ink, f32::INFINITY);
+    let hint_at = pos2(
+        copy.center().x - hint.size().x / 2.0,
+        copy.top() - 7.0 - hint.size().y,
+    );
+    ui.painter().galley(hint_at, hint, ink);
+    if pressed.clicked() {
+        wish = Some(Send::Copy);
+    }
+    if wish.is_some() {
+        film.export.failed = false;
+        film.export.done = None;
+        film.export.wish = wish;
+    }
+    if film.export.failed || page.video.failed() {
         let place = at(places.status);
-        let words = phrase(ui, "Could not export the PNG");
+        let words = phrase(
+            ui,
+            if page.video.failed() {
+                video::FAILURE
+            } else {
+                "Could not export the PNG"
+            },
+        );
         let galley = cut(ui, words, font(ui, 12.0), theme.quiet, place.width());
         ui.painter().galley(place.min, galley, theme.quiet);
         let status = ui.interact(place, ui.scope_id().with("status"), Sense::hover());

@@ -2,6 +2,7 @@
 
 use super::page::{BAR, Film, Page, keep_arrows};
 use super::story::chapter_name;
+use super::video;
 use crate::desktop_locale::phrase;
 use crate::desktop_look::icons::{self, Icon};
 use crate::desktop_look::{Look, font, paint, rows, scaled};
@@ -15,12 +16,17 @@ pub(super) const LABEL: f32 = 11.0;
 const TOOL: f32 = 34.0;
 pub(super) const HEIGHT: f32 = 31.0;
 const GAP: f32 = 5.0;
+/// Between the parts at one side.
+const APART: f32 = 8.0;
+/// The button that stops a video, at least.
+const STOP: f32 = 58.0;
 
 /// How far the name of each chapter and of each button has come in.
 #[derive(Default)]
 pub(super) struct Names {
     chapters: Vec<f32>,
     tools: [f32; 3],
+    stop: f32,
 }
 
 /// A strip of buttons at `at`, of which at most one was pressed.
@@ -88,10 +94,11 @@ impl Page {
         let both = if periods.is_empty() || hides.is_empty() {
             0.0
         } else {
-            8.0
+            APART
         };
         let left = periods_width + both + hides_width;
-        let right = 3.0 * TOOL + 10.0;
+        let tools = 3.0 * TOOL + 10.0;
+        let right = tools + self.video_width(ui, film);
         // The chapters stay in the middle as long as both sides have the room they need.
         let room = area.width() - 2.0 * gap;
         let track = (room - left - right).clamp(0.0, 560.0);
@@ -120,8 +127,81 @@ impl Page {
         }
         let from = area.left() + start + gap;
         self.draw_chapters(ui, film, strip_at(from, track));
-        let tools = strip_at(area.right() - right, right);
+        self.draw_video(ui, film, strip_at(area.right() - right, right - tools));
+        let tools = strip_at(area.right() - tools, tools);
         self.draw_tools(ui, film, tools.shrink2(vec2(0.0, 1.0)));
+    }
+
+    /// The words about a video, while the card with its button isn't there.
+    fn video_words(&self, ui: &Ui, film: &Film) -> [Option<String>; 2] {
+        if self.chapter() == Chapter::Finale && !self.early(film) {
+            return [None, None];
+        }
+        let failed = self.video.failed();
+        let percent = self.video.percent();
+        [
+            failed.then(|| phrase(ui, video::FAILURE).to_owned()),
+            percent.map(|percent| format!("{percent}%")),
+        ]
+    }
+
+    fn video_width(&self, ui: &Ui, film: &Film) -> f32 {
+        let wide = |words: String, size| {
+            let font = font(ui, size);
+            let words = ui.painter().layout_no_wrap(words, font, film.theme.text);
+            words.size().x
+        };
+        let [failure, percent] = self.video_words(ui, film);
+        failure.map_or(0.0, |words| wide(words, 12.0) + APART)
+            + percent.map_or(0.0, |words| {
+                (wide(words, LABEL) + 38.0).max(STOP) + 6.0 + APART
+            })
+    }
+
+    fn draw_video(&mut self, ui: &mut Ui, film: &mut Film, mut rect: Rect) {
+        let theme = film.theme;
+        let [failure, percent] = self.video_words(ui, film);
+        if let Some(words) = failure {
+            let size = font(ui, 12.0);
+            let at = rect.left_center();
+            let label = ui
+                .painter()
+                .text(at, Align2::LEFT_CENTER, &words, size, theme.quiet);
+            let status = ui.interact(label, ui.scope_id().with("video-status"), Sense::hover());
+            status.widget_info(|| WidgetInfo::labeled(Role::Label, true, &words));
+            rect.min.x = label.right() + APART;
+        }
+        let Some(percent) = percent else {
+            return;
+        };
+        rect.max.x -= APART;
+        rows::segment_strip(ui, rect);
+        let place = rect.shrink(3.0);
+        let stop = ui.interact(place, ui.scope_id().with("video-stop"), Sense::click());
+        let name = phrase(ui, "Cancel");
+        stop.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+        keep_arrows(ui, &stop, film);
+        let over = stop.hovered() || stop.has_focus();
+        let ink = theme.text.gamma_multiply(if over { 0.92 } else { 0.62 });
+        let words = ui.painter().layout_no_wrap(percent, font(ui, LABEL), ink);
+        let left = place.center().x - (15.0 + GAP + words.size().x) / 2.0;
+        let icon = pos2(left + 7.5, place.center().y);
+        let icon = Rect::from_center_size(icon, vec2(15.0, 15.0));
+        paint(ui.painter(), icons::RECAP_STOP, icon, ink);
+        let at = pos2(icon.right() + GAP, place.center().y - words.size().y / 2.0);
+        ui.painter().galley(at, words, ink);
+        if stop.has_focus() {
+            focus(ui, Look::of(ui), place);
+        }
+        let shows = film.fades.step(&mut film.names.stop, over, 0.16);
+        let ink = theme.text.gamma_multiply(shows);
+        let at = pos2(place.center().x, place.top() - 9.0);
+        let size = font(ui, 10.5);
+        ui.painter()
+            .text(at, Align2::CENTER_BOTTOM, name, size, ink);
+        if stop.clicked() {
+            self.video.cancel();
+        }
     }
 
     fn draw_chapters(&mut self, ui: &mut Ui, film: &mut Film, track: Rect) {

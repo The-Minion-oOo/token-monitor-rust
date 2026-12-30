@@ -196,13 +196,24 @@ impl Room {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Dress {
+    Primary,
+    Plain,
+    /// It stops something that is going on.
+    Busy,
+}
+
 /// A button of the story.
-pub(super) fn button(ui: &mut Ui, rect: Rect, id: Id, words: &str, primary: bool) -> Response {
+pub(super) fn button(ui: &mut Ui, rect: Rect, id: Id, words: &str, dress: Dress) -> Response {
     let look = Look::of(ui);
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, words));
     let over = response.hovered();
-    let (fill, line, ink) = if primary {
+    let (fill, line, ink) = if dress == Dress::Busy {
+        let fill = look.tint(look.accent, if over { 0.22 } else { 0.14 });
+        (fill, look.tint(look.accent, 0.48), look.text)
+    } else if dress == Dress::Primary {
         let strength = if over { 0.86 } else { 1.0 };
         let panel = look.panel;
         let ink = Color32::from_rgb(panel.r(), panel.g(), panel.b());
@@ -250,6 +261,7 @@ impl Page {
             return;
         }
         let live = chapter == Chapter::Year && early;
+        let recorded = self.reel.is_some();
         let room = Room::of(ui);
         let window = ui.ctx().viewport_rect();
         let finale = chapter == Chapter::Finale;
@@ -270,13 +282,15 @@ impl Page {
             parts.push((18.0, Part::List));
         }
         match chapter {
-            Chapter::Open => parts.push((20.0, Part::Begin)),
+            Chapter::Open if !recorded => parts.push((20.0, Part::Begin)),
             Chapter::Clock if !self.revealed() => parts.push((20.0, Part::Reveal)),
             Chapter::Finale => {
                 if !film.snap.axes.is_empty() {
                     parts.push((if room.low { 12.0 } else { 20.0 }, Part::Axes));
                 }
-                parts.push((16.0, Part::Card));
+                if !recorded {
+                    parts.push((16.0, Part::Card));
+                }
             }
             _ => (),
         }
@@ -291,7 +305,7 @@ impl Page {
             Part::Reveal => button_size(ui, phrase(ui, "Reveal")).y,
             Part::List => list_height(ui, film, room),
             Part::Axes => axes_height(ui, axes.len(), room),
-            Part::Card => self.card.height(ui, film, room, width),
+            Part::Card => self.card.height(ui, film, &self.video, room, width),
         };
         let heights: Vec<_> = parts
             .iter()
@@ -453,7 +467,7 @@ impl Page {
                 let begins = matches!(part, Part::Begin);
                 let words = phrase(ui, if begins { "Begin" } else { "Reveal" });
                 let place = Rect::from_min_size(rect.min, button_size(ui, words));
-                let pressed = button(ui, place, ui.scope_id().with(words), words, true);
+                let pressed = button(ui, place, ui.scope_id().with(words), words, Dress::Primary);
                 keep_arrows(ui, &pressed, film);
                 if pressed.clicked() && begins {
                     self.play(ui, film, true);

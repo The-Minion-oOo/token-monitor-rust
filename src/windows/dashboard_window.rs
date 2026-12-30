@@ -523,6 +523,7 @@ impl Window {
             let mut content = self.content.lock().expect("Dashboard content");
             content.settings_popup = settings_popup::View::default();
             content.recap.rest();
+            content.recap.stop_video();
             content
                 .frame
                 .take_if(|frame| matches!(frame, Frame::Recap(_)));
@@ -596,6 +597,7 @@ impl Window {
                 content.recap.rest();
                 return;
             }
+            content.recap.follow_video(ui);
             let pointer = if observation.native && ctx.current_pass_index() == 0 {
                 ctx.input(|input| pointer_timing.take(input))
             } else {

@@ -156,6 +156,13 @@ pub(crate) const PREVIOUS: Icon = Icon(0.0, 16.0, 1.4, "M10 3.5L5.5 8L10 12.5");
 pub(crate) const NEXT: Icon = Icon(0.0, 16.0, 1.4, "M6 3.5L10.5 8L6 12.5");
 pub(crate) const RECAP_PLAY: Icon = Icon(0.0, 16.0, 1.4, "M5.5 3.8v8.4L12 8z");
 pub(crate) const RECAP_PAUSE: Icon = Icon(0.0, 16.0, 1.4, "M6 4v8M10 4v8");
+pub(crate) const RECAP_STOP: Icon = Icon(0.0, 16.0, 1.4, "M4.8 4.8h6.4v6.4H4.8z");
+pub(crate) const RECAP_COPY: Icon = Icon(
+    0.0,
+    16.0,
+    1.4,
+    "M5.5 6.5A1.2 1.2 0 0 1 6.7 5.3h5.6a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H6.7a1.2 1.2 0 0 1-1.2-1.2zM10.5 5.3V3.9A1.2 1.2 0 0 0 9.3 2.7H3.7A1.2 1.2 0 0 0 2.5 3.9v5.6a1.2 1.2 0 0 0 1.2 1.2h1.8",
+);
 /// Two lines that cross, for how ranks went.
 pub(crate) const RANKS: Icon = Icon(
     0.0,
@@ -489,6 +496,8 @@ mod tests {
             COIN,
             POWER,
             RECAP_PAUSE,
+            RECAP_STOP,
+            RECAP_COPY,
             REPLAY,
             CIRCLE,
             ARROW_UP,
