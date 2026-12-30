@@ -4,7 +4,7 @@
 
 **Desktop Preview 6 is the newest download.** [Release notes](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.6) · [Desktop parity matrix](DESKTOP_PARITY.md)
 
-I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. The newer comparisons use v0.109.0 and v0.114.0, and the [releases up to v0.114.0](#javis-v01090-to-v01140) have their own list. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
+I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. The newer comparisons use v0.109.0 and v0.114.0, and the [releases up to v0.116.0](#javis-v01090-to-v01160) have their own list. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
 An unchecked step still has work or testing left. The issue tracks what remains, and the linked PR shows what has merged and how I tested it. I check off a step when the listed work has passed. A milestone is complete when all its steps are checked. [Project issues](https://github.com/The-Minion-oOo/token-monitor-rust/issues)
 
@@ -12,7 +12,7 @@ Before starting each step, I scan the Rust codebase built so far for duplicated 
 
 Each PR records what changed and how I checked it. For benchmark runs I put the measurements, test setup, and sample counts in the PR description. I keep new raw runs and local logs on the test machine. The Results links lead to published summaries and earlier generated test data.
 
-[Remaining work](#remaining-work) · [Newer Javis releases](#javis-v01090-to-v01140) · [Built and verified](#built-and-verified) · [Windows daily driver](#windows-daily-driver) · [Full desktop coverage](#full-desktop-coverage)
+[Remaining work](#remaining-work) · [Newer Javis releases](#javis-v01090-to-v01160) · [Built and verified](#built-and-verified) · [Windows daily driver](#windows-daily-driver) · [Full desktop coverage](#full-desktop-coverage)
 
 ## Remaining work
 
@@ -24,7 +24,7 @@ The counts above cover the original 90 development steps. The lettered follow-up
 
 A matched Windows check uses the same data, date range, theme, window size, and scaling in both builds. I keep the prior PRs and captures tied to the builds they tested. Open dependencies and any intentional differences stay visible in the [desktop parity matrix](DESKTOP_PARITY.md).
 
-## Javis v0.109.0 to v0.114.0
+## Javis v0.109.0 to v0.116.0
 
 These rows cover what changed in Javis’s app since v0.108.0. They aren’t part of the 90 steps counted above. A checked row is built and has automated tests with generated data. Where it still needs a real account, a Mac, a second monitor or a scaled display, the row says so. I have compared some of these screens side by side. The rest is one open row for each release, which says what is done. Changes that only concern Electron, his site or his packages aren’t listed. For macOS and Linux I name what is there.
 
@@ -91,6 +91,15 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 - [ ] **Used-up WorkBuddy packages** count until they expire. Built, and a real account is open. [Issue #542](https://github.com/The-Minion-oOo/token-monitor-rust/issues/542) · [PR #543](https://github.com/The-Minion-oOo/token-monitor-rust/pull/543) · [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
 - [x] **Running WorkBuddy and CodeBuddy sessions** stay marked between tool steps. [Issue #542](https://github.com/The-Minion-oOo/token-monitor-rust/issues/542) · [PR #543](https://github.com/The-Minion-oOo/token-monitor-rust/pull/543) · [Sessions](WINDOWS_SESSIONS.md)
 - [ ] **Windows at 125%, 150% and 175%.** The Dashboard keeps its size when it is saved and opened again. A test does that ten times. I haven’t looked at it on a display with that scaling yet. [Issue #542](https://github.com/The-Minion-oOo/token-monitor-rust/issues/542) · [PR #543](https://github.com/The-Minion-oOo/token-monitor-rust/pull/543)
+
+### v0.115.0 and v0.116.0
+
+- [x] **Subagents in Live Flow.** They have a column of their own, and long lists fold into one card.
+- [x] **Community leaderboard, only to look at.** The ranking, a person's page, a search and the people I follow, in the main window and the Dashboard. It starts off. Joining and uploading are left out on purpose, because joining makes daily usage public.
+- [x] **Every session in the Dashboard**, instead of the newest ones.
+- [x] **Newer Codex Work, T3 Code, Antigravity and WorkBuddy records.** Checked with generated files.
+- [x] **Smaller changes.** Counts continue with T, the activity calendar fills wide windows, the search of a list stands beside Back to Home, and the Hub can leave out sessions.
+- [ ] **Tokscale 4.27.2.** The packages still have 4.27.1.
 
 ## What came later
 
