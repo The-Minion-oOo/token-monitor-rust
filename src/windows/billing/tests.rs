@@ -195,10 +195,12 @@ fn a_failed_save_keeps_the_records_and_what_was_typed() {
     // The same for a list that is already there.
     let path = blocked.join("billing.json");
     let before = fs::read(&path).unwrap();
+    // Unix looks at the folder when a file is replaced.
+    let locked = if cfg!(windows) { &path } else { &blocked };
     let read_only = |on: bool| {
-        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        let mut permissions = fs::metadata(locked).unwrap().permissions();
         permissions.set_readonly(on);
-        fs::set_permissions(&path, permissions).unwrap();
+        fs::set_permissions(locked, permissions).unwrap();
     };
     read_only(true);
     let shown = billing.records()[0].clone();

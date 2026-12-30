@@ -1,5 +1,6 @@
 use super::background_image::BackgroundImage;
 use super::dashboard_backdrop::Background;
+use super::native::HWND;
 use super::profile_json::{self, Saved};
 use super::theme::{self, Choice};
 use super::{color_picker, detail_tokens, display_options, tool_list};
@@ -12,7 +13,6 @@ use eframe::egui::{self, Color32, Context, RichText, Theme, ThemePreference, Ui}
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Foundation::HWND;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Palette {
@@ -272,7 +272,11 @@ impl TextSize {
     }
 }
 
-const DEFAULT_GLASS_OPACITY: u8 = 35;
+/// Linux has no materials to choose.
+const LINUX: bool = cfg!(target_os = "linux");
+/// Without the blur of a material the window has to carry the text.
+const DEFAULT_GLASS_OPACITY: u8 = if LINUX { 68 } else { 35 };
+const SOLID_OPACITY: u8 = 96;
 const DEFAULT_BACKGROUND_IMAGE_OPACITY: u8 = 28;
 
 fn tint_alpha(percent: u8) -> u8 {
@@ -390,7 +394,9 @@ impl Zoom {
                 else {
                     return true;
                 };
-                if zoom.is_some() || !modifiers.ctrl || modifiers.alt || modifiers.mac_cmd {
+                let held = modifiers.ctrl && !modifiers.mac_cmd
+                    || cfg!(target_os = "macos") && modifiers.mac_cmd;
+                if zoom.is_some() || !held || modifiers.alt {
                     return true;
                 }
                 let next = match key {
@@ -487,9 +493,20 @@ pub(super) struct Restyle {
 impl Restyle {
     fn applied(self, mut profile: Profile) -> Profile {
         if let Some(material) = self.material {
-            profile.glass_style = material;
-            profile.system_glass = true;
-            profile.glass_opacity = DEFAULT_GLASS_OPACITY;
+            let solid = material == Background::Solid;
+            profile.system_glass = match material {
+                Background::Transparent => LINUX,
+                _ => !solid,
+            };
+            profile.glass_opacity = if solid {
+                SOLID_OPACITY
+            } else {
+                DEFAULT_GLASS_OPACITY
+            };
+            // Elsewhere there is no style to choose.
+            if cfg!(windows) {
+                profile.glass_style = material;
+            }
         }
         if let Some(theme) = self.theme {
             profile.theme.choose(theme);
@@ -585,6 +602,7 @@ impl Settings {
             rect,
             palette,
             self.draft.background_image_opacity,
+            super::chrome::corners(ui.ctx()),
         );
     }
 
@@ -609,13 +627,21 @@ impl Settings {
             _ if theme::is_light(colors[theme::BACKGROUND]) => Choice::Light,
             _ => Choice::Dark,
         };
-        let material = self
-            .draft
-            .system_glass
-            .then_some(match self.draft.glass_style {
-                Background::MicaAlt => Background::Mica,
-                style => style,
-            });
+        let material = match (self.draft.system_glass, self.draft.glass_style) {
+            (glass, _) if LINUX => Some(if glass {
+                Background::Transparent
+            } else {
+                Background::Solid
+            }),
+            (glass, _) if cfg!(target_os = "macos") => Some(if glass {
+                Background::Acrylic
+            } else {
+                Background::Transparent
+            }),
+            (true, Background::MicaAlt) => Some(Background::Mica),
+            (true, style) => Some(style),
+            (false, _) => None,
+        };
         (material, shown, colors[theme::ACCENT])
     }
 
@@ -935,40 +961,10 @@ impl Settings {
     }
 
     fn glass_ui(&mut self, ui: &mut Ui, language: Language, owner: HWND) {
+        if !LINUX {
+            self.material_ui(ui, language);
+        }
         let draft = &mut self.draft;
-        let title = language.text(Text::GlassBackdrop);
-        let undo = reset_label(language, title, !draft.system_glass);
-        let backdrops = [
-            (true, language.text(Text::GlassBackdropSystem)),
-            (false, language.text(Text::GlassBackdropTransparent)),
-        ];
-        if rows::choices_with_reset(
-            ui,
-            title,
-            undo.as_deref(),
-            &mut draft.system_glass,
-            &backdrops,
-        )
-        .1
-        {
-            draft.system_glass = true;
-        }
-        if draft.system_glass {
-            let title = language.text(Text::WindowsGlassStyle);
-            undo_menu(
-                ui,
-                title,
-                &mut draft.glass_style,
-                Background::MAIN_STYLES,
-                |style| language.text(style.label()),
-                Background::Acrylic,
-            );
-            if draft.glass_style == Background::Accent && self.accent_missing {
-                let missing =
-                    "Accent Blur is unavailable on this system, so Acrylic is being used.";
-                ui.small(RichText::new(language.phrase(missing)).color(ui.visuals().warn_fg_color));
-            }
-        }
         slider(
             ui,
             [Text::GlassTint, Text::ResetGlassTint],
@@ -998,6 +994,44 @@ impl Settings {
                 1.0,
                 DEFAULT_BACKGROUND_IMAGE_OPACITY,
             );
+        }
+    }
+
+    /// The materials that Windows draws behind the window.
+    fn material_ui(&mut self, ui: &mut Ui, language: Language) {
+        let draft = &mut self.draft;
+        let title = language.text(Text::GlassBackdrop);
+        let undo = reset_label(language, title, !draft.system_glass);
+        let backdrops = [
+            (true, language.text(Text::GlassBackdropSystem)),
+            (false, language.text(Text::GlassBackdropTransparent)),
+        ];
+        if rows::choices_with_reset(
+            ui,
+            title,
+            undo.as_deref(),
+            &mut draft.system_glass,
+            &backdrops,
+        )
+        .1
+        {
+            draft.system_glass = true;
+        }
+        if draft.system_glass && cfg!(windows) {
+            let title = language.text(Text::WindowsGlassStyle);
+            undo_menu(
+                ui,
+                title,
+                &mut draft.glass_style,
+                Background::MAIN_STYLES,
+                |style| language.text(style.label()),
+                Background::Acrylic,
+            );
+            if draft.glass_style == Background::Accent && self.accent_missing {
+                let missing =
+                    "Accent Blur is unavailable on this system, so Acrylic is being used.";
+                ui.small(RichText::new(language.phrase(missing)).color(ui.visuals().warn_fg_color));
+            }
         }
     }
 
@@ -1377,7 +1411,10 @@ mod tests {
         profile_json::write(&path, &serde_json::json!({ "glassStyle": "mica" })).unwrap();
         let ctx = Context::default();
         let mut settings = Settings::open(root.path(), &ctx);
-        assert_eq!(settings.glass_tint_alpha(), 89);
+        assert_eq!(
+            settings.glass_tint_alpha(),
+            tint_alpha(DEFAULT_GLASS_OPACITY)
+        );
         settings.draft.glass_opacity = 70;
         assert_eq!(settings.glass_tint_alpha(), 179);
         settings.settle(&ctx);
@@ -1497,7 +1534,12 @@ mod tests {
         let ctx = Context::default();
         let mut settings = Settings::open(root.path(), &ctx);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            settings.ui(ui, std::ptr::null_mut(), &mut display(), |_| {});
+            settings.ui(
+                ui,
+                crate::windows::native::NO_WINDOW,
+                &mut display(),
+                |_| {},
+            );
         });
         output.textures_delta.clear();
         assert_eq!(settings.saved.zoom.0, 123);
@@ -1807,18 +1849,12 @@ mod tests {
 
     #[test]
     fn a_failed_read_never_loses_the_saved_file() {
-        use std::os::windows::fs::OpenOptionsExt;
-
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("appearance.json");
         let ctx = Context::default();
         let saved = br#"{"theme":"light","zoom":125}"#;
         fs::write(&path, saved).unwrap();
-        let locked = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
-            .unwrap();
+        let locked = crate::platform::testing::shut(&path);
         let mut settings = Settings::open(root.path(), &ctx);
         assert!(settings.unreadable);
         settings.draft.glass_opacity = 70;
@@ -1883,7 +1919,12 @@ mod tests {
                             |ui| {
                                 let mono = egui::FontId::monospace(14.0);
                                 assert!(ui.fonts_mut(|fonts| fonts.has_glyph(&mono, '↺')));
-                                settings.ui(ui, std::ptr::null_mut(), &mut display(), |_| {});
+                                settings.ui(
+                                    ui,
+                                    crate::windows::native::NO_WINDOW,
+                                    &mut display(),
+                                    |_| {},
+                                );
                                 width = ui.min_rect().right();
                             },
                         );
@@ -2219,7 +2260,12 @@ mod tests {
         let mut frame = |system, events| {
             draw(&ctx, Some(system), events, |ui| {
                 settings.poll(ui.ctx());
-                settings.ui(ui, std::ptr::null_mut(), &mut display(), |_| {});
+                settings.ui(
+                    ui,
+                    crate::windows::native::NO_WINDOW,
+                    &mut display(),
+                    |_| {},
+                );
             })
         };
         frame(Theme::Dark, Vec::new());
@@ -2257,7 +2303,12 @@ mod tests {
                 egui::ScrollArea::vertical()
                     .max_height(height)
                     .show(ui, |ui| {
-                        settings.ui(ui, std::ptr::null_mut(), &mut display(), |_| {})
+                        settings.ui(
+                            ui,
+                            crate::windows::native::NO_WINDOW,
+                            &mut display(),
+                            |_| {},
+                        )
                     });
             })
         };

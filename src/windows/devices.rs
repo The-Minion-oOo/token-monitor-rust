@@ -9,6 +9,7 @@ use super::home::{
 };
 use super::hub_receiver::{AGE_REFRESH, synced};
 use super::project_rows::{self, Row};
+use super::system;
 use super::{Page, Period, TrayApp, dashboard, detail_tokens, model_label, overflow_text};
 use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::marks::Mark;
@@ -22,11 +23,6 @@ use eframe::egui::{
     self, Align, Color32, Context, Layout, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
 use std::sync::{Arc, OnceLock, Weak};
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
-use windows_sys::Win32::System::SystemInformation::{
-    ComputerNamePhysicalDnsHostname, GetComputerNameExW,
-};
 
 const SYNCED: Color32 = Color32::from_rgb(115, 189, 245);
 const STALE: Color32 = Color32::from_rgb(140, 151, 167);
@@ -157,7 +153,7 @@ impl TrayApp {
                 computer_name()
             }
             .to_owned(),
-            system: format!("{} · Widget v{}", windows_name(), env!("CARGO_PKG_VERSION")),
+            system: format!("{} · Widget v{}", system_name(), env!("CARGO_PKG_VERSION")),
             synced: self.hub_observed_at,
             stale: false,
             usage: DeviceUsage::from_local(
@@ -512,57 +508,20 @@ pub(super) fn computer_name() -> &'static str {
         if cfg!(test) {
             return "TEST-PC".into();
         }
-        let mut name = [0_u16; 256];
-        let mut length = name.len() as u32;
-        let read = unsafe {
-            GetComputerNameExW(
-                ComputerNamePhysicalDnsHostname,
-                name.as_mut_ptr(),
-                &mut length,
-            )
-        };
-        let name = name.get(..length as usize).filter(|_| read != 0);
-        let name = name.map(String::from_utf16_lossy);
+        let name = system::host_name();
         // The variable has at most 15 characters of it. A test run can set another name there.
         let short = std::env::var("COMPUTERNAME").ok().filter(|short| {
             let known = name.as_deref().unwrap_or_default().to_uppercase();
             !short.trim().is_empty() && !known.starts_with(&short.to_uppercase())
         });
-        short.or(name).unwrap_or_else(|| "Windows".into())
+        short.or(name).unwrap_or_else(|| system::NAME.into())
     })
 }
 
 /// Such as "Windows 11 26H2".
-fn windows_name() -> &'static str {
+fn system_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
-    NAME.get_or_init(|| {
-        let build = super::support_report::os_version().map_or(0, |version| version[2]);
-        let name = if build >= 22_000 {
-            "Windows 11"
-        } else {
-            "Windows 10"
-        };
-        let mut version = [0_u16; 32];
-        let mut bytes = size_of_val(&version) as u32;
-        let read = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                windows_sys::w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
-                windows_sys::w!("DisplayVersion"),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                version.as_mut_ptr().cast(),
-                &mut bytes,
-            )
-        };
-        let version = String::from_utf16_lossy(&version);
-        let version = version.trim_end_matches('\0');
-        if read == ERROR_SUCCESS && !version.is_empty() {
-            format!("{name} {version}")
-        } else {
-            name.to_owned()
-        }
-    })
+    NAME.get_or_init(system::full_name)
 }
 
 #[cfg(test)]

@@ -1,22 +1,37 @@
-use super::{
-    Action, BenchmarkEvent, dispatch, emit_benchmark, profile_json,
-    surface::{Popup, popup_message},
-};
+use super::{Action, BenchmarkEvent, dispatch, emit_benchmark, profile_json};
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::rows::{BUTTON_ROW, note, of_height, row, text_width};
 use eframe::egui::{Button, Context, Event, Key, Modifiers, Ui};
 use serde::{Deserialize, Serialize};
 use std::fmt::{self, Display};
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, mpsc::Sender};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::WM_HOTKEY;
-use windows_sys::w;
+use std::sync::mpsc::Sender;
 
-const INVALID: &str = "Use Ctrl or Alt, optionally Shift, and a letter, number, F1–F24 (except F12), Space, Tab, or Enter.";
+#[cfg_attr(not(windows), path = "unix/listener.rs")]
+mod listener;
+
+use listener::Listener;
+
+/// The numbers that Windows has for these keys.
+const MOD_ALT: u32 = 1;
+const MOD_CONTROL: u32 = 2;
+const MOD_SHIFT: u32 = 4;
+/// Only a Mac has this one.
+const MOD_COMMAND: u32 = 8;
+
+/// The modifiers with their names, in the order that shortcuts are written in.
+const MODIFIERS: [(u32, &str); 4] = [
+    (MOD_COMMAND, "Cmd+"),
+    (MOD_CONTROL, "Ctrl+"),
+    (MOD_ALT, "Alt+"),
+    (MOD_SHIFT, "Shift+"),
+];
+
+const INVALID: &str = if cfg!(target_os = "macos") {
+    "Use Command, Control or Option, optionally Shift, and a letter, number, F1–F24 (except F12), Space, Tab, or Enter."
+} else {
+    "Use Ctrl or Alt, optionally Shift, and a letter, number, F1–F24 (except F12), Space, Tab, or Enter."
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Chord {
@@ -34,7 +49,7 @@ impl Chord {
         while let Some(part) = parts.next() {
             let upper = part.to_ascii_uppercase();
             if parts.peek().is_none() {
-                if modifiers & (MOD_CONTROL | MOD_ALT) == 0 {
+                if modifiers & (MOD_COMMAND | MOD_CONTROL | MOD_ALT) == 0 {
                     return Err(INVALID);
                 }
                 let key = match upper.as_str() {
@@ -58,6 +73,7 @@ impl Chord {
                 return Ok(Some(Self { modifiers, key }));
             }
             let flag = match upper.as_str() {
+                "CMD" | "COMMAND" if cfg!(target_os = "macos") => MOD_COMMAND,
                 "CTRL" | "CONTROL" => MOD_CONTROL,
                 "ALT" => MOD_ALT,
                 "SHIFT" => MOD_SHIFT,
@@ -73,11 +89,13 @@ impl Chord {
 
     fn from_key(key: Key, modifiers: Modifiers) -> Result<Option<Self>, &'static str> {
         let mut text = String::new();
-        for (pressed, label) in [
-            (modifiers.ctrl, "Ctrl+"),
-            (modifiers.alt, "Alt+"),
-            (modifiers.shift, "Shift+"),
-        ] {
+        let pressed = [
+            modifiers.mac_cmd,
+            modifiers.ctrl,
+            modifiers.alt,
+            modifiers.shift,
+        ];
+        for (pressed, (_, label)) in pressed.into_iter().zip(MODIFIERS) {
             if pressed {
                 text.push_str(label);
             }
@@ -89,11 +107,7 @@ impl Chord {
 
 impl Display for Chord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (flag, label) in [
-            (MOD_CONTROL, "Ctrl+"),
-            (MOD_ALT, "Alt+"),
-            (MOD_SHIFT, "Shift+"),
-        ] {
+        for (flag, label) in MODIFIERS {
             if self.modifiers & flag != 0 {
                 f.write_str(label)?;
             }
@@ -108,65 +122,18 @@ impl Display for Chord {
     }
 }
 
+/// A shortcut with the names on the keys of this computer.
+fn on_keyboard(shortcut: String) -> String {
+    match cfg!(target_os = "macos") {
+        true => shortcut.replace("Alt+", "Option+"),
+        false => shortcut,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Binding {
     id: i32,
     chord: Chord,
-}
-
-struct Receiver {
-    active: Option<Binding>,
-    sender: Sender<Action>,
-    ctx: Context,
-}
-
-impl Receiver {
-    fn create(sender: Sender<Action>, ctx: Context) -> Option<Popup<Self>> {
-        static REGISTERED: OnceLock<bool> = OnceLock::new();
-        Popup::open(
-            &REGISTERED,
-            w!("TokenMonitorRustShortcut"),
-            w!("Token Monitor Rust Shortcut"),
-            Some(window_proc),
-            false,
-            Self {
-                active: None,
-                sender,
-                ctx,
-            },
-        )
-    }
-}
-
-unsafe extern "system" fn window_proc(
-    window: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    unsafe {
-        popup_message::<Receiver>(window, message, wparam, lparam, |state| {
-            if message != WM_HOTKEY {
-                return false;
-            }
-            if let Some(active) = state.active
-                && active.id as usize == wparam
-                && active.chord.modifiers == (lparam as u32 & (MOD_CONTROL | MOD_ALT | MOD_SHIFT))
-                && active.chord.key == (lparam as u32 >> 16)
-            {
-                dispatch(&state.sender, &state.ctx, Action::Shortcut);
-            }
-            true
-        })
-    }
-}
-
-fn register(window: HWND, chord: Chord, id: i32) -> bool {
-    unsafe { RegisterHotKey(window, id, chord.modifiers | MOD_NOREPEAT, chord.key) != 0 }
-}
-
-fn unregister(window: HWND, id: i32) {
-    unsafe { UnregisterHotKey(window, id) };
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -182,7 +149,7 @@ pub(super) struct Settings {
     recording: bool,
     unreadable: bool,
     message: Option<Status>,
-    receiver: Option<Popup<Receiver>>,
+    listener: Option<Listener>,
     sender: Sender<Action>,
     ctx: Context,
     benchmark: bool,
@@ -201,7 +168,7 @@ impl Settings {
             recording: false,
             unreadable,
             message: None,
-            receiver: None,
+            listener: None,
             sender,
             ctx,
             benchmark,
@@ -221,9 +188,7 @@ impl Settings {
     }
 
     fn active(&self) -> Option<Binding> {
-        self.receiver
-            .as_ref()
-            .and_then(|receiver| receiver.state.borrow().active)
+        self.listener.as_ref().and_then(Listener::active)
     }
 
     fn apply(&mut self, save: bool) -> Result<(), Status> {
@@ -232,11 +197,11 @@ impl Settings {
         let changed = chord != previous.map(|binding| binding.chord);
         let mut next = previous;
         if changed && let Some(chord) = chord {
-            if self.receiver.is_none() {
-                self.receiver = Receiver::create(self.sender.clone(), self.ctx.clone());
+            if self.listener.is_none() {
+                self.listener = Listener::open(self.sender.clone(), self.ctx.clone());
             }
-            let receiver = self
-                .receiver
+            let listener = self
+                .listener
                 .as_ref()
                 .ok_or("Windows could not open the shortcut listener.")?;
             let id = if previous.is_some_and(|binding| binding.id == 1) {
@@ -244,9 +209,9 @@ impl Settings {
             } else {
                 1
             };
-            if !register(receiver.window, chord, id) {
+            if !listener.register(Binding { id, chord }) {
                 if previous.is_none() {
-                    self.receiver = None;
+                    self.listener = None;
                 }
                 self.report("unavailable");
                 return Err(Status::Taken(chord.to_string()));
@@ -261,11 +226,11 @@ impl Settings {
                 toggle: chord.map_or_else(String::new, |chord| chord.to_string()),
             };
             if profile_json::write(&self.path, &value).is_err() {
-                if changed && let (Some(receiver), Some(binding)) = (&self.receiver, next) {
-                    unregister(receiver.window, binding.id);
+                if changed && let (Some(listener), Some(binding)) = (&self.listener, next) {
+                    listener.unregister(binding.id);
                 }
                 if previous.is_none() {
-                    self.receiver = None;
+                    self.listener = None;
                 }
                 return Err("Could not save the shortcut.".into());
             }
@@ -274,14 +239,14 @@ impl Settings {
             self.unreadable = false;
         }
 
-        if changed && let Some(receiver) = &self.receiver {
-            receiver.state.borrow_mut().active = next;
+        if changed && let Some(listener) = &self.listener {
+            listener.set_active(next);
             if let Some(previous) = previous {
-                unregister(receiver.window, previous.id);
+                listener.unregister(previous.id);
             }
         }
         if next.is_none() {
-            self.receiver = None;
+            self.listener = None;
         }
         self.report(if next.is_some() { "registered" } else { "off" });
         Ok(())
@@ -326,6 +291,7 @@ impl Settings {
                         return false;
                     }
                     if matches!(key, Key::Delete | Key::Backspace)
+                        && !modifiers.mac_cmd
                         && !modifiers.ctrl
                         && !modifiers.alt
                         && !modifiers.shift
@@ -357,6 +323,7 @@ impl Settings {
             &self.saved
         }
         .to_owned();
+        let value = on_keyboard(value);
         let padding = 4.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
         let width = text_width(ui, &value) + text_width(ui, phrase(ui, "Clear")) + padding;
         let buttons = |ui: &mut Ui, _| {
@@ -381,6 +348,7 @@ impl Settings {
         match status {
             Status::Text(text) => note(ui, text),
             Status::Taken(shortcut) => {
+                let shortcut = on_keyboard(shortcut);
                 let text = "Could not register {shortcut}. It may conflict with another app.";
                 note(ui, fill(ui, text, &[("shortcut", &shortcut)]));
             }
@@ -428,8 +396,8 @@ impl From<&'static str> for Status {
 
 impl Drop for Settings {
     fn drop(&mut self) {
-        if let (Some(receiver), Some(binding)) = (&self.receiver, self.active()) {
-            unregister(receiver.window, binding.id);
+        if let (Some(listener), Some(binding)) = (&self.listener, self.active()) {
+            listener.unregister(binding.id);
         }
     }
 }
@@ -466,6 +434,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn windows_conflicts_and_failed_writes_keep_the_previous_binding() {
         let root =
@@ -481,9 +450,10 @@ mod tests {
         let scratch = Scratch(root);
         let (tx, _rx) = std::sync::mpsc::channel();
         let ctx = Context::default();
-        let blocker = Receiver::create(tx.clone(), ctx.clone()).unwrap();
+        let blocker = Listener::open(tx.clone(), ctx.clone()).unwrap();
+        let block = |chord, id| blocker.register(Binding { id, chord });
         let taken = Chord::parse("Ctrl+Alt+Shift+F23").unwrap().unwrap();
-        assert!(register(blocker.window, taken, 1));
+        assert!(block(taken, 1));
         let mut settings = Settings::open(&scratch.0, tx, ctx, false);
         assert!(!settings.can_clear());
         settings.saved = taken.to_string();
@@ -500,22 +470,22 @@ mod tests {
         let disk = profile_json::read::<Saved>(&settings.path).unwrap();
         assert_eq!(disk.toggle, original.to_string());
 
-        unregister(blocker.window, 1);
+        blocker.unregister(1);
         let real_path = settings.path.clone();
         // An existing file cannot be used as the settings directory.
         settings.path = real_path.join("settings.json");
         assert!(settings.apply(true).is_err());
         assert_eq!(settings.active().unwrap().chord, original);
-        assert!(register(blocker.window, taken, 1));
-        unregister(blocker.window, 1);
+        assert!(block(taken, 1));
+        blocker.unregister(1);
 
         settings.path = real_path;
         settings.apply(true).unwrap();
         assert_eq!(settings.active().unwrap().chord, taken);
-        assert!(register(blocker.window, original, 2));
-        unregister(blocker.window, 2);
+        assert!(block(original, 2));
+        blocker.unregister(2);
         drop(settings);
-        assert!(register(blocker.window, taken, 1));
-        unregister(blocker.window, 1);
+        assert!(block(taken, 1));
+        blocker.unregister(1);
     }
 }

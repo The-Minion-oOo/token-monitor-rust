@@ -135,11 +135,19 @@ pub(super) struct Billing {
     replay_pending: bool,
 }
 
+/// Whether there is no such file. Another file in the place of a folder counts as that too.
+fn is_missing(path: &Path) -> bool {
+    match path.try_exists() {
+        Ok(found) => !found,
+        Err(error) => error.kind() == std::io::ErrorKind::NotADirectory,
+    }
+}
+
 /// Reads the saved list. Until it is first saved, that is the two older files.
 fn read(directory: &Path) -> (Document, Option<&'static str>) {
     let path = directory.join("billing.json");
     match profile_json::read::<Value>(&path) {
-        Ok(Value::Null) if matches!(path.try_exists(), Ok(false)) => {
+        Ok(Value::Null) if is_missing(&path) => {
             let (document, complete) = Document::import(directory);
             (document, (!complete).then_some(DAMAGED))
         }

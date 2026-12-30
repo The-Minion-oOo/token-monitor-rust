@@ -191,7 +191,8 @@ def replay(image, backend, root, env, bus):
         panel = configure_desktop(root, backend, env, stack)
         with running(image, None, env, root / 'app.log', launch_args=('--appimage-extract-and-run',),
                      stop_by_command=False) as (command, wait):
-            initial = wait(backend=backend, page='Home', visible=True, tray=False, tokens=350, stale=False)
+            initial = wait(event='desktop', backend=backend, visible=True, tray=False)
+            wait(event='render', tokens=350)
 
             def wait_window(x11_visible):
                 if x11:
@@ -202,7 +203,7 @@ def replay(image, backend, root, env, bus):
             panel_log = root / 'panel.log'
             with desktop_process(panel, env, panel_log):
                 service = until('tray item in the desktop panel', lambda: registered_item(bus))
-                wait(tray=True)
+                wait(event='desktop', tray=True)
                 if x11:
                     until('item known by the Xfce panel', lambda: APP_ID in read_command(
                         env, 'xfconf-query', '-c', 'xfce4-panel', '-p', '/plugins/plugin-1/known-items', check=False))
@@ -210,30 +211,36 @@ def replay(image, backend, root, env, bus):
                     until('icon loaded by Waybar', lambda: waybar_loaded_icon(panel_log))
 
                 check_fullscreen(env, backend, initial)
-                command('hide')
-                wait(visible=not x11, tray=True)
-                wait_window(False)
-                choose(bus, service, 'Dashboard')
-                wait(page='Dashboard', visible=True, tray=True, model_rows=2)
-                wait_window(True)
+                if x11:
+                    command('hide')
+                    wait(event='desktop', visible=False, tray=True)
+                    wait_window(False)
+                    choose(bus, service, 'Home')
+                    wait(event='desktop', visible=True, tray=True)
+                    wait_window(True)
                 write_codex(home, now, 2, codex)
-                choose(bus, service, 'Refresh')
-                wait(page='Dashboard', tokens=490, stale=False)
-                command('hide')
-                wait(visible=not x11, tray=True)
-                wait_window(False)
+                choose(bus, service, 'Refresh Now')
+                wait(event='render', tokens=490)
+                if x11:
+                    # An entry for a page also brings the window back.
+                    command('hide')
+                    wait(event='desktop', visible=False, tray=True)
+                    choose(bus, service, 'Dashboard')
+                    wait(event='desktop', visible=True, tray=True)
+                    command('hide')
+                    wait(event='desktop', visible=False, tray=True)
+                    wait_window(False)
 
-            wait(visible=True, tray=False)
+            wait(event='desktop', visible=True, tray=False)
             wait_window(True)
             with desktop_process(panel, env, root / 'panel-restart.log'):
                 service = until('tray item after panel restart', lambda: registered_item(bus))
-                wait(tray=True, visible=True)
+                wait(event='desktop', tray=True, visible=True)
                 choose(bus, service, 'Home')
-                wait(page='Home', tokens=490)
-                choose(bus, service, 'Quit')
+                choose(bus, service, 'Quit Token Monitor')
     return {'backend': backend, 'desktop': 'Xfce' if x11 else 'Sway and Waybar',
             'fullscreen_verified': True, 'real_tray_host': True, 'tray_reconnected': True,
-            'x11_hide_and_restore': x11, 'wayland_remained_visible': not x11,
+            'x11_hide_and_restore': x11,
             'tokens_after_tray_refresh': 490, 'tray_quit_verified': True}
 
 

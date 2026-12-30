@@ -80,19 +80,6 @@ impl Today {
         })
     }
 
-    #[cfg(unix)]
-    pub(crate) fn from_report(report: &crate::scanner_report::ModelReport) -> Option<Self> {
-        let counts = report
-            .tools
-            .iter()
-            .map(|(&tool, usage)| (tool, u128::from(usage.tokens.total())));
-        let tokens = counts.clone().map(|(_, tokens)| tokens).sum();
-        let (cost, unpriced) = report.pricing_totals();
-        let estimate =
-            (unpriced == 0 && cost.is_finite() && cost >= 0.0).then(|| format!("${cost:.2} USD"));
-        Self::new(report.day, tokens, counts, estimate, Compact::default())
-    }
-
     fn activity(&self, include_tool: bool, include_estimate: bool) -> Activity {
         let details = if self.tokens == 0 {
             "No usage today".into()
@@ -195,7 +182,6 @@ impl Presence {
         self.saved.enabled && !matches!(self.endpoint, Endpoint::Disabled)
     }
 
-    #[cfg(windows)]
     pub(crate) fn counts_all(&self) -> bool {
         self.saved.all_devices
     }

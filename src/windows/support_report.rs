@@ -6,6 +6,7 @@
 use super::advanced_settings::version;
 use super::appearance::{Palette, muted};
 use super::limit_readings::{self, Status as LimitStatus};
+use super::system;
 use super::tool_limits::read_cli_version;
 use super::{BenchmarkEvent, TrayApp, emit_benchmark};
 use crate::collection::Cadence;
@@ -23,15 +24,6 @@ use std::fmt::{self, Display, Write};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
-use windows_sys::Win32::Foundation::FILETIME;
-use windows_sys::Win32::System::ProcessStatus::{
-    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
-};
-use windows_sys::Win32::System::SystemInformation::{
-    GlobalMemoryStatusEx, MEMORYSTATUSEX, OSVERSIONINFOW,
-};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
 const SCHEMA_VERSION: i64 = 1;
 const CPU_SAMPLE: Duration = Duration::from_millis(500);
@@ -131,7 +123,7 @@ struct Measured {
 impl Measured {
     fn read(config: &Config) -> Self {
         let begun = Instant::now();
-        let before = process_times();
+        let before = system::process_times();
         let scanner = read_cli_version(&config.scanner)
             .as_deref()
             .and_then(version);
@@ -142,81 +134,20 @@ impl Measured {
             *checked += 1;
         }
         thread::sleep(CPU_SAMPLE.saturating_sub(begun.elapsed()));
-        let after = process_times();
+        let after = system::process_times();
         Self {
             scanner,
-            os: os_version(),
+            os: system::version(),
             started: after.and_then(|(started, _)| started),
             cpu_percent: before.zip(after).map(|((_, before), (_, after))| {
                 let busy = after.saturating_sub(before) as f64 / TICKS_PER_SECOND as f64;
                 100.0 * busy / begun.elapsed().as_secs_f64()
             }),
-            memory: process_memory(),
-            system_memory: system_memory(),
+            memory: system::process_memory(),
+            system_memory: system::memory(),
             sources,
         }
     }
-}
-
-/// When this process started, and the CPU time it has used in 100 ns ticks.
-fn process_times() -> Option<(Option<DateTime<Utc>>, u64)> {
-    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
-    let read = unsafe {
-        GetProcessTimes(
-            GetCurrentProcess(),
-            &mut created,
-            &mut exited,
-            &mut kernel,
-            &mut user,
-        )
-    };
-    let [created, kernel, user] = [created, kernel, user]
-        .map(|time| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime));
-    let started = i64::try_from(created / 10)
-        .ok()
-        .and_then(|micros| DateTime::from_timestamp_micros(micros - 11_644_473_600_000_000));
-    (read != 0).then_some((started, kernel + user))
-}
-
-fn megabytes(bytes: impl TryInto<u64>) -> f64 {
-    bytes.try_into().unwrap_or_default() as f64 / (1024.0 * 1024.0)
-}
-
-fn process_memory() -> Option<[f64; 3]> {
-    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
-        cb: size,
-        ..Default::default()
-    };
-    // The extended counters start with the basic ones, and `cb` tells them apart.
-    let read =
-        unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size) };
-    (read != 0).then(|| {
-        [
-            counters.WorkingSetSize,
-            counters.PeakWorkingSetSize,
-            counters.PrivateUsage,
-        ]
-        .map(megabytes)
-    })
-}
-
-fn system_memory() -> Option<[f64; 2]> {
-    let mut status = MEMORYSTATUSEX {
-        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
-        ..Default::default()
-    };
-    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0)
-        .then(|| [status.ullTotalPhys, status.ullAvailPhys].map(megabytes))
-}
-
-pub(super) fn os_version() -> Option<[u64; 3]> {
-    let mut info = OSVERSIONINFOW {
-        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
-        ..Default::default()
-    };
-    (unsafe { RtlGetVersion(&mut info) } >= 0)
-        .then(|| [info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber].map(u64::from))
 }
 
 /// Names a collection error. The message itself stays out of the report.
@@ -319,8 +250,8 @@ impl Sources<'_> {
                 _ => "token-monitor",
             },
         );
-        body.line("platform", "win32");
-        body.line("osName", "Windows");
+        body.line("platform", system::PLATFORM);
+        body.line("osName", system::NAME);
         body.line("osVersion", measured.os);
         body.line(
             "architecture",
@@ -816,6 +747,7 @@ pub(super) mod tests {
 
     #[test]
     fn report_lists_generated_state_in_a_fixed_format() {
+        let (platform, name) = (system::PLATFORM, system::NAME);
         let now = Utc.with_ymd_and_hms(2026, 3, 4, 12, 0, 0).unwrap();
         let config = config(Path::new("generated"));
         let hub = State::default();
@@ -881,8 +813,8 @@ appVersion: {version}
 appRuntime: rust-desktop
 tokscaleVersion: 4.25.0
 tokscaleSource: custom
-platform: win32
-osName: Windows
+platform: {platform}
+osName: {name}
 osVersion: 10.0.26300
 architecture: {architecture}
 languageSetting: auto

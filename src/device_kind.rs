@@ -86,7 +86,7 @@ fn read() -> Kind {
 
 /// The types of the enclosures in SMBIOS tables. Each table has its number, its length and its
 /// fields, and then its texts, which end with two zeros.
-#[cfg(any(windows, test))]
+#[cfg(any(desktop, test))]
 fn enclosures(mut tables: &[u8]) -> Vec<u8> {
     let mut found = Vec::new();
     while let [number, length, ..] = *tables {

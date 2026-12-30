@@ -319,6 +319,11 @@ pub(crate) fn user_home() -> Option<PathBuf> {
     known_folder(&FOLDERID_Profile)
 }
 
+/// The same home folder, for what must not mistake a generated one for it.
+pub(crate) fn own_home() -> Option<PathBuf> {
+    user_home()
+}
+
 /// The variable with the home folder of the user.
 pub(crate) const HOME_VARIABLE: &str = "USERPROFILE";
 

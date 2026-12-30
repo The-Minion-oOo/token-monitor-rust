@@ -1,3 +1,4 @@
+use super::shared::Message;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::System::Power::*;
 use windows_sys::Win32::System::RemoteDesktop::{
@@ -34,29 +35,18 @@ impl Drop for Watch {
     }
 }
 
-/// Whether nobody can see the windows now.
-#[derive(Default)]
-pub(in crate::windows) struct Unseen {
-    locked: bool,
-    dark: bool,
-}
-
-impl Unseen {
-    pub fn is_now(&self) -> bool {
-        self.locked || self.dark
-    }
-
-    /// Takes in a `WM_WTSSESSION_CHANGE` or `WM_POWERBROADCAST`.
-    pub fn read(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) {
-        match (message, wparam as u32) {
-            (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => self.locked = true,
-            (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => self.locked = false,
-            (WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE) => {
-                // The only setting a window asks for. Its number is 0 while the displays are off.
-                let setting = unsafe { (lparam as *const POWERBROADCAST_SETTING).as_ref() };
-                self.dark = setting.is_some_and(|setting| setting.Data[0] == 0);
-            }
-            _ => (),
+/// What a `WM_WTSSESSION_CHANGE` or `WM_POWERBROADCAST` says.
+pub(super) fn change(message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Message> {
+    match (message, wparam as u32) {
+        (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => Some(Message::Locked(true)),
+        (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => Some(Message::Locked(false)),
+        (WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE) => {
+            // The only setting a window asks for. Its number is 0 while the displays are off.
+            let setting = unsafe { (lparam as *const POWERBROADCAST_SETTING).as_ref() };
+            Some(Message::Dark(
+                setting.is_some_and(|setting| setting.Data[0] == 0),
+            ))
         }
+        _ => None,
     }
 }

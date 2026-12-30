@@ -15,6 +15,7 @@ use super::dashboard_history_summary::Summary;
 use super::dashboard_limits::{Provider, claude_source};
 use super::leaderboard::Leaderboard;
 use super::limit_providers::{Entry, Place, Providers};
+use super::native::HWND;
 use super::{Action, BenchmarkEvent, Period, currency, emit_benchmark, profile_json, surface};
 use super::{billing_calendar, billing_history, footer, model_intelligence, model_settings, recap};
 use super::{
@@ -31,8 +32,6 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak, mpsc::Sender};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
 pub(super) use devices::{
     Evidence as DeviceEvidence, Feed as DeviceFeed, LifetimeDays, Mode as DeviceMode, Picker,
@@ -120,13 +119,6 @@ fn target_display(saved: Option<Placement>) -> Option<surface::Display> {
             .total_cmp(&overlap(right))
             .then_with(|| left.primary.cmp(&right.primary))
     })
-}
-
-fn display_scale(display: &surface::Display) -> Option<egui::Vec2> {
-    let (mut x, mut y) = (0, 0);
-    // The monitor handle remains valid during the synchronous DPI query.
-    let result = unsafe { GetDpiForMonitor(display.monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
-    (result >= 0 && x > 0 && y > 0).then(|| egui::vec2(x as f32, y as f32) / 96.0)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -586,6 +578,7 @@ impl Window {
         let leaderboard = Arc::clone(&self.leaderboard);
         let pointer_timing = self.display_native.pointer_timing();
         let home_activity_metric = self.home_activity_metric;
+        let builder = super::launch::window(builder);
         ctx.show_viewport_deferred(id(), builder, move |ui, class| {
             let mut content = content.lock().expect("Dashboard content");
             let observation = ViewportObservation::sample(ui.ctx(), class);
@@ -1729,7 +1722,7 @@ impl Window {
         let zoom = ctx.zoom_factor();
         let available = target_display(self.saved)
             .and_then(|display| {
-                display_scale(&display).map(|scale| {
+                surface::display_scale(&display).map(|scale| {
                     let size = egui::vec2(display.work.width as f32, display.work.height as f32);
                     egui::vec2(size.x / scale.x, size.y / scale.y) / zoom
                 })
@@ -1885,7 +1878,7 @@ impl Window {
                 && let (Some(saved), Some(scale)) = (self.saved, state.scale)
                 && let Some(display) = target_display(Some(saved))
             {
-                let dpi = display_scale(&display).unwrap_or(egui::Vec2::splat(scale));
+                let dpi = surface::display_scale(&display).unwrap_or(egui::Vec2::splat(scale));
                 let size = egui::Vec2::from(placement.outer_size);
                 let target_size = egui::vec2(size.x * dpi.x, size.y * dpi.y) / scale;
                 let pos = saved.fit_position(display.work, target_size);

@@ -291,7 +291,12 @@ impl WindowContent {
             &mut background,
             Background::ALL
                 .into_iter()
-                .filter(|choice| backdrop_available || !choice.needs_system_backdrop()),
+                .filter(|choice| backdrop_available || !choice.needs_system_backdrop())
+                .filter(|choice| {
+                    let plain = matches!(choice, Background::Inherit | Background::Solid);
+                    let frosted = cfg!(target_os = "macos") && *choice == Background::Acrylic;
+                    cfg!(any(windows, test)) || plain || frosted
+                }),
             |choice| {
                 if !backdrop_available && choice.needs_system_backdrop() {
                     Background::Acrylic.label()
@@ -586,7 +591,10 @@ mod tests {
             ("AI tools", "Token types"),
             ("Synchronized", "Staggered"),
             ("Normal window", "Floating above apps"),
-            ("Same as widget", "Acrylic"),
+            (
+                "Same as widget",
+                crate::desktop_locale::Language::English.text(Background::Acrylic.label()),
+            ),
         ] {
             frame = click(&mut content, text_center(&frame, selected));
             assert!(content.settings_popup.open && Popup::is_any_open(&ctx));

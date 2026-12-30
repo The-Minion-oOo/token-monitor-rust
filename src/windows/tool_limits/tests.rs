@@ -640,7 +640,6 @@ fn every_vendor_color_row_is_used() {
     assert_eq!(unused, Vec::<&str>::new());
 }
 
-#[cfg(windows)]
 #[test]
 fn a_tool_has_the_color_of_its_vendor() {
     use crate::usage::Tool;

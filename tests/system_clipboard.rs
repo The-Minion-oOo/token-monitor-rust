@@ -33,7 +33,7 @@ fn a_copied_secret_stays_out_of_the_clipboard_history() {
 
     let _turn = SYSTEM.lock().unwrap_or_else(PoisonError::into_inner);
     let secret = "generated-clipboard-secret";
-    secret_clipboard::copy(secret).unwrap();
+    secret_clipboard::copy(&Default::default(), secret).unwrap();
     let text = unsafe { Clipboard::new(None) }.get();
     assert_eq!(text.as_deref(), Some(secret));
 

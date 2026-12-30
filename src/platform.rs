@@ -47,6 +47,25 @@ pub(crate) mod testing {
         time.format("%a %d %b %Y %H:%M:%S").to_string()
     }
 
+    /// Writes a stand-in for a program, as a command file or a shell script. `%~dp0` in the first
+    /// is `$here/` in the other.
+    pub(crate) fn stand_in(path: &Path, command_file: &str, script: &str) {
+        if cfg!(windows) {
+            std::fs::write(path, format!("@echo off\r\n{command_file}\r\n")).unwrap();
+            return;
+        }
+        // Another process writes it. A test that starts a program at the same time would
+        // otherwise keep the file open for writing, and then it can't run.
+        let lines = r#"printf '#!/bin/sh\nhere=$(/usr/bin/dirname "$0")\n%s\n' "$1" > "$0.new" &&
+            chmod +x "$0.new" && mv -f "$0.new" "$0""#;
+        let written = Command::new("sh")
+            .args(["-c", lines])
+            .arg(path)
+            .arg(script)
+            .status();
+        assert!(written.unwrap().success());
+    }
+
     /// A stand-in for the scanner, as a command file or a shell script.
     pub(crate) fn scanner(root: &Path, command_file: &str, script: &str) -> PathBuf {
         if cfg!(windows) {

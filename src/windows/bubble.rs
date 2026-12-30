@@ -628,17 +628,11 @@ mod tests {
 
     #[test]
     fn saving_after_a_failed_read_keeps_the_original_file() {
-        use std::os::windows::fs::OpenOptionsExt;
-
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("floating-bubble.json");
         let saved = br#"{"enabled":true}"#;
         std::fs::write(&path, saved).unwrap();
-        let locked = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
-            .unwrap();
+        let locked = crate::platform::testing::shut(&path);
         let (sender, _) = std::sync::mpsc::channel();
         let mut bubble = Bubble::open(root.path(), sender.clone(), true);
         assert!(!bubble.save(Layout::default()));

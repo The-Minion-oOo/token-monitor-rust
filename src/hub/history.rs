@@ -464,7 +464,7 @@ fn review_a_detailed_history_can_omit_an_over_limit_breakdown_and_keep_totals() 
 }
 
 /// The fields a desktop export may include from a connected Hub.
-#[cfg(windows)]
+#[cfg(desktop)]
 fn export_rows(value: &Value, key: &str, detailed: bool) -> Vec<Value> {
     let mut rows = normalize_rows(value, key, detailed);
     for row in &mut rows {
@@ -1007,7 +1007,7 @@ fn months<'a>(daily: impl Iterator<Item = &'a Value>) -> (Months, bool) {
     (months, invalid)
 }
 
-#[cfg(all(windows, test))]
+#[cfg(all(desktop, test))]
 #[test]
 fn review_a_merged_export_leaves_out_a_month_with_an_incomplete_device() {
     let today = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
@@ -1047,7 +1047,7 @@ fn review_a_merged_export_leaves_out_a_month_with_an_incomplete_device() {
 }
 
 /// The histories of several devices as one.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn merge(histories: &[Value], today: NaiveDate) -> Value {
     let source = |history| Source {
         history: Some(history),
@@ -1092,7 +1092,7 @@ pub(crate) fn merge(histories: &[Value], today: NaiveDate) -> Value {
 }
 
 /// The daily rows of one device with the months that they cover completely.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn local(daily: &[Value], today: NaiveDate) -> Value {
     let (months, _) = months(daily.iter());
     // The local collector may have only part of the first or newest month.
@@ -1117,7 +1117,7 @@ fn covers_month(month: &str, observed: usize, today: NaiveDate) -> bool {
         })
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn local_preview(local: &Value, today: NaiveDate) -> Value {
     aggregate(
         &[Source {

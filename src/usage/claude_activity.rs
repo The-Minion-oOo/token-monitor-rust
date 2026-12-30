@@ -196,7 +196,7 @@ pub(super) fn read(
 mod tests {
     use super::*;
     use crate::platform::in_background;
-    use crate::platform::testing::{link_folder, written_start};
+    use crate::platform::testing::written_start;
     use chrono::Utc;
     use serde_json::json;
     use std::process::{Child, Command};
@@ -293,7 +293,7 @@ mod tests {
         let original = temp.path().join("claude");
         fs::create_dir_all(original.join("sessions")).unwrap();
         let alias = temp.path().join("alias");
-        link_folder(&original, &alias);
+        crate::platform::testing::link_folder(&original, &alias);
         let readings = read(&alias, temp.path(), 1, || false);
         fs::remove_dir(alias).unwrap();
         assert!(readings.is_none());

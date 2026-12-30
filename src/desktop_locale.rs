@@ -5,15 +5,32 @@ pub(crate) use crate::language::Language;
 use crate::language::preferred_languages;
 use crate::profile_json;
 pub(crate) use catalog::Text;
-#[cfg(windows)]
 use chrono::Datelike;
 use chrono::{DateTime, NaiveDate, Utc};
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+const WINDOWS: &str = "Windows";
+
+/// Some texts name the system that the app runs on. They are written for Windows.
+fn for_this_system(text: &'static str) -> &'static str {
+    static KNOWN: Mutex<BTreeMap<&str, &str>> = Mutex::new(BTreeMap::new());
+    let system = if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        "Linux"
+    };
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    known
+        .entry(text)
+        .or_insert_with(|| text.replace(WINDOWS, system).leak())
+}
 
 impl Language {
     pub(crate) fn label(self, active: Self) -> &'static str {
@@ -29,17 +46,39 @@ impl Language {
         }
     }
 
+    #[cfg(any(not(target_os = "macos"), test))]
     pub(crate) const fn text(self, key: Text) -> &'static str {
         key.translations()[self.column()]
     }
 
+    #[cfg(all(target_os = "macos", not(test)))]
+    pub(crate) fn text(self, key: Text) -> &'static str {
+        let texts = key.translations();
+        self.on_a_mac(texts[0]).unwrap_or(texts[self.column()])
+    }
+
+    /// The words of a Mac, where they differ from the others.
+    #[cfg(any(target_os = "macos", test))]
+    fn on_a_mac(self, english: &str) -> Option<&'static str> {
+        let found = catalog::MAC.binary_search_by_key(&english, |(text, _)| text);
+        found.ok().map(|row| catalog::MAC[row].1[self.column()])
+    }
+
     pub(crate) fn phrase(self, text: &str) -> &str {
+        #[cfg(all(target_os = "macos", not(test)))]
+        if let Some(text) = self.on_a_mac(text) {
+            return text;
+        }
         let column = self.column();
-        if column == 0 {
+        let names_windows = cfg!(not(any(windows, test))) && text.contains(WINDOWS);
+        if column == 0 && !names_windows {
             return text;
         }
         let found = catalog::PHRASES.binary_search_by_key(&text, |row| row[0]);
-        found.map_or(text, |row| catalog::PHRASES[row][column])
+        found.map_or(text, |row| match catalog::PHRASES[row][column] {
+            text if names_windows => for_this_system(text),
+            text => text,
+        })
     }
 
     pub(crate) fn fill(self, text: &str, gaps: &[(&str, &dyn Display)]) -> String {
@@ -81,7 +120,6 @@ impl Language {
     }
 
     /// A date in figures, as in "1/9/27".
-    #[cfg(windows)]
     pub(crate) fn numeric_date(self, date: NaiveDate) -> String {
         let format = match self {
             Self::SimplifiedChinese | Self::TraditionalChinese => "%Y/%-m/%-d",
@@ -95,7 +133,6 @@ impl Language {
     }
 
     /// The day and the month of [`Self::numeric_date`].
-    #[cfg(windows)]
     pub(crate) fn numeric_day(self, date: NaiveDate) -> String {
         let format = match self {
             Self::Korean => "%-m. %-d.",
@@ -106,7 +143,6 @@ impl Language {
     }
 
     /// How a date is typed into a field, as chrono writes it.
-    #[cfg(windows)]
     pub(crate) fn typed_date(self) -> &'static str {
         match self {
             Self::SimplifiedChinese | Self::TraditionalChinese | Self::Japanese => "%Y/%m/%d",
@@ -117,7 +153,6 @@ impl Language {
     }
 
     /// A day this year or next, as in "Sat, Dec 26".
-    #[cfg(windows)]
     pub(crate) fn weekday_date(self, date: NaiveDate) -> String {
         let weekday = date.weekday().num_days_from_monday() as usize;
         let mut names = self.phrase("Mon Tue Wed Thu Fri Sat Sun").split(' ');
@@ -134,7 +169,6 @@ impl Language {
     }
 
     /// A month, as in "December 2026".
-    #[cfg(windows)]
     pub(crate) fn month(self, date: NaiveDate) -> String {
         let (year, month) = (date.year(), date.month());
         match self {
@@ -152,7 +186,6 @@ impl Language {
     }
 
     /// The name of a month alone, as in "December".
-    #[cfg(windows)]
     pub(crate) fn month_name(self, date: NaiveDate) -> String {
         match self {
             Self::SimplifiedChinese => {
@@ -169,7 +202,7 @@ impl Language {
         }
     }
 
-    fn font(self) -> Option<&'static [u8]> {
+    pub(crate) fn font(self) -> Option<&'static [u8]> {
         Some(match self {
             Self::TraditionalChinese => include_bytes!("desktop_locale/fonts/tc.otf"),
             Self::SimplifiedChinese => include_bytes!("desktop_locale/fonts/sc.otf"),
@@ -204,7 +237,6 @@ fn unfill<'a>(template: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a str)
 
 /// The weekday that This Week starts on. Synced devices all use Monday so their totals cover the
 /// same days. Otherwise the first Windows display language with a known week decides.
-#[cfg(windows)]
 pub(crate) fn week_start(synced: bool) -> chrono::Weekday {
     let languages = if synced {
         Vec::new()
@@ -214,7 +246,6 @@ pub(crate) fn week_start(synced: bool) -> chrono::Weekday {
     first_weekday(&languages)
 }
 
-#[cfg(windows)]
 fn first_weekday(languages: &[String]) -> chrono::Weekday {
     let mut days = languages
         .iter()
@@ -319,13 +350,11 @@ impl Settings {
         }
     }
 
-    #[cfg(windows)]
     pub(crate) fn choice(&self) -> Language {
         self.choice
     }
 
     /// Shows a language without saving it.
-    #[cfg(windows)]
     pub(crate) fn preview(&mut self, choice: Language, ctx: &Context) {
         if choice != self.choice {
             self.apply(ctx, choice);
@@ -388,7 +417,6 @@ impl Settings {
     }
 
     /// The saved choice and the language it resolves to.
-    #[cfg(windows)]
     pub(crate) fn tags(&self) -> [&'static str; 2] {
         [self.choice, self.active].map(Language::tag)
     }
@@ -429,7 +457,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
     fn a_named_date_has_its_year_only_outside_this_one() {
         let day = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap();
         let today = day(2026, 12, 24);
@@ -460,6 +487,21 @@ mod tests {
         assert_eq!(Language::Spanish.count(1_234), "1234");
         assert_eq!(Language::Spanish.count(12_345), "12.345");
         assert_eq!(Language::Portuguese.decimal("0.000073".into()), "0,000073");
+    }
+
+    #[test]
+    fn a_mac_has_its_own_words_for_texts_that_exist() {
+        assert!(catalog::MAC.is_sorted_by(|a, b| a.0 < b.0));
+        for (english, _) in catalog::MAC {
+            let known = catalog::PHRASES.binary_search_by_key(english, |row| row[0]);
+            let named = catalog::ALL_TEXT
+                .iter()
+                .any(|key| key.translations()[0] == *english);
+            assert!(known.is_ok() || named, "{english}");
+        }
+        let words = Language::Japanese.on_a_mac("Hide taskbar icon");
+        assert_eq!(words, Some("Dock アイコンを非表示"));
+        assert_eq!(Language::Japanese.on_a_mac("Home"), None);
     }
 
     #[test]
@@ -589,7 +631,6 @@ mod tests {
                     ui.fonts_mut(|fonts| fonts.has_glyphs(&mono, selected.text(Text::TotalTokens)))
                 );
                 assert!(ui.fonts_mut(|fonts| fonts.has_glyphs(&body, &selected.date(date))));
-                #[cfg(windows)]
                 for month in (1..=12).filter_map(|month| date.with_month(month)) {
                     let name = selected.month_name(month);
                     assert!(
@@ -603,5 +644,27 @@ mod tests {
         let reopened = Settings::open(profile.path(), &Context::default(), true);
         assert_eq!(reopened.active, Language::Spanish);
         assert!(!profile.path().join("desktop-language.json").exists());
+    }
+
+    #[test]
+    fn a_text_names_the_system_of_the_app() {
+        let system = if cfg!(target_os = "macos") {
+            "macOS"
+        } else {
+            "Linux"
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                for_this_system("Windows: Windows"),
+                format!("{system}: {system}")
+            );
+        }
+        // Only the name itself is replaced, so every translation has to keep it.
+        for row in catalog::PHRASES
+            .iter()
+            .filter(|row| row[0].contains(WINDOWS))
+        {
+            assert!(row.iter().all(|text| text.contains(WINDOWS)), "{}", row[0]);
+        }
     }
 }

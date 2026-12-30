@@ -1345,7 +1345,6 @@ mod tests {
     #[test]
     fn a_start_with_an_unreadable_choice_sends_a_paired_hub_no_titles() {
         use crate::windows::{Options, TrayApp};
-        use std::os::windows::fs::OpenOptionsExt;
         let hub_root = tempfile::tempdir().unwrap();
         let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
         let hub = start(
@@ -1378,8 +1377,7 @@ mod tests {
             (titles_on, true),
         ] {
             std::fs::write(&path, text).unwrap();
-            let mut file = std::fs::OpenOptions::new();
-            let lock = lock.then(|| file.read(true).share_mode(0).open(&path).unwrap());
+            let lock = lock.then(|| crate::platform::testing::shut(&path));
             let options = Options {
                 config: crate::usage::Config::fixture(root.path()),
                 benchmark: true,

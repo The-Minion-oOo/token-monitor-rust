@@ -1,4 +1,4 @@
-#[cfg(any(desktop, target_os = "macos", test))]
+#[cfg(any(desktop, test))]
 use chrono::Local;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
@@ -9,18 +9,18 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs::File;
-#[cfg(any(desktop, target_os = "macos", test))]
+#[cfg(any(desktop, test))]
 use std::fs::Metadata;
 use std::io::{self, Read, Seek, SeekFrom};
-#[cfg(any(desktop, target_os = "macos", test))]
+#[cfg(any(desktop, test))]
 use std::path::{Path, PathBuf};
-#[cfg(any(desktop, target_os = "macos", test))]
+#[cfg(any(desktop, test))]
 use std::time::SystemTime;
 
 const ACTIVE_WINDOW: TimeDelta = TimeDelta::minutes(10);
-#[cfg(any(desktop, target_os = "macos", test))]
+#[cfg(any(desktop, test))]
 const MAX_ENTRIES_PER_DAY: usize = 2048;
-#[cfg(any(desktop, target_os = "macos", test))]
+#[cfg(any(desktop, test))]
 const MAX_ROLLOUTS: usize = 24;
 /// How often the older day folders are searched for a resumed session.
 #[cfg(any(target_os = "macos", test))]
@@ -351,14 +351,14 @@ fn subfolders(path: &Path) -> impl Iterator<Item = PathBuf> + use<> {
 }
 
 /// The last write to a file, if it is recent enough for a running session.
-#[cfg(any(desktop, target_os = "macos", test))]
+#[cfg(any(desktop, test))]
 fn active_since(metadata: &Metadata, now: DateTime<Utc>) -> Option<SystemTime> {
     metadata.modified().ok().filter(|&modified| {
         metadata.is_file() && now - DateTime::<Utc>::from(modified) <= ACTIVE_WINDOW
     })
 }
 
-#[cfg(any(desktop, target_os = "macos", test))]
+#[cfg(any(desktop, test))]
 /// The folders where Codex starts a session today or started one yesterday.
 fn recent_days(sessions: &Path, now: DateTime<Utc>) -> [PathBuf; 2] {
     let today = now.with_timezone(&Local).date_naive();
@@ -379,7 +379,7 @@ pub(crate) fn recent_rollouts(sessions: &Path, now: DateTime<Utc>) -> Vec<String
     logs.into_iter().map(|(_, name)| name).collect()
 }
 
-#[cfg(any(desktop, target_os = "macos", test))]
+#[cfg(any(desktop, test))]
 fn active_rollouts(
     folder: &Path,
     now: DateTime<Utc>,

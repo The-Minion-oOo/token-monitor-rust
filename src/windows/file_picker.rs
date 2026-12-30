@@ -2,11 +2,18 @@ use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
     OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+use windows_sys::Win32::UI::Shell::{
+    BIF_EDITBOX, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, GPFIDL_DEFAULT,
+    SHBrowseForFolderW, SHGetPathFromIDListEx,
+};
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -89,4 +96,44 @@ fn ask(
     }
     let end = path.iter().position(|unit| *unit == 0)?;
     Some(PathBuf::from(OsString::from_wide(&path[..end])))
+}
+
+/// `title` is the instruction inside the Windows dialog.
+pub(crate) fn folder(owner: HWND, title: &str) -> Result<Option<PathBuf>, &'static str> {
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+    let mut display = [0_u16; 260];
+    let mut path = vec![0_u16; 32_768];
+    let info = BROWSEINFOW {
+        hwndOwner: owner,
+        pszDisplayName: display.as_mut_ptr(),
+        lpszTitle: title.as_ptr(),
+        ulFlags: BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS | BIF_EDITBOX,
+        ..Default::default()
+    };
+    // Use STA on the owning window's thread. Shell owns the PIDL allocation
+    // until we free it, and the dialog only borrows the buffers during the call.
+    unsafe {
+        if CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+            return Err("Could not open the folder picker.");
+        }
+        let item = SHBrowseForFolderW(&info);
+        let decoded = !item.is_null()
+            && SHGetPathFromIDListEx(item, path.as_mut_ptr(), path.len() as u32, GPFIDL_DEFAULT)
+                != 0;
+        if !item.is_null() {
+            CoTaskMemFree(item.cast());
+        }
+        CoUninitialize();
+        if item.is_null() {
+            return Ok(None);
+        }
+        if !decoded {
+            return Err("Choose a folder with a Windows file path.");
+        }
+    }
+    let length = path
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(path.len());
+    Ok(Some(PathBuf::from(OsString::from_wide(&path[..length]))))
 }

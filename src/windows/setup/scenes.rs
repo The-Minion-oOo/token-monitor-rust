@@ -423,6 +423,7 @@ pub(super) fn material(painter: &Painter, area: Rect, material: Background) {
     let shade = match material {
         Background::Accent => Color32::TRANSPARENT,
         Background::Mica => Color32::from_rgba_unmultiplied(42, 46, 54, 209),
+        Background::Solid => hex(0x1c1d20),
         _ => Color32::from_rgba_unmultiplied(28, 30, 35, 189),
     };
     let line = Stroke::new(1.0, Color32::from_white_alpha(line));

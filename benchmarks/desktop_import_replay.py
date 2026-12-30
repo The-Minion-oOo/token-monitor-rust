@@ -3,10 +3,8 @@
 import argparse
 from datetime import date, timedelta
 import json
-import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 from native_desktop import isolated_usage_profile, running
@@ -98,13 +96,12 @@ def migration(exe, scanner, source, root, native):
     saved_archive = modern.read_bytes()
     assert not destination.exists()
     assert command(['--import-profile', *inputs, str(destination)]) == dict(modern_result, imported=True)
-    profile_data = destination / 'usage' if os.name == 'nt' else destination
+    profile_data = destination / 'usage'
     assert read(profile_data / 'imported-usage.json') == {'days': expected}
     assert read(profile_data / 'desktop-language.json') == {'language': 'pt-BR'}
-    appearance = profile_data / ('settings.json' if sys.platform.startswith('linux') else 'appearance.json')
+    appearance = profile_data / 'appearance.json'
     expected_appearance = {'zoom': 125}
-    if os.name == 'nt':
-        expected_appearance['textSize'] = 'larger'
+    expected_appearance['textSize'] = 'larger'
     assert read(appearance) == expected_appearance
     assert set(p.name for p in profile_data.iterdir()) == {'imported-usage.json', 'desktop-language.json', appearance.name}
     for path in profile_data.iterdir():
@@ -124,13 +121,8 @@ def migration(exe, scanner, source, root, native):
     if native:
         isolated, env, _, _ = isolated_usage_profile(root)
         with running(exe, destination, env, root / 'app.log', scanner=scanner) as (send, wait):
-            if os.name == 'nt':
-                send('show')
-                wait(event='appearance', total=350, text_size='larger', zoom=125)
-            elif sys.platform == 'darwin':
-                wait(page='Home', tokens=350, zoom=125, login_changes_allowed=False)
-            else:
-                wait(page='Home', tokens=350, settings={'zoom': 125})
+            send('show')
+            wait(event='appearance', total=350, text_size='larger', zoom=125)
         assert not any(isolated.iterdir())
         assert read(profile_data / 'imported-usage.json') == {'days': expected}
         assert read(profile_data / 'desktop-language.json') == {'language': 'pt-BR'}

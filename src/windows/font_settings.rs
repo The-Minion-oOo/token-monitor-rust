@@ -8,14 +8,17 @@ use eframe::egui::{self, Context, FontData, RichText, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::ptr::null_mut;
 use std::sync::Arc;
-use windows_sys::Win32::Foundation::LPARAM;
-use windows_sys::Win32::Graphics::Gdi::*;
+
+#[cfg_attr(target_os = "linux", path = "unix/installed_font.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/installed_font.rs")]
+mod installed_font;
+
+use installed_font::face;
 
 const LONGEST: usize = 160;
-/// Enough of a font file to tell it from another.
-const START: u32 = 4096;
+const NORMAL: u32 = 400;
+const BOLD: u32 = 700;
 const SAMPLE: &str = "Aa 中文 0123";
 const MISSING: &str = "This font isn’t installed, so the default is shown.";
 const SAVE_FAILED: &str = "Couldn't save the font settings.";
@@ -261,92 +264,9 @@ fn choice_ui(
 fn installed(families: &str) -> Option<[Arc<FontData>; 2]> {
     families.split(',').find_map(|name| {
         let name = name.trim().trim_matches(['"', '\'']).trim();
-        let regular = face(name, FW_NORMAL, None)?;
-        let bold = face(name, FW_BOLD, Some(&regular)).unwrap_or_else(|| regular.clone());
+        let regular = face(name, NORMAL, None)?;
+        let bold = face(name, BOLD, Some(&regular)).unwrap_or_else(|| regular.clone());
         Some([regular, bold])
-    })
-}
-
-/// The file of an installed font as Windows picks it for this weight. A `known` face from the
-/// same file saves reading that again.
-fn face(name: &str, weight: u32, known: Option<&Arc<FontData>>) -> Option<Arc<FontData>> {
-    unsafe extern "system" fn found(
-        _: *const LOGFONTW,
-        _: *const TEXTMETRICW,
-        _: u32,
-        found: LPARAM,
-    ) -> i32 {
-        // SAFETY: `face` waits for this call and gives it its own flag.
-        unsafe { *(found as *mut bool) = true };
-        0
-    }
-
-    let mut wanted = LOGFONTW {
-        lfWeight: weight as i32,
-        lfCharSet: DEFAULT_CHARSET,
-        lfOutPrecision: OUT_TT_ONLY_PRECIS,
-        ..Default::default()
-    };
-    let letters: Vec<u16> = name.encode_utf16().collect();
-    // Windows shows a font of its own for a name that is empty or too long.
-    if letters.is_empty() || letters.len() >= wanted.lfFaceName.len() {
-        return None;
-    }
-    wanted.lfFaceName[..letters.len()].copy_from_slice(&letters);
-    let mut exists = false;
-    // SAFETY: Every handle is checked, used only here, and given back.
-    let (file, names) = unsafe {
-        let dc = CreateCompatibleDC(null_mut());
-        if dc.is_null() {
-            return None;
-        }
-        let flag = (&raw mut exists) as LPARAM;
-        EnumFontFamiliesExW(dc, &wanted, Some(found), flag, 0);
-        let font = if exists {
-            CreateFontIndirectW(&wanted)
-        } else {
-            null_mut()
-        };
-        let mut data = (None, Vec::new());
-        if !font.is_null() {
-            let before = SelectObject(dc, font);
-            let length = |table: u32| match GetFontData(dc, table, 0, null_mut(), 0) {
-                size if size == GDI_ERROR as u32 => 0,
-                size => size,
-            };
-            let read = |table: u32, size: u32| {
-                let mut bytes = vec![0; size as usize];
-                let read = GetFontData(dc, table, 0, bytes.as_mut_ptr().cast(), size);
-                bytes.truncate(if read == size { size as usize } else { 0 });
-                bytes
-            };
-            let names = u32::from_le_bytes(*b"name");
-            let collection = u32::from_le_bytes(*b"ttcf");
-            let whole = if length(collection) > 0 {
-                collection
-            } else {
-                0
-            };
-            let size = length(whole);
-            // The start of a file lists its tables with their checksums.
-            let start = read(whole, size.min(START));
-            let same = |known: &&Arc<FontData>| {
-                known.bytes().len() == size as usize && known.bytes().starts_with(&start)
-            };
-            let file = known.filter(same).map(|known| known.font.clone());
-            let file = file.unwrap_or_else(|| Arc::new(read(whole, size)));
-            data = (Some(file), read(names, length(names)));
-            SelectObject(dc, before);
-            DeleteObject(font);
-        }
-        DeleteDC(dc);
-        data
-    };
-    let found = fonts::own(file?, &names, weight as f32)?;
-    // Windows makes the other weight from the same face when the font has none.
-    Some(match known.filter(|known| ***known == found) {
-        Some(known) => known.clone(),
-        None => found.into(),
     })
 }
 
@@ -354,6 +274,7 @@ fn face(name: &str, weight: u32, known: Option<&Arc<FontData>>) -> Option<Arc<Fo
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn an_installed_font_is_found_by_its_name() {
         let [regular, bold] = installed("No Such Font, 'segoe ui'").unwrap();
@@ -374,6 +295,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_font_in_use_is_not_read_again() {
         let root = tempfile::tempdir().unwrap();

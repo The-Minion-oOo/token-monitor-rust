@@ -1,5 +1,7 @@
 mod cards;
 mod geometry;
+#[cfg_attr(target_os = "linux", path = "unix/glass.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/glass.rs")]
 mod glass;
 mod hover;
 mod items;
@@ -894,17 +896,11 @@ mod tests {
 
     #[test]
     fn saving_after_a_failed_read_keeps_the_original_file() {
-        use std::os::windows::fs::OpenOptionsExt;
-
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("edge-dock.json");
         let saved = br#"{"enabled":true}"#;
         std::fs::write(&path, saved).unwrap();
-        let locked = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
-            .unwrap();
+        let locked = crate::platform::testing::shut(&path);
         let (sender, _) = std::sync::mpsc::channel();
         let mut dock = Dock::open(root.path(), sender.clone(), true);
         assert!(!dock.save_layout(Layout::default()));

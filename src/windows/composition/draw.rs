@@ -4,14 +4,12 @@ use super::{Mark, Part, Size, Text, Typeface};
 use crate::desktop_look::marks;
 use crate::windows::{
     appearance::Palette,
-    surface::{Canvas, Face, Font, text},
+    surface::{Face, Font, HDC, coverage},
 };
 use eframe::egui::{self, Color32};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::{HDC, SetBkMode, TRANSPARENT};
 
 /// The colour of text and bars, and how strong they are.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -695,36 +693,20 @@ fn width(font: &Font, content: &Text) -> i32 {
     font.measure_width(&content.text).unwrap_or(0).max(1)
 }
 
-/// Draws white on black, then uses the brightness as coverage.
 fn letters(picture: &mut Picture, font: &Font, content: &Text, x: i32, y: i32, look: Look) {
     let width = width(font, content) + 2;
     let height = picture.height;
-    let Some(canvas) = Canvas::new(width, height) else {
+    let Some(covers) = coverage(font, &content.text, width, height) else {
         return;
     };
-    let bounds = RECT {
-        left: 0,
-        top: 0,
-        right: width,
-        bottom: height,
-    };
-    unsafe { SetBkMode(canvas.dc, TRANSPARENT as i32) };
-    text(
-        canvas.dc,
-        font,
-        bounds,
-        &content.text,
-        Color32::WHITE,
-        false,
-    );
     let strength = if content.known {
         look.strength
     } else {
         look.track
     };
-    for (index, pixel) in canvas.pixels().as_chunks::<4>().0.iter().enumerate() {
+    for (index, cover) in covers.into_iter().enumerate() {
         let (left, top) = (index as i32 % width, index as i32 / width);
-        let cover = f32::from(pixel[1]) / 255.0;
+        let cover = f32::from(cover) / 255.0;
         picture.blend(x + left, y + top, rgb(look.ink), cover * strength);
     }
 }

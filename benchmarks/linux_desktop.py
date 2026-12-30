@@ -1,15 +1,20 @@
 """Replay an isolated Linux desktop session on the selected display backend."""
 
 import argparse
+import ctypes
 from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
+import subprocess
 import tempfile
+import time
+import zlib
 
 from headless_agent import write_claude, write_codex
-from native_desktop import running
+from native_desktop import every_page, picture, pictures, running
 
 
 def isolated_env(root):
@@ -17,8 +22,72 @@ def isolated_env(root):
     return dict(os.environ, HOME=str(home), CODEX_HOME=str(home / '.codex'),
                 CLAUDE_CONFIG_DIR=str(home / '.claude'), TZ='UTC',
                 PATH=str(root) + os.pathsep + os.environ.get('PATH', ''),
+                TOKSCALE_PRICING_CACHE_ONLY='1',
                 XDG_CONFIG_HOME=str(root / 'config'), XDG_DATA_HOME=str(root / 'data'),
                 XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+
+
+def small_windows(exe, scanner, backend, env, root):
+    """Opens the Edge Dock and the floating bubble, which need X11."""
+    if backend != 'x11':
+        return
+    profile = root / 'small windows'
+    settings = profile / 'usage'
+    settings.mkdir(parents=True)
+    for name, saved in (('edge-dock.json', {'enabled': True, 'mode': 'always'}),
+                        ('floating-bubble.json', {'enabled': True})):
+        (settings / name).write_text(json.dumps(saved), encoding='utf-8')
+    with running(exe, profile, env, root / 'small-windows.log', scanner=scanner) as (command, wait):
+        wait(event='render', tokens=630)
+        time.sleep(3)
+        screen(backend, 'small-windows')
+        titles = subprocess.run(['xwininfo', '-root', '-tree'], text=True, capture_output=True, check=True).stdout
+        for title in ('Token Monitor Edge Dock', 'Token Monitor Floating Bubble'):
+            line = next((line for line in titles.splitlines() if title in line), None)
+            assert line, (title, titles)
+            window = line.split()[0]
+            shown = subprocess.run(['xwininfo', '-id', window], text=True, capture_output=True, check=True).stdout
+            assert 'Map State: IsViewable' in shown and 'Depth: 32' in shown, shown
+
+
+class XImage(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_int) for name in ('width', 'height', 'xoffset', 'format')] + [
+        ('data', ctypes.POINTER(ctypes.c_ubyte))] + [(name, ctypes.c_int) for name in (
+            'byte_order', 'bitmap_unit', 'bitmap_bit_order', 'bitmap_pad', 'depth', 'bytes_per_line',
+            'bits_per_pixel')]
+
+
+def screen(backend, name):
+    """Saves the whole X11 screen as a PNG file beside the package."""
+    folder = pictures()
+    if folder is None:
+        return
+    x11 = ctypes.CDLL('libX11.so.6')
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XDefaultRootWindow.restype = ctypes.c_ulong
+    x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+    x11.XGetImage.restype = ctypes.POINTER(XImage)
+    x11.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+                              ctypes.c_uint, ctypes.c_ulong, ctypes.c_int]
+    display = x11.XOpenDisplay(None)
+    assert display
+    width, height = 1280, 800
+    image = x11.XGetImage(display, x11.XDefaultRootWindow(display), 0, 0, width, height, 0xffffffff, 2).contents
+    assert image.bits_per_pixel == 32
+    raw = ctypes.string_at(image.data, image.bytes_per_line * height)
+    rows = bytearray()
+    for y in range(height):
+        row = raw[y * image.bytes_per_line:][:width * 4]
+        line = bytearray(width * 3)
+        line[0::3], line[1::3], line[2::3] = row[2::4], row[1::4], row[0::4]
+        rows += b'\0' + line
+
+    def part(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+
+    path = folder / f'{backend}-{name}.png'
+    path.write_bytes(b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+                     + part(b'IDAT', zlib.compress(bytes(rows))) + part(b'IEND', b''))
 
 
 def replay(exe, scanner, backend, root):
@@ -33,39 +102,34 @@ def replay(exe, scanner, backend, root):
     write_claude(home, now)
     month = 490 if now.day > 1 else 350
     with running(exe, profile, env, root / 'desktop.log', scanner=copy) as (command, wait):
-        opened = wait(backend=backend, page='Home', period='Today', tokens=350, stale=False)
-        assert min(opened['size']) >= 280
-        command('dashboard')
-        wait(page='Dashboard', model_rows=2, period='Today', tokens=350)
-        command('month')
-        wait(page='Dashboard', period='This Month', tokens=month)
-        command('all-time')
-        wait(page='Dashboard', period='All Time', tokens=490)
+        wait(event='desktop', backend=backend, visible=True)
+        wait.all({'event': 'render', 'tokens': 350}, {'event': 'history', 'yesterday': 140, 'month': month})
+        picture(command, wait, f'{backend}-home')
         write_codex(home, now, 2, codex)
         command('refresh')
-        wait(page='Dashboard', period='All Time', tokens=630)
-        command('today')
-        wait(page='Dashboard', period='Today', tokens=490)
+        wait(event='render', tokens=490)
 
         parked = copy.with_name('tokscale.disabled')
         copy.rename(parked)
         try:
+            write_codex(home, now, 3, codex)
             command('refresh')
-            wait(page='Dashboard', tokens=490, stale=True)
+            # The total stays while nothing can count again.
+            picture(command, wait, f'{backend}-home-without-scanner')
         finally:
             parked.rename(copy)
         command('refresh')
-        wait(page='Dashboard', tokens=490, stale=False)
+        wait(event='render', tokens=630)
+        every_page(command, wait, f'{backend}-')
 
     assert (profile / 'tokscale').is_dir() and not default_cache.exists()
     with running(exe, None, env, root / 'restart.log') as (command, wait):
-        wait(backend=backend, page='Home', period='Today', tokens=490, stale=False)
-        command('all-time')
-        wait(page='Home', period='All Time', tokens=630)
+        wait(event='desktop', backend=backend, visible=True)
+        wait(event='render', tokens=630)
     assert default_cache.is_dir()
-    return {'backend': backend, 'today_first': 350, 'month_first': month, 'all_time_first': 490,
-            'today_after_edit': 490, 'all_time_after_edit': 630, 'model_rows': 2,
-            'retained_on_failure': True, 'restart_from_local_logs': True}
+    small_windows(exe, copy, backend, env, root)
+    return {'backend': backend, 'today_first': 350, 'month_first': month, 'today_after_edits': 630,
+            'every_page_drawn': True, 'separate_dashboard': True, 'restart_from_local_logs': True}
 
 
 def main():

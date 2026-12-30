@@ -356,6 +356,7 @@ pub(crate) struct ClaudeSession {
     pub opencode: String,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 /// Lists the Claude Code sessions in an OpenCode database by the scanner's rule, and
 /// whether the whole database was read.
 pub(crate) fn claude_sessions(

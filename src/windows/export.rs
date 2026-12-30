@@ -2,6 +2,8 @@ mod everything;
 mod schedule;
 
 use super::all_devices::{AllDevices, Origin};
+use super::file_picker::folder as choose_folder;
+use super::native::HWND;
 use super::{ChartDay, Period, RangeUsage, UsageView, atomic_file};
 use crate::desktop_locale::{phrase, tokens_label};
 use crate::desktop_look::rows::{button_row, card, menu_with, note};
@@ -9,7 +11,7 @@ use crate::usage::{DailyUsage, ModelUsage, Tool};
 use chrono::{NaiveDate, Utc};
 use eframe::egui::{Context, Ui};
 use everything::Everything;
-use schedule::{SELECT_FOLDER, Schedule, choose_folder};
+use schedule::{SELECT_FOLDER, Schedule};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::io;
@@ -17,7 +19,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::HWND;
 
 const WAITING: &str = "Waiting for current usage for the scheduled range.";
 const MISSING_DEVICE: &str = "The usage of another device is missing, so nothing was exported.";

@@ -1,14 +1,16 @@
 use super::appearance::Palette;
 use super::hub_receiver::{SPEND, lifetime_history_row, spend_row};
+use super::keyring_gate::Gate;
 use super::own_hub::Choices;
 use super::secret_clipboard;
+use super::system;
 use crate::desktop_locale::{self, Language, fill, phrase};
 use crate::desktop_look::rows::{self, menu, note, rule, switch_row};
 use crate::desktop_look::{Look, icons};
-use crate::dpapi;
 use crate::hub::{self, Hub, HubSettings};
 use crate::hub_client::Endpoint;
 use crate::profile_json;
+use crate::secrets;
 use eframe::egui::{self, Color32, RichText, Ui};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -17,11 +19,7 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use std::{mem, ptr, slice, str};
-use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
-use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetIpAddrTable, MIB_IPADDR_DELETED, MIB_IPADDR_DISCONNECTED, MIB_IPADDRROW_XP, MIB_IPADDRTABLE,
-};
+use std::{mem, str};
 use zeroize::Zeroizing;
 
 const SETTINGS_VERSION: u8 = 1;
@@ -110,7 +108,7 @@ impl SavedPairing {
     }
 
     fn secret(&self) -> io::Result<Zeroizing<String>> {
-        let bytes = Zeroizing::new(dpapi::unprotect(&self.protected_secret, None)?);
+        let bytes = Zeroizing::new(secrets::unprotect(&self.protected_secret, None)?);
         if bytes.len() != 26 || !bytes.iter().all(|byte| SECRET_ALPHABET.contains(byte)) {
             return Err(invalid_settings());
         }
@@ -166,7 +164,7 @@ fn https_address(typed: &str) -> Result<String, &'static str> {
 
 fn new_secret() -> io::Result<Zeroizing<String>> {
     let mut random = Zeroizing::new([0u8; 26]);
-    dpapi::random(&mut *random)?;
+    secrets::random(&mut *random)?;
     let mut secret = Zeroizing::new(String::with_capacity(random.len()));
     secret.extend(
         random
@@ -182,49 +180,11 @@ fn is_tailscale(address: Ipv4Addr) -> bool {
 }
 
 fn local_addresses() -> io::Result<Vec<Ipv4Addr>> {
-    let mut size = 0;
-    let mut result = unsafe { GetIpAddrTable(ptr::null_mut(), &mut size, 0) };
-    for _ in 0..3 {
-        if result != ERROR_INSUFFICIENT_BUFFER {
-            return Err(io::Error::from_raw_os_error(result as i32));
-        }
-        let offset = mem::offset_of!(MIB_IPADDRTABLE, table);
-        let mut bytes = vec![0u32; (size as usize).div_ceil(mem::size_of::<u32>())];
-        let table = bytes.as_mut_ptr().cast::<MIB_IPADDRTABLE>();
-        // The buffer is aligned for the table's u32 members. The API may ask
-        // for a larger buffer if the adapters change between the two calls.
-        result = unsafe { GetIpAddrTable(table, &mut size, 0) };
-        if result != 0 {
-            continue;
-        }
-        let count = bytes.first().copied().unwrap_or_default() as usize;
-        let capacity = (size as usize).saturating_sub(offset) / mem::size_of::<MIB_IPADDRROW_XP>();
-        if (size as usize) < offset
-            || count > capacity
-            || size as usize > mem::size_of_val(bytes.as_slice())
-        {
-            return Err(invalid_settings());
-        }
-        // The API returns count initialized rows after the count field.
-        let rows = unsafe {
-            slice::from_raw_parts(
-                table.cast::<u8>().add(offset).cast::<MIB_IPADDRROW_XP>(),
-                count,
-            )
-        };
-        let mut addresses: Vec<_> = rows
-            .iter()
-            .filter(|row| {
-                u32::from(row.wType) & (MIB_IPADDR_DELETED | MIB_IPADDR_DISCONNECTED) == 0
-            })
-            .map(|row| Ipv4Addr::from(row.dwAddr.to_ne_bytes()))
-            .filter(|address| !address.is_loopback() && hub::allowed_bind(*address))
-            .collect();
-        addresses.sort_unstable_by_key(|address| (!is_tailscale(*address), *address));
-        addresses.dedup();
-        return Ok(addresses);
-    }
-    Err(io::Error::from_raw_os_error(result as i32))
+    let mut addresses = system::addresses()?;
+    addresses.retain(|address| !address.is_loopback() && hub::allowed_bind(*address));
+    addresses.sort_unstable_by_key(|address| (!is_tailscale(*address), *address));
+    addresses.dedup();
+    Ok(addresses)
 }
 
 fn address_label(address: Ipv4Addr, language: Language) -> String {
@@ -270,6 +230,16 @@ pub struct AndroidSync {
     retry: Option<(Instant, Duration)>,
     revealed_secret: Option<Zeroizing<String>>,
     confirm_reset: bool,
+    waiting: Option<Waiting>,
+    gate: Gate,
+}
+
+/// What goes on once the keyring of this computer has answered.
+#[derive(Clone, Copy, PartialEq)]
+enum Waiting {
+    Resume,
+    Save,
+    Rotate,
 }
 
 impl AndroidSync {
@@ -298,6 +268,8 @@ impl AndroidSync {
             retry: None,
             revealed_secret: None,
             confirm_reset: false,
+            waiting: None,
+            gate: Gate::default(),
         };
         sync.reset_draft();
         let hub = sync.resume(RETRY_START);
@@ -334,6 +306,10 @@ impl AndroidSync {
     /// Windows signs in, so a missing address is tried again after `wait`.
     fn resume(&mut self, wait: Duration) -> Option<Hub> {
         let saved = self.saved.as_ref().filter(|saved| saved.enabled)?;
+        if !Gate::is_open() && self.waiting != Some(Waiting::Resume) {
+            self.waiting = Some(Waiting::Resume);
+            return None;
+        }
         let opened = saved.listen(self.profile());
         self.serve(opened, wait)
     }
@@ -365,6 +341,20 @@ impl AndroidSync {
 
     /// Returns true when a waiting pairing starts sharing.
     pub fn poll(&mut self, ctx: &egui::Context, hub: &mut Option<Hub>) -> bool {
+        if let Some(waiting) = self.waiting
+            && self.gate.answered(ctx, waiting != Waiting::Resume)
+        {
+            // Without the key each of these says why it can't go on.
+            let before = hub.is_some();
+            match waiting {
+                Waiting::Resume if hub.is_none() => *hub = self.resume(RETRY_START),
+                Waiting::Resume => (),
+                Waiting::Save => self.save_now(hub),
+                Waiting::Rotate => self.rotate_now(hub.as_ref()),
+            }
+            self.waiting = None;
+            return hub.is_some() != before;
+        }
         let Some((due, wait)) = self.retry else {
             return false;
         };
@@ -423,6 +413,14 @@ impl AndroidSync {
 
     /// Hosts on the address and port in the panel.
     fn save(&mut self, hub: &mut Option<Hub>) {
+        if Gate::is_open() {
+            self.save_now(hub);
+        } else {
+            self.waiting = Some(Waiting::Save);
+        }
+    }
+
+    fn save_now(&mut self, hub: &mut Option<Hub>) {
         if let Err(message) = self.start(hub) {
             self.message = Some((true, message));
         }
@@ -452,7 +450,7 @@ impl AndroidSync {
             saved.protected_secret.clone()
         } else {
             let secret = new_secret().map_err(|_| "Could not generate a pairing secret.")?;
-            dpapi::protect(secret.as_bytes(), None)
+            secrets::protect(secret.as_bytes(), None)
                 .map_err(|_| "Windows could not protect the pairing secret.")?
         };
         self.tried_port = port;
@@ -534,13 +532,20 @@ impl AndroidSync {
         Ok(())
     }
 
+    fn rotate_now(&mut self, hub: Option<&Hub>) {
+        self.message = Some(match self.rotate(hub) {
+            Ok(()) => (false, "Shared secret regenerated."),
+            Err(message) => (true, message),
+        });
+    }
+
     fn rotate(&mut self, hub: Option<&Hub>) -> Result<(), &'static str> {
         let saved = self
             .saved
             .as_mut()
             .ok_or("Host the hub to set up a secret first.")?;
         let secret = new_secret().map_err(|_| "Could not generate a pairing secret.")?;
-        let protected = dpapi::protect(secret.as_bytes(), None)
+        let protected = secrets::protect(secret.as_bytes(), None)
             .map_err(|_| "Windows could not protect the pairing secret.")?;
         let previous = mem::replace(&mut saved.protected_secret, protected);
         if saved.save(&self.path).is_err() {
@@ -812,7 +817,7 @@ impl AndroidSync {
             } else if toggle || copy {
                 match saved.secret() {
                     Ok(secret) if copy => {
-                        if secret_clipboard::copy(&secret).is_err() {
+                        if secret_clipboard::copy(ui.ctx(), &secret).is_err() {
                             self.message = Some((true, "Could not copy the secret. Try again."));
                         }
                     }
@@ -837,10 +842,11 @@ impl AndroidSync {
             ));
             ui.horizontal_wrapped(|ui| {
                 if ui.button(phrase(ui, "Regenerate secret")).clicked() {
-                    self.message = Some(match self.rotate(hub) {
-                        Ok(()) => (false, "Shared secret regenerated."),
-                        Err(message) => (true, message),
-                    });
+                    if Gate::is_open() {
+                        self.rotate_now(hub);
+                    } else {
+                        self.waiting = Some(Waiting::Rotate);
+                    }
                 }
                 if ui.button(phrase(ui, "Cancel")).clicked() {
                     self.confirm_reset = false;
@@ -920,6 +926,14 @@ mod tests {
             let _ = fs::remove_file(self.0.join("android-sync.tmp"));
             let _ = fs::remove_dir(&self.0);
         }
+    }
+
+    /// A second loopback address stands in for a LAN one. A Mac only has the first.
+    fn second_address() -> Ipv4Addr {
+        let own = system::addresses().unwrap_or_default();
+        let own = own.into_iter().find(|address| !address.is_loopback());
+        own.filter(|_| cfg!(target_os = "macos"))
+            .unwrap_or(Ipv4Addr::new(127, 0, 0, 2))
     }
 
     #[test]
@@ -1061,7 +1075,7 @@ mod tests {
             version: SETTINGS_VERSION,
             enabled,
             address: SocketAddrV4::new(ip, port),
-            protected_secret: dpapi::protect(new_secret().unwrap().as_bytes(), None).unwrap(),
+            protected_secret: secrets::protect(new_secret().unwrap().as_bytes(), None).unwrap(),
             accept_titles: false,
             share_spend: false,
             share_lifetime_history: false,
@@ -1076,8 +1090,7 @@ mod tests {
     fn choosing_host_never_reopens_a_wider_address_and_a_blank_port_is_forgotten() {
         let profile = profile();
         let path = profile.0.join("android-sync.json");
-        // A second loopback address stands in for a LAN one.
-        let wider = Ipv4Addr::new(127, 0, 0, 2);
+        let wider = second_address();
         let port = free_port();
         pairing(false, wider, port).save(&path).unwrap();
         let (mut sync, mut hub) = AndroidSync::open(&profile.0);
@@ -1151,8 +1164,7 @@ mod tests {
 
         let profile = profile();
         let path = profile.0.join("android-sync.json");
-        // A second loopback address stands in for a LAN one.
-        let wider = Ipv4Addr::new(127, 0, 0, 2);
+        let wider = second_address();
         let port = free_port();
         pairing(true, wider, port).save(&path).unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains("https"));
@@ -1235,11 +1247,8 @@ mod tests {
 
         let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let busy = taken.local_addr().unwrap().port();
-        let same_port = TcpListener::bind((Ipv4Addr::new(127, 0, 0, 3), port)).unwrap();
-        for (ip, port) in [
-            (Ipv4Addr::LOCALHOST, busy),
-            (Ipv4Addr::new(127, 0, 0, 3), port),
-        ] {
+        let same_port = TcpListener::bind((second_address(), port)).unwrap();
+        for (ip, port) in [(Ipv4Addr::LOCALHOST, busy), (second_address(), port)] {
             sync.address = Some(ip);
             sync.port = port.to_string();
             sync.save(&mut hub);
@@ -1257,23 +1266,18 @@ mod tests {
 
         sync.save(&mut hub);
         let moved = hub.as_ref().unwrap().address;
-        assert_eq!(moved, (Ipv4Addr::new(127, 0, 0, 3), port).into());
+        assert_eq!(moved, (second_address(), port).into());
         assert!(answers(moved) && !answers(first) && sync.message.is_none());
     }
 
     #[test]
     fn settings_in_use_at_startup_keep_their_secret_and_damaged_ones_are_set_aside() {
-        use std::os::windows::fs::OpenOptionsExt;
-
         let profile = profile();
         let path = profile.0.join("android-sync.json");
         let port = free_port();
         let original = pairing(true, Ipv4Addr::LOCALHOST, port);
         original.save(&path).unwrap();
-        let lock = || {
-            let mut options = fs::OpenOptions::new();
-            options.read(true).share_mode(0).open(&path).unwrap()
-        };
+        let lock = || crate::platform::testing::shut(&path);
         let locked = lock();
         let (mut sync, mut hub) = AndroidSync::open(&profile.0);
         sync.host(&mut hub);
@@ -1311,7 +1315,7 @@ mod tests {
     fn title_permission_starts_off_for_older_files_and_survives_a_restart() {
         let profile = profile();
         let path = profile.0.join("android-sync.json");
-        let secret = dpapi::protect(new_secret().unwrap().as_bytes(), None).unwrap();
+        let secret = secrets::protect(new_secret().unwrap().as_bytes(), None).unwrap();
         let older = serde_json::json!({
             "version": 1, "enabled": false, "address": "127.0.0.1:17324",
             "protected_secret": secret,

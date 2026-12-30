@@ -358,7 +358,6 @@ fn path_key(path: &Path, running: &RunningDistributions) -> Option<(PathBuf, Pat
     Some((key, path))
 }
 
-#[cfg(windows)]
 fn plain_windows_path(path: &Path) -> std::borrow::Cow<'_, Path> {
     use std::borrow::Cow;
     use std::path::{Component, Prefix};
@@ -374,9 +373,7 @@ fn plain_windows_path(path: &Path) -> std::borrow::Cow<'_, Path> {
 }
 
 fn same_folder(first: &Path, second: &Path) -> bool {
-    #[cfg(windows)]
     let (plain_first, plain_second) = (plain_windows_path(first), plain_windows_path(second));
-    #[cfg(windows)]
     let (first, second) = (plain_first.as_ref(), plain_second.as_ref());
 
     if first == second

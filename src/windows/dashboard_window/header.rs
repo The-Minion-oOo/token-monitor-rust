@@ -292,10 +292,14 @@ pub(super) fn draw(
     } else {
         ctx.input(|input| input.viewport().native_pixels_per_point)
             .map(|native_scale| {
+                let bottom = row.bottom() + row.top() - viewport.top();
+                let controls = [bounds.dates.union(bounds.panes), bounds.actions, device];
+                let mode = content.preferences.display_mode;
+                dashboard_display_mode::drag(ctx, mode, viewport.with_max_y(bottom), controls);
                 dashboard_display_mode::Caption::new(
                     viewport,
-                    row.bottom() + row.top() - viewport.top(),
-                    [bounds.dates.union(bounds.panes), bounds.actions, device],
+                    bottom,
+                    controls,
                     ctx.pixels_per_point(),
                     (native_scale * 96.0).round() as u32,
                 )

@@ -4,7 +4,7 @@ use arboard::{Clipboard, Error, SetExtWindows};
 
 /// Puts `secret` on the clipboard for one paste elsewhere. Windows keeps it out
 /// of the clipboard history and doesn't sync it to other devices.
-pub fn copy(secret: &str) -> Result<(), Error> {
+pub fn copy(_ctx: &eframe::egui::Context, secret: &str) -> Result<(), Error> {
     let mut clipboard = Clipboard::new()?;
     let result = clipboard
         .set()

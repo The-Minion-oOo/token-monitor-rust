@@ -1,11 +1,8 @@
-#[cfg(windows)]
 use crate::atomic_file;
 use serde::{Serialize, de::DeserializeOwned};
 #[cfg(desktop)]
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
-#[cfg(not(windows))]
-use std::io::Write;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -42,7 +39,15 @@ pub(crate) fn lock_directory(path: &Path, name: &str) -> io::Result<DirectoryLoc
 
 pub(crate) fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match read_limited(path, FILE_LIMIT) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        // Unix has a word of its own for a file in the place of a folder.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(T::default())
+        }
         result => result,
     }
 }
@@ -241,19 +246,7 @@ pub(crate) fn write_bytes(path: &Path, bytes: Vec<u8>, limit: u64) -> io::Result
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    #[cfg(windows)]
-    {
-        atomic_file::write(path, &bytes)
-    }
-    #[cfg(not(windows))]
-    {
-        let directory = path.parent().unwrap_or_else(|| Path::new("."));
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        file.write_all(&bytes)?;
-        file.as_file().sync_all()?;
-        file.persist(path)?;
-        Ok(())
-    }
+    atomic_file::write(path, &bytes)
 }
 
 /// Settings that are saved as soon as one of them changes.

@@ -1,5 +1,4 @@
 // macOS and Linux use only a part of this so far. Windows builds still name what nothing uses.
-#![cfg_attr(all(desktop, not(windows)), allow(dead_code, unused_imports))]
 
 mod agent;
 mod calendar;
@@ -35,21 +34,16 @@ mod desktop_plugins;
 mod desktop_status;
 #[cfg(desktop)]
 mod desktop_ui;
-#[cfg(all(desktop, any(not(windows), test)))]
-#[cfg_attr(windows, allow(dead_code))]
-mod desktop_usage;
 #[cfg(desktop)]
 mod discord_presence;
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(desktop)]
 mod edge_geometry;
 #[cfg(any(target_os = "macos", test))]
 mod icloud_device;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(all(desktop, any(target_os = "macos", test)))]
 mod icloud_subscriptions;
 #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(any(target_os = "macos", test))]
 mod notch_geometry;
 #[cfg(desktop)]
@@ -60,6 +54,8 @@ mod platform;
 mod screen_geometry;
 #[cfg(any(desktop, test))]
 mod session_activity;
+#[cfg(all(desktop, not(windows)))]
+mod small_app;
 #[cfg_attr(
     not(any(
         target_os = "macos",
@@ -70,7 +66,7 @@ mod session_activity;
 )]
 mod source_stamp;
 
-#[cfg(windows)]
+#[cfg_attr(not(desktop), allow(dead_code))]
 #[path = "windows/atomic_file.rs"]
 mod atomic_file;
 #[cfg(desktop)]
@@ -83,6 +79,11 @@ mod history;
 mod hub_client;
 #[cfg(all(desktop, not(windows)))]
 mod keyring;
+/// What encrypts a secret before it is saved: Windows itself, or a key from the keyring.
+#[cfg(windows)]
+use dpapi as secrets;
+#[cfg(all(desktop, not(windows)))]
+use keyring as secrets;
 #[cfg(desktop)]
 mod live_rate;
 #[cfg(desktop)]
@@ -97,11 +98,7 @@ mod transcripts;
 mod tray_quota;
 #[cfg(desktop)]
 mod usage;
-#[cfg(windows)]
-mod windows;
-/// The limits of the Windows app. macOS and Linux build nothing else of it yet.
-#[cfg(all(desktop, not(windows)))]
-#[path = "windows/limits_only.rs"]
+#[cfg(desktop)]
 mod windows;
 
 #[cfg(desktop)]
@@ -109,13 +106,7 @@ pub fn run_desktop() -> eframe::Result {
     if let Some(result) = desktop_import::command() {
         return result.map_err(|error| eframe::Error::AppCreation(Box::new(error)));
     }
-    #[cfg(windows)]
-    let result = windows::run();
-    #[cfg(target_os = "macos")]
-    let result = macos::run();
-    #[cfg(target_os = "linux")]
-    let result = linux::run();
-    result
+    windows::run()
 }
 
 pub use output::warn;

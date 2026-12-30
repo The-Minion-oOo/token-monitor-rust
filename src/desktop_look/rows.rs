@@ -1611,7 +1611,7 @@ pub(crate) fn clicked_all<T>(names: &[&str], mut add: impl FnMut(&mut Ui) -> T) 
 }
 
 /// The labels drawn by a settings panel and whether each one is enabled.
-#[cfg(all(test, windows))]
+#[cfg(all(test, desktop))]
 pub(crate) fn drawn<R>(
     mut panel: impl FnMut(&mut Ui) -> R,
 ) -> std::collections::BTreeMap<String, bool> {

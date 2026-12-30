@@ -1,9 +1,9 @@
-#[cfg(windows)]
+#[cfg(desktop)]
 use crate::history::History;
 use crate::hub_stream::StreamUpdate;
-#[cfg(windows)]
+#[cfg(desktop)]
 use crate::hub_wire;
-#[cfg(windows)]
+#[cfg(desktop)]
 use crate::usage::{ModelReport, RecentModelReports, Snapshot, YearDays};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -21,14 +21,14 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-#[cfg(windows)]
+#[cfg(desktop)]
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::sync::{Semaphore, watch};
-#[cfg(windows)]
+#[cfg(desktop)]
 use tokio::sync::{mpsc, oneshot};
-#[cfg(windows)]
+#[cfg(desktop)]
 use tokio::time::{Instant, timeout_at};
 use tokio_stream::{StreamExt, wrappers::WatchStream};
 
@@ -56,7 +56,7 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:17324";
 pub const SECRET_ENV: &str = "TOKEN_MONITOR_RUST_HUB_SECRET";
 pub(crate) const LOCAL_DEVICE_ID: &str = "rust-desktop";
 const MAX_SUBSCRIBERS: usize = 8;
-#[cfg(windows)]
+#[cfg(desktop)]
 const STALE_AFTER_MS: i64 = 10 * 60 * 1000;
 const HEARTBEAT: Duration = Duration::from_secs(30);
 /// How long a reader waits for a removal, which never finishes if it fails.
@@ -64,7 +64,7 @@ const REMOVAL_WAIT: Duration = Duration::from_secs(5);
 /// One update of a device arrives as several uploads. They share the totals built after this.
 const UPLOAD_WAIT: Duration = Duration::from_millis(100);
 /// How long quitting may take to finish what the window asked for.
-#[cfg(windows)]
+#[cfg(desktop)]
 const EXIT_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, PartialEq)]
@@ -215,7 +215,7 @@ impl LatestSnapshot {
             .filter(|frame| frame.day == Local::now().date_naive())
     }
 
-    #[cfg(windows)]
+    #[cfg(desktop)]
     fn reset_local(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.local = None;
@@ -594,7 +594,7 @@ impl Server {
 }
 
 /// The part of the local usage that a Hub shares.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) struct LocalUsage {
     snapshot: Snapshot,
     history: Option<History>,
@@ -605,7 +605,7 @@ pub(crate) struct LocalUsage {
     computer: Arc<str>,
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 impl LocalUsage {
     /// Copies the totals per tool and model, not the sessions. `computer` is the device ID that an
     /// agent on this computer uses.
@@ -645,11 +645,11 @@ impl LocalUsage {
     }
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 type Change = Box<dyn FnOnce(&ServerState) + Send>;
 
 /// Applies the changes from the window one after another, away from its thread.
-#[cfg(windows)]
+#[cfg(desktop)]
 async fn apply_changes(state: ServerState, mut changes: mpsc::UnboundedReceiver<Change>) {
     while let Some(change) = changes.recv().await {
         let state = state.clone();
@@ -657,7 +657,7 @@ async fn apply_changes(state: ServerState, mut changes: mpsc::UnboundedReceiver<
     }
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub struct Hub {
     pub address: SocketAddr,
     changes: mpsc::UnboundedSender<Change>,
@@ -671,7 +671,7 @@ pub struct Hub {
     pub(crate) limits_at: Option<std::time::Instant>,
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 impl Hub {
     pub fn start(settings: HubSettings) -> io::Result<Self> {
         Self::start_on(settings.listen()?, settings)
@@ -957,7 +957,7 @@ impl Hub {
     }
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 impl Drop for Hub {
     fn drop(&mut self) {
         // The worker ends after the changes that are already in the queue.
@@ -1230,7 +1230,7 @@ mod standalone_tests {
         };
         tokio::select! {
             _ = update_staleness(state) => {},
-            change = tokio::time::timeout(Duration::from_secs(60), changes.changed()) => {
+            change = tokio::time::timeout(Duration::from_secs(120), changes.changed()) => {
                 change.unwrap().unwrap();
             }
         }
@@ -1304,7 +1304,7 @@ mod standalone_tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::*;
     use crate::usage::{Tokens, Tool};

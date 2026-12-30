@@ -623,3 +623,93 @@ fn a_typed_account_name_never_reaches_the_hub() {
     assert_eq!(names(&sent[0]), ["", "theirs", "Z.ai"]);
     assert_eq!(sent[0][0]["binding"]["accountKey"], "sha256:a");
 }
+
+/// A folder that iCloud Drive shows to two Macs.
+struct Drive(std::path::PathBuf);
+
+impl crate::icloud_subscriptions::Folder for Drive {
+    fn names(&self) -> std::io::Result<Vec<String>> {
+        let entries = fs::read_dir(&self.0)?;
+        Ok(entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect())
+    }
+
+    fn read(&self, name: &str) -> std::io::Result<Vec<u8>> {
+        fs::read(self.0.join(name))
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        fs::write(self.0.join(name), bytes)
+    }
+}
+
+#[test]
+fn two_macs_share_their_list_through_a_folder() {
+    use crate::icloud_subscriptions::{ICLOUD, Subscriptions};
+
+    let folders = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let [drive, one, two] = folders.each_ref().map(|folder| folder.path());
+    let drive = Drive(drive.into());
+    fs::write(
+        one.join("billing.json"),
+        json!({"version": 2, "updatedAt": "", "subscriptions": [plan("mine", 100)]}).to_string(),
+    )
+    .unwrap();
+    let mac = |profile: &Path, writer| {
+        let mut billing = Billing::open(profile);
+        // Sharing has a switch of its own there.
+        billing.agree(ICLOUD);
+        (billing, RefCell::new(Subscriptions::new(profile, writer)))
+    };
+    let (mut first, mut second) = (mac(one, "mac-1"), mac(two, "mac-2"));
+    let settle = |(billing, app): &mut (Billing, RefCell<Subscriptions>)| {
+        for _ in 0..4 {
+            let look = app.borrow_mut().look(&drive);
+            if !look.lost.is_empty() {
+                assert!(billing.keep_lost(ICLOUD, &look.lost));
+                app.borrow_mut().kept(&look.lost);
+            }
+            let mut link = link(ICLOUD, &look.version).unwrap();
+            link.online = look.readable;
+            billing.sync(Some(link), &Context::default(), |exchange| {
+                app.borrow_mut().exchange(&drive, exchange);
+                true
+            });
+        }
+    };
+    settle(&mut first);
+    settle(&mut second);
+    assert_eq!(ids(second.0.records()), ["mine"]);
+
+    // An edit and a deletion on the second Mac reach the first one.
+    let shown = second.0.records()[0].clone();
+    let mut edited = shown.clone();
+    edited.note = "Edited".into();
+    assert_eq!(second.0.put(Some(&shown), edited, false), Ok(Saved::Sent));
+    settle(&mut second);
+    settle(&mut first);
+    assert_eq!(first.0.records()[0].note, "Edited");
+    assert!(first.0.set_aside().is_empty());
+    let shown = first.0.records()[0].clone();
+    assert_eq!(first.0.delete(&shown), Ok(Saved::Sent));
+    settle(&mut first);
+    settle(&mut second);
+    // Nothing says that the first Mac knew the edit, so the second one asks before it is gone.
+    assert!(second.0.records().is_empty());
+    assert_eq!(ids(second.0.set_aside()), ["mine"]);
+    second.0.discard().unwrap();
+    settle(&mut second);
+    assert!(second.0.set_aside().is_empty());
+
+    // A record that the list lost waits for a decision, also after a restart.
+    let lost = [plan("lost", 200)];
+    assert!(first.0.keep_lost(ICLOUD, &lost));
+    let mut first = mac(one, "mac-1");
+    settle(&mut first);
+    assert_eq!(ids(first.0.set_aside()), ["lost"]);
+    first.0.adopt().unwrap();
+    settle(&mut first);
+    settle(&mut second);
+    assert_eq!(ids(second.0.records()), ["lost"]);
+}

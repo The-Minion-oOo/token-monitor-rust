@@ -3,7 +3,7 @@ use super::{
     appearance::Palette,
     chrome::{Chrome, WindowMode},
     composition::{self, Drawn, Look, Part, Reader, Typing},
-    currency, dashboard_backdrop, dispatch, edge_dock,
+    currency, dispatch, edge_dock,
     limit_readings::{self, Provider, Quota},
     limit_settings, ordered_rows, profile_json,
     surface::Rect,
@@ -16,6 +16,9 @@ use crate::edge_geometry::Edge;
 use crate::usage::Tool;
 use chrono::Utc;
 use eframe::egui::{Context, Ui};
+#[cfg(target_os = "linux")]
+use native::tray_icon;
+use native::{icon_size, light_taskbar, notify};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::fmt::Write;
@@ -28,14 +31,10 @@ use tray_icon::menu::{
     Submenu,
 };
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-use windows_sys::Win32::UI::Shell::{
-    NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SM_CXSMICON};
-use windows_sys::w;
+
+#[cfg_attr(target_os = "linux", path = "unix/tray.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/tray.rs")]
+mod native;
 
 const TOOLTIP_LENGTH: usize = 127;
 const UNREADABLE: &str = "Could not read saved tray layout.";
@@ -257,6 +256,31 @@ impl Layout {
             rows.push(row);
         }
         rows
+    }
+
+    /// The short text beside the icon in the menu bar of a Mac.
+    #[cfg(any(target_os = "macos", test))]
+    fn title(
+        self,
+        compact: crate::desktop_ui::Compact,
+        usage: &RangeUsage<'_>,
+        currency: currency::Display,
+    ) -> String {
+        if !self.shows_usage() || self.by_tool {
+            return String::new();
+        }
+        let tokens = usage.tokens();
+        let count = tokens.map(|tokens| compact.tray_count(tokens));
+        let price = usage.pricing.map(crate::usage::ModelReport::pricing_totals);
+        let cost = tokens.zip(price).map(|(tokens, (usd, unpriced))| {
+            currency.localized_cost(compact.language, usd, tokens, unpriced)
+        });
+        let wanted = [(self.tokens, count), (self.cost, cost)];
+        let shown = wanted.into_iter().filter(|(wanted, _)| *wanted);
+        shown
+            .map(|(_, text)| text.unwrap_or_else(|| "—".to_owned()))
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     fn usage_row(
@@ -570,19 +594,38 @@ impl Label {
     }
 }
 
+/// A menu inside the menu. macOS makes them only on the main thread, where no test runs, so its
+/// tests go without.
+struct Group(Option<Submenu>);
+
+impl Group {
+    fn new(text: &str) -> Self {
+        let made = cfg!(not(all(test, target_os = "macos")));
+        Self(made.then(|| Submenu::new(text, true)))
+    }
+
+    fn append(&self, item: &dyn IsMenuItem) -> tray_icon::menu::Result<()> {
+        self.0.as_ref().map_or(Ok(()), |menu| menu.append(item))
+    }
+
+    fn join(&self, menu: &Menu) -> tray_icon::menu::Result<()> {
+        self.0.as_ref().map_or(Ok(()), |own| menu.append(own))
+    }
+}
+
 struct MenuCommands {
     labels: Vec<(MenuItemKind, Label)>,
     refresh: MenuItem,
-    views: Submenu,
+    views: Group,
     /// Shown for a season, with the year.
     dashboard: MenuItem,
     recap: (MenuItem, Option<i32>),
-    display: Submenu,
+    display: Group,
     displays: Vec<CheckMenuItem>,
-    window: Submenu,
+    window: Group,
     /// `None` is the tray-only window.
     window_checks: Vec<(CheckMenuItem, Option<WindowMode>)>,
-    dock: Submenu,
+    dock: Group,
     dock_checks: Vec<(CheckMenuItem, edge_dock::Shortcut)>,
     version: MenuItem,
     settings: MenuItem,
@@ -647,8 +690,8 @@ impl MenuCommands {
             item(Page(Text::Status), || Action::ProviderStatus),
         ];
         let mut submenu = |label: Label| {
-            let menu = Submenu::new(label.text(Language::English), true);
-            labels.push((menu.kind(), label));
+            let menu = Group::new(label.text(Language::English));
+            labels.extend(menu.0.as_ref().map(|menu| (menu.kind(), label)));
             menu
         };
         let mut commands = Self {
@@ -672,7 +715,7 @@ impl MenuCommands {
         for page in &pages {
             commands.views.append(page)?;
         }
-        let mut check = |menu: &Submenu, label, action| {
+        let mut check = |menu: &Group, label, action| {
             let check = CheckMenuItem::new(label, true, false, None);
             menu.append(&check)?;
             callbacks.push((check.id().clone(), action));
@@ -779,15 +822,17 @@ impl MenuCommands {
     fn menu(&self, rows: &[MenuItem]) -> tray_icon::menu::Result<Menu> {
         let menu = Menu::new();
         menu.append(&self.refresh)?;
-        menu.append(&self.views)?;
+        self.views.join(&menu)?;
         menu.append(&self.dashboard)?;
         if self.recap.1.is_some() {
             menu.append(&self.recap.0)?;
         }
         menu.append(&PredefinedMenuItem::separator())?;
-        menu.append(&self.display)?;
-        menu.append(&self.window)?;
-        menu.append(&self.dock)?;
+        self.display.join(&menu)?;
+        self.window.join(&menu)?;
+        if crate::windows::system::has_small_windows() {
+            self.dock.join(&menu)?;
+        }
         menu.append(&PredefinedMenuItem::separator())?;
         for row in rows {
             menu.append(row)?;
@@ -834,41 +879,40 @@ impl Image {
         }
         self.retry = None;
         self.shown = wanted;
-        let Some(picture) = composition::fit(parts, size, look) else {
+        // Only the menu bar of a Mac has room for a wide picture.
+        let picture = if cfg!(target_os = "macos") {
+            composition::picture(parts, size, look)
+        } else {
+            composition::fit(parts, size, look)
+        };
+        let Some(picture) = picture else {
             return app_icon(size, look.ink == eframe::egui::Color32::BLACK).ok();
         };
-        let side = picture.width as u32;
-        Icon::from_rgba(picture.pixels.into_flattened(), side, side).ok()
+        let (width, height) = (picture.width as u32, picture.height as u32);
+        Icon::from_rgba(picture.pixels.into_flattened(), width, height).ok()
     }
 }
 
 fn app_icon(size: i32, light: bool) -> Result<Icon, tray_icon::BadIcon> {
-    Icon::from_rgba(
-        marks::app_icon(size as u16, light),
-        size as u32,
-        size as u32,
-    )
-}
-
-fn light_taskbar() -> bool {
-    dashboard_backdrop::theme_choice(w!("SystemUsesLightTheme")) == Some(1)
+    // The icons in the menu bar of a Mac have no tile.
+    #[cfg(target_os = "macos")]
+    let pixels = {
+        use eframe::egui::Color32;
+        let ink = if light {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        marks::sign_icon(size as u16, ink)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let pixels = marks::app_icon(size as u16, light);
+    Icon::from_rgba(pixels, size as u32, size as u32)
 }
 
 /// The taskbar's colours and its icon size in pixels.
 fn taskbar(palette: Palette) -> (Look, i32) {
     (Look::on_taskbar(palette, light_taskbar()), icon_size())
-}
-
-fn icon_size() -> i32 {
-    let size = unsafe {
-        let taskbar = FindWindowW(w!("Shell_TrayWnd"), std::ptr::null());
-        let dpi = match GetDpiForWindow(taskbar) {
-            0 => 96,
-            dpi => dpi,
-        };
-        GetSystemMetricsForDpi(SM_CXSMICON, dpi)
-    };
-    size.clamp(16, 64)
 }
 
 pub(super) struct Surface {
@@ -891,6 +935,8 @@ pub(super) struct Surface {
     tooltip_retry: Option<Instant>,
     dirty: bool,
     pub(super) rows: Vec<String>,
+    #[cfg(target_os = "macos")]
+    title: String,
 }
 
 impl Surface {
@@ -916,6 +962,11 @@ impl Surface {
         };
         if let Some(icon) = icon.as_ref().filter(|_| !settings.presence.show_icon) {
             let _ = icon.set_visible(false);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let window = ctx.clone();
+            tray_icon::on_panel_change(move || window.request_repaint());
         }
         let menu_ctx = ctx.clone();
         let menu_sender = sender.clone();
@@ -953,6 +1004,8 @@ impl Surface {
             tooltip_retry: None,
             dirty: true,
             rows: Vec::new(),
+            #[cfg(target_os = "macos")]
+            title: String::new(),
         })
     }
 
@@ -960,14 +1013,14 @@ impl Surface {
         self.icon.as_ref().and_then(TrayIcon::rect).is_some()
     }
 
+    /// Whether no panel of the desktop shows the icon, although it should be there.
+    pub(super) fn is_missing(&self) -> bool {
+        self.icon.as_ref().is_some_and(native::is_missing)
+    }
+
     /// The icon's place on the screen, in physical pixels.
     pub(super) fn icon_bounds(&self) -> Option<Rect> {
-        self.icon.as_ref()?.rect().map(|bounds| Rect {
-            x: bounds.position.x as i32,
-            y: bounds.position.y as i32,
-            width: bounds.size.width as i32,
-            height: bounds.size.height as i32,
-        })
+        native::bounds(self.icon.as_ref()?)
     }
 
     pub(super) fn presence(&self) -> Presence {
@@ -996,7 +1049,7 @@ impl Surface {
             && let Some(icon) = &self.icon
         {
             let title = language.phrase("Refresh failed");
-            notify(icon.window_handle(), title, language.phrase(error), true);
+            notify(icon, title, language.phrase(error), true);
         }
     }
 
@@ -1007,7 +1060,7 @@ impl Surface {
 
     pub(super) fn notify(&self, title: &str, text: &str, warning: bool) {
         if let Some(icon) = self.icon.as_ref().filter(|_| self.notifies()) {
-            notify(icon.window_handle(), title, text, warning);
+            notify(icon, title, text, warning);
         }
     }
 
@@ -1176,6 +1229,14 @@ impl Surface {
         self.dirty = false;
         self.last_style = Some(style);
         let usage = facts.usage.for_period(layout.period);
+        #[cfg(target_os = "macos")]
+        {
+            let title = layout.title(facts.compact, &usage, currency);
+            if let Some(icon) = self.icon.as_ref().filter(|_| self.title != title) {
+                icon.set_title((!title.is_empty()).then_some(&title));
+                self.title = title;
+            }
+        }
         let mut rows = layout.readouts(language, usage, currency, quota, style.show_used);
         let (parts, next) = resolved.map_or((Vec::new(), None), |resolved| {
             rows.extend(resolved.rows);
@@ -1229,11 +1290,14 @@ impl Surface {
                 .iter()
                 .map(|row| MenuItem::new(row, false, None))
                 .collect();
-            let Ok(menu) = self.commands.menu(&readouts) else {
-                return false;
-            };
-            if let Some(icon) = &self.icon {
-                icon.set_menu(Some(Box::new(menu)));
+            // macOS makes menus only on the main thread, where no test runs.
+            if cfg!(not(all(test, target_os = "macos"))) {
+                let Ok(menu) = self.commands.menu(&readouts) else {
+                    return false;
+                };
+                if let Some(icon) = &self.icon {
+                    icon.set_menu(Some(Box::new(menu)));
+                }
             }
             self.readouts = readouts;
         } else {
@@ -1256,43 +1320,6 @@ impl Surface {
         let failed = !icon.is_none_or(shown);
         self.tooltip_retry = failed.then(|| Instant::now() + Duration::from_secs(5));
     }
-}
-
-/// Shows a notification from the tray icon of this window.
-fn notify(window: HWND, title: &str, text: &str, warning: bool) {
-    let kind = if warning { NIIF_WARNING } else { NIIF_INFO };
-    let mut data = NOTIFYICONDATAW {
-        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: window,
-        uFlags: NIF_INFO,
-        dwInfoFlags: kind | NIIF_RESPECT_QUIET_TIME,
-        ..Default::default()
-    };
-    write_text(&mut data.szInfoTitle, title);
-    write_text(&mut data.szInfo, text);
-    // tray-icon numbers its icons from 1 and doesn't tell the number. The app makes a single
-    // icon when it starts, which keeps its number while it is hidden and when Explorer starts
-    // again, so the first few are enough. Windows only takes the one that belongs to this window.
-    for id in 1..=8 {
-        data.uID = id;
-        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } != 0 {
-            break;
-        }
-    }
-}
-
-/// Writes as many whole characters as fit before the final zero.
-fn write_text(space: &mut [u16], text: &str) {
-    let mut at = 0;
-    for letter in text.chars() {
-        let end = at + letter.len_utf16();
-        if end >= space.len() {
-            break;
-        }
-        letter.encode_utf16(&mut space[at..end]);
-        at = end;
-    }
-    space[at..].fill(0);
 }
 
 fn window_settings(ui: &mut Ui, presence: &mut Presence, chrome: &mut Chrome) {
@@ -1385,6 +1412,7 @@ mod tests {
         assert!(tooltip(&tray.rows).contains("All devices"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn replacing_readout_rows_keeps_the_native_views_and_routes() {
         use tray_icon::menu::{ContextMenu, MenuItemKind};
@@ -1439,7 +1467,7 @@ mod tests {
         assert_eq!(version, format!("Version {}", env!("CARGO_PKG_VERSION")));
 
         let mut names = Vec::new();
-        for item in commands.views.items() {
+        for item in commands.views.0.as_ref().unwrap().items() {
             let MenuItemKind::MenuItem(item) = item else {
                 panic!("Expected a working tray command");
             };
@@ -1469,6 +1497,7 @@ mod tests {
     }
 
     /// The texts of a native menu from top to bottom, with their IDs and checks.
+    #[cfg(windows)]
     fn entries(
         menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
     ) -> Vec<(String, u32, bool)> {
@@ -1497,6 +1526,7 @@ mod tests {
         found
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_refresh_from_the_menu_shows_there_and_only_its_failure_is_reported() {
         use tray_icon::menu::ContextMenu;
@@ -1545,17 +1575,7 @@ mod tests {
         assert_eq!(tray.settle(6, Some("Offline")), None);
     }
 
-    #[test]
-    fn a_long_notification_ends_with_a_whole_character() {
-        let mut space = [7; 6];
-        write_text(&mut space, "abcd🦀");
-        assert_eq!(String::from_utf16_lossy(&space), "abcd\0\0");
-        write_text(&mut space, "abc🦀d");
-        assert_eq!(String::from_utf16_lossy(&space), "abc🦀\0");
-        write_text(&mut space, "é");
-        assert_eq!(String::from_utf16_lossy(&space), "é\0\0\0\0\0");
-    }
-
+    #[cfg(windows)]
     #[test]
     fn the_menu_follows_the_language_and_keeps_its_commands_and_checks() {
         use tray_icon::menu::ContextMenu;
@@ -1629,6 +1649,7 @@ mod tests {
         assert_eq!(update(Language::English, false).0, english);
     }
 
+    #[cfg(windows)]
     #[test]
     fn native_display_menu_routes_and_restores_the_saved_selection() {
         use tray_icon::menu::ContextMenu;
@@ -1698,6 +1719,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn window_presentation_menu_keeps_native_ids_and_follows_the_saved_mode() {
         use tray_icon::menu::ContextMenu;
@@ -1755,6 +1777,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn dock_menu_commands_keep_native_ids_and_follow_the_saved_layout() {
         use edge_dock::{Shortcut, Visibility};
@@ -1923,6 +1946,7 @@ mod tests {
         );
         assert!(image.next(&[], (light, 20)).is_none());
 
+        #[cfg(windows)]
         let before = crate::windows::surface::tests::handles();
         let mut held = None;
         for index in 0..300 {
@@ -1930,8 +1954,10 @@ mod tests {
             held = image.next(next, (dark, 16));
             assert!(held.is_some());
         }
+        #[cfg(windows)]
         let after = crate::windows::surface::tests::handles();
         // Each icon uses three objects. Other tests hold a few of their own.
+        #[cfg(windows)]
         for (before, after) in before.into_iter().zip(after) {
             assert!(after < before + 100, "{before} to {after}");
         }
@@ -2105,6 +2131,23 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_bar_has_the_usage_beside_the_icon() {
+        use crate::windows::surface_facts::tests::with_facts;
+
+        let root = tempfile::tempdir().unwrap();
+        let currency = currency::Settings::open(root.path()).display();
+        with_facts(None, |facts| {
+            let usage = facts.usage.for_period(Period::Today);
+            let title = |layout: Layout| layout.title(facts.compact, &usage, currency);
+            let count = facts.compact.tray_count(usage.tokens().unwrap());
+            assert_eq!(title(Layout::combined(Period::Today, true, false)), count);
+            let both = title(Layout::combined(Period::Today, true, true));
+            assert!(both.starts_with(&format!("{count} · ")), "{both}");
+            assert_eq!(title(Layout::ICON), "");
+        });
+    }
+
+    #[test]
     fn window_settings_follow_the_tray_icon() {
         use crate::desktop_look::rows::drawn;
 
@@ -2121,7 +2164,8 @@ mod tests {
                 labels.contains_key("Hide taskbar icon"),
             )
         };
-        assert_eq!(panel(true, false), (true, true));
+        // Not every system can hide it.
+        assert_eq!(panel(true, false), (true, cfg!(not(target_os = "linux"))));
         assert_eq!(panel(true, true), (true, false));
         assert_eq!(panel(false, true), (false, false));
     }

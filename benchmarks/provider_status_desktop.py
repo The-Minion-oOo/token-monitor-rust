@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 import tempfile
 
@@ -35,7 +34,6 @@ def status_fixture(path, payloads):
 
 def replay(exe, scanner, root):
     directory, env, _, _ = isolated_usage_profile(root)
-    profile = None if os.name == 'nt' else directory
     fixture = directory / 'provider-status-fixture.json'
     settings = directory / 'provider-status.json'
     settings.write_text(json.dumps({'enabled': True, 'refresh': 'manual'}), encoding='utf-8')
@@ -43,22 +41,17 @@ def replay(exe, scanner, root):
     status_fixture(fixture, payloads)
 
     def observe(wait, **expected):
-        if os.name == 'nt':
-            return wait(event='providerstatus', status=expected)['status']
-        return wait(provider_status=expected)['provider_status']
+        return wait(event='providerstatus', status=expected)['status']
 
-    with running(exe, profile, env, root / 'desktop.log', scanner=scanner) as (command, wait):
-        if os.name == 'nt':
-            wait(event='render', tokens=350)
-        else:
-            wait(page='Home', tokens=350)
+    with running(exe, None, env, root / 'desktop.log', scanner=scanner) as (command, wait):
+        wait(event='render', tokens=350)
         command('provider-status')
         first = observe(wait, active=True, revision=1, pending=False)
         assert {name: row['health'] for name, row in first['rows'].items()} == EXPECTED
         assert first['rows']['cursor']['incidents'] == 0
         assert first['rows']['github']['components'] == ['Copilot']
         assert first['rows']['deepseek']['scheduledMaintenance'] == 1
-        command('overview' if os.name == 'nt' else 'dashboard')
+        command('overview')
         observe(wait, active=False, revision=1, pending=False)
         payloads['claude'] = {'status': {'indicator': 'critical'}}
         payloads['devin'] = {'status': {'indicator': 'none'}}
@@ -74,7 +67,7 @@ def replay(exe, scanner, root):
 
     settings.write_text(json.dumps({'enabled': True, 'hidden': ['minimax'], 'refresh': 'manual'}),
                         encoding='utf-8')
-    with running(exe, profile, env, root / 'restart.log', scanner=scanner) as (command, wait):
+    with running(exe, None, env, root / 'restart.log', scanner=scanner) as (command, wait):
         command('provider-status')
         after_restart = observe(wait, active=True, revision=1, pending=False)
         assert set(after_restart['rows']) == set(EXPECTED).difference({'minimax'})

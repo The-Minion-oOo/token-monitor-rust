@@ -1,13 +1,13 @@
 //! Asks Cursor for the usage of the accounts whose sign-in is saved for the limits. The
 //! scanner does the asking, in a home of its own that lasts for one account of one sync.
 
-use super::child_job::ChildJob;
 use super::limit_credentials::{Credentials, Record};
 use super::private_folder::{self, PrivateFolder};
 use super::profile_json::{self, Stored};
 use super::proxy;
 use crate::desktop_locale;
 use crate::desktop_look::rows::{button_row, note};
+use crate::platform::{child_job, in_background};
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::Ui;
 use serde::{Deserialize, Serialize};
@@ -16,8 +16,6 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
-use std::os::windows::io::AsRawHandle;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -25,7 +23,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[cfg(test)]
 mod tests;
@@ -636,6 +633,7 @@ impl Job {
             "LOCALAPPDATA",
             "TEMP",
             "TMP",
+            "TMPDIR",
         ] {
             command.env(name, home);
         }
@@ -692,13 +690,12 @@ fn run(mut command: Command, limit: Duration, cancel: &AtomicBool) -> io::Result
     if cancel.load(Ordering::Relaxed) {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    let mut child = command
-        .creation_flags(CREATE_NO_WINDOW)
+    let mut child = in_background(&mut command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let Some(job) = ChildJob::attach(child.as_raw_handle()) else {
+    let Some(job) = child_job(&child) else {
         // Without the job it could outlive the app and keep the private home open.
         let _ = child.kill();
         let _ = child.wait();

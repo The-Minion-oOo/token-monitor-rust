@@ -182,13 +182,12 @@ impl HomeSession {
         self.models.names()
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(all(test, desktop))]
     pub(crate) fn set_test_model(&mut self, name: &str) {
         self.models = Models::One(name.into());
     }
 
     /// A session from its usage alone, without what its log says.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn from_usage(session: &Session) -> Self {
         Self {
             by_use: !cloud(session),
@@ -441,7 +440,6 @@ pub(crate) fn with_subagents(rows: &[HomeSession], now: DateTime<Utc>) -> Cow<'_
 }
 
 /// Take the same groups from restored usage before live session metadata is ready.
-#[cfg(windows)]
 pub(crate) fn saved_home_sessions(
     snapshot: &Snapshot,
     limit: usize,

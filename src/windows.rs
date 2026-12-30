@@ -19,11 +19,15 @@ mod billing_upcoming;
 mod billing_widget;
 mod bubble;
 mod captures;
+#[cfg(windows)]
 pub(crate) mod child_job;
 mod chrome;
 mod codex_limits;
 mod collection_settings;
 mod color_picker;
+#[cfg(target_os = "macos")]
+#[path = "windows/mac/companions/mod.rs"]
+mod companions;
 mod composition;
 mod currency;
 mod cursor_sync;
@@ -50,6 +54,8 @@ mod devices;
 mod display_options;
 mod edge_dock;
 mod export;
+#[cfg_attr(target_os = "linux", path = "windows/unix/file_picker.rs")]
+#[cfg_attr(target_os = "macos", path = "windows/mac/file_picker.rs")]
 pub(crate) mod file_picker;
 mod font_settings;
 mod footer;
@@ -60,6 +66,8 @@ mod http;
 mod hub_receiver;
 pub(crate) mod imported;
 mod installed_tools;
+mod keyring_gate;
+#[cfg_attr(not(windows), path = "windows/unix/launch.rs")]
 mod launch;
 mod leaderboard;
 mod limit_checks;
@@ -69,19 +77,26 @@ mod limit_providers;
 mod limit_readings;
 mod limit_settings;
 mod limits_view;
+#[cfg_attr(not(windows), path = "windows/unix/main_placement.rs")]
 mod main_placement;
+#[cfg(target_os = "macos")]
+#[path = "windows/mac/material.rs"]
+mod material;
 mod model_chart;
 mod model_intelligence;
 mod model_settings;
 mod models_view;
 mod motion;
+mod native;
 mod number_roll;
 mod ordered_rows;
 mod outgoing;
 mod overflow_text;
 mod own_hub;
 mod page_header;
+#[cfg_attr(target_os = "linux", path = "windows/unix/popover.rs")]
 mod popover;
+#[cfg_attr(not(windows), path = "windows/unix/private_folder.rs")]
 mod private_folder;
 mod project_rows;
 mod project_shares;
@@ -93,6 +108,7 @@ mod release_check;
 mod reset_forecast;
 mod scroll_fade;
 mod search_field;
+#[cfg_attr(not(windows), path = "windows/unix/secret_clipboard.rs")]
 mod secret_clipboard;
 mod service_icon;
 mod session_settings;
@@ -101,12 +117,19 @@ mod settings;
 mod setup;
 mod shared_limits;
 mod shortcuts;
+#[cfg_attr(target_os = "linux", path = "windows/unix/startup.rs")]
+#[cfg_attr(target_os = "macos", path = "windows/mac/startup.rs")]
 mod startup;
 mod subscriptions;
 mod support_report;
+#[cfg_attr(target_os = "linux", path = "windows/unix/surface.rs")]
+#[cfg_attr(target_os = "macos", path = "windows/mac/surface.rs")]
 mod surface;
 mod surface_facts;
 mod sync_settings;
+#[cfg_attr(target_os = "linux", path = "windows/unix/system.rs")]
+#[cfg_attr(target_os = "macos", path = "windows/mac/system.rs")]
+mod system;
 mod theme;
 mod token_rate;
 mod tool_details;
@@ -118,8 +141,10 @@ mod tray;
 mod trends;
 mod usage_query;
 mod usage_rows;
+#[cfg(windows)]
 pub(crate) mod windows_user;
 mod workspace_views;
+#[cfg_attr(not(windows), path = "windows/unix/wsl_panel.rs")]
 mod wsl_panel;
 
 use crate::desktop_import;
@@ -150,7 +175,8 @@ use codex_limits::history::archive::Archive;
 use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
 use limit_readings::Quota;
 use model_settings::{Aliases, label as model_label};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+pub(crate) use native::HWND;
+use raw_window_handle::HasWindowHandle;
 use search_field::SearchField;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -164,10 +190,8 @@ use std::sync::{
 };
 use std::time::Instant;
 use std::{env, thread};
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
 
-const TITLE: &str = "Token Monitor Rust";
+pub(crate) const TITLE: &str = "Token Monitor Rust";
 
 enum Action {
     /// Where a check holds the pointer, or that it lets go of it.
@@ -266,6 +290,10 @@ enum Action {
     OpenSession(String),
     Export(export::BenchmarkRequest),
     Hide,
+    #[cfg(not(windows))]
+    StartAtLogin(bool),
+    #[cfg(target_os = "macos")]
+    Companion(companions::Command),
     Refresh,
     RefreshTray,
     RestartWithoutPlugins,
@@ -360,31 +388,15 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             "--claude-history-profile requires --claude-statusline",
         ));
     }
-    let home = path_env("USERPROFILE")
+    let home = path_env(crate::platform::HOME_VARIABLE)
         .or_else(|| path_env("HOME"))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "Could not find the Windows profile",
-            )
-        })?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Could not find the home folder"))?;
     let home = std::path::absolute(home)?;
-    let app_data = std::path::absolute(
-        path_env("LOCALAPPDATA").unwrap_or_else(|| home.join(r"AppData\Local")),
-    )?;
-    let scanner_override = scanner.map(std::path::absolute).transpose()?;
+    let app_data = launch::app_data(&home)?;
+    let scanner_override = scanner.map(launch::scanner).transpose()?;
     let scanner = match &scanner_override {
         Some(path) => path.clone(),
-        None => {
-            let bundled = env::current_exe()?.with_file_name("tokscale.exe");
-            if bundled.is_file() {
-                bundled
-            } else {
-                app_data.join(
-                    r"Programs\token-monitor\resources\app.asar.unpacked\node_modules\@tokscale\cli-win32-x64-msvc\bin\tokscale.exe",
-                )
-            }
-        }
+        None => launch::bundled_scanner(&home)?,
     };
     let scanner_config = env::var("TOKSCALE_CONFIG_DIR")
         .ok()
@@ -394,9 +406,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
         .as_ref()
         .map(|root| root.join("tokscale"))
         .or_else(|| scanner_config.clone().filter(|_| benchmark));
-    let cache = std::path::absolute(
-        cache_override.unwrap_or_else(|| app_data.join(r"TokenMonitorRust\tokscale")),
-    )?;
+    let cache = std::path::absolute(cache_override.unwrap_or_else(|| app_data.join("tokscale")))?;
     let codex_home =
         std::path::absolute(path_env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")))?;
     let claude_home =
@@ -423,7 +433,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<Opt
             .join("cursor-cache"),
     )?;
     let provider_cache = std::path::absolute(scanner_config.unwrap_or_else(|| {
-        if benchmark {
+        if benchmark && cfg!(windows) {
             path_env("APPDATA")
                 .unwrap_or_else(|| home.join("AppData/Roaming"))
                 .join("tokscale")
@@ -552,6 +562,8 @@ fn start() -> eframe::Result {
     options.new_profile = is_new_profile(&state_dir);
     std::fs::create_dir_all(&state_dir)
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
+    #[cfg(not(windows))]
+    crate::small_app::take_over(&state_dir);
     let instance = std::fs::File::options()
         .create(true)
         .truncate(false)
@@ -599,7 +611,8 @@ fn start() -> eframe::Result {
         placement.leave();
     }
     let native = eframe::NativeOptions {
-        viewport,
+        viewport: launch::window(viewport),
+        event_loop_builder: launch::event_loop(),
         ..Default::default()
     };
     let restart = Arc::new(AtomicBool::new(false));
@@ -643,6 +656,11 @@ fn dispatch(sender: &Sender<Action>, ctx: &Context, action: Action) {
 fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ctx: Context) {
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
+            #[cfg(target_os = "macos")]
+            if let Some(command) = companions::Command::parse(&line) {
+                dispatch(&sender, &ctx, Action::Companion(command));
+                continue;
+            }
             let action = match line.as_str() {
                 "show" => Action::Show,
                 "settings" => Action::Settings,
@@ -911,6 +929,10 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 "projects-last30" => Action::Projects(ProjectRange::Last30),
                 "projects-all" => Action::Projects(ProjectRange::AllTime),
                 "hide" => Action::Hide,
+                #[cfg(not(windows))]
+                "login-on" => Action::StartAtLogin(true),
+                #[cfg(not(windows))]
+                "login-off" => Action::StartAtLogin(false),
                 "disconnect-hub" => Action::DisconnectHub,
                 "hub-projects-today" => Action::HubProjects(crate::hub_client::ProjectRange::Today),
                 "hub-projects-month" => Action::HubProjects(crate::hub_client::ProjectRange::Month),
@@ -1070,6 +1092,18 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
 #[serde(tag = "event", rename_all = "lowercase")]
 enum BenchmarkEvent {
     Hidden,
+    /// How a desktop other than Windows shows the app.
+    #[cfg(not(windows))]
+    Desktop {
+        #[serde(flatten)]
+        shown: system::Shown,
+    },
+    /// The notch panel, the widgets and iCloud Drive.
+    #[cfg(target_os = "macos")]
+    Mac {
+        #[serde(flatten)]
+        state: serde_json::Value,
+    },
     /// The size of a saved frame, or nothing when it could not be written to a new file.
     Captured {
         size: Option<[u32; 2]>,
@@ -2475,6 +2509,15 @@ struct TrayApp {
     placement: main_placement::Placement,
     /// The main window closed without a tray icon while the Dashboard was open.
     quit_after_dashboard: bool,
+    #[cfg(not(windows))]
+    reported_desktop: Option<system::Shown>,
+    #[cfg(target_os = "macos")]
+    companions: companions::Companions,
+    /// What these were told last: the usage by its number, and whether it is current.
+    #[cfg(target_os = "macos")]
+    companions_told: Option<(u64, bool)>,
+    #[cfg(target_os = "macos")]
+    reported_companions: serde_json::Value,
     shortcuts: shortcuts::Settings,
     startup: startup::Settings,
     quota: Option<Observation>,
@@ -2682,6 +2725,14 @@ impl TrayApp {
             Arc::clone(&billing),
             Arc::clone(&leaderboard),
         );
+        #[cfg(target_os = "macos")]
+        let companions = companions::Companions::open(
+            &state_root,
+            options.config.codex_home.clone(),
+            options.benchmark,
+            options.isolated_profile,
+            &ctx,
+        );
         let mut limit_settings = limit_settings::Settings::open(&state_root);
         let hide_titles = Arc::clone(&options.config.hide_titles);
         let session_settings = session_settings::Settings::open(&state_root, &ctx, hide_titles);
@@ -2778,6 +2829,14 @@ impl TrayApp {
             popover: popover::Popover::default(),
             placement: main_placement::Placement::open(&state_root),
             quit_after_dashboard: false,
+            #[cfg(not(windows))]
+            reported_desktop: None,
+            #[cfg(target_os = "macos")]
+            companions,
+            #[cfg(target_os = "macos")]
+            companions_told: None,
+            #[cfg(target_os = "macos")]
+            reported_companions: serde_json::Value::Null,
             shortcuts,
             startup,
             quota: None,
@@ -2869,8 +2928,9 @@ impl TrayApp {
             snapshot_sequence: None,
             hub_choices: Default::default(),
             hub_stale: false,
-            usage_senders: [&state_root; 2]
-                .map(|folder| crate::this_computer::Sender::new(folder.clone())),
+            usage_senders: [&state_root; 2].map(|folder| {
+                crate::this_computer::Sender::new(crate::this_computer::shared(folder))
+            }),
             collection_error: None,
             hub_usage_version: 0,
             own_hub: own_hub::OwnHub::default(),
@@ -3239,6 +3299,11 @@ impl TrayApp {
     }
 
     fn set_visible(&mut self, ctx: &Context, visible: bool) {
+        if !visible && !system::can_hide(self.tray.is_missing()) {
+            // Nothing would bring the window back.
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            return;
+        }
         if visible && self.setup.holds_main() {
             self.setup.focus(ctx);
             return;
@@ -3319,7 +3384,7 @@ impl TrayApp {
     fn preview_from_bubble(&mut self, ctx: &Context, bubble: surface::Rect) {
         let floating = self.chrome.window_mode() == chrome::WindowMode::Floating;
         if let Some(window) = self.chrome.window()
-            && (!self.visible || unsafe { IsIconic(window) } != 0)
+            && (!self.visible || system::is_minimized(ctx, window))
             && self.popover.preview(window, bubble, floating)
         {
             self.chrome.refresh_native_on_show();
@@ -3383,6 +3448,58 @@ impl TrayApp {
                 self.popover.leave_tray(window);
             }
             self.set_visible(ctx, true);
+        }
+    }
+
+    /// Hands new usage to the notch panel, the widgets and iCloud Drive.
+    #[cfg(target_os = "macos")]
+    fn follow_companions(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        let today = Local::now().date_naive();
+        let reports = self.recent_models.as_ref().zip(self.lifetime.as_ref());
+        let current = self.collection_error.is_none()
+            && self.recent_models_error.is_none()
+            && self.lifetime_error.is_none()
+            && !self.snapshot_saved
+            && reports.is_some_and(|(recent, all)| recent.today.day == today && all.day == today);
+        let told = Some((self.usage_revision, current));
+        if self.companions_told != told {
+            self.companions_told = told;
+            let reports = reports.filter(|_| current);
+            let reports = reports
+                .map(|(recent, all)| [&recent.today, &recent.month, all].map(ModelReport::clone));
+            self.companions.take(reports);
+        }
+        let window = frame_window(frame).unwrap_or(native::NO_WINDOW);
+        self.companions.update(ctx, window);
+        if self.benchmark {
+            let state = self.companions.evidence();
+            if self.reported_companions != state {
+                self.reported_companions.clone_from(&state);
+                emit_benchmark(BenchmarkEvent::Mac { state });
+            }
+        }
+    }
+
+    /// Brings the window back when the panel with its icon goes away.
+    #[cfg(not(windows))]
+    fn follow_desktop(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        let hidden = !self.visible && !self.quitting && !self.setup.holds_main();
+        if hidden && !system::can_hide(self.tray.is_missing()) {
+            self.set_visible(ctx, true);
+        }
+        if self.benchmark {
+            let shown = system::Shown::of(
+                frame,
+                self.visible,
+                self.tray.is_registered(),
+                self.startup.enabled(),
+            );
+            if self.reported_desktop != shown {
+                self.reported_desktop.clone_from(&shown);
+                if let Some(shown) = shown {
+                    emit_benchmark(BenchmarkEvent::Desktop { shown });
+                }
+            }
         }
     }
 
@@ -3863,7 +3980,7 @@ impl TrayApp {
                 let own = scope.local_usage().then_some(device_work::Device {
                     name: None,
                     kind: crate::device_kind::host(),
-                    system: "Windows".to_owned(),
+                    system: system::NAME.to_owned(),
                     stale: false,
                     observed_at: None,
                     usage: local,
@@ -4386,6 +4503,10 @@ impl TrayApp {
                 true
             });
         } else {
+            #[cfg(target_os = "macos")]
+            if self.companions.sync_subscriptions(&mut billing, ctx) {
+                return;
+            }
             billing.sync(None, ctx, |_| false);
         }
     }
@@ -5084,6 +5205,10 @@ impl eframe::App for TrayApp {
         if let Some(window) = frame_window(frame) {
             self.follow_placement(ctx, window);
         }
+        #[cfg(not(windows))]
+        self.follow_desktop(ctx, frame);
+        #[cfg(target_os = "macos")]
+        self.follow_companions(ctx, frame);
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
         self.chrome.connected = self.snapshot.is_some()
@@ -5480,11 +5605,8 @@ impl eframe::App for TrayApp {
         while let Ok(action) = self.actions.try_recv() {
             match action {
                 Action::Shortcut => {
-                    let was_focused = frame_window(frame).is_some_and(|window| unsafe {
-                        GetForegroundWindow() == window
-                            && IsWindowVisible(window) != 0
-                            && IsIconic(window) == 0
-                    });
+                    let was_focused =
+                        frame_window(frame).is_some_and(|window| system::is_in_front(ctx, window));
                     if self.benchmark {
                         emit_benchmark(BenchmarkEvent::Shortcut {
                             show: !was_focused,
@@ -5901,6 +6023,19 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, true);
                 }
                 Action::Hide => self.set_visible(ctx, false),
+                #[cfg(target_os = "macos")]
+                Action::Companion(command) => {
+                    if self.benchmark {
+                        self.companions.run(command);
+                    }
+                }
+                #[cfg(not(windows))]
+                Action::StartAtLogin(enable) => {
+                    if self.benchmark {
+                        self.startup.refresh();
+                        self.startup.set(enable);
+                    }
+                }
                 Action::Export(request) => self.export.benchmark(
                     request,
                     UsageView::current(
@@ -5992,7 +6127,8 @@ impl eframe::App for TrayApp {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            let show_icon = self.tray.presence().show_icon;
+            let show_icon =
+                self.tray.presence().show_icon && system::can_hide(self.tray.is_missing());
             if !self.quitting && (show_icon || self.dashboard_window.shown()) {
                 self.set_visible(ctx, false);
                 self.quit_after_dashboard = !show_icon;
@@ -6040,7 +6176,7 @@ impl eframe::App for TrayApp {
             self.report_plugins_after_draw = true;
         }
         if self.report_hidden {
-            if is_window_visible(frame) == Some(false) {
+            if frame_window(frame).is_some_and(|window| !system::is_visible(ctx, window)) {
                 self.report_hidden = false;
                 emit_benchmark(BenchmarkEvent::Hidden);
             } else {
@@ -6232,6 +6368,7 @@ impl eframe::App for TrayApp {
         let previous_mode = self.chrome.window_mode();
         egui::Frame::new()
             .fill(self.chrome.background(palette))
+            .corner_radius(chrome::corners(ui.ctx()))
             .inner_margin(egui::Margin {
                 left: 14,
                 right: 14,
@@ -6266,6 +6403,13 @@ impl eframe::App for TrayApp {
                 self.page_ui(ui, frame, page);
             });
         detail_tokens::finish_frame(ui.ctx());
+        if self.chrome.window_mode() != chrome::WindowMode::Desktop {
+            chrome::edges(ui.ctx());
+        }
+        #[cfg(target_os = "macos")]
+        if ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.set_page(Page::Settings, ui.ctx());
+        }
         if free_escape(ui.ctx()) && self.bubble.shown() && !self.shortcuts.is_recording() {
             self.set_visible(ui.ctx(), false);
         }
@@ -6290,17 +6434,7 @@ fn free_escape(ctx: &Context) -> bool {
 }
 
 fn frame_window(frame: &eframe::Frame) -> Option<HWND> {
-    let handle = frame.window_handle().ok()?;
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return None;
-    };
-    Some(handle.hwnd.get() as HWND)
-}
-
-fn is_window_visible(frame: &eframe::Frame) -> Option<bool> {
-    let handle = frame_window(frame)?;
-    // The window handle is valid for the lifetime of this frame borrow.
-    Some(unsafe { IsWindowVisible(handle) } != 0)
+    native::handle(frame.window_handle().ok()?.as_raw())
 }
 
 fn data_card<T>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> T) -> T {
@@ -6420,6 +6554,7 @@ mod tests {
     use super::*;
     use crate::usage::core_counts;
 
+    #[cfg(windows)]
     #[test]
     fn a_benchmark_refuses_a_persons_own_data() {
         const PROFILE: &str = "TOKEN_MONITOR_BENCHMARK_FIXTURE";
@@ -6595,7 +6730,8 @@ mod tests {
         let address = port.local_addr().unwrap();
         drop(port);
         let name = crate::this_computer::hub_here(address.port());
-        let agent = crate::this_computer::claim(&state, &name).unwrap();
+        let agent =
+            crate::this_computer::claim(&crate::this_computer::shared(&state), &name).unwrap();
         // Home with every section.
         let layout = serde_json::json!({
             "order": ["summary", "models", "activity", "trends"], "hidden": ([false; 4]),

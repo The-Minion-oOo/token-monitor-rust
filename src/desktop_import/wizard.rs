@@ -1,5 +1,4 @@
 use super::{History, PROFILE_HISTORY, Preview, Sources};
-#[cfg(windows)]
 use crate::desktop_locale::Text;
 use crate::desktop_locale::phrase;
 use crate::desktop_look::rows;
@@ -166,7 +165,7 @@ impl Form {
             if let Some(language) = preview.settings.language {
                 ui.label(format!("{}  {}", phrase(ui, "Language"), language.tag()));
             }
-            if cfg!(windows)
+            if cfg!(desktop)
                 && let Some(size) = preview.settings.text_size
             {
                 let size = desktop_locale::language(ui).text(size.label());
@@ -175,7 +174,6 @@ impl Form {
             if let Some(zoom) = preview.settings.zoom {
                 ui.label(format!("{}  {zoom}%", phrase(ui, "Zoom")));
             }
-            #[cfg(windows)]
             window_settings(ui, &preview.settings.window);
             if let Some(history) = &preview.history {
                 let language = desktop_locale::language(ui);
@@ -212,7 +210,6 @@ impl Form {
 }
 
 /// What the new profile gets for its pages.
-#[cfg(windows)]
 fn window_settings(ui: &mut Ui, window: &crate::windows::imported::Settings) {
     let language = desktop_locale::language(ui);
     let theme = window.theme.map(|theme| match theme {

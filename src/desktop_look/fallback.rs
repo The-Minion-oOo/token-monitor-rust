@@ -42,30 +42,16 @@ mod installed {
         }
     }
 
-    fn bold(language: Language) -> Option<Face> {
-        let file = match language {
-            Language::SimplifiedChinese => "msyhbd.ttc",
-            Language::TraditionalChinese => "msjhbd.ttc",
-            Language::Japanese => "YuGothB.ttc",
-            Language::Korean => "malgunbd.ttf",
-            _ => return None,
-        };
-        Some(Face(file, 0, None))
-    }
-
-    /// The bold letters of a language that has none in the window's own fonts.
-    pub(in crate::desktop_look) fn bold_font(
-        folder: &Path,
-        language: Language,
-    ) -> Option<FontData> {
-        let face = bold(language)?;
-        let bytes = map(File::open(folder.join(face.0)).ok()?)?;
-        intact(&bytes, face.1)?;
-        Some(font_data(Arc::new(bytes), &face))
+    pub(super) fn bold(language: Language) -> &'static [Face] {
+        match language {
+            Language::SimplifiedChinese => &[Face("msyhbd.ttc", 0, None)],
+            Language::TraditionalChinese => &[Face("msjhbd.ttc", 0, None)],
+            Language::Japanese => &[Face("YuGothB.ttc", 0, None)],
+            Language::Korean => &[Face("malgunbd.ttf", 0, None)],
+            _ => &[],
+        }
     }
 }
-#[cfg(windows)]
-pub(super) use installed::bold_font;
 
 #[cfg(target_os = "macos")]
 mod installed {
@@ -97,6 +83,16 @@ mod installed {
             ],
             Language::Japanese => &[Face("ヒラギノ角ゴシック W3.ttc", 0, None)],
             Language::Korean => &[Face("AppleSDGothicNeo.ttc", 0, None)],
+            _ => &[],
+        }
+    }
+
+    pub(super) fn bold(language: Language) -> &'static [Face] {
+        match language {
+            Language::SimplifiedChinese => &[Face("Hiragino Sans GB.ttc", 2, None)],
+            Language::TraditionalChinese => &[Face("STHeiti Medium.ttc", 0, None)],
+            Language::Japanese => &[Face("ヒラギノ角ゴシック W6.ttc", 0, None)],
+            Language::Korean => &[Face("AppleSDGothicNeo.ttc", 6, None)],
             _ => &[],
         }
     }
@@ -160,6 +156,19 @@ mod installed {
             _ => &[],
         }
     }
+
+    pub(super) fn bold(language: Language) -> &'static [Face] {
+        const SHEET: &str = "NotoSansCJK-Bold.ttc";
+        const VARIABLE: &str = "NotoSansCJK-VF.ttc";
+        // The sheet has the languages in the same order as the regular one.
+        match language {
+            Language::Japanese => &[Face(SHEET, 0, None), Face(VARIABLE, 0, Some(700.0))],
+            Language::Korean => &[Face(SHEET, 1, None), Face(VARIABLE, 1, Some(700.0))],
+            Language::SimplifiedChinese => &[Face(SHEET, 2, None), Face(VARIABLE, 2, Some(700.0))],
+            Language::TraditionalChinese => &[Face(SHEET, 3, None), Face(VARIABLE, 3, Some(700.0))],
+            _ => &[],
+        }
+    }
 }
 
 /// Chinese, Japanese and Korean share characters that each of them draws differently.
@@ -219,6 +228,15 @@ impl Fallback {
         }
     }
 
+    /// The first installed font that has this letter.
+    #[cfg(all(desktop, not(windows)))]
+    pub(super) fn with(&self, letter: char) -> Option<FontData> {
+        let mut fonts = (0..self.fonts.len()).filter_map(|index| self.font(index));
+        fonts
+            .find(|font| usable(font.bytes(), font.index, letter))
+            .cloned()
+    }
+
     fn font(&self, index: usize) -> Option<&FontData> {
         let (face, font) = &self.fonts[index];
         font.get_or_init(|| self.open(*face)).as_ref()
@@ -238,25 +256,37 @@ impl Fallback {
 
     fn open(&self, face: Face) -> Option<FontData> {
         let folders = self.folders.get_or_init(|| folders(&self.folder));
-        // Some systems install one variable font for all weights.
-        let names = [
-            face.0.to_owned(),
-            face.0.replace("-Regular", "[wght]"),
-            face.0.replace("-Regular", "[wdth,wght]"),
-        ];
-        let mut paths = folders
-            .iter()
-            .flat_map(|folder| names.iter().map(|name| folder.join(name)));
-        paths.find_map(|path| {
-            let file = File::open(path).ok()?;
-            if !same_disk(&self.folder, &file.metadata().ok()?) {
-                return None;
-            }
-            let bytes = map(file)?;
-            intact(&bytes, face.1)?;
-            Some(font_data(Arc::new(bytes), &face))
-        })
+        open(&self.folder, folders, &face)
     }
+}
+
+/// The bold letters of a language that has none in the window's own fonts.
+pub(super) fn bold_font(root: &Path, language: Language) -> Option<FontData> {
+    let faces = installed::bold(language);
+    let folders = (!faces.is_empty()).then(|| folders(root))?;
+    faces.iter().find_map(|face| open(root, &folders, face))
+}
+
+/// Maps a face from the first of the `folders` below `root` that has its file.
+fn open(root: &Path, folders: &[PathBuf], face: &Face) -> Option<FontData> {
+    // Some systems install one variable font for all weights.
+    let names = [
+        face.0.to_owned(),
+        face.0.replace("-Regular", "[wght]"),
+        face.0.replace("-Regular", "[wdth,wght]"),
+    ];
+    let mut paths = folders
+        .iter()
+        .flat_map(|folder| names.iter().map(|name| folder.join(name)));
+    paths.find_map(|path| {
+        let file = File::open(path).ok()?;
+        if !same_disk(root, &file.metadata().ok()?) {
+            return None;
+        }
+        let bytes = map(file)?;
+        intact(&bytes, face.1)?;
+        Some(font_data(Arc::new(bytes), face))
+    })
 }
 
 fn map(font: File) -> Option<Mmap> {

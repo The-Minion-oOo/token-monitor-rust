@@ -206,7 +206,7 @@ async fn capability(client: &Client, endpoint: &Endpoint) -> Result<bool, Outcom
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::*;
     use crate::hub::{Hub, HubSettings};

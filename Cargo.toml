@@ -9,7 +9,7 @@ repository = "https://github.com/The-Minion-oOo/token-monitor-rust"
 default-run = "token-monitor-rust"
 
 [features]
-linux-desktop = ["dep:aws-lc-rs", "dep:chrono-tz", "dep:copilot-sdk", "dep:eframe", "dep:ksni", "dep:libsqlite3-sys", "dep:memmap2", "dep:notify", "dep:percent-encoding", "dep:quick-xml", "dep:raw-window-handle", "dep:secret-service", "dep:sha1", "dep:skrifa", "dep:vello_cpu", "dep:zbus", "dep:zeroize", "dep:zstd"]
+linux-desktop = ["dep:aws-lc-rs", "dep:chrono-tz", "dep:copilot-sdk", "dep:eframe", "dep:global-hotkey", "dep:image", "dep:ksni", "dep:libsqlite3-sys", "dep:memmap2", "dep:notify", "dep:percent-encoding", "dep:quick-xml", "dep:raw-window-handle", "dep:resvg", "dep:secret-service", "dep:sha1", "dep:skrifa", "dep:vello_cpu", "dep:winit", "dep:x11rb", "dep:zbus", "dep:zeroize", "dep:zstd"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
@@ -34,7 +34,7 @@ uuid = { version = "1", features = ["serde", "v4"] }
 
 [target.'cfg(unix)'.dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "socks"] }
-rustix = { version = "1.1", features = ["fs", "process", "termios"] }
+rustix = { version = "1.1", features = ["event", "fs", "param", "process", "system", "termios"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "links"] }
@@ -50,6 +50,8 @@ aws-lc-rs = { version = "1", optional = true, default-features = false, features
 chrono-tz = { version = "0.10", optional = true }
 copilot-sdk = { version = "=2.0.12", optional = true, default-features = false }
 eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "glow", "links", "wayland", "x11"] }
+global-hotkey = { version = "0.11", optional = true }
+image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png"] }
 ksni = { version = "0.3.9", optional = true }
 # SQLite itself, so every distribution reads the databases with the same version.
 libsqlite3-sys = { version = "0.41", optional = true, features = ["bundled"] }
@@ -58,36 +60,51 @@ notify = { version = "9", optional = true, default-features = false }
 percent-encoding = { version = "2", optional = true }
 quick-xml = { version = "0.41", features = ["serialize"], optional = true }
 raw-window-handle = { version = "0.6", optional = true }
+resvg = { version = "0.50", optional = true, default-features = false }
 secret-service = { version = "5.2", optional = true, default-features = false, features = ["rt-tokio-crypto-rust"] }
 sha1 = { version = "0.10", optional = true }
 skrifa = { version = "0.49", optional = true, default-features = false, features = ["std"] }
 socket2 = { version = "0.6", features = ["all"] }
 vello_cpu = { version = "0.4", optional = true, default-features = false, features = ["std", "u8_pipeline"] }
+winit = { version = "0.30", optional = true, default-features = false }
+x11rb = { version = "0.13", optional = true, features = ["randr", "shape"] }
 zbus = { version = "5", optional = true, default-features = false, features = ["tokio"] }
 zeroize = { version = "1.9", optional = true }
 zstd = { version = "0.13.3", optional = true, default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+block2 = "0.6"
 chrono-tz = "0.10"
 copilot-sdk = { version = "=2.0.12", default-features = false }
-global-hotkey = { version = "0.11", features = ["serde"] }
+dispatch2 = { version = "0.3", default-features = false, features = ["alloc", "objc2", "std"] }
+global-hotkey = "0.11"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+libc = "0.2"
 libloading = "0.8"
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
-    "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityProtocols", "NSApplication",
-    "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSOpenPanel", "NSPanel",
-    "NSResponder", "NSSavePanel", "NSScreen",
-    "NSText", "NSTextField", "NSTrackingArea", "NSView", "NSWindow",
-    "objc2-core-graphics", "objc2-quartz-core", "std",
+    "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityProtocols", "NSAppearance", "NSApplication",
+    "NSButton", "NSColor", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics",
+    "NSImage", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen",
+    "NSStatusBarButton", "NSStatusItem", "NSText", "NSTextField", "NSTrackingArea", "NSView",
+    "NSVisualEffectView", "NSWindow", "NSWorkspace",
+    "block2", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "std",
 ] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEvent", "CGEventTypes"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSString", "NSURL", "NSValue", "std"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFCGTypes", "std"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGBitmapContext", "CGColor", "CGColorSpace", "CGContext", "CGImage", "std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "NSArray", "NSBundle", "NSDate", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSLocale",
+    "NSNotification", "NSObjCRuntime", "NSOperation", "NSRunLoop", "NSSet", "NSString", "NSTimer", "NSURL", "NSValue",
+    "block2", "objc2-core-foundation", "std",
+] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "objc2-core-foundation", "objc2-core-graphics", "std"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["SMAppService", "objc2", "objc2-foundation", "std"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNUserNotificationCenter", "block2", "std"] }
 percent-encoding = "2"
 reqwest = { version = "0.13.5", default-features = false, features = ["system-proxy"] }
+resvg = { version = "0.50", default-features = false }
 security-framework = { version = "3", default-features = false }
 sha1 = "0.10"
 zeroize = "1.9"

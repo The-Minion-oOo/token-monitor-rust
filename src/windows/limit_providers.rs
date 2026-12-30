@@ -6,7 +6,6 @@ use super::limit_checks::{Checks, Origin, Wanted};
 use super::limit_credentials::{Credentials, Record};
 use super::limit_readings::{State, Status};
 use super::limit_settings;
-#[cfg(windows)]
 use super::limits_view::{Account, list::Change};
 use super::profile_json::{self, Stored};
 use super::tool_limits;
@@ -261,7 +260,6 @@ pub(super) struct Providers {
 }
 
 /// A usage item of a provider in its settings.
-#[cfg(windows)]
 pub(super) struct Item {
     pub(super) name: String,
     pub(super) shown: bool,
@@ -317,13 +315,13 @@ impl Providers {
     }
 
     /// Returns whether this changed anything.
-    #[cfg(any(windows, test))]
+    #[cfg(any(desktop, test))]
     pub(super) fn set_credits(&mut self, credits: Option<bool>) -> bool {
         std::mem::replace(&mut self.credits, credits) != credits
     }
 
     /// Deletes the session for the OpenAI credits and turns them off.
-    #[cfg(any(windows, test))]
+    #[cfg(any(desktop, test))]
     pub(super) fn forget_openai(
         &mut self,
         credentials: &mut Credentials,
@@ -430,7 +428,6 @@ impl Providers {
     }
 
     /// The status of a console session that shows as part of another account.
-    #[cfg(windows)]
     pub(super) fn joined_status(&self, slot: u64) -> Option<Status> {
         let mut joined = self.joined.iter();
         joined.find(|own| own.0 == slot).map(|own| own.1)
@@ -447,7 +444,7 @@ impl Providers {
         pair?.iter().copied().find(|own| *own != slot)
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(desktop, test))]
     pub(super) fn prune_joins(&mut self, credentials: &Credentials) -> Result<(), &'static str> {
         if self.saved.value.joined.is_empty() || credentials.ids().is_none() {
             return Ok(());
@@ -474,7 +471,6 @@ impl Providers {
         saved
     }
 
-    #[cfg(windows)]
     pub(super) fn joined_console(&self, key: u64) -> Option<u64> {
         self.saved
             .value
@@ -484,7 +480,7 @@ impl Providers {
     }
 
     /// Joins two saved accounts, or separates them again.
-    #[cfg(any(windows, test))]
+    #[cfg(any(desktop, test))]
     pub(super) fn set_joined(
         &mut self,
         key: u64,
@@ -514,7 +510,6 @@ impl Providers {
         self.left_out = left_out;
     }
 
-    #[cfg(windows)]
     pub(super) fn trim_for_display(&self, states: &mut [State]) {
         for state in states {
             self.trim_one(state, |_, _| {});
@@ -552,7 +547,6 @@ impl Providers {
     }
 
     /// The usage items of a provider that is read now, and the ones that were hidden.
-    #[cfg(windows)]
     pub(super) fn items(&self, id: &str, accounts: &[Account]) -> Vec<Item> {
         let mut items: Vec<Item> = Vec::new();
         let mut add = |name: String, shown, reported| {
@@ -589,7 +583,6 @@ impl Providers {
     }
 
     /// Shows every usage item of a provider again.
-    #[cfg(windows)]
     pub(super) fn show_items(&mut self, id: &str) -> Result<(), &'static str> {
         let mut next = self.saved.value.clone();
         let own = |name: &String| name.split_once('/').is_some_and(|(own, _)| own == id);
@@ -828,7 +821,6 @@ impl Providers {
         limits.set_enabled(codex, claude);
     }
 
-    #[cfg(windows)]
     pub(super) fn apply(&mut self, place: Place, change: Change) -> Result<(), &'static str> {
         match change {
             Change::Move(id, row) => self.move_to(place, id, row),

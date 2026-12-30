@@ -6,6 +6,8 @@ use crate::windows::appearance::{Settings as Appearance, TextSize};
 use eframe::egui::{Event as Input, Key, Modifiers, Pos2, RawInput, Rect, Shape};
 use std::sync::mpsc;
 
+const MATERIALS: &[Background] = Background::MATERIALS;
+
 const CHOICES: Choices = Choices {
     language: Language::English,
     currency: "USD",
@@ -14,7 +16,7 @@ const CHOICES: Choices = Choices {
         dock: false,
         tray: true,
     },
-    material: Some(Background::Accent),
+    material: Some(MATERIALS[0]),
     theme: Choice::System,
     accent: Some(0),
     cadence: Cadence::Live,
@@ -136,19 +138,19 @@ fn hiding_the_main_window_keeps_the_tray_icon_and_the_other_way_round() {
 #[test]
 fn a_replay_only_changes_the_look_that_was_chosen() {
     let restyle = CHOICES.restyle(&CHOICES, true);
-    assert_eq!(restyle.material, Some(Background::Accent));
+    assert_eq!(restyle.material, Some(MATERIALS[0]));
     assert_eq!(restyle.theme, Some(Choice::System));
     assert_eq!(restyle.accent, Some(ACCENTS[0].1));
     assert_eq!(CHOICES.restyle(&CHOICES, false), Restyle::default());
-    let mica = Choices {
-        material: Some(Background::Mica),
+    let other = Choices {
+        material: Some(MATERIALS[1]),
         ..CHOICES
     };
     let only = Restyle {
-        material: Some(Background::Mica),
+        material: Some(MATERIALS[1]),
         ..Restyle::default()
     };
-    assert_eq!(mica.restyle(&CHOICES, false), only);
+    assert_eq!(other.restyle(&CHOICES, false), only);
 }
 
 #[test]
@@ -158,12 +160,12 @@ fn a_tried_look_is_saved_only_when_it_is_kept() {
     let mut appearance = Appearance::open(root.path(), &ctx);
     let before = appearance.look();
     let rose = Restyle {
-        material: Some(Background::Mica),
+        material: Some(MATERIALS[1]),
         theme: Some(Choice::Dark),
         accent: Some(ACCENTS[5].1),
     };
     appearance.try_look(&ctx, Some(rose));
-    let tried = (Some(Background::Mica), Choice::Dark, ACCENTS[5].1[0]);
+    let tried = (Some(MATERIALS[1]), Choice::Dark, ACCENTS[5].1[0]);
     assert_eq!(appearance.look(), tried);
     appearance.poll(&ctx);
     assert!(!root.path().join("appearance.json").exists());
@@ -315,9 +317,10 @@ fn the_steps_follow_the_buttons_and_the_keyboard_and_end_still() {
     assert!(!again, "the last step keeps drawing");
     // A first setup ends here, a replay can still be left.
     assert!(has(&texts, "Back") && !has(&texts, "Skip"));
-    let looks = click(place(&texts, "Mica")).map(|events| frame(&mut view, events).0);
+    let looks = click(place(&texts, Language::English.text(MATERIALS[1].label())))
+        .map(|events| frame(&mut view, events).0);
     assert_eq!(looks, [None, Some(Event::Try)]);
-    assert_eq!(view.now.material, Some(Background::Mica));
+    assert_eq!(view.now.material, Some(MATERIALS[1]));
     let done = click(place(&texts, "Enter Token Monitor")).map(|events| frame(&mut view, events).0);
     assert_eq!(done, [None, Some(Event::Finish)]);
 
@@ -424,7 +427,7 @@ fn a_new_installation_waits_for_the_setup_and_a_replay_takes_back_what_was_tried
         (Language::Spanish, "EUR")
     );
     assert_eq!((chosen.theme, chosen.accent), (Choice::Dark, Some(1)));
-    assert_eq!(chosen.material, Some(Background::Accent));
+    assert_eq!(chosen.material, Some(MATERIALS[0]));
     assert!(chosen.cadence == Cadence::Every15Minutes);
     assert!(chosen.presence.main && chosen.presence.dock && !chosen.presence.tray);
     drop(app);

@@ -2,9 +2,11 @@
 
 use super::Edge;
 use super::geometry::Geometry;
-use super::glass::Outline;
 use crate::windows::surface::{Rect, px};
 use eframe::egui::Color32;
+
+/// The points around one part of the dock.
+pub(super) type Outline = Vec<[f32; 2]>;
 
 /// Lines sampled in each row of pixels.
 const SAMPLES: usize = 16;

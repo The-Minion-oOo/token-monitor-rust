@@ -16,6 +16,14 @@ impl Sources {
         Roots {}
     }
 
+    pub(crate) fn with_title_databases(
+        &self,
+        _wanted: impl Fn(Tool) -> bool,
+        _cancelled: &impl Fn() -> bool,
+        _read: impl FnMut(Tool, &Path),
+    ) {
+    }
+
     pub(super) fn separate(&self, _roots: &mut Roots) {}
 
     pub(super) fn invalidate(&self) {}

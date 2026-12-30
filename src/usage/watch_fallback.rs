@@ -5,6 +5,9 @@ use crate::platform::{FileStamp, local_directory, open_ordinary, ordinary};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, Metadata, ReadDir};
 use std::io;
+#[cfg(not(windows))]
+use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -123,7 +126,14 @@ impl NativeWals {
 }
 
 fn file_mark(meta: &Metadata) -> FileMark {
-    (meta.creation_time(), meta.last_write_time(), meta.len())
+    #[cfg(windows)]
+    let changes = (meta.creation_time(), meta.last_write_time());
+    #[cfg(not(windows))]
+    let changes = (
+        meta.ino(),
+        meta.ctime_nsec() as u64 ^ (meta.ctime() as u64) << 30,
+    );
+    (changes.0, changes.1, meta.len())
 }
 
 struct Listing {

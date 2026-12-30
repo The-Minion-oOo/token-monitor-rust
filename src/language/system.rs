@@ -54,6 +54,43 @@ pub(crate) fn first_weekday(tag: &str) -> Option<chrono::Weekday> {
     (units == 2).then(|| u8::try_from(day).ok()?.try_into().ok())?
 }
 
+/// The first day of the week in a locale, from the Unicode CLDR, which browsers use too.
+#[cfg(all(desktop, not(windows)))]
+pub(crate) fn first_weekday(tag: &str) -> Option<chrono::Weekday> {
+    use chrono::Weekday::{Fri, Mon, Sat, Sun};
+
+    const SUNDAY: &str = "AG AS AU BD BR BS BT BW BZ CA CO DM DO ET GT GU HK HN ID IL IN JM JP KE \
+        KH KR LA MH MM MO MT MX MZ NI NP PA PE PH PK PR PT PY SA SG SV TH TT TW UM US VE VI WS YE \
+        ZA ZW";
+    const SATURDAY: &str = "AE AF BH DJ DZ EG IQ IR JO KW LY OM QA SD SY";
+    let mut parts = tag.split(['-', '_']);
+    let language = parts.next()?.to_ascii_lowercase();
+    let region = parts.find(|part| part.len() == 2).map(str::to_uppercase);
+    let region = region.unwrap_or_else(|| {
+        let usual = match language.as_str() {
+            "en" => "US",
+            "zh" => "CN",
+            "ja" => "JP",
+            "ko" => "KR",
+            "pt" => "BR",
+            "he" => "IL",
+            "hi" => "IN",
+            "th" => "TH",
+            "ar" => "EG",
+            "fa" => "IR",
+            _ => "",
+        };
+        usual.into()
+    });
+    let within = |list: &str| list.split_whitespace().any(|known| known == region);
+    Some(match region.as_str() {
+        "MV" => Fri,
+        _ if within(SATURDAY) => Sat,
+        _ if within(SUNDAY) => Sun,
+        _ => Mon,
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn preferred_languages() -> Vec<String> {
     objc2_foundation::NSLocale::preferredLanguages()

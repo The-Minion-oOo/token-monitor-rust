@@ -1057,6 +1057,7 @@ pub(super) mod tests {
     use super::*;
     pub(in crate::windows) use crate::desktop_look::rows::clicked as frame;
 
+    #[cfg(windows)]
     #[test]
     fn network_folders_are_cleaned_without_opening_the_share() {
         for (saved, clean) in [
@@ -1079,21 +1080,31 @@ pub(super) mod tests {
 
     #[test]
     fn existing_path_and_its_children_are_covered_only_for_that_tool() {
-        let default = PathBuf::from(r"C:\Example\Codex\sessions");
-        let extra = PathBuf::from(r"C:\Backup\sessions");
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        let default = PathBuf::from(root).join("Example/Codex/sessions");
+        let extra = PathBuf::from(root).join("Backup/sessions");
         let defaults = [(Tool::Codex, default.clone())];
         let extras = [extra.clone()];
         for path in [
             default.join("2026"),
             extra.clone(),
-            PathBuf::from(r"c:\backup\SESSIONS\extra"),
+            if cfg!(windows) {
+                PathBuf::from(r"c:\backup\SESSIONS\extra")
+            } else {
+                extra.join("extra")
+            },
         ] {
             assert!(is_covered(&defaults, Tool::Codex, &path, &extras));
             assert!(!is_covered(&defaults, Tool::Claude, &path, &[]));
         }
-        let other = PathBuf::from(r"C:\Backup\sessions-old");
+        let other = PathBuf::from(root).join("Backup/sessions-old");
         let mut folders = vec![extra, other.clone()];
-        remove_children(&mut folders, Path::new(r"c:\backup\sessions"));
+        let parent = if cfg!(windows) {
+            r"c:\backup\sessions"
+        } else {
+            "/Backup/sessions"
+        };
+        remove_children(&mut folders, Path::new(parent));
         assert_eq!(folders, [other]);
     }
 
@@ -1341,8 +1352,6 @@ pub(super) mod tests {
 
     #[test]
     fn the_first_edit_after_a_failed_read_loads_the_saved_settings() {
-        use std::os::windows::fs::OpenOptionsExt;
-
         let folder = tempfile::tempdir().unwrap();
         let extra = folder.path().join("extra");
         std::fs::create_dir_all(&extra).unwrap();
@@ -1351,11 +1360,7 @@ pub(super) mod tests {
         let path = base.state_root().join("collection.json");
         std::fs::write(&path, r#"{"catpaw":true,"trend_minutes":7}"#).unwrap();
         let saved = std::fs::read(&path).unwrap();
-        let locked = std::fs::File::options()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
-            .unwrap();
+        let locked = crate::platform::testing::shut(&path);
         let mut settings = Settings::open(base);
         assert!(!settings.config().tracks(Tool::CatPaw));
         let click = Some("Scan tools inside WSL");

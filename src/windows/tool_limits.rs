@@ -936,7 +936,6 @@ impl Reports {
     }
 
     /// The name of each account of a fixture, in the order the page shows them.
-    #[cfg(windows)]
     pub(super) fn account_names(&self, accounts: &[super::limits_view::Account]) -> Vec<String> {
         let kept = |provider| self.readings.iter().any(|quota| quota.provider == provider);
         let own = accounts.iter().filter(|own| kept(own.provider));

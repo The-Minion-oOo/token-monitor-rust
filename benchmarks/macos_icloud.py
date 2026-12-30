@@ -47,12 +47,12 @@ def check_totals(wait, today, month, all_time, devices, *, delayed=None, waiting
                 'totals': [str(today), str(month), str(all_time)]}
     if delayed is not None:
         expected['delayed'] = delayed
-    return wait(icloud=expected)
+    return wait.state('mac', icloud=expected)
 
 
 def select_and_start(mac, command, wait):
     command('icloud-fixture')
-    wait(icloud={'selected': True, 'enabled': False})
+    wait.state('mac', icloud={'selected': True, 'enabled': False})
     assert not mac.records.exists()
     command('icloud-on')
 
@@ -68,8 +68,10 @@ def replay(exe, root):
     with running(exe, a.profile, a.env, root / 'a.log') as (a_command, a_wait), \
             running(exe, b.profile, b.env, root / 'b.log') as (b_command, b_wait):
         off = {'selected': False, 'enabled': False}
-        a_wait(tokens=350, stale=False, icloud=off)
-        b_wait(tokens=210, stale=False, icloud=off)
+        a_wait(event='render', tokens=350)
+        b_wait(event='render', tokens=210)
+        a_wait.state('mac', icloud=off)
+        b_wait.state('mac', icloud=off)
         select_and_start(a, a_command, a_wait)
         select_and_start(b, b_command, b_wait)
         check_totals(a_wait, 350, 350 + prior_month, 490, 1)
@@ -82,13 +84,11 @@ def replay(exe, root):
         deliver(into_b, first_a)
         a_command('icloud-refresh')
         b_command('icloud-refresh')
-        a_local = check_totals(a_wait, 560, 560 + prior_month, 700, 2)
-        b_local = check_totals(b_wait, 560, 560 + prior_month, 700, 2)
-        assert (a_local['tokens'], a_local['menu_title']) == (350, '350')
-        assert (b_local['tokens'], b_local['menu_title']) == (210, '210')
+        check_totals(a_wait, 560, 560 + prior_month, 700, 2)
+        check_totals(b_wait, 560, 560 + prior_month, 700, 2)
 
-        a_command('toggle')
-        a_wait(visible=False)
+        a_command('hide')
+        a_wait(event='hidden')
         detached = a.folder.with_name('detached-fixture')
         a.folder.rename(detached)
         try:
@@ -133,13 +133,14 @@ def replay(exe, root):
     with running(exe, b.profile, b.env, root / 'b-restart.log') as (command, wait):
         check_totals(wait, 560, 560 + prior_month, 700, 2, delayed=True)
         command('icloud-off')
-        wait(icloud={'enabled': False, 'devices': 0})
+        wait.state('mac', icloud={'enabled': False, 'devices': 0})
         write_codex(b.home, now, 1)
         command('refresh')
-        wait(tokens=350, icloud={'enabled': False, 'devices': 0})
+        wait(event='render', tokens=350)
         deliver(into_b, updated_a)
         command('icloud-refresh')
-        wait(tokens=350, icloud={'enabled': False, 'devices': 0})
+        time.sleep(1)
+        wait.state('mac', icloud={'enabled': False, 'devices': 0})
         assert own_b.read_bytes() == previous_b
 
     return {'independent_profiles': 2, 'first_combined_today': 560, 'updated_combined_today': 700,

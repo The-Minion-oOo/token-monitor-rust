@@ -1,22 +1,19 @@
 //! Amp keeps threads in its account and not on this computer. The scanner gets them through
 //! Amp's own program, which has the sign-in, and keeps a copy that it then counts.
 
-use super::child_job::ChildJob;
 use super::proxy;
 use crate::desktop_look::rows::note;
+use crate::platform::{ChildJob, child_job, in_background};
 use crate::usage::Config;
 use eframe::egui::Ui;
 use serde::Deserialize;
 use std::cell::Cell;
 use std::env;
 use std::io::Read;
-use std::os::windows::io::AsRawHandle;
-use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const LOOK_AGAIN: Duration = Duration::from_secs(10);
@@ -162,15 +159,15 @@ fn command(config: &Config) -> Option<Command> {
         .env("TOKSCALE_CONFIG_DIR", &config.cache)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
+        .stderr(Stdio::null());
+    in_background(&mut command);
     proxy::apply(&mut command).ok()?;
     Some(command)
 }
 
 fn start(config: &Config, wake: impl Fn() + Send + 'static) -> Option<Running> {
     let mut child = command(config)?.spawn().ok()?;
-    let Some(job) = ChildJob::attach(child.as_raw_handle()) else {
+    let Some(job) = child_job(&child) else {
         let _ = child.kill();
         return None;
     };

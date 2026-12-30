@@ -336,16 +336,21 @@ fn card(
     ui.spacing_mut().interact_size.y = 0.0;
     let live = sample.is_some_and(|(_, idle)| !idle);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(phrase(ui, "Live rate")).color(look.muted));
+        let status = match sample {
+            None => "Waiting for activity",
+            Some(_) if live => "Live",
+            Some(_) => "Idle",
+        };
+        let status = RichText::new(phrase(ui, status)).size(10.0 * scale);
+        let status = status.color(look.muted);
+        // Both are cut in a window that is too narrow for them with the font of this system.
+        let whole = ui.available_width() - 16.0;
+        let least = galley(ui, status.clone(), whole / 2.0).size().x;
+        let title = RichText::new(phrase(ui, "Live rate")).color(look.muted);
+        ui.label(galley(ui, title, whole - least));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let status = match sample {
-                None => "Waiting for activity",
-                Some(_) if live => "Live",
-                Some(_) => "Idle",
-            };
-            let text = RichText::new(phrase(ui, status)).size(10.0 * scale);
             let room = (ui.available_width() - 13.0).max(0.0);
-            ui.label(galley(ui, text.color(look.muted), room));
+            ui.label(galley(ui, status, room));
             let (dot, _) = ui.allocate_exact_size(vec2(10.0, 5.0), Sense::hover());
             let color = if live {
                 Palette::workspace(ui).success()

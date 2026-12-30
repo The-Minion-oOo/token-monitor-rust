@@ -3,13 +3,12 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-pub(super) struct AppImage {
-    pub(super) file: Option<PathBuf>,
-    pub(super) scanner: PathBuf,
+pub(crate) struct AppImage {
+    pub(crate) file: Option<PathBuf>,
 }
 
 impl AppImage {
-    pub(super) fn detect(exe: &Path) -> Option<Self> {
+    pub(crate) fn detect(exe: &Path) -> Option<Self> {
         let directory = PathBuf::from(std::env::var_os("APPDIR")?);
         let file = std::env::var_os("APPIMAGE").map(PathBuf::from);
         Self::from_paths(exe, &directory, file.as_deref())
@@ -25,7 +24,6 @@ impl AppImage {
         }
         Some(Self {
             file: file.and_then(image_file),
-            scanner: bin.join("tokscale"),
         })
     }
 }
@@ -61,7 +59,6 @@ mod tests {
 
         assert!(AppImage::from_paths(&image, &directory, Some(&image)).is_none());
         let extracted = AppImage::from_paths(&exe, &directory, Some(&image)).unwrap();
-        assert_eq!(extracted.scanner, bin.join("tokscale"));
         assert!(extracted.file.is_none());
 
         fs::set_permissions(&image, fs::Permissions::from_mode(0o755)).unwrap();

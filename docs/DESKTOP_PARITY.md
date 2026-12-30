@@ -16,32 +16,42 @@ I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The rele
 | Integrations and plugins | Provider status ran on three desktops. Quota alerts mounts native settings and sends quota alerts of every provider as notifications in the Windows app. Model Intelligence adds its page to the Windows Dashboard, and I compared it with Javis on screen. OpenAI API Credits adds the balance of an OpenAI account to the limits in the Windows app. The placement fixture can be reviewed. Plugins with their own code don't run. [Integrations](PARITY_CHECKLIST.md#16-platform-and-opt-in-integrations) · [Plugin compatibility](PLUGIN_COMPATIBILITY.md) |
 | Migration | Replayed shared workspace language selection and imported language, display size, and archived daily tokens into separate profiles. The rollback replay preserved Windows archived history and restored preferences on both Mac builds and Linux X11. [Localization PR #207](https://github.com/The-Minion-oOo/token-monitor-rust/pull/207) · [Import PR #209](https://github.com/The-Minion-oOo/token-monitor-rust/pull/209) · [Rollback PR #213](https://github.com/The-Minion-oOo/token-monitor-rust/pull/213) |
 
-## Collection on macOS and Linux
+## The app on macOS and Linux
 
-The macOS and Linux apps are much smaller than the Windows app today. They show the usage of all supported tools that have a version for that system, but have no Sessions, Projects, Activity, Trends, Limits, first setup, recap, Hub sync, export or currency pages.
+macOS and Linux have the app of Windows now: the same window, pages, setup, tray, Edge Dock, floating bubble and settings, from the same code. The smaller apps that came before are gone, and their profiles are taken over. I tested both with generated data on hosted computers. A Mac and a Linux computer on a desk still have to follow.
 
-Both apps use the collector of the Windows app, so every tool counts there too. It watches the files of the tools and reads them again when something changes, on a new day and after Refresh. This Month and All Time follow Today between their own scans. A scan that keeps failing is repeated less often each time. These are the parts:
+These parts differ from Javis v0.116.0 on a Mac:
+
+- The Notch Panel shows running and waiting Codex sessions and today’s tokens. Javis’s panel has pages, limits, gestures and more settings.
+- The window background is the frosted glass of macOS or transparent. Liquid Glass of macOS 26 is missing.
+- iCloud Drive shares totals and subscriptions through a folder that I choose. Javis also shares limits, history and devices there, as a sync method of its own.
+
+And on Linux:
+
+- The Edge Dock is an extra. Javis has none there. It needs X11, like the floating bubble and the global shortcut.
+
+### Collection
+
+Every tool counts on the three systems. It watches the files of the tools and reads them again when something changes, on a new day and after Refresh. This Month and All Time follow Today between their own scans. A scan that keeps failing is repeated less often each time. These are the parts:
 
 - [x] One place for what reading usage needs from the system: child processes that end with the app, the identity of files, the folders of the user, and the processes that run.
 - [x] The databases, folders and transcripts of every tool, and a watch on them.
 - [x] The collector with its history, projects, sessions, Hub client, live rate and Recap.
-- [x] Usage from this collector in both apps, with existing profiles kept.
+- [x] Usage from this collector on both systems, with existing profiles kept.
 - [ ] Totals of each tool checked on a Mac and on Linux.
 
 Windows and macOS come with SQLite. The Linux app brings its own copy, so it reads the databases of the tools the same way on every distribution, and the AppImage needs nothing from the system for it. The folders of the tools follow Javis v0.114.0 on each system: Application Support on macOS, and the XDG folders on Linux. CatPaw and the Kimi app have no Linux version.
 
-## Limits on macOS and Linux
-
-The checks of the Windows app build on both systems now. Their pages come with the shared window, so the macOS and Linux apps don’t show limits yet.
+### Limits
 
 - [x] Every check, its schedule, the saved history and the accounts, from the same code as on Windows.
 - [x] Saved keys and credentials that only the user can open.
-- [ ] The Limits page, Home and the settings in both apps.
+- [x] The Limits page, Home and the settings.
 - [ ] A check of each provider with a real account on a Mac and on Linux.
 
 A saved credential is encrypted with a key that only the keyring of the system has: the Keychain on macOS and the Secret Service on Linux. Without a keyring, or while it is locked, the app says so and saves nothing. An existing key is never replaced, also when the app and the agent start for the first time at the same moment. If I say no to the prompt of the Keychain, for example after an update of an unsigned app, the saved accounts and their last readings stay, the provider says that the keyring is locked, and the app asks again only after **Refresh** or when I save an account. The windows never wait for the keyring: accounts are listed without their names until it answers, and an account I save or remove then says that it is waiting. Requests follow the same rules as on Windows for hosts, redirects, size, time and the chosen proxy. The macOS and Linux apps look for the CLIs of the providers on the path and in the folders that their installers use, because an app that wasn’t started from a terminal has a short path.
 
-## First setup on Windows
+## First setup
 
 The setup follows Javis v0.114.0: the same four steps, choices, wording and first values. These parts differ:
 
@@ -50,7 +60,7 @@ The setup follows Javis v0.114.0: the same four steps, choices, wording and firs
 - The accents have tooltips and translated names for screen readers.
 - If a choice can't be saved, the window stays open and says so.
 
-My tests check that every step fits the window in every language, that a finished or skipped setup stays away, and that an earlier profile never opens it. I also compared every step with Javis v0.114.0 on screen. [First setup side by side](WINDOWS_MATCHED_PARITY.md#first-setup) The macOS and Linux apps don't have the setup.
+My tests check that every step fits the window in every language, that a finished or skipped setup stays away, and that an earlier profile never opens it. I also compared every step with Javis v0.114.0 on screen. [First setup side by side](WINDOWS_MATCHED_PARITY.md#first-setup) On macOS it offers the frosted glass and a transparent window, and on Linux a transparent and a solid one.
 
 ## In the terminal
 
@@ -63,7 +73,7 @@ My tests check that every step fits the window in every language, that a finishe
 - The colors get darker on a light background.
 - It downloads no price lists. It uses the ones that the desktop app has saved.
 - The secret is encrypted on Windows, and a Hub listens on one address that I choose instead of all of them.
-- Limits are off until I turn them on in setup, where Javis has them on. The agent uses only the sign-ins and keys that are already on the computer, and the small Linux build has no limits.
+- Limits are off until I turn them on in setup, where Javis has them on. The agent uses only the sign-ins and keys that are already on the computer.
 - It has no reasoning effort and no context left, because the agent doesn’t collect them. It doesn’t update itself.
 - It counts a computer once. If the app or another agent already sends the usage of this computer to the same Hub, it says so and doesn’t start. With both roles, the Hub starts and the agent waits for its turn.
 
@@ -88,7 +98,7 @@ Macs that use the same folder share one list of subscriptions, in the document f
 - A record that only exists on one Mac is never dropped. That Mac asks whether to add or discard it. It also asks when two Macs changed the list at the same moment, or when a record is deleted before the other Mac shared a change of its own.
 - While a file isn't downloaded yet or can't be read, nothing is written. The newest list among the other files is still shown.
 
-The macOS app shows the shared list under **Settings → iCloud Drive**. It can't edit subscriptions yet, so its own records come from a `billing.json` that I put in the profile, in the format of the Windows app. I tested the list with generated records, and Javis v0.113.0's sync code read and extended it. It still needs a run on a Mac.
+The **Subscriptions** page shows and changes the shared list, as it does with the list of a Hub. While a Hub is connected, its list counts instead. My tests let two profiles change one list through a folder. It still needs a run on two Macs.
 
 ## Codex account switching
 

@@ -1,4 +1,4 @@
-"""Exercise a macOS or Linux profile across two verified desktop packages."""
+"""Take the profile of the smaller macOS or Linux app of Preview 6 to the whole app, and back."""
 
 import argparse
 import hashlib
@@ -54,33 +54,35 @@ def replay(previous, current, backend, root):
     if earlier_digest == current_digest:
         raise ValueError('The two desktop binaries are identical')
     prefix = () if is_mac else ('--appimage-extract-and-run',)
-    initial_zoom, current_zoom = (110, 120) if is_mac else (120, 130)
+    zoom = 110 if is_mac else 120
 
     def run(exe, attempt):
         return running(exe, profile, env, root / f'{attempt}.log', launch_args=prefix)
 
-    def expect(wait, page, theme, zoom, tokens=490):
+    def expect_earlier(wait, page, tokens=490):
         if is_mac:
-            return wait(page=page, theme=theme, zoom=zoom, tokens=tokens)
-        return wait(backend=backend, page=page, tokens=tokens, settings={'zoom': zoom, 'theme': theme})
+            return wait(page=page, theme='light', zoom=zoom, tokens=tokens)
+        return wait(backend=backend, page=page, tokens=tokens, settings={'zoom': zoom, 'theme': 'light'})
 
-    def change(command, wait, theme, zoom, tokens):
-        command('settings')
-        command('theme-' + theme)
-        command('zoom-in' if is_mac else f'zoom {zoom}')
-        expect(wait, 'Settings', theme, zoom, tokens)
+    def expect_current(wait):
+        wait.all({'event': 'render', 'tokens': 490}, {'event': 'appearance', 'dark': False, 'zoom': zoom})
 
     with run(earlier, 'initial') as (command, wait):
         wait(page='Home', tokens=350)
-        change(command, wait, 'light', initial_zoom, 350)
+        command('settings')
+        command('theme-light')
+        command('zoom-in' if is_mac else f'zoom {zoom}')
+        expect_earlier(wait, 'Settings', 350)
     backup = root / 'earlier stopped profile'
     shutil.copytree(profile, backup)
     previous_state = saved_files(backup)
     assert previous_state == saved_files(profile) and previous_state
     write_codex(Path(env['HOME']), stamp, 2, active)
-    with run(current, 'upgrade') as (command, wait):
-        expect(wait, 'Home', 'light', initial_zoom)
-        change(command, wait, 'dark', current_zoom, 490)
+    with run(current, 'upgrade') as (_, wait):
+        expect_current(wait)
+    # The new app keeps its own files in a folder inside. Those of the earlier one stay for it.
+    settings = [name for name in previous_state if name.name in ('settings.json', 'appearance.json')]
+    assert settings and all(digest(profile / name) == previous_state[name] for name in settings)
 
     retained = root / 'upgraded stopped profile'
     profile.rename(retained)
@@ -90,12 +92,12 @@ def replay(previous, current, backend, root):
     assert previous_state == saved_files(restoring)
     restoring.rename(profile)
     with run(earlier, 'rollback') as (_, wait):
-        expect(wait, 'Home', 'light', initial_zoom)
+        expect_earlier(wait, 'Home')
     profile.rename(root / 'tested rollback profile')
     assert retained_state == saved_files(retained)
     retained.rename(profile)
     with run(current, 'reopen') as (_, wait):
-        expect(wait, 'Home', 'dark', current_zoom)
+        expect_current(wait)
     return {'backend': backend or 'macos', 'prior_settings_retained': True,
             'earlier_sha256': earlier_digest, 'current_sha256': current_digest,
             'earlier_profile_restored': True, 'new_profile_reopened': True,

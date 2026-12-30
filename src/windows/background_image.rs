@@ -1,3 +1,4 @@
+use super::native::HWND;
 use super::{appearance::Palette, file_picker};
 use crate::desktop_look::rows::{note_row, text_width};
 use crate::{atomic_file, desktop_import};
@@ -7,7 +8,6 @@ use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::{fs, thread};
-use windows_sys::Win32::Foundation::HWND;
 
 const MAX_SOURCE_BYTES: u64 = 12 * 1024 * 1024;
 const MAX_SAVED_BYTES: u64 = 8 * 1024 * 1024;
@@ -149,7 +149,15 @@ impl BackgroundImage {
         );
     }
 
-    pub(super) fn paint(&self, painter: &Painter, rect: Rect, palette: Palette, opacity: u8) {
+    /// `corners` says how round the window is that it fills.
+    pub(super) fn paint(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        palette: Palette,
+        opacity: u8,
+        corners: u8,
+    ) {
         let Some(texture) = &self.texture else {
             return;
         };
@@ -162,13 +170,15 @@ impl BackgroundImage {
         // Compose the theme tint over the image while keeping the combined image layer at the
         // saved opacity. The main window's material stays below both draws.
         let image_alpha = (255.0 * (opacity - tint) / (1.0 - tint)).round() as u8;
-        painter.image(
-            texture.id(),
+        let tinted = Color32::from_white_alpha(image_alpha);
+        let picture = egui::epaint::RectShape::filled(rect, corners, tinted);
+        let part = cover_uv(rect, texture.resolution_vec2());
+        painter.add(picture.with_texture(texture.id(), part));
+        painter.rect_filled(
             rect,
-            cover_uv(rect, texture.resolution_vec2()),
-            Color32::from_white_alpha(image_alpha),
+            corners,
+            palette.panel_fill((tint * 255.0).round() as u8),
         );
-        painter.rect_filled(rect, 0, palette.panel_fill((tint * 255.0).round() as u8));
     }
 }
 
@@ -314,9 +324,6 @@ mod tests {
 
     #[test]
     fn selected_image_rejects_a_file_symlink() {
-        use std::os::windows::fs::symlink_file;
-        use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
-
         let root = tempfile::tempdir().unwrap();
         let original = root.path().join("original.png");
         let selected = root.path().join("selected.png");
@@ -324,14 +331,17 @@ mod tests {
         image::RgbImage::from_pixel(12, 8, image::Rgb([120, 40, 90]))
             .save(&original)
             .unwrap();
-        if let Err(error) = symlink_file(&original, &selected) {
+        #[cfg(windows)]
+        if let Err(error) = std::os::windows::fs::symlink_file(&original, &selected) {
+            use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
             assert_eq!(error.raw_os_error(), Some(ERROR_PRIVILEGE_NOT_HELD as i32));
             return;
         }
-        assert_eq!(
-            import(&selected, &destination).unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
-        );
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(&original, &selected).unwrap();
+        // Unix answers with an error of its own for a link.
+        let refused = import(&selected, &destination).unwrap_err();
+        assert!(cfg!(not(windows)) || refused.kind() == io::ErrorKind::InvalidInput);
         assert!(!destination.exists());
     }
 

@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use std::net::{IpAddr, SocketAddr};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-#[cfg_attr(windows, derive(Clone))]
+#[cfg_attr(desktop, derive(Clone))]
 pub(crate) struct Endpoint {
     pub(crate) stream: Url,
     pub(crate) authorization: HeaderValue,
@@ -160,7 +160,7 @@ pub(crate) async fn read_json<T: DeserializeOwned>(
     serde_json::from_slice(&body).map_err(|_| "The Hub report was invalid.")
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::*;
 

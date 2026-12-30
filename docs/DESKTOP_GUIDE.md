@@ -6,7 +6,7 @@ Setup, settings and builds for Token Monitor Rust on Windows, macOS and Linux. [
 
 Extract the whole ZIP, keep `tokscale.exe` beside `token-monitor-rust.exe`, and open the app. The window opens where you left it, and the **Token Monitor Rust** tray icon brings it back. The ZIP is portable and unsigned. [Setup, upgrades, and checksum](WINDOWS_PORTABLE.md)
 
-A new installation opens with a short setup. It shows the AI tools it finds and lets you choose where the app appears, its look, the collection interval and the currency. You can skip it and change everything in Settings later. An update doesn't open it. **Settings → Advanced → Replay setup** shows it again. [How it compares with Javis](DESKTOP_PARITY.md#first-setup-on-windows)
+A new installation opens with a short setup. It shows the AI tools it finds and lets you choose where the app appears, its look, the collection interval and the currency. You can skip it and change everything in Settings later. An update doesn't open it. **Settings → Advanced → Replay setup** shows it again. [How it compares with Javis](DESKTOP_PARITY.md#first-setup)
 
 The Windows build shows usage history and estimated costs, including per-model breakdowns. You can pair the Android companion from Windows Settings. Pairing and reconnect were verified in an Android emulator. The physical-phone check is pending. [Usage history](WINDOWS_HISTORY.md) · [Preview 4 benchmark](WINDOWS_PREVIEW_4.md)
 
@@ -27,7 +27,7 @@ This guide describes Preview 6 and the current source.
 - **Set up your desktop.** Adjust the Home layout, live token rate, theme, and tray readouts. Check usage from the Edge Dock or bubble, open the window with a shortcut, or start in the tray at sign-in. [Windows Home](WINDOWS_HOME.md) · [Windows Settings](WINDOWS_SETTINGS_LIMITS_VISUAL.md) · [Tray](WINDOWS_TRAY_READOUTS.md) · [Edge Dock](WINDOWS_EDGE_DOCK.md) · [Floating bubble](WINDOWS_FLOATING_BUBBLE.md) · [Shortcuts and sign-in](WINDOWS_SHORTCUTS.md)
 - **Keep a narrow window at the side of the screen.** On Windows, drag the window by its whole top part, down to the total. In a narrow window the date tabs stay in the title, and the window buttons appear when you point at the top right corner.
 - **Hear about new releases.** On Windows, **Settings → General → App updates** can ask GitHub for the list of releases every two hours. It sends no usage or settings and downloads nothing. It stays off until you turn it on there or in the first setup. The notice lists what every version since yours brought.
-- **Choose a desktop language.** Open **Settings → General → Interface language** on Windows, or **Settings → Interface language** on macOS and Linux. Choose **Auto (system)** to follow your desktop preference. The Windows app and all tray menus follow it. On macOS and Linux most of Settings and the Plugins page are still in English.
+- **Choose a desktop language.** Open **Settings → General → Interface language**. Choose **Auto (system)** to follow your desktop preference.
 - **Read titles in any script.** The Windows app uses Consolas and Segoe UI from your computer. For other scripts and emoji it opens an installed font when a title needs it. Hack is built in for a computer without those fonts, and small Chinese, Japanese and Korean fonts cover the app’s own translations. Emoji have one color, and Arabic and Hebrew titles of several words show their words from left to right. [Fonts and examples](WINDOWS_MATCHED_PARITY.md#windows-settings-look)
 - **Know when a week starts.** On Windows, **This Week** starts on Monday while the computer hosts a Hub or is connected to one. Otherwise it follows the first display language in Windows. [Week and date ranges](WINDOWS_MODEL_TRENDS.md)
 - **Try an import from Token Monitor.** Open **Import from Token Monitor** in Settings. On Windows it’s under **Import**. Preview the language, display size, and archived daily tokens, then create a separate Rust profile to view **Imported daily usage**. Live usage is still collected from the tools’ own logs.
@@ -43,25 +43,22 @@ This guide describes Preview 6 and the current source.
 
 ## Build the macOS app
 
-On macOS 15 with Apple silicon or Intel, run `bash scripts/packaging/macos-app.sh` from the repository. Extract the ZIP from `dist` and open **Token Monitor Rust.app**. Use the menu bar item to open Home or Dashboard, refresh usage, or quit. Its menu uses the language chosen in Settings.
+On macOS 15 with Apple silicon or Intel, run `bash scripts/packaging/macos-app.sh` from the repository. Extract the ZIP from `dist` and open **Token Monitor Rust.app**. The bundle includes the pinned Tokscale scanner. [macOS checklist](PARITY_CHECKLIST.md#14-macos-desktop)
 
-The macOS build reads the local usage of every supported tool for Today, This Month, and All Time. The bundle includes the pinned Tokscale scanner. [macOS checklist](PARITY_CHECKLIST.md#14-macos-desktop)
+The macOS app has the pages and settings of the Windows app. It keeps its files in `~/Library/Application Support/Token Monitor Rust`. A profile from Preview 6 or earlier stays, and the app takes over its history, language, theme, zoom, Notch Panel, plugins and subscriptions on the first start. These parts are different on a Mac:
 
-In **Settings**, choose the theme, zoom, and window mode for Home and Dashboard. Record a show or hide shortcut and choose whether to start with the window hidden. Start at login shows the status reported by macOS.
+- **Window background.** **System** shows the frosted glass of macOS. **Transparent** shows what is behind the window.
+- **Menu bar.** The icon opens the window below it, and a right click opens the menu. **Hide taskbar icon** takes the app out of the Dock.
+- **Launch at login.** macOS can ask you to allow it under Login Items in System Settings.
+- **Notch Panel.** Turn it on under **Settings → Window**. It shows running and waiting Codex sessions at the top of the screen. **Auto** uses the camera housing where there is one and a pill elsewhere.
+- **Widgets.** On macOS 14 or later, a signed build can share local usage with the small, medium and large widgets. Turn on **Share usage with the widgets** under **Settings → Window**, then add **Token Monitor Rust** from the widget gallery. To build with sharing, set `TOKEN_MONITOR_MAC_SIGN_IDENTITY` to your macOS signing identity before you run the packaging script. [macOS app groups](https://developer.apple.com/documentation/xcode/accessing-app-group-containers)
+- **iCloud Drive.** Under **Settings → Multi-device Sync**, choose the same folder in iCloud Drive on each Mac and turn on **Sync usage between Macs**. The card shows the combined totals. **Sync subscriptions between Macs** is a choice of its own and starts off. Turning off sync leaves what was last shared in the folder. [How the subscriptions are shared](DESKTOP_PARITY.md#subscriptions-in-icloud-drive)
 
-The optional Notch Panel shows running and waiting Codex sessions. Auto uses the camera housing on a supported Mac display and a pill on displays without one.
-
-The optional Edge Dock shows Today’s usage and estimated cost along either edge of the selected display, or of every display. It can stay expanded, auto-hide, or auto-hide when the active app is fullscreen. It moves to the primary display if the preferred display disconnects. On Windows 11 it can have blurred glass behind it.
-
-Use **Menu bar** and **Floating bubble** in Settings to choose an icon, tokens, cost, or both. Each surface can show Today, This Month, or All Time. Drag the bubble to move it and click it to open Home.
-
-On macOS 14 or later, a signed build can share local usage with the small, medium, and large widgets. Turn on **Share usage with macOS widgets** in Settings, then add **Token Monitor Rust** from the widget gallery. To build with sharing enabled, set `TOKEN_MONITOR_MAC_SIGN_IDENTITY` to your macOS signing identity before running the packaging script. [macOS app groups](https://developer.apple.com/documentation/xcode/accessing-app-group-containers)
-
-In **Settings → iCloud Drive**, choose the same folder in iCloud Drive on each Mac and turn on **Sync usage between Macs**. Home and Dashboard show combined totals alongside the local totals. Each Mac shares its totals and estimated costs. **Sync subscriptions between Macs** is a choice of its own and starts off, also if you used the earlier switch for both. Turning off sync leaves what it last shared in the selected folder. [How the subscriptions are shared](DESKTOP_PARITY.md#subscriptions-in-icloud-drive)
+The optional Edge Dock shows Today’s usage, sessions and limits along either edge of the selected display, or of every display. It can stay expanded, auto-hide, or auto-hide when the active app is fullscreen. On Windows 11 and macOS it can have blurred glass behind it.
 
 On Windows, macOS, and Linux, turn on **Provider status** in Settings to check public status pages. Choose which providers to show and use **Check now** or set a refresh interval. Scheduled checks run while the Status page is open.
 
-On Windows, open **Settings → General → Integrations**. On macOS and Linux, use **Settings → Discord**. Enter the application ID for a Discord app you registered. Preview Today’s local token total and optionally include the most-used tool and estimated cost. **Include running time and app link** adds how long the app has been running and a button to its GitHub page. It is off at first. **Share usage with Discord** starts publishing through the running Discord client. Turning it off clears the activity.
+Open **Settings → General → Integrations**. Enter the application ID for a Discord app you registered. Preview Today’s local token total and optionally include the most-used tool and estimated cost. **Include running time and app link** adds how long the app has been running and a button to its GitHub page. It is off at first. **Share usage with Discord** starts publishing through the running Discord client. Turning it off clears the activity.
 
 ## Build the Linux app
 
@@ -69,11 +66,15 @@ On Ubuntu 24.04 x64, install `binutils`, `desktop-file-utils`, `librsvg2-bin`, a
 
 On Linux x64, build the desktop app with `cargo build --release --locked --features linux-desktop --bin token-monitor-rust`. Make the pinned Linux Tokscale binary executable, then run `target/release/token-monitor-rust --scanner /path/to/tokscale`. With `tokscale` on `PATH`, you can omit `--scanner`. [Pinned Tokscale release](https://github.com/Javis603/tokscale/releases/tag/token-monitor-8ec6738d)
 
-The desktop opens on X11 and Wayland. Home and Dashboard read Today, This Month, and All Time from the local files of every supported tool. The scanner cache and the kept history live under `$XDG_STATE_HOME/token-monitor-rust` or `~/.local/state/token-monitor-rust`. [Linux desktop checklist](PARITY_CHECKLIST.md#15-linux-desktop)
+The Linux app has the pages and settings of the Windows app. It keeps its files under `$XDG_STATE_HOME/token-monitor-rust` or `~/.local/state/token-monitor-rust`. A profile from Preview 6 or earlier stays, and the app takes over its history, language, theme, zoom and plugins on the first start. A Hub from the earlier app has to be connected again. [Linux desktop checklist](PARITY_CHECKLIST.md#15-linux-desktop)
 
-Desktops with a StatusNotifier tray get Home, Dashboard, Refresh, and Quit actions in the language chosen in Settings. On X11, **Hide to tray** is available while the tray is connected. On Wayland, restore the window with the desktop's window controls. Turn on **Start at login** to run the app when you sign in. If you move the AppImage, open it from its new location, then turn **Start at login** off and back on. Starting from the login entry requires FUSE. [XDG autostart](https://specifications.freedesktop.org/autostart/latest/)
+These parts depend on the desktop:
 
-In **Settings**, choose the theme and zoom, or save a Hub address and token. The token is stored in the desktop keyring. **Test connection** checks the saved token without sharing usage. Unlock the desktop keyring before saving or testing a token. [Secret Service](https://specifications.freedesktop.org/secret-service/latest/)
+- **Window background.** It is transparent or solid, because Linux desktops have no common blur.
+- **Tray.** The icon needs a panel with StatusNotifier support. Without one the window can’t be hidden, so it never gets lost.
+- **X11 and Wayland.** The app uses X11 where the desktop has it, also inside a Wayland session. The Edge Dock, the floating bubble, the saved window position and the global shortcut need it. In a session with only Wayland, these are missing, and the window is minimized instead of hidden to the tray.
+- **Launch at login.** It adds an entry for your desktop. If you move the AppImage, open it from its new location, then turn it off and back on. Starting from that entry requires FUSE. [XDG autostart](https://specifications.freedesktop.org/autostart/latest/)
+- **Saved keys.** They need a keyring with the Secret Service, such as GNOME Keyring or KWallet.
 
 ## License
 

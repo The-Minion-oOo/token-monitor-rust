@@ -218,6 +218,7 @@ impl Profiles {
 mod tests {
     use super::*;
     use crate::desktop_look::rows::clicked;
+    use crate::platform::testing::{link_folder, stand_in};
     use crate::windows::codex_limits::accounts::Profile;
     use std::fs;
     use std::time::Instant;
@@ -270,9 +271,11 @@ mod tests {
             let exe = self.root.path().join("codex.cmd");
             let ran = self.root.path().join("ran.txt");
             let _ = fs::remove_file(&ran);
-            let script =
-                format!("@echo off\r\necho %* %CODEX_HOME%>\"%~dp0ran.txt\"\r\n{does}\r\n");
-            fs::write(&exe, script).unwrap();
+            // The exit is all it does besides, and both systems write it the same way.
+            let batch = format!("echo %* %CODEX_HOME%>\"%~dp0ran.txt\"\r\n{does}");
+            let shell = does.replace("/b ", "");
+            let shell = format!("echo \"$* $CODEX_HOME\" > \"$here/ran.txt\"\n{shell}");
+            stand_in(&exe, &batch, &shell);
             self.profiles
                 .remove(choice, move || Some(exe), None, &Context::default());
             let started = Instant::now();
@@ -360,9 +363,7 @@ mod tests {
         // A link to the user's own folder in place of the added one.
         let (home, own) = (test.added(), test.root.path().join(".codex"));
         fs::remove_dir_all(&home).unwrap();
-        let mut link = Command::new("cmd");
-        link.args(["/c", "mklink", "/J"]).arg(&home).arg(&own);
-        assert!(in_background(&mut link).output().unwrap().status.success());
+        link_folder(&own, &home);
         assert!(home.join("auth.json").is_file());
         let (removed, ran) = test.remove(Choice::Saved(0), "");
         assert_eq!((removed, ran), (false, None));
@@ -381,15 +382,7 @@ mod tests {
         let root = test.profiles.login_root();
         let moved = test.root.path().join("moved-accounts");
         fs::rename(&root, &moved).unwrap();
-        let mut junction = Command::new("cmd");
-        junction.args(["/c", "mklink", "/J"]).arg(&root).arg(&moved);
-        assert!(
-            in_background(&mut junction)
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+        link_folder(&moved, &root);
         assert_eq!(test.remove(Choice::Saved(0), ""), (false, None));
         assert!(moved.join(format!("account-{NUMBER}/auth.json")).is_file());
     }
