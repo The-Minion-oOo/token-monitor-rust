@@ -4933,6 +4933,8 @@ struct TestPointer {
     at: egui::Pos2,
     /// Presses and releases that wait for a frame of their own.
     buttons: Vec<bool>,
+    /// A pointer that rests sends nothing, so that hover cards open.
+    arrived: bool,
 }
 
 impl TestPointer {
@@ -4961,6 +4963,7 @@ impl TestPointer {
             dashboard,
             at,
             buttons: buttons.collect::<Option<_>>()?,
+            arrived: false,
         })
     }
 
@@ -4976,7 +4979,9 @@ impl TestPointer {
                     | egui::Event::PointerButton { .. }
             )
         });
-        input.events.push(egui::Event::PointerMoved(self.at));
+        if !std::mem::replace(&mut self.arrived, true) {
+            input.events.push(egui::Event::PointerMoved(self.at));
+        }
         if !self.buttons.is_empty() {
             input.events.push(egui::Event::PointerButton {
                 pos: self.at,
