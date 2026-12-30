@@ -10,6 +10,7 @@ use crate::transcripts::process_tool;
 use crate::usage::{
     ByTool, HOME_MAX_ROWS, HomeSession, ModelReport, Session, Tokens, Tool, minutes_left,
 };
+use crate::windows::codex_limits::account_switch::Button;
 use crate::windows::{
     Palette,
     home::{
@@ -65,6 +66,15 @@ pub(super) struct Line {
     pub(super) opens: Option<String>,
     /// The group that has to be open to show this row.
     pub(super) within: Option<String>,
+    /// Whether Codex on this computer uses the account that this row names, or can.
+    pub(super) codex: Option<InCodex>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum InCodex {
+    Current,
+    /// The button that Codex gets the account of this slot with.
+    Switch(u64, Button),
 }
 
 /// It is written when the row is drawn, so nothing has to follow it while the card is closed.

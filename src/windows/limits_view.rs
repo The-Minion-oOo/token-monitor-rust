@@ -646,6 +646,14 @@ pub(super) fn owned(accounts: &[Account]) -> impl Iterator<Item = Quota> {
     })
 }
 
+/// The slot of the account that a reading of [`owned`] is of, and whether Codex on this
+/// computer is signed in to it.
+pub(super) fn whose(accounts: &[Account], quota: &Quota) -> Option<(Option<u64>, bool)> {
+    let own = |own: &&Account| own.provider == quota.provider && own.id() == quota.owner.id;
+    let own = accounts.iter().find(own)?;
+    Some((own.slot, own.signed_in))
+}
+
 /// The text beside a provider without a current reading.
 pub(super) fn status_text(status: Status) -> &'static str {
     match status {

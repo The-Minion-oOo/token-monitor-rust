@@ -5709,6 +5709,10 @@ impl eframe::App for TrayApp {
                     }
                     self.tray.sync_dock(&self.edge_dock);
                 }
+                Action::Dock(edge_dock::Event::Codex(slot)) => {
+                    self.codex_limits.switch_account(slot, ctx);
+                    self.tray.asked_codex = true;
+                }
                 Action::Dock(event) => {
                     if self.edge_dock.handle(event) {
                         self.tray.sync_dock(&self.edge_dock);
@@ -6344,6 +6348,7 @@ impl eframe::App for TrayApp {
             self.chrome.keeps_above_taskbar(),
             facts,
         );
+        self.edge_dock.set_codex(self.codex_limits.switch_buttons());
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), facts);
         let language = desktop_locale::language_of(ctx);

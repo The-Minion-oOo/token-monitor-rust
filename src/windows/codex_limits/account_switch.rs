@@ -265,6 +265,16 @@ pub(in crate::windows) enum Button {
     Failed(&'static str),
 }
 
+impl Button {
+    pub(in crate::windows) fn text(self) -> &'static str {
+        match self {
+            Self::Switch => "Switch",
+            Self::Switching => "Switching…",
+            Self::Failed(_) => "Failed",
+        }
+    }
+}
+
 impl Profiles {
     pub(super) fn switching(&self) -> bool {
         self.switches.running.is_some()

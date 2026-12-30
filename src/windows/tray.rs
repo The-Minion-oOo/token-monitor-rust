@@ -999,7 +999,7 @@ pub(super) struct Surface {
     readouts: Vec<MenuItem>,
     /// The refresh from the menu that still runs, from [`crate::usage::Collector::refresh`].
     pub(super) refreshing: Option<u64>,
-    /// An account of Codex was chosen in the menu and its switch still runs.
+    /// An account of Codex was chosen in the menu or on the Edge Dock, and its switch still runs.
     pub(super) asked_codex: bool,
     settings: Settings,
     image: Image,

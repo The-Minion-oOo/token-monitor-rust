@@ -1,6 +1,6 @@
 //! The items on the rail, their settings and what each card shows.
 
-use super::cards::{self, Kind, Line, Meter, Moment, breakdown};
+use super::cards::{self, InCodex, Kind, Line, Meter, Moment, breakdown};
 use super::rail_motion::{Unit, Value};
 use crate::desktop_locale::{Language, Text, language};
 use crate::desktop_look::rows::{choices, menu, note, switch_row};
@@ -8,6 +8,7 @@ use crate::hub::shared_settings::has_address;
 use crate::live_rate::RateUnit;
 use crate::session_activity::State;
 use crate::usage::Tool;
+use crate::windows::codex_limits::account_switch::Button;
 use crate::windows::{
     Period, RangeUsage,
     appearance::Palette,
@@ -454,6 +455,8 @@ pub(super) struct Style {
     pub(super) mask_emails: bool,
     /// The accounts that the dock leaves out.
     pub(super) hidden: Vec<u64>,
+    /// The accounts that Codex on this computer can be switched to.
+    pub(super) codex: Vec<(u64, Button)>,
 }
 
 pub(super) fn cells(items: &[Item], facts: &Facts<'_>, style: &Style) -> Cells {
@@ -735,8 +738,17 @@ impl Item {
                         rows.extend(resets.map(|(count, ends)| Line::caption(count, ends)));
                         rows
                     };
+                    let codex = |quota: &Quota| {
+                        let (slot, current) = limits_view::whose(facts.details.accounts, quota)
+                            .filter(|_| provider == Provider::CODEX)?;
+                        let mut buttons = style.codex.iter();
+                        let button = buttons.find(|own| Some(own.0) == slot);
+                        let button = button.map(|&(slot, state)| InCodex::Switch(slot, state));
+                        current.then_some(InCodex::Current).or(button)
+                    };
                     let title = |quota: &Quota| Line {
                         value: plan(quota),
+                        codex: codex(quota),
                         ..name(quota).into()
                     };
                     if accounts > 1 {
@@ -921,6 +933,7 @@ pub(super) mod tests {
             running: true,
             mask_emails: false,
             hidden: Vec::new(),
+            codex: Vec::new(),
         }
     }
 

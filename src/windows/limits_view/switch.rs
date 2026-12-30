@@ -30,12 +30,7 @@ impl Switches {
             return;
         };
         let look = Look::of(ui);
-        let text = match state {
-            Button::Switch => "Switch",
-            Button::Switching => "Switching…",
-            Button::Failed(_) => "Failed",
-        };
-        let text = phrase(ui, text);
+        let text = phrase(ui, state.text());
         let small = font(ui, 9.0);
         let measured = ui
             .painter()

@@ -1,4 +1,4 @@
-use super::cards::{Kind, Line, Meter};
+use super::cards::{InCodex, Kind, Line, Meter};
 use super::geometry::{Edge, Geometry, Place};
 use super::glass::Glass;
 use super::hover::{Change, Handle, Hover, Pointer, View};
@@ -13,6 +13,7 @@ use crate::desktop_look::marks::Mark;
 use crate::live_rate::RateUnit;
 use crate::session_activity::State as Activity;
 use crate::usage::Tool;
+use crate::windows::codex_limits::account_switch::Button;
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
@@ -98,6 +99,8 @@ struct State {
     scrolled: i32,
     /// The groups of sessions that are open.
     groups: BTreeSet<String>,
+    /// The row under the pointer that has a button for Codex, and whether that is under it too.
+    over: Option<(usize, bool)>,
     pressed: Option<(View, Pointer)>,
     drag: Option<Drag>,
     tracking: bool,
@@ -245,6 +248,7 @@ impl State {
             models: false,
             scrolled: 0,
             groups: BTreeSet::new(),
+            over: None,
             pressed: None,
             drag: None,
             tracking: false,
@@ -687,6 +691,11 @@ impl State {
         if self.layout.quota_history == QuotaHistory::Hover {
             self.open_history(window, self.history_row());
         }
+        let over = self.codex_row();
+        if self.over != over {
+            self.over = over;
+            self.reflow(window, false);
+        }
         let (pointer, near) = self.pointer_and_approach(false);
         let grows = self.hover.view == View::Peek
             && self.handle.update(near, now, client_animations_enabled);
@@ -762,6 +771,29 @@ impl State {
         self.card_rows().get(row)?.history.as_ref().map(|_| row)
     }
 
+    /// The row under the pointer with a button for Codex, and whether the button is under it.
+    fn codex_row(&self) -> Option<(usize, bool)> {
+        let at = cursor().filter(|_| self.pointer() == Pointer::Card)?;
+        let row = self.line_at(at)?.checked_sub(1)?;
+        Some((row, self.codex_button(row, at)?.1))
+    }
+
+    /// The account that the button of a row is for, and whether it is at this place.
+    fn codex_button(&self, row: usize, at: POINT) -> Option<(u64, bool)> {
+        let line = *self.card_rows().get(row)?;
+        let Some(InCodex::Switch(slot, _)) = line.codex else {
+            return None;
+        };
+        let (geometry, data) = (self.geometry?, self.data.as_ref()?);
+        let stack = self.stack()?;
+        let top = stack.spots.get(row)?.top - self.scrolled as f32;
+        let space = Space::new(geometry.card?, geometry.scales.card, stack.zoom);
+        let button = space.button(line, top, data.language)?;
+        let (x, y) = (at.x - geometry.window.x, at.y - geometry.window.y);
+        let inside = (button.left..button.right).contains(&x);
+        Some((slot, inside && (button.top..button.bottom).contains(&y)))
+    }
+
     /// Changes what the open card shows here. Returns whether there was a switch.
     fn switch(&mut self, window: HWND, at: POINT) -> bool {
         let (Some(index), Some(line)) = (self.hover.view.card(), self.line_at(at)) else {
@@ -782,6 +814,10 @@ impl State {
             }
             return switches;
         };
+        if let Some((slot, true)) = self.codex_button(row, at) {
+            (self.tell)(Event::Codex(slot));
+            return true;
+        }
         let rows = self.card_rows();
         let Some(&row) = rows.get(row) else {
             return false;
@@ -1504,25 +1540,75 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     }
 }
 
+/// Where the contents of a card stand in the window, for drawing them and for a click.
+struct Space {
+    card: Rect,
+    unit: f32,
+    zoom: f32,
+}
+
+impl Space {
+    fn new(card: Rect, dpi: u32, zoom: f32) -> Self {
+        let unit = dpi as f32 / 96.0;
+        Self { card, unit, zoom }
+    }
+
+    fn px(&self, points: f32) -> i32 {
+        (points * self.unit).round() as i32
+    }
+
+    /// The width of the contents in points.
+    fn width(&self) -> f32 {
+        self.card.width as f32 / self.unit - 2.0 * stack::SIDE as f32
+    }
+
+    fn place(&self, [left, right]: [f32; 2], top: f32, height: f32) -> RECT {
+        let side = stack::SIDE as f32;
+        let top = self.card.y + self.px(stack::TOP as f32 + top);
+        RECT {
+            left: self.card.x + self.px(side + left),
+            top,
+            right: self.card.x + self.px(side + right),
+            bottom: top + self.px(height),
+        }
+    }
+
+    fn font(&self, points: f32, weight: i32) -> Font {
+        Font::mono((points * self.unit * self.zoom).round() as i32, weight)
+    }
+
+    /// The button behind the name of an account in the row at `top`. A long name makes room.
+    fn button(&self, line: &Line, top: f32, language: Language) -> Option<RECT> {
+        let Some(InCodex::Switch(_, state)) = line.codex else {
+            return None;
+        };
+        let row = self.place([0.0, self.width()], top, 13.0 * self.zoom);
+        let wide = |points, text: &str| self.font(points, 400).measure_width(text).unwrap_or(0);
+        let width = wide(9.0, language.phrase(state.text())) + self.px(12.0);
+        let end = row.right - wide(11.0, &line.value) - self.px(10.0);
+        let left = row.left + wide(11.0, &line.text) + self.px(8.0);
+        let left = left.min(end - width).max(row.left);
+        let middle = (row.top + row.bottom) / 2;
+        let half = self.px(10.0 * self.zoom);
+        Some(RECT {
+            left,
+            top: middle - half,
+            right: left + width,
+            bottom: middle + half,
+        })
+    }
+}
+
 /// What an open card shows, in the text of the app like its pages.
 fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cell: &Cell) {
     let Some(stack) = state.stack() else { return };
     let (palette, language, now) = (data.palette, data.language, Utc::now());
-    let (unit, zoom) = (dpi as f32 / 96.0, stack.zoom);
-    let px = |points: f32| (points * unit).round() as i32;
+    let space = Space::new(card, dpi, stack.zoom);
+    let (unit, zoom, width) = (space.unit, stack.zoom, space.width());
+    let px = |points| space.px(points);
     let side = stack::SIDE as f32;
-    let width = card.width as f32 / unit - 2.0 * side;
-    // A place in the contents of the card.
-    let place = |[left, right]: [f32; 2], top: f32, height: f32| {
-        let top = card.y + px(stack::TOP as f32 + top);
-        RECT {
-            left: card.x + px(side + left),
-            top,
-            right: card.x + px(side + right),
-            bottom: top + px(height),
-        }
-    };
-    let font = |points: f32, weight| Font::mono((points * unit * zoom).round() as i32, weight);
+    let place = |across, top, height| space.place(across, top, height);
+    let font = |points, weight| space.font(points, weight);
     let [tiny, small, plain, title] = [9.0, 10.0, 11.0, 12.0].map(|points| font(points, 400));
     let strong = font(10.0, 600);
     let shown = |points: f32, weight| Font::new((points * unit * zoom).round() as i32, weight);
@@ -1655,7 +1741,7 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
         picture.paint(dc, line.left, line.top, palette.panel);
     }
     let rows = state.card_rows();
-    for (line, spot) in rows.iter().zip(&stack.spots) {
+    for (index, (line, spot)) in rows.iter().zip(&stack.spots).enumerate() {
         let top = spot.top - scrolled;
         if top + spot.height < 0.0 || top > room + stack::BOTTOM as f32 {
             continue;
@@ -1818,6 +1904,46 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
                     let middle = (bounds.top + bounds.bottom - sign.height) / 2;
                     sign.paint(dc, bounds.left, middle, palette.panel);
                     bounds.left += px(16.0 * zoom);
+                }
+                match line.codex {
+                    Some(InCodex::Current) => {
+                        let size = px(8.0 * zoom);
+                        let mut check = Picture::new(size, size);
+                        let points = [[0.16, 0.54], [0.4, 0.78], [0.86, 0.24]];
+                        let points = points.map(|point: [f32; 2]| point.map(|at| at * size as f32));
+                        check.line(&points, 1.2 * unit * zoom, palette.accent, 1.0);
+                        bounds.right -= size + px(5.0);
+                        let taken = plain.measure_width(&name).unwrap_or(0);
+                        let left = (bounds.left + taken).min(bounds.right) + px(5.0);
+                        let top = (bounds.top + bounds.bottom - size) / 2;
+                        check.paint(dc, left, top, palette.panel);
+                    }
+                    // Like on the Limits page it waits for the pointer, unless it says something.
+                    Some(InCodex::Switch(_, button)) => {
+                        let lit = state.over.filter(|over| over.0 == index).map(|over| over.1);
+                        if let Some(area) = space.button(line, top, language)
+                            && (lit.is_some() || button != Button::Switch)
+                        {
+                            bounds.right = bounds.right.min(area.left - px(4.0));
+                            let tone = match button {
+                                Button::Failed(_) => palette.error,
+                                _ if lit == Some(true) => palette.accent,
+                                _ => ink,
+                            };
+                            let size = [area.right - area.left, area.bottom - area.top];
+                            let mut picture = Picture::new(size[0], size[1]);
+                            let [wide, high] = size.map(|side| side as f32);
+                            let line = px(1.0).max(1) as f32;
+                            let inside = [line, line, wide - 2.0 * line, high - 2.0 * line];
+                            picture.round([0.0, 0.0, wide, high], 6.0 * unit, tone, 0.24);
+                            picture.round(inside, 5.0 * unit, palette.panel, 1.0);
+                            picture.round(inside, 5.0 * unit, tone, 0.08);
+                            picture.paint(dc, area.left, area.top, palette.panel);
+                            let words = language.phrase(button.text());
+                            text(dc, &tiny, area, words, tone, true);
+                        }
+                    }
+                    None => {}
                 }
                 write(&plain, bounds, &name, ink);
             }
@@ -2364,11 +2490,43 @@ mod tests {
         open(&mut state, 1);
         let point = on_card(&state, 5, 1);
         assert!(state.switch(window, point));
-        let told = told.lock().unwrap();
         assert!(matches!(
-            told.last(),
+            told.lock().unwrap().last(),
             Some(Event::Unit { per_minute: true })
         ));
+
+        // Codex gets another account only with the button itself, also when its name is long.
+        for name in ["Work", "a.very.long.address.of.an.account@example.com"] {
+            let account = |codex| Line {
+                value: "Plus".into(),
+                codex: Some(codex),
+                ..Line::from(name.to_owned())
+            };
+            let button = InCodex::Switch(7, Button::Switch);
+            state.data.as_mut().unwrap().cells[1].rows =
+                vec![account(InCodex::Current), account(button)];
+            open(&mut state, 1);
+            let count = told.lock().unwrap().len();
+            for (part, line) in [(1, 1), (5, 1), (9, 1), (1, 2)] {
+                let point = on_card(&state, part, line);
+                assert!(!state.switch(window, point), "{part} {line}");
+            }
+            let row = on_card(&state, 1, 2);
+            let on = |x| POINT { x, ..row };
+            let card = state.geometry.unwrap();
+            let left = card.window.x + card.card.unwrap().x;
+            let hits: Vec<_> = (left..left + card.card.unwrap().width)
+                .filter(|&x| state.codex_button(1, on(x)).unwrap().1)
+                .collect();
+            // It stands behind the name and before the plan.
+            assert!(hits.len() > 30 && hits[0] > row.x);
+            assert!(*hits.last().unwrap() < left + card.card.unwrap().width - 40);
+            assert_eq!(state.codex_button(1, row), Some((7, false)));
+            assert_eq!(state.codex_button(0, on(hits[0])), None);
+            assert_eq!(told.lock().unwrap().len(), count);
+            assert!(state.switch(window, on(hits[5])));
+            assert!(matches!(told.lock().unwrap().last(), Some(Event::Codex(7))));
+        }
     }
 
     #[test]
