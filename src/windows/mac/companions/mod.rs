@@ -7,6 +7,7 @@ mod panel;
 mod usage_totals;
 mod widget;
 
+use super::billing::Billing;
 use super::native::{HWND, window};
 use crate::desktop_locale::phrase;
 use crate::desktop_look::rows::{card, choices, note, switch_row};
@@ -88,7 +89,7 @@ impl Companions {
             mode_path,
             mode_failed: false,
             widgets: widget::Publisher::open(&profile, fixture, !isolated, ctx),
-            icloud: icloud::Sync::open(&profile, settings, fixture, !isolated, ctx),
+            icloud: icloud::Sync::open(&profile, fixture, !isolated, ctx),
             told: None,
             failed: false,
         }
@@ -222,6 +223,22 @@ impl Companions {
                 icloud.settings(ui, reports.as_ref());
             });
         }
+    }
+
+    /// Keeps the subscriptions in step with the other Macs. Returns whether that is on.
+    pub(super) fn sync_subscriptions(&self, billing: &mut Billing, ctx: &Context) -> bool {
+        let Some(icloud) = &self.icloud else {
+            return false;
+        };
+        let Some((link, lost)) = icloud.subscriptions() else {
+            return false;
+        };
+        billing.agree(&link.hub);
+        if !lost.is_empty() && billing.keep_lost(&link.hub, &lost) {
+            icloud.kept(lost);
+        }
+        billing.sync(Some(link), ctx, |exchange| icloud.exchange(exchange));
+        true
     }
 
     /// What a check reads.

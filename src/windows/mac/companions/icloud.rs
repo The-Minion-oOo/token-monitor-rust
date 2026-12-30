@@ -4,17 +4,21 @@ use super::Reports;
 use crate::desktop_locale::{fill, language, phrase};
 use crate::desktop_look::rows::{button_row, note, switch_row};
 use crate::desktop_ui::format_tokens;
-use crate::icloud_subscriptions::{Choice, Subscriptions, Summary as Shared};
+use crate::hub::subscriptions::Exchange;
+use crate::icloud_subscriptions::{ICLOUD, Look, Subscriptions};
 use crate::profile_json;
+use crate::windows::billing::Link;
 use crate::windows::file_picker;
 use chrono::Utc;
 use eframe::egui::{Align, Context, Layout, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
 use store::{Folder, Store, Summary, Usage, machine};
@@ -38,10 +42,13 @@ struct Request {
     folder: Option<Folder>,
     usage: Option<Usage>,
     subscriptions: bool,
-    /// An answer about subscriptions that were set aside, with its number.
-    choice: Option<(u64, Choice)>,
-    /// The answers that belong to an earlier folder and no longer count.
-    past: u64,
+}
+
+/// What the app asks about the shared list of subscriptions.
+enum Ask {
+    Exchange(Exchange),
+    /// These records are set aside now.
+    Kept(Vec<Value>),
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -50,9 +57,7 @@ struct View {
     ready: bool,
     waiting: bool,
     summary: Summary,
-    subscriptions: Shared,
-    /// The last answer that was carried out.
-    answered: u64,
+    subscriptions: Look,
 }
 
 pub(super) struct Sync {
@@ -60,9 +65,11 @@ pub(super) struct Sync {
     config_path: PathBuf,
     fixture_folder: Option<PathBuf>,
     generation: u64,
-    choices: u64,
     notice: Option<&'static str>,
     request: Option<watch::Sender<Request>>,
+    asks: UnboundedSender<Ask>,
+    /// The records that are set aside already, until the folder no longer names them.
+    kept: RefCell<Vec<Value>>,
     result: Arc<Mutex<View>>,
     current: View,
     worker: Option<JoinHandle<()>>,
@@ -71,7 +78,6 @@ pub(super) struct Sync {
 impl Sync {
     pub(super) fn open(
         profile: &Path,
-        settings: &Path,
         fixture: bool,
         default_profile: bool,
         ctx: &Context,
@@ -101,8 +107,7 @@ impl Sync {
             subscriptions: config.subscriptions,
             ..Request::default()
         });
-        // The list of the app itself, which a check with generated data has too.
-        let billing = settings.to_owned();
+        let (asks, asked) = unbounded_channel();
         let result = Arc::new(Mutex::new(View::default()));
         let output = result.clone();
         let ctx = ctx.clone();
@@ -115,7 +120,7 @@ impl Sync {
             .spawn(move || {
                 // Whatever this thread waits for, no other window writes beside it.
                 let _lock: profile_json::DirectoryLock = lock;
-                runtime.block_on(run(state, billing, inbox, output, ctx));
+                runtime.block_on(run(state, inbox, asked, output, ctx));
             })
             .ok()?;
         Some(Self {
@@ -123,9 +128,10 @@ impl Sync {
             config_path,
             fixture_folder,
             generation: 0,
-            choices: 0,
             notice,
             request: Some(request),
+            asks,
+            kept: RefCell::default(),
             result,
             current: View::default(),
             worker: Some(worker),
@@ -148,7 +154,6 @@ impl Sync {
         self.generation = self.generation.wrapping_add(1);
         self.current = View {
             generation: self.generation,
-            answered: self.choices,
             ..View::default()
         };
         let usage = reports.map(Usage::from);
@@ -158,8 +163,6 @@ impl Sync {
                 folder: self.config.folder.clone().filter(|_| self.config.enabled),
                 usage,
                 subscriptions: self.config.subscriptions,
-                choice: None,
-                past: self.choices,
             };
         });
     }
@@ -267,44 +270,36 @@ impl Sync {
                 ui,
                 "Every Mac with this folder can then read and change the list: plans, prices, dates, notes and account names.",
             );
-            if self.config.subscriptions {
-                self.subscriptions(ui);
-            }
         }
         if let Some(notice) = self.notice {
             note(ui, notice);
         }
     }
 
-    fn subscriptions(&mut self, ui: &mut Ui) {
-        let shared = &self.current.subscriptions;
-        let mut choice = None;
-        if shared.aside > 0 {
-            let text = "{count} records on this Mac are missing from the shared list or differ from it. Adding the same plan on two Macs would count it twice, so this is yours to decide.";
-            let text = fill(ui, text, &[("count", &shared.aside)]);
-            ui.label(text);
-            let ready = self.current.answered == self.choices;
-            ui.add_enabled_ui(ready, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .button(phrase(ui, "Add them to the shared list"))
-                        .clicked()
-                    {
-                        choice = Some(Choice::Add);
-                    } else if ui.button(phrase(ui, "Discard")).clicked() {
-                        choice = Some(Choice::Discard);
-                    }
-                });
-            });
+    /// The list of subscriptions that the Macs share, while that is on.
+    pub(super) fn subscriptions(&self) -> Option<(Link, Vec<Value>)> {
+        if !self.config.enabled || !self.config.subscriptions {
+            return None;
         }
-        if let Some(notice) = shared.notice {
-            note(ui, notice);
-        }
-        if let Some(choice) = choice {
-            self.choices += 1;
-            let choice = (self.choices, choice);
-            self.update(|request| request.choice = Some(choice));
-        }
+        let look = &self.current.subscriptions;
+        let link = Link {
+            hub: ICLOUD.into(),
+            version: Some(look.version.as_str().into()),
+            online: self.current.ready && !self.current.waiting && look.readable,
+            epoch: self.generation,
+        };
+        let kept = self.kept.borrow();
+        let lost = look.lost.iter().filter(|record| !kept.contains(record));
+        Some((link, lost.cloned().collect()))
+    }
+
+    pub(super) fn exchange(&self, exchange: Exchange) -> bool {
+        self.asks.send(Ask::Exchange(exchange)).is_ok()
+    }
+
+    pub(super) fn kept(&self, records: Vec<Value>) {
+        *self.kept.borrow_mut() = records.clone();
+        let _ = self.asks.send(Ask::Kept(records));
     }
 
     fn status(&self) -> &'static str {
@@ -373,20 +368,20 @@ impl Drop for Sync {
 
 async fn run(
     state: PathBuf,
-    billing: PathBuf,
     mut input: watch::Receiver<Request>,
+    mut asked: UnboundedReceiver<Ask>,
     output: Arc<Mutex<View>>,
     ctx: Context,
 ) {
     let mut store: Option<(Store, String, Subscriptions)> = None;
     let mut view = View::default();
+    let mut waiting = None;
     loop {
         let current = input.borrow_and_update().clone();
         if current.generation != view.generation {
             store = None;
             view = View {
                 generation: current.generation,
-                answered: current.past,
                 ..View::default()
             };
         }
@@ -394,7 +389,7 @@ async fn run(
             if store.is_none() {
                 store = Store::open(&state, folder, machine()).ok().map(|store| {
                     let writer = store.writer();
-                    let subscriptions = Subscriptions::new(&billing, &writer);
+                    let subscriptions = Subscriptions::new(&state, &writer);
                     (store, writer, subscriptions)
                 });
             }
@@ -418,17 +413,20 @@ async fn run(
                 if *writer != store.writer() {
                     // Another Mac had the same name, and its documents are not from here.
                     *writer = store.writer();
-                    *subscriptions = Subscriptions::new(&billing, writer);
+                    *subscriptions = Subscriptions::new(&state, writer);
                 }
                 if current.subscriptions
                     && let Ok(shelf) = store.shelf(active)
                 {
-                    let choice = current.choice.filter(|(number, _)| *number > view.answered);
-                    view.subscriptions =
-                        subscriptions.sync(&shelf, choice.map(|(_, choice)| choice));
-                    if let Some((number, _)) = choice {
-                        view.answered = number;
+                    // An exchange that nobody can carry out ends without an answer.
+                    while let Some(ask) = waiting.take().or_else(|| asked.try_recv().ok()) {
+                        match ask {
+                            Ask::Exchange(exchange) => subscriptions.exchange(&shelf, exchange),
+                            Ask::Kept(records) => subscriptions.kept(&records),
+                        }
+                        ctx.request_repaint();
                     }
+                    view.subscriptions = subscriptions.look(&shelf);
                 }
             } else {
                 view.waiting = true;
@@ -441,9 +439,16 @@ async fn run(
                 ctx.request_repaint();
             }
         }
+        // Whatever is left can't be answered without the folder.
+        waiting = None;
+        while asked.try_recv().is_ok() {}
         tokio::select! {
             biased;
             change = input.changed() => if change.is_err() { break; },
+            ask = asked.recv() => match ask {
+                Some(ask) => waiting = Some(ask),
+                None => break,
+            },
             _ = tokio::time::sleep(POLL), if store.is_some() || view.waiting => {},
         }
     }

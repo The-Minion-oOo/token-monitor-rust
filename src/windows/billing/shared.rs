@@ -586,6 +586,31 @@ impl Billing {
         })
     }
 
+    /// Follows the list that Macs share, once that is switched on in its own settings.
+    #[cfg(any(target_os = "macos", test))]
+    pub(in crate::windows) fn agree(&mut self, hub: &str) {
+        if self.may_share(hub) != Some(true) {
+            let _ = self.note_down(|document| {
+                document.shares.insert(hub.to_owned(), true);
+            });
+        }
+    }
+
+    /// Sets records aside that were made here and that the shared list lost since. Returns whether
+    /// they are saved.
+    #[cfg(any(target_os = "macos", test))]
+    pub(in crate::windows) fn keep_lost(&mut self, hub: &str, lost: &[Value]) -> bool {
+        let document = serde_json::json!({"version": wire::VERSION, "subscriptions": lost});
+        let Ok(lost) = Document::parse(document) else {
+            return false;
+        };
+        self.revision += 1;
+        let kept = |document: &mut Document| {
+            set_aside(&mut document.set_aside, hub, lost.subscriptions.clone());
+        };
+        self.note_down(kept).is_ok()
+    }
+
     /// Saves a change beside the records, here and in the file.
     fn note_down(&mut self, change: impl Fn(&mut Document)) -> Result<(), &'static str> {
         let (mut kept, problem) = read(&self.directory);

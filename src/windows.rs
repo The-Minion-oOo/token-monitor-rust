@@ -4503,6 +4503,10 @@ impl TrayApp {
                 true
             });
         } else {
+            #[cfg(target_os = "macos")]
+            if self.companions.sync_subscriptions(&mut billing, ctx) {
+                return;
+            }
             billing.sync(None, ctx, |_| false);
         }
     }
