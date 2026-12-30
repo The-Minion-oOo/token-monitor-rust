@@ -1,5 +1,5 @@
 use super::{
-    Action, Background, BenchmarkEvent, Palette, Text, WindowContent, dashboard_dates,
+    Action, Background, BenchmarkEvent, Text, WindowContent, dashboard_dates,
     dashboard_display_mode, dashboard_flow, dashboard_ribbon, desktop_locale, emit_benchmark,
 };
 use crate::desktop_look::rows::{self, note};
@@ -98,21 +98,7 @@ impl WindowContent {
         let viewport = ui.ctx().viewport_rect();
         let width = OUTER_WIDTH.min(viewport.width() - 16.0).max(FRAME_WIDTH);
         let height_limit = (viewport.height() - 60.0 - FRAME_WIDTH).max(1.0);
-        let palette = Palette::workspace(ui);
-        let frame = egui::Frame::new()
-            .fill(palette.card)
-            .stroke(egui::Stroke::new(
-                1.0,
-                palette.secondary.gamma_multiply(0.30),
-            ))
-            .corner_radius(7)
-            .inner_margin(INSET)
-            .shadow(egui::Shadow {
-                offset: [0, 10],
-                blur: 28,
-                spread: 0,
-                color: egui::Color32::from_black_alpha(51),
-            });
+        let frame = egui::Frame::popup(ui.style()).inner_margin(INSET);
         let was_just_opened = trigger.clicked();
         let current_page = self.settings_popup.page;
         let shown = Popup::from_response(&trigger)

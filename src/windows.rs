@@ -97,6 +97,7 @@ mod own_hub;
 mod page_header;
 #[cfg_attr(target_os = "linux", path = "windows/unix/popover.rs")]
 mod popover;
+mod popups;
 #[cfg_attr(not(windows), path = "windows/unix/private_folder.rs")]
 mod private_folder;
 mod project_rows;

@@ -7,8 +7,8 @@ use crate::hub::{AggregatePeriod, DeviceAccounting, DeviceReport, DeviceSummary}
 use crate::live_rate::{Rate, RateUnit};
 use crate::usage::{ByTool, OverviewCounts};
 use crate::windows::appearance::Palette;
-use crate::windows::device_icons;
 use crate::windows::usage_query::Answer;
+use crate::windows::{device_icons, popups};
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use eframe::egui::{self, Rect, Ui};
 use serde::Serialize;
@@ -795,7 +795,6 @@ impl State {
         });
         let width = (ui.ctx().viewport_rect().width() - 16.0).clamp(1.0, 250.0);
         let height = (ui.ctx().viewport_rect().height() - 70.0).max(1.0);
-        let palette = Palette::workspace(ui);
         let picker =
             picker.filter(|picker| picker.generation == self.generation && picker.period == period);
         let popup_id = egui::Popup::default_response_id(&trigger);
@@ -805,7 +804,7 @@ impl State {
             .gap(6.0)
             .width(width)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .frame(egui::Frame::popup(ui.style()).fill(palette.card))
+            .frame(egui::Frame::popup(ui.style()).corner_radius(popups::DASHBOARD_MENU))
             .accessible_name(title)
             .show(|ui| {
                 ui.set_width((width - 14.0).max(1.0));
