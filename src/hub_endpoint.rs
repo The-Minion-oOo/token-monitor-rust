@@ -160,7 +160,7 @@ pub(crate) async fn read_json<T: DeserializeOwned>(
     serde_json::from_slice(&body).map_err(|_| "The Hub report was invalid.")
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, app))]
 mod tests {
     use super::*;
 

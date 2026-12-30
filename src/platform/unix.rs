@@ -170,6 +170,20 @@ pub(crate) fn user_home() -> Option<PathBuf> {
     std::env::home_dir().filter(|home| home.is_absolute())
 }
 
+/// The home folder of the user that runs this, whatever `HOME` says.
+#[cfg(app)]
+pub(crate) fn own_home() -> Option<PathBuf> {
+    let users = std::fs::read_to_string("/etc/passwd").ok()?;
+    let own = rustix::process::getuid().as_raw().to_string();
+    let user = users.lines().find_map(|line| {
+        let mut fields = line.split(':').skip(2);
+        (fields.next() == Some(&own)).then(|| fields.nth(2))?
+    });
+    // A user from a directory service isn't in the file.
+    let home = user.map_or_else(user_home, |home| Some(home.into()));
+    home.filter(|home| home.is_absolute())
+}
+
 /// The variable with the home folder of the user.
 pub(crate) const HOME_VARIABLE: &str = "HOME";
 

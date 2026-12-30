@@ -314,9 +314,6 @@ mod tests {
 
     #[test]
     fn selected_image_rejects_a_file_symlink() {
-        use std::os::windows::fs::symlink_file;
-        use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
-
         let root = tempfile::tempdir().unwrap();
         let original = root.path().join("original.png");
         let selected = root.path().join("selected.png");
@@ -324,10 +321,14 @@ mod tests {
         image::RgbImage::from_pixel(12, 8, image::Rgb([120, 40, 90]))
             .save(&original)
             .unwrap();
-        if let Err(error) = symlink_file(&original, &selected) {
+        #[cfg(windows)]
+        if let Err(error) = std::os::windows::fs::symlink_file(&original, &selected) {
+            use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
             assert_eq!(error.raw_os_error(), Some(ERROR_PRIVILEGE_NOT_HELD as i32));
             return;
         }
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(&original, &selected).unwrap();
         assert_eq!(
             import(&selected, &destination).unwrap_err().kind(),
             io::ErrorKind::InvalidInput

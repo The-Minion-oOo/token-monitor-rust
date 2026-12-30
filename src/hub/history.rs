@@ -1007,7 +1007,7 @@ fn months<'a>(daily: impl Iterator<Item = &'a Value>) -> (Months, bool) {
     (months, invalid)
 }
 
-#[cfg(all(windows, test))]
+#[cfg(all(app, test))]
 #[test]
 fn review_a_merged_export_leaves_out_a_month_with_an_incomplete_device() {
     let today = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();

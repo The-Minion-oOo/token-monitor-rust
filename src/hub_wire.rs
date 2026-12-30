@@ -674,7 +674,7 @@ pub(crate) async fn small_hub(
     (address, received)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, app))]
 impl<'a> Usage<'a> {
     pub(crate) fn of(snapshot: &'a Snapshot) -> Self {
         Self {
@@ -1256,7 +1256,7 @@ fn day_start<Z: TimeZone>(zone: &Z, day: NaiveDate) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(start, 0)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, app))]
 mod tests {
     use super::*;
 

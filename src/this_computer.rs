@@ -328,7 +328,7 @@ mod tests {
             claim(&folder, "one").unwrap();
             assert!(is_shared_file(&lock_name("one")) && is_shared_file(FILE));
         }
-        #[cfg(not(windows))]
+        #[cfg(not(app))]
         drop(agent);
     }
 

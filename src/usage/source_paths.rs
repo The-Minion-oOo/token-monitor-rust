@@ -781,24 +781,20 @@ fn app_data(home: &Path, generated: Option<&Path>) -> [PathBuf; 2] {
     })
 }
 
-/// They are folders with a dot here, unless the environment names others.
+/// They are folders with a dot here. The variables that move them can lead to a generated profile.
 #[cfg(all(app, not(windows)))]
-fn app_data(_home: &Path, generated: Option<&Path>) -> [PathBuf; 2] {
-    let own = [
-        crate::platform::local_app_data(),
-        crate::platform::roaming_app_data(),
-    ];
-    own.map(|own| {
-        let own = own.map(|own| resolved(&own));
-        let real = |own: &PathBuf| !generated.is_some_and(|root| own.starts_with(root));
-        own.filter(real).unwrap_or_else(|| "/nowhere".into())
-    })
+fn app_data(home: &Path, _generated: Option<&Path>) -> [PathBuf; 2] {
+    [
+        crate::platform::LOCAL_FOLDER,
+        crate::platform::ROAMING_FOLDER,
+    ]
+    .map(|usual| home.join(usual))
 }
 
 /// The home folder itself, its folders with a dot, and the app data without its Temp folder.
 #[cfg(app)]
 fn own_data(path: &Path) -> bool {
-    let Some(home) = user_home().map(|home| resolved(&home)) else {
+    let Some(home) = crate::platform::own_home().map(|home| resolved(&home)) else {
         return true;
     };
     let path = resolved(path);
@@ -1356,7 +1352,7 @@ mod tests {
                 .iter()
                 .all(|folder| running.contains(&folder.join("opencode.db")))
         );
-        #[cfg(app)]
+        #[cfg(windows)]
         assert_eq!(
             found(RunningDistributions::without(home.path())),
             [""; 0].map(PathBuf::from)

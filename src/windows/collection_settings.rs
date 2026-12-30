@@ -1341,8 +1341,6 @@ pub(super) mod tests {
 
     #[test]
     fn the_first_edit_after_a_failed_read_loads_the_saved_settings() {
-        use std::os::windows::fs::OpenOptionsExt;
-
         let folder = tempfile::tempdir().unwrap();
         let extra = folder.path().join("extra");
         std::fs::create_dir_all(&extra).unwrap();
@@ -1351,11 +1349,7 @@ pub(super) mod tests {
         let path = base.state_root().join("collection.json");
         std::fs::write(&path, r#"{"catpaw":true,"trend_minutes":7}"#).unwrap();
         let saved = std::fs::read(&path).unwrap();
-        let locked = std::fs::File::options()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
-            .unwrap();
+        let locked = crate::platform::testing::shut(&path);
         let mut settings = Settings::open(base);
         assert!(!settings.config().tracks(Tool::CatPaw));
         let click = Some("Scan tools inside WSL");

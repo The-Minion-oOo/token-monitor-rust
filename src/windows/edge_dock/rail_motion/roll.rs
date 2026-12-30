@@ -252,6 +252,7 @@ impl Canvas<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Unit;
     use super::*;
     use crate::windows::{edge_dock::items, surface_facts::tests::with_facts};
     use chrono::Utc;

@@ -1330,6 +1330,7 @@ mod tests {
         assert!(tooltip(&tray.rows).contains("All devices"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn replacing_readout_rows_keeps_the_native_views_and_routes() {
         use tray_icon::menu::{ContextMenu, MenuItemKind};
@@ -1414,6 +1415,7 @@ mod tests {
     }
 
     /// The texts of a native menu from top to bottom, with their IDs and checks.
+    #[cfg(windows)]
     fn entries(
         menu: windows_sys::Win32::UI::WindowsAndMessaging::HMENU,
     ) -> Vec<(String, u32, bool)> {
@@ -1442,6 +1444,7 @@ mod tests {
         found
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_refresh_from_the_menu_shows_there_and_only_its_failure_is_reported() {
         use tray_icon::menu::ContextMenu;
@@ -1490,17 +1493,7 @@ mod tests {
         assert_eq!(tray.settle(6, Some("Offline")), None);
     }
 
-    #[test]
-    fn a_long_notification_ends_with_a_whole_character() {
-        let mut space = [7; 6];
-        write_text(&mut space, "abcd🦀");
-        assert_eq!(String::from_utf16_lossy(&space), "abcd\0\0");
-        write_text(&mut space, "abc🦀d");
-        assert_eq!(String::from_utf16_lossy(&space), "abc🦀\0");
-        write_text(&mut space, "é");
-        assert_eq!(String::from_utf16_lossy(&space), "é\0\0\0\0\0");
-    }
-
+    #[cfg(windows)]
     #[test]
     fn the_menu_follows_the_language_and_keeps_its_commands_and_checks() {
         use tray_icon::menu::ContextMenu;
@@ -1574,6 +1567,7 @@ mod tests {
         assert_eq!(update(Language::English, false).0, english);
     }
 
+    #[cfg(windows)]
     #[test]
     fn native_display_menu_routes_and_restores_the_saved_selection() {
         use tray_icon::menu::ContextMenu;
@@ -1643,6 +1637,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn window_presentation_menu_keeps_native_ids_and_follows_the_saved_mode() {
         use tray_icon::menu::ContextMenu;
@@ -1700,6 +1695,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn dock_menu_commands_keep_native_ids_and_follow_the_saved_layout() {
         use edge_dock::{Shortcut, Visibility};
@@ -1868,6 +1864,7 @@ mod tests {
         );
         assert!(image.next(&[], (light, 20)).is_none());
 
+        #[cfg(windows)]
         let before = crate::windows::surface::tests::handles();
         let mut held = None;
         for index in 0..300 {
@@ -1875,8 +1872,10 @@ mod tests {
             held = image.next(next, (dark, 16));
             assert!(held.is_some());
         }
+        #[cfg(windows)]
         let after = crate::windows::surface::tests::handles();
         // Each icon uses three objects. Other tests hold a few of their own.
+        #[cfg(windows)]
         for (before, after) in before.into_iter().zip(after) {
             assert!(after < before + 100, "{before} to {after}");
         }

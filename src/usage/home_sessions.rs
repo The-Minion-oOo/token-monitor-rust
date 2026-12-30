@@ -182,7 +182,7 @@ impl HomeSession {
         self.models.names()
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(all(test, app))]
     pub(crate) fn set_test_model(&mut self, name: &str) {
         self.models = Models::One(name.into());
     }

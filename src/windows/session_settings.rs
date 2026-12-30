@@ -276,15 +276,10 @@ mod tests {
 
     #[test]
     fn titles_stay_hidden_until_the_choice_can_be_read() {
-        use std::os::windows::fs::OpenOptionsExt;
         let root = tempfile::tempdir().unwrap();
         let ctx = Context::default();
         write(root.path(), r#"{"showTitles":true,"contextLeft":true}"#);
-        let locked = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(root.path().join("session-display.json"))
-            .unwrap();
+        let locked = crate::platform::testing::shut(&root.path().join("session-display.json"));
         let hidden = Arc::new(AtomicBool::new(false));
         let mut settings = Settings::open(root.path(), &ctx, Arc::clone(&hidden));
         assert!(settings.titles_hidden() && hidden.load(Ordering::Relaxed));

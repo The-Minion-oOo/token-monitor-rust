@@ -1304,7 +1304,7 @@ mod standalone_tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, app))]
 mod tests {
     use super::*;
     use crate::usage::{Tokens, Tool};

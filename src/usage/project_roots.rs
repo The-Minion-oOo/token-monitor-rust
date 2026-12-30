@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn a_worktree_is_followed_only_into_folders_that_can_be_opened() {
-        #[cfg(app)]
+        #[cfg(windows)]
         {
             let running = RunningDistributions::fixture(&["Ubuntu"]);
             assert!(running.holds(Path::new("//wsl.localhost/Ubuntu/home/me/repo/.git")));

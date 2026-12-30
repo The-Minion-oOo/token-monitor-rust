@@ -62,3 +62,19 @@ fn write_text(space: &mut [u16], text: &str) {
     }
     space[at..].fill(0);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_notification_ends_with_a_whole_character() {
+        let mut space = [7; 6];
+        write_text(&mut space, "abcd🦀");
+        assert_eq!(String::from_utf16_lossy(&space), "abcd\0\0");
+        write_text(&mut space, "abc🦀d");
+        assert_eq!(String::from_utf16_lossy(&space), "abc🦀\0");
+        write_text(&mut space, "é");
+        assert_eq!(String::from_utf16_lossy(&space), "é\0\0\0\0\0");
+    }
+}

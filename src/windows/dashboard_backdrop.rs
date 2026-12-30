@@ -350,7 +350,6 @@ pub(super) fn transparency_allowed() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::Graphics::Dwm::DWMSBT_NONE;
 
     #[test]
     fn only_an_announced_change_draws_a_frame_to_look_again() {
@@ -416,7 +415,7 @@ mod tests {
             let presentation = Presentation {
                 requested: selected,
                 effective,
-                dwm_type: Some(effective.dwm_type()),
+                dwm_type: None,
                 system_backdrop_available: true,
                 translucent: effective != Surface::Solid,
                 tint_alpha: effective.tint_alpha(179),
@@ -427,9 +426,6 @@ mod tests {
                 179
             };
             assert_eq!(presentation.alpha(), expected_alpha);
-            if effective == Surface::Transparent {
-                assert_eq!(presentation.dwm_type, Some(DWMSBT_NONE));
-            }
         }
     }
 

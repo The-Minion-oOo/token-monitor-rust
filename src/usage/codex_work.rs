@@ -632,7 +632,7 @@ pub(super) mod tests {
             let mut options = File::options();
             options.read(true);
             // Windows only opens a folder with FILE_FLAG_BACKUP_SEMANTICS.
-            #[cfg(app)]
+            #[cfg(windows)]
             std::os::windows::fs::OpenOptionsExt::custom_flags(options.write(true), 0x0200_0000);
             options.open(folder).unwrap().set_modified(at).unwrap();
         };

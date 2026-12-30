@@ -1497,7 +1497,12 @@ mod tests {
         let ctx = Context::default();
         let mut settings = Settings::open(root.path(), &ctx);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            settings.ui(ui, std::ptr::null_mut(), &mut display(), |_| {});
+            settings.ui(
+                ui,
+                crate::windows::native::NO_WINDOW,
+                &mut display(),
+                |_| {},
+            );
         });
         output.textures_delta.clear();
         assert_eq!(settings.saved.zoom.0, 123);
@@ -1807,18 +1812,12 @@ mod tests {
 
     #[test]
     fn a_failed_read_never_loses_the_saved_file() {
-        use std::os::windows::fs::OpenOptionsExt;
-
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("appearance.json");
         let ctx = Context::default();
         let saved = br#"{"theme":"light","zoom":125}"#;
         fs::write(&path, saved).unwrap();
-        let locked = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&path)
-            .unwrap();
+        let locked = crate::platform::testing::shut(&path);
         let mut settings = Settings::open(root.path(), &ctx);
         assert!(settings.unreadable);
         settings.draft.glass_opacity = 70;
@@ -1883,7 +1882,12 @@ mod tests {
                             |ui| {
                                 let mono = egui::FontId::monospace(14.0);
                                 assert!(ui.fonts_mut(|fonts| fonts.has_glyph(&mono, '↺')));
-                                settings.ui(ui, std::ptr::null_mut(), &mut display(), |_| {});
+                                settings.ui(
+                                    ui,
+                                    crate::windows::native::NO_WINDOW,
+                                    &mut display(),
+                                    |_| {},
+                                );
                                 width = ui.min_rect().right();
                             },
                         );
@@ -2219,7 +2223,12 @@ mod tests {
         let mut frame = |system, events| {
             draw(&ctx, Some(system), events, |ui| {
                 settings.poll(ui.ctx());
-                settings.ui(ui, std::ptr::null_mut(), &mut display(), |_| {});
+                settings.ui(
+                    ui,
+                    crate::windows::native::NO_WINDOW,
+                    &mut display(),
+                    |_| {},
+                );
             })
         };
         frame(Theme::Dark, Vec::new());
@@ -2257,7 +2266,12 @@ mod tests {
                 egui::ScrollArea::vertical()
                     .max_height(height)
                     .show(ui, |ui| {
-                        settings.ui(ui, std::ptr::null_mut(), &mut display(), |_| {})
+                        settings.ui(
+                            ui,
+                            crate::windows::native::NO_WINDOW,
+                            &mut display(),
+                            |_| {},
+                        )
                     });
             })
         };

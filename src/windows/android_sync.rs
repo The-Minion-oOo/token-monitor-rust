@@ -1222,17 +1222,12 @@ mod tests {
 
     #[test]
     fn settings_in_use_at_startup_keep_their_secret_and_damaged_ones_are_set_aside() {
-        use std::os::windows::fs::OpenOptionsExt;
-
         let profile = profile();
         let path = profile.0.join("android-sync.json");
         let port = free_port();
         let original = pairing(true, Ipv4Addr::LOCALHOST, port);
         original.save(&path).unwrap();
-        let lock = || {
-            let mut options = fs::OpenOptions::new();
-            options.read(true).share_mode(0).open(&path).unwrap()
-        };
+        let lock = || crate::platform::testing::shut(&path);
         let locked = lock();
         let (mut sync, mut hub) = AndroidSync::open(&profile.0);
         sync.host(&mut hub);

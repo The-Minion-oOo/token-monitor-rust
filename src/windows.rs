@@ -6419,6 +6419,7 @@ mod tests {
     use super::*;
     use crate::usage::core_counts;
 
+    #[cfg(windows)]
     #[test]
     fn a_benchmark_refuses_a_persons_own_data() {
         const PROFILE: &str = "TOKEN_MONITOR_BENCHMARK_FIXTURE";

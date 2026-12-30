@@ -564,7 +564,7 @@ mod tests {
         }
     }
 
-    #[cfg(app)]
+    #[cfg(windows)]
     #[test]
     fn a_timed_out_command_ends_its_children_and_a_finished_one_leaves_them() {
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};

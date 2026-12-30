@@ -8,11 +8,30 @@ use crate::windows::{
     appearance::Palette,
     limit_providers::CATALOG,
     limit_readings::tests::quota,
-    surface::tests::{handles, picture as canvas},
     surface_facts::tests::{with_facts, with_partial_facts},
 };
 use egui::Color32;
 use std::rc::Rc;
+
+/// Draws a picture on a plain background. Set `TOKEN_MONITOR_PICTURES` to a folder to keep it.
+fn keep(name: &str, picture: &Picture, background: Color32) {
+    #[cfg(windows)]
+    crate::windows::surface::tests::picture(name, (picture.width, picture.height), |dc| {
+        picture.paint(dc, 0, 0, background);
+    });
+    #[cfg(not(windows))]
+    if let Some(folder) = std::env::var_os("TOKEN_MONITOR_PICTURES") {
+        let pixels = picture.pixels.iter().flat_map(|&[r, g, b, a]| {
+            let color = Color32::from_rgba_unmultiplied(r, g, b, a);
+            let [r, g, b, _] = background.blend(color).to_array();
+            [r, g, b]
+        });
+        let pixels: Vec<u8> = pixels.collect();
+        let file = std::path::Path::new(&folder).join(format!("{name}.png"));
+        let (width, height) = (picture.width as u32, picture.height as u32);
+        image::save_buffer(file, &pixels, width, height, image::ExtendedColorType::Rgb8).unwrap();
+    }
+}
 
 /// Reads the generated facts, with other quotas when given.
 pub(in crate::windows) fn resolved(
@@ -307,9 +326,7 @@ fn a_square_fits_every_display_at_each_icon_size() {
                 assert_eq!((icon.width, icon.height), (size, size));
                 assert!(icon.pixels.iter().any(|pixel| pixel[3] > 100));
                 let name = format!("tray-{index}-{items}-{size}");
-                canvas(&name, (size, size), |dc| {
-                    icon.paint(dc, 0, 0, Color32::from_gray(28));
-                });
+                keep(&name, &icon, Color32::from_gray(28));
             }
         }
     }
@@ -894,9 +911,7 @@ fn pictures_keep_their_height_and_leave_no_handles() {
             );
         }
         let name = format!("composition-{height}");
-        canvas(&name, (drawn.width, height), |dc| {
-            drawn.paint(dc, 0, 0, look.palette.card);
-        });
+        keep(&name, &drawn, look.palette.card);
     }
     assert!(picture(&[], 24, look(true)).is_none());
 
@@ -921,13 +936,17 @@ fn pictures_keep_their_height_and_leave_no_handles() {
         assert!((filled(percent) - percent).abs() < 2.0, "{percent}");
     }
 
-    let before = handles();
-    for _ in 0..40 {
-        picture(&parts, 24, look(true)).unwrap();
+    #[cfg(windows)]
+    {
+        use crate::windows::surface::tests::handles;
+        let before = handles();
+        for _ in 0..40 {
+            picture(&parts, 24, look(true)).unwrap();
+        }
+        let after = handles();
+        // Each picture uses dozens of objects. Other tests hold a few of their own.
+        assert!(after[0] < before[0] + 100, "{before:?} to {after:?}");
     }
-    let after = handles();
-    // Each picture uses dozens of objects. Other tests hold a few of their own.
-    assert!(after[0] < before[0] + 100, "{before:?} to {after:?}");
 }
 
 /// Every provider's mark as the only icon on the taskbar.
@@ -1036,9 +1055,7 @@ fn every_provider_has_a_readable_mark_at_the_smallest_tray_size() {
             }
             let name = format!("tray-logos-{size}-{light}");
             let back = Color32::from_gray(if light { 238 } else { 28 });
-            canvas(&name, (sheet.width, sheet.height), |dc| {
-                sheet.paint(dc, 0, 0, back);
-            });
+            keep(&name, &sheet, back);
         }
     }
 }

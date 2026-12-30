@@ -687,6 +687,7 @@ fn soft_text(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::desktop_locale::Language;
 
     /// Draws off screen and returns RGB pixels. Set `TOKEN_MONITOR_PICTURES` to
     /// a folder to keep the picture as well.

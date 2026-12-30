@@ -499,7 +499,6 @@ mod tests {
 
     #[test]
     fn files_that_cannot_be_read_now_are_never_replaced() {
-        use std::os::windows::fs::OpenOptionsExt;
         let (_profile, files) = installed("2026-12-01");
         let mut state = State::load(files.clone()).unwrap();
         for day in ["2026-12-04", "2026-12-05"] {
@@ -509,11 +508,7 @@ mod tests {
         for file in [files.kept(), files.history()] {
             let before = std::fs::read(&file).unwrap();
             // Another program holds the file for a moment.
-            let held = std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(0)
-                .open(&file)
-                .unwrap();
+            let held = crate::platform::testing::shut(&file);
             let mut state = State::load(files.clone()).unwrap();
             assert!(state.attempt(at("2026-12-06")).is_err());
             drop(held);

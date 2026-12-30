@@ -207,3 +207,14 @@ pub(in crate::windows) fn theme_choice(name: windows_sys::core::PCWSTR) -> Optio
     };
     (result == 0).then_some(value)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_transparent_window_asks_for_no_material() {
+        assert_eq!(Surface::Transparent.dwm_type(), DWMSBT_NONE);
+        assert_ne!(Surface::Acrylic.dwm_type(), DWMSBT_NONE);
+    }
+}
