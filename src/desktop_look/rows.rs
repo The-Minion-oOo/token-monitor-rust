@@ -362,7 +362,7 @@ fn frame_with<R>(
 /// mark while the surface is on.
 pub(crate) fn hero(ui: &mut Ui, title: &str, intro: &str, summary: &str, enabled: &mut bool) {
     let [title, intro] = [title, intro].map(|text| phrase(ui, text));
-    frame(ui, |ui| {
+    text_frame(ui, |ui| {
         let right = ui.max_rect().right();
         let text = ui.vertical(|ui| {
             ui.set_max_width(ui.available_width() - 46.0);
@@ -643,6 +643,8 @@ fn row_as(
         let quiet = in_sheet(ui).then(|| Look::of(ui).readable());
         let color = quiet.unwrap_or_else(|| ui.visuals().text_color());
         let title = ui.colored_label(color, title).id;
+        // The arrow stands close to its title.
+        ui.spacing_mut().item_spacing.x = 0.0;
         let pressed = undo.is_some_and(|label| icon_button(ui, icons::UNDO, label).clicked());
         (title, pressed)
     };
@@ -875,6 +877,7 @@ pub(crate) fn choices_with_reset<T: Copy + PartialEq>(
     set_above(ui, true, 1);
     let row = |ui: &mut Ui| {
         ui.label(phrase(ui, label));
+        ui.spacing_mut().item_spacing.x = 0.0;
         let reset = undo.is_some_and(|label| icon_button(ui, icons::UNDO, label).clicked());
         ui.spacing_mut().item_spacing.x = 2.0;
         let space = ui.available_size_before_wrap().x - width;
