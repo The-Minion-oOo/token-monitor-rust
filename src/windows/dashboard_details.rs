@@ -222,7 +222,7 @@ impl View {
                 };
                 (mark, row.label.as_str(), language.text(kind).to_owned())
             }
-            Page::Device => (Mark::Device, this_device, "Windows".to_owned()),
+            Page::Device => (Mark::Device, this_device, super::system::NAME.to_owned()),
             Page::ScopedDevice(device) => {
                 let name = device.name.as_ref().map_or(this_device, |(_, name)| name);
                 let stale = device.stale.then(|| language.phrase("Stale"));

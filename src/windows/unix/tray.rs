@@ -15,6 +15,11 @@ pub(super) fn light_taskbar() -> bool {
     false
 }
 
+/// Whether no panel has the icon, once one was asked.
+pub(super) fn is_missing(icon: &TrayIcon) -> bool {
+    icon.is_missing()
+}
+
 pub(super) fn notify(_icon: &TrayIcon, title: &str, text: &str, warning: bool) {
     let (title, text) = (title.to_owned(), text.to_owned());
     let _ = std::thread::Builder::new()
@@ -64,10 +69,16 @@ pub(super) mod tray_icon {
 
     /// Wakes the thread of the icon after a change to it or its menu.
     static CHANGED: LazyLock<Notify> = LazyLock::new(Notify::new);
+    static CHANGED_PANEL: Mutex<Option<Box<dyn Fn() + Send + Sync>>> = Mutex::new(None);
     static CLICKED: Mutex<Option<Box<dyn Fn(TrayIconEvent) + Send + Sync>>> = Mutex::new(None);
 
     fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Calls this when a panel takes the icon or goes away.
+    pub(in crate::windows::tray) fn on_panel_change(changed: impl Fn() + Send + Sync + 'static) {
+        *lock(&CHANGED_PANEL) = Some(Box::new(changed));
     }
 
     #[derive(Debug)]
@@ -137,8 +148,8 @@ pub(super) mod tray_icon {
         tooltip: String,
         menu: Menu,
         visible: bool,
-        /// Whether a panel has the icon now.
-        registered: bool,
+        /// Whether a panel has the icon now, once one was asked.
+        registered: Option<bool>,
     }
 
     #[derive(Default)]
@@ -242,9 +253,13 @@ pub(super) mod tray_icon {
             Ok(())
         }
 
+        pub(super) fn is_missing(&self) -> bool {
+            lock(&self.shown).registered == Some(false)
+        }
+
         /// No panel tells where the icon is, only that it has it.
         pub(in crate::windows::tray) fn rect(&self) -> Option<Rect> {
-            lock(&self.shown).registered.then(Rect::default)
+            (lock(&self.shown).registered == Some(true)).then(Rect::default)
         }
     }
 
@@ -261,6 +276,18 @@ pub(super) mod tray_icon {
 
     #[derive(Clone)]
     struct Item(Arc<Mutex<Shown>>);
+
+    impl Item {
+        /// Keeps whether a panel has the icon, and lets the window follow a change.
+        fn registered(&self, now: bool) {
+            let before = lock(&self.0).registered.replace(now);
+            if before != Some(now)
+                && let Some(changed) = &*lock(&CHANGED_PANEL)
+            {
+                changed();
+            }
+        }
+    }
 
     impl Tray for Item {
         fn id(&self) -> String {
@@ -301,7 +328,7 @@ pub(super) mod tray_icon {
         }
 
         fn watcher_offline(&self, _reason: OfflineReason) -> bool {
-            lock(&self.0).registered = false;
+            self.registered(false);
             false
         }
     }
@@ -330,7 +357,6 @@ pub(super) mod tray_icon {
 
     /// Keeps the icon in the panel for as long as it should be seen.
     async fn run(item: Item, mut closing: oneshot::Receiver<()>) {
-        let registered = |now: bool| lock(&item.0).registered = now;
         loop {
             while !lock(&item.0).visible {
                 tokio::select! {
@@ -350,7 +376,7 @@ pub(super) mod tray_icon {
                 registration = tokio::time::timeout(RETRY, register) => registration,
             };
             if let Ok(Some((handle, connection))) = registration {
-                registered(!handle.is_closed() && host_available(&connection).await);
+                item.registered(!handle.is_closed() && host_available(&connection).await);
                 loop {
                     let ended = tokio::select! {
                         biased;
@@ -366,14 +392,15 @@ pub(super) mod tray_icon {
                         return;
                     }
                     let seen = host_available(&connection).await;
-                    registered(seen);
+                    item.registered(seen);
                     if handle.is_closed() || !seen || !lock(&item.0).visible {
                         break;
                     }
                 }
-                registered(false);
+                item.registered(false);
                 let _ = tokio::time::timeout(CHECK, handle.shutdown()).await;
             }
+            item.registered(false);
             tokio::select! {
                 biased;
                 _ = &mut closing => return,

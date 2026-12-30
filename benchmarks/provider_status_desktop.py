@@ -2,11 +2,10 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 import tempfile
 
-from native_desktop import isolated_usage_profile, running
+from native_desktop import WHOLE_APP, isolated_usage_profile, running
 
 
 EXPECTED = {
@@ -35,7 +34,7 @@ def status_fixture(path, payloads):
 
 def replay(exe, scanner, root):
     directory, env, _, _ = isolated_usage_profile(root)
-    profile = None if os.name == 'nt' else directory
+    profile = None if WHOLE_APP else directory
     fixture = directory / 'provider-status-fixture.json'
     settings = directory / 'provider-status.json'
     settings.write_text(json.dumps({'enabled': True, 'refresh': 'manual'}), encoding='utf-8')
@@ -43,12 +42,12 @@ def replay(exe, scanner, root):
     status_fixture(fixture, payloads)
 
     def observe(wait, **expected):
-        if os.name == 'nt':
+        if WHOLE_APP:
             return wait(event='providerstatus', status=expected)['status']
         return wait(provider_status=expected)['provider_status']
 
     with running(exe, profile, env, root / 'desktop.log', scanner=scanner) as (command, wait):
-        if os.name == 'nt':
+        if WHOLE_APP:
             wait(event='render', tokens=350)
         else:
             wait(page='Home', tokens=350)
@@ -58,7 +57,7 @@ def replay(exe, scanner, root):
         assert first['rows']['cursor']['incidents'] == 0
         assert first['rows']['github']['components'] == ['Copilot']
         assert first['rows']['deepseek']['scheduledMaintenance'] == 1
-        command('overview' if os.name == 'nt' else 'dashboard')
+        command('overview' if WHOLE_APP else 'dashboard')
         observe(wait, active=False, revision=1, pending=False)
         payloads['claude'] = {'status': {'indicator': 'critical'}}
         payloads['devin'] = {'status': {'indicator': 'none'}}

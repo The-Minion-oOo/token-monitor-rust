@@ -56,9 +56,7 @@ pub(super) fn window(window: ViewportBuilder) -> ViewportBuilder {
 /// Wayland tells no window where it is and moves none, so the app keeps its place and floats
 /// through X11 where the desktop has both.
 pub(super) fn event_loop() -> Option<eframe::EventLoopBuilderHook> {
-    let named = |name| env::var_os(name).is_some_and(|value| !value.is_empty());
-    let both = named("DISPLAY") && named("WAYLAND_DISPLAY");
-    both.then(|| {
+    super::system::uses_x11().then(|| {
         Box::new(
             |builder: &mut eframe::EventLoopBuilder<eframe::UserEvent>| {
                 winit::platform::x11::EventLoopBuilderExtX11::with_x11(builder);

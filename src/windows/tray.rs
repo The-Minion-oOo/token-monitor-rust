@@ -899,6 +899,11 @@ impl Surface {
         if let Some(icon) = icon.as_ref().filter(|_| !settings.presence.show_icon) {
             let _ = icon.set_visible(false);
         }
+        #[cfg(not(windows))]
+        {
+            let window = ctx.clone();
+            tray_icon::on_panel_change(move || window.request_repaint());
+        }
         let menu_ctx = ctx.clone();
         let menu_sender = sender.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
@@ -940,6 +945,11 @@ impl Surface {
 
     pub(super) fn is_registered(&self) -> bool {
         self.icon.as_ref().and_then(TrayIcon::rect).is_some()
+    }
+
+    /// Whether no panel of the desktop shows the icon, although it should be there.
+    pub(super) fn is_missing(&self) -> bool {
+        self.icon.as_ref().is_some_and(native::is_missing)
     }
 
     /// The icon's place on the screen, in physical pixels.

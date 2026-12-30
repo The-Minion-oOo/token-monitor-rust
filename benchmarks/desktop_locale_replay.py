@@ -2,12 +2,11 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-from native_desktop import isolated_usage_profile, running
+from native_desktop import WHOLE_APP, isolated_usage_profile, running
 
 
 DATES = {
@@ -41,13 +40,13 @@ console.log(JSON.stringify({locales, dates}));
 
 def replay(exe, scanner, root):
     directory, env, _, _ = isolated_usage_profile(root)
-    profile = None if os.name == 'nt' else directory
-    if os.name == 'nt':
+    profile = None if WHOLE_APP else directory
+    if WHOLE_APP:
         env['TOKEN_MONITOR_BENCHMARK_VIEWPORT'] = '[100, 100, 340, 390]'
     saved = directory / 'desktop-language-fixture.json'
 
     def observe(wait, **fields):
-        if os.name == 'nt':
+        if WHOLE_APP:
             return wait(event='desktoplanguage', status=fields)['status']
         return wait(language=fields)['language']
 
@@ -58,7 +57,7 @@ def replay(exe, scanner, root):
                        value='0,000073' if localized else '0.000073')
 
     with running(exe, profile, env, root / 'language.log', scanner=scanner) as (command, wait):
-        command('settings-general' if os.name == 'nt' else 'settings')
+        command('settings-general' if WHOLE_APP else 'settings')
         expect(wait, 'en')
         for tag in DATES:
             if tag != 'en':
@@ -67,7 +66,7 @@ def replay(exe, scanner, root):
         assert json.loads(saved.read_text(encoding='utf-8'))['language'] == 'es'
 
     with running(exe, profile, env, root / 'restart.log', scanner=scanner) as (command, wait):
-        command('settings-general' if os.name == 'nt' else 'settings')
+        command('settings-general' if WHOLE_APP else 'settings')
         expect(wait, 'es')
         command('language en')
         expect(wait, 'en')

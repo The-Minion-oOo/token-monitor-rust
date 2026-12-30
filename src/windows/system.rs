@@ -47,6 +47,11 @@ pub(super) fn is_in_front(ctx: &Context, window: HWND) -> bool {
     front && is_visible(ctx, window) && !is_minimized(ctx, window)
 }
 
+/// The taskbar or the tray always brings a hidden window back.
+pub(super) fn can_hide(_tray_missing: bool) -> bool {
+    true
+}
+
 /// What Node.js calls this system.
 pub(super) const PLATFORM: &str = "win32";
 pub(super) const NAME: &str = "Windows";

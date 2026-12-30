@@ -40,6 +40,7 @@ use title_sharing::Sharing;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::billing::Link;
+use super::keyring_gate::Gate;
 use super::{BenchmarkEvent, emit_benchmark};
 
 #[derive(Deserialize)]
@@ -134,6 +135,8 @@ pub(super) struct Receiver {
     totals_due: Option<Instant>,
     outbound_connection: uuid::Uuid,
     own_hub: Option<SocketAddr>,
+    waiting: Option<Waiting>,
+    gate: Gate,
 }
 
 /// Three scans add to the summary and each can run for 30 seconds. The wait ends after
@@ -166,6 +169,13 @@ struct Uploaded {
     epoch: u64,
     choices: [bool; 4],
     complete: bool,
+}
+
+/// What goes on once the keyring of this computer has answered.
+enum Waiting {
+    Resume,
+    Save,
+    Select(u64),
 }
 
 #[derive(Default)]
@@ -215,13 +225,43 @@ impl Receiver {
             totals_due: None,
             outbound_connection: uuid::Uuid::nil(),
             own_hub: None,
+            waiting: None,
+            gate: Gate::default(),
         };
-        match receiver.profiles.resume() {
-            Ok(Some((id, endpoint))) => receiver.start(endpoint, Some(id), ctx),
-            Ok(None) => (),
-            Err(error) => receiver.error = Some(error),
-        }
+        receiver.resume(ctx);
         receiver
+    }
+
+    /// Connects to the Hub of the last run.
+    fn resume(&mut self, ctx: &Context) {
+        if !Gate::is_open() && self.profiles.resumes_on_startup() {
+            self.waiting = Some(Waiting::Resume);
+            return;
+        }
+        match self.profiles.resume() {
+            Ok(Some((id, endpoint))) => self.start(endpoint, Some(id), ctx),
+            Ok(None) => (),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// Goes on with what had to wait for the keyring.
+    fn poll_keyring(&mut self, ctx: &Context) {
+        let create = matches!(self.waiting, Some(Waiting::Save));
+        if self.waiting.is_none() || !self.gate.answered(ctx, create) {
+            return;
+        }
+        // Without the key each of these says why it can't go on.
+        match self.waiting.take() {
+            Some(Waiting::Resume) => match self.profiles.resume() {
+                Ok(Some((id, endpoint))) => self.start(endpoint, Some(id), ctx),
+                Ok(None) => (),
+                Err(error) => self.error = Some(error),
+            },
+            Some(Waiting::Save) => self.save_now(ctx),
+            Some(Waiting::Select(id)) => self.select_now(id, ctx),
+            None => (),
+        }
     }
 
     /// The Hub whose list of subscriptions this app shows. The Hub it runs itself is not one.
@@ -722,6 +762,7 @@ impl Receiver {
         benchmark: bool,
         models: Option<&mut super::model_settings::Settings>,
     ) -> super::model_settings::Change {
+        self.poll_keyring(ctx);
         let mut change = super::model_settings::Change::None;
         let now = Instant::now();
         if let Some(due) = self.next_offer(now) {
@@ -1080,6 +1121,15 @@ impl Receiver {
     }
 
     fn save(&mut self, ctx: &Context) {
+        if Gate::is_open() {
+            self.save_now(ctx);
+        } else {
+            self.waiting = Some(Waiting::Save);
+            ctx.request_repaint();
+        }
+    }
+
+    fn save_now(&mut self, ctx: &Context) {
         match self
             .profiles
             .save(self.editing, &self.name, &self.address, self.secret.trim())
@@ -1094,6 +1144,15 @@ impl Receiver {
     }
 
     fn select(&mut self, id: u64, ctx: &Context) {
+        if Gate::is_open() {
+            self.select_now(id, ctx);
+        } else {
+            self.waiting = Some(Waiting::Select(id));
+            ctx.request_repaint();
+        }
+    }
+
+    fn select_now(&mut self, id: u64, ctx: &Context) {
         match self.profiles.select(id) {
             Ok(endpoint) => {
                 self.clear_form();

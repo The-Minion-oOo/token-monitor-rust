@@ -11,9 +11,27 @@ use chrono::{DateTime, NaiveDate, Utc};
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+const WINDOWS: &str = "Windows";
+
+/// Some texts name the system that the app runs on. They are written for Windows.
+fn for_this_system(text: &'static str) -> &'static str {
+    static KNOWN: Mutex<BTreeMap<&str, &str>> = Mutex::new(BTreeMap::new());
+    let system = if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        "Linux"
+    };
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    known
+        .entry(text)
+        .or_insert_with(|| text.replace(WINDOWS, system).leak())
+}
 
 impl Language {
     pub(crate) fn label(self, active: Self) -> &'static str {
@@ -35,11 +53,15 @@ impl Language {
 
     pub(crate) fn phrase(self, text: &str) -> &str {
         let column = self.column();
-        if column == 0 {
+        let names_windows = cfg!(not(any(windows, test))) && text.contains(WINDOWS);
+        if column == 0 && !names_windows {
             return text;
         }
         let found = catalog::PHRASES.binary_search_by_key(&text, |row| row[0]);
-        found.map_or(text, |row| catalog::PHRASES[row][column])
+        found.map_or(text, |row| match catalog::PHRASES[row][column] {
+            text if names_windows => for_this_system(text),
+            text => text,
+        })
     }
 
     pub(crate) fn fill(self, text: &str, gaps: &[(&str, &dyn Display)]) -> String {
@@ -603,5 +625,21 @@ mod tests {
         let reopened = Settings::open(profile.path(), &Context::default(), true);
         assert_eq!(reopened.active, Language::Spanish);
         assert!(!profile.path().join("desktop-language.json").exists());
+    }
+
+    #[test]
+    fn a_text_names_the_system_of_the_app() {
+        let system = if cfg!(target_os = "macos") {
+            "macOS"
+        } else {
+            "Linux"
+        };
+        for _ in 0..2 {
+            assert_eq!(for_this_system("Windows: Windows"), format!("{system}: {system}"));
+        }
+        // Only the name itself is replaced, so every translation has to keep it.
+        for row in catalog::PHRASES.iter().filter(|row| row[0].contains(WINDOWS)) {
+            assert!(row.iter().all(|text| text.contains(WINDOWS)), "{}", row[0]);
+        }
     }
 }

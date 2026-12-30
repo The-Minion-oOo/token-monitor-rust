@@ -7,10 +7,15 @@ import os
 from queue import Empty, Queue
 import signal
 import subprocess
+import sys
 from threading import Event, Thread
 import time
 
 from headless_agent import write_claude, write_codex
+
+
+# macOS still has a smaller app, which reports whole frames instead of single events.
+WHOLE_APP = sys.platform != 'darwin'
 
 
 def isolated_usage_profile(root):
@@ -37,7 +42,7 @@ def isolated_usage_profile(root):
         zed = root / 'data' / 'zed' / 'threads' / 'threads.db'
         zed.parent.mkdir(parents=True)
         zed.touch()
-    directory = root / ('usage' if os.name == 'nt' else 'profile')
+    directory = root / ('usage' if WHOLE_APP else 'profile')
     directory.mkdir()
     now = datetime.now(timezone.utc)
     codex = write_codex(home, now, 1)

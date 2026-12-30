@@ -37,29 +37,26 @@ def replay(image, scanner, backend, root):
     write_claude(home, now)
 
     with running(image, None, runtime_env('first'), root / 'first.log', launch_args=prefix) as (command, wait):
-        wait(backend=backend, page='Home', tokens=350, stale=False, start_at_login='off')
-        command('dashboard')
-        wait(page='Dashboard', tokens=350, model_rows=2)
+        wait(event='desktop', backend=backend, visible=True)
+        wait(event='render', tokens=350)
         write_codex(home, now, 2, codex)
         command('refresh')
-        wait(page='Dashboard', tokens=490, stale=False)
+        wait(event='render', tokens=490)
         command('login-on')
-        wait(start_at_login='on')
+        wait(event='desktop', start_at_login=True)
         verify_launch_entry(entry, image)
 
     moved = image.with_name('Moved Token Monitor Rust.AppImage')
     image.rename(moved)
     with running(moved, None, runtime_env('moved'), root / 'moved.log', launch_args=prefix) as (command, wait):
-        wait(backend=backend, tokens=490, stale=False, start_at_login='earlierEntry')
-        verify_launch_entry(entry, image)
-        command('login-off')
-        wait(start_at_login='off')
-        assert not entry.exists()
-        command('login-on')
-        wait(start_at_login='on')
+        wait(event='desktop', backend=backend, visible=True)
+        wait(event='render', tokens=490)
+        # Settings look at the entry when they open, and this follows the file to its new place.
+        command('settings-general')
+        wait(event='desktop', start_at_login=True)
         verify_launch_entry(entry, moved)
         command('login-off')
-        wait(start_at_login='off')
+        wait(event='desktop', start_at_login=False)
         assert not entry.exists()
 
     override = root / 'explicit scanner'
@@ -67,7 +64,8 @@ def replay(image, scanner, backend, root):
     override.chmod(0o755)
     with running(moved, None, runtime_env('override'), root / 'override.log',
                  launch_args=prefix, scanner=override) as (_, wait):
-        wait(backend=backend, tokens=490, stale=False)
+        wait(event='desktop', backend=backend, visible=True)
+        wait(event='render', tokens=490)
     assert (root / 'explicit scanner.used').exists() and not (root / 'tokscale.used').exists()
     return {'backend': backend, 'bundled_scanner': True, 'explicit_override': True,
             'today_first': 350, 'today_after_edit': 490, 'retained_after_move': True,

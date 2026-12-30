@@ -10,6 +10,11 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SM_CXSMICON};
 use windows_sys::w;
 
+/// The taskbar of Windows is always there, or comes back.
+pub(super) fn is_missing(_icon: &TrayIcon) -> bool {
+    false
+}
+
 pub(super) fn light_taskbar() -> bool {
     dashboard_backdrop::theme_choice(w!("SystemUsesLightTheme")) == Some(1)
 }

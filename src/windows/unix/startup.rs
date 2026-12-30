@@ -6,16 +6,14 @@ use crate::linux::launch::{Entry, State};
 use eframe::egui::Ui;
 
 pub(super) struct Settings {
-    benchmark: bool,
     isolated_profile: bool,
     entry: Option<Entry>,
     failed: bool,
 }
 
 impl Settings {
-    pub(super) fn new(benchmark: bool, isolated_profile: bool) -> Self {
+    pub(super) fn new(_benchmark: bool, isolated_profile: bool) -> Self {
         Self {
-            benchmark,
             isolated_profile,
             entry: None,
             failed: false,
@@ -23,7 +21,7 @@ impl Settings {
     }
 
     pub(super) fn refresh(&mut self) {
-        if !self.benchmark && !self.isolated_profile {
+        if !self.isolated_profile {
             self.entry = crate::linux::sign_in_entry();
         }
     }

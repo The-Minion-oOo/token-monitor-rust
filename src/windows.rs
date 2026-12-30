@@ -62,6 +62,7 @@ mod http;
 mod hub_receiver;
 pub(crate) mod imported;
 mod installed_tools;
+mod keyring_gate;
 #[cfg_attr(not(windows), path = "windows/unix/launch.rs")]
 mod launch;
 mod leaderboard;
@@ -280,6 +281,8 @@ enum Action {
     OpenSession(String),
     Export(export::BenchmarkRequest),
     Hide,
+    #[cfg(not(windows))]
+    StartAtLogin(bool),
     Refresh,
     RefreshTray,
     RestartWithoutPlugins,
@@ -910,6 +913,10 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 "projects-last30" => Action::Projects(ProjectRange::Last30),
                 "projects-all" => Action::Projects(ProjectRange::AllTime),
                 "hide" => Action::Hide,
+                #[cfg(not(windows))]
+                "login-on" => Action::StartAtLogin(true),
+                #[cfg(not(windows))]
+                "login-off" => Action::StartAtLogin(false),
                 "disconnect-hub" => Action::DisconnectHub,
                 "hub-projects-today" => Action::HubProjects(crate::hub_client::ProjectRange::Today),
                 "hub-projects-month" => Action::HubProjects(crate::hub_client::ProjectRange::Month),
@@ -1069,6 +1076,12 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
 #[serde(tag = "event", rename_all = "lowercase")]
 enum BenchmarkEvent {
     Hidden,
+    /// How a desktop other than Windows shows the app.
+    #[cfg(not(windows))]
+    Desktop {
+        #[serde(flatten)]
+        shown: system::Shown,
+    },
     /// The size of a saved frame, or nothing when it could not be written to a new file.
     Captured {
         size: Option<[u32; 2]>,
@@ -2474,6 +2487,8 @@ struct TrayApp {
     placement: main_placement::Placement,
     /// The main window closed without a tray icon while the Dashboard was open.
     quit_after_dashboard: bool,
+    #[cfg(not(windows))]
+    reported_desktop: Option<system::Shown>,
     shortcuts: shortcuts::Settings,
     startup: startup::Settings,
     quota: Option<Observation>,
@@ -2777,6 +2792,8 @@ impl TrayApp {
             popover: popover::Popover::default(),
             placement: main_placement::Placement::open(&state_root),
             quit_after_dashboard: false,
+            #[cfg(not(windows))]
+            reported_desktop: None,
             shortcuts,
             startup,
             quota: None,
@@ -3239,6 +3256,11 @@ impl TrayApp {
     }
 
     fn set_visible(&mut self, ctx: &Context, visible: bool) {
+        if !visible && !system::can_hide(self.tray.is_missing()) {
+            // Nothing would bring the window back.
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            return;
+        }
         if visible && self.setup.holds_main() {
             self.setup.focus(ctx);
             return;
@@ -3383,6 +3405,29 @@ impl TrayApp {
                 self.popover.leave_tray(window);
             }
             self.set_visible(ctx, true);
+        }
+    }
+
+    /// Brings the window back when the panel with its icon goes away.
+    #[cfg(not(windows))]
+    fn follow_desktop(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        let hidden = !self.visible && !self.quitting && !self.setup.holds_main();
+        if hidden && !system::can_hide(self.tray.is_missing()) {
+            self.set_visible(ctx, true);
+        }
+        if self.benchmark {
+            let shown = system::Shown::of(
+                frame,
+                self.visible,
+                self.tray.is_registered(),
+                self.startup.enabled(),
+            );
+            if self.reported_desktop != shown {
+                self.reported_desktop.clone_from(&shown);
+                if let Some(shown) = shown {
+                    emit_benchmark(BenchmarkEvent::Desktop { shown });
+                }
+            }
         }
     }
 
@@ -3863,7 +3908,7 @@ impl TrayApp {
                 let own = scope.local_usage().then_some(device_work::Device {
                     name: None,
                     kind: crate::device_kind::host(),
-                    system: "Windows".to_owned(),
+                    system: system::NAME.to_owned(),
                     stale: false,
                     observed_at: None,
                     usage: local,
@@ -5084,6 +5129,8 @@ impl eframe::App for TrayApp {
         if let Some(window) = frame_window(frame) {
             self.follow_placement(ctx, window);
         }
+        #[cfg(not(windows))]
+        self.follow_desktop(ctx, frame);
         self.dashboard_window.sync_native_state(ctx, self.benchmark);
         self.dashboard_window.save_if_due(ctx);
         self.chrome.connected = self.snapshot.is_some()
@@ -5898,6 +5945,13 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, true);
                 }
                 Action::Hide => self.set_visible(ctx, false),
+                #[cfg(not(windows))]
+                Action::StartAtLogin(enable) => {
+                    if self.benchmark {
+                        self.startup.refresh();
+                        self.startup.set(enable);
+                    }
+                }
                 Action::Export(request) => self.export.benchmark(
                     request,
                     UsageView::current(
@@ -5989,7 +6043,8 @@ impl eframe::App for TrayApp {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            let show_icon = self.tray.presence().show_icon;
+            let show_icon =
+                self.tray.presence().show_icon && system::can_hide(self.tray.is_missing());
             if !self.quitting && (show_icon || self.dashboard_window.shown()) {
                 self.set_visible(ctx, false);
                 self.quit_after_dashboard = !show_icon;

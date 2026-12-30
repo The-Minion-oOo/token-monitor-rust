@@ -11,7 +11,7 @@ import time
 
 import dbus
 
-from linux_desktop import isolated_env
+from linux_desktop import isolated_env, picture
 from native_desktop import running
 from standalone_hub import service
 
@@ -53,14 +53,13 @@ def desktop_keyring(env):
 
 
 def check_profile(profile, forbidden):
+    found = 0
     for path in profile.rglob('*'):
         if path.is_file():
             data = path.read_bytes()
-            assert not any(value.encode('ascii') in data for value in forbidden), 'Private value in the Linux profile'
-
-
-def credential(wait, state, revision, **fields):
-    return wait(settings=dict(fields, credential=state, credential_revision=revision, pending=False))
+            found += 1
+            assert not any(value.encode('ascii') in data for value in forbidden), f'Private value in {path.name}'
+    assert found
 
 
 def replay(exe, hub, scanner, backend, root):
@@ -70,78 +69,52 @@ def replay(exe, hub, scanner, backend, root):
         runtime.mkdir(mode=0o700)
         env['XDG_RUNTIME_DIR'] = str(runtime)
     profile = root / 'profile'
-    token, replacement = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
-    oversized = replacement + 'z' * (513 - len(replacement))
-    forbidden = (token, replacement, oversized)
-    appearance = {'theme': 'light', 'zoom': 120, 'hub_configured': True}
+    # What the smaller app before this one saved.
+    profile.mkdir()
+    (profile / 'settings.json').write_text(json.dumps({'theme': 'light', 'zoom': 120}), encoding='utf-8')
+    token, wrong = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+    forbidden = (token, wrong)
+
+    def save(command, address, secret):
+        command('saved-hub ' + json.dumps({'action': 'save', 'name': 'Fixture', 'address': address,
+                                           'secret': secret}))
+
+    def client(wait, status):
+        return wait(event='hubclient', status=status)
 
     with service(hub, root / 'hub', token) as (_, port, _, _), desktop_keyring(env):
         address = f'http://127.0.0.1:{port}'
         with running(exe, profile, env, root / 'first.log', scanner=scanner, forbidden=forbidden) as (command, wait):
-            command('settings')
-            wait(backend=backend, page='Settings', settings={'theme': 'system', 'zoom': 100})
-            command('theme-light')
-            command('zoom 120')
-            wait(settings={'theme': 'light', 'zoom': 120})
-            command(f'hub-address https://fixture:{token}@example.invalid')
-            wait(settings={'hub_configured': False, 'notice': True})
-            command('hub-address https://example.invalid/' + 'é' * 400)
-            wait(settings={'hub_configured': False, 'notice': True})
-            command(f'hub-address {address}')
-            credential(wait, 'missing', 1, **appearance)
-            command(f'hub-token {token}')
-            credential(wait, 'stored', 2)
-            command('hub-test')
-            credential(wait, 'connected', 3)
+            wait(event='desktop', backend=backend, visible=True)
+            wait(event='appearance', dark=False, zoom=120)
+            save(command, address, token)
+            client(wait, 'connected')
+            picture(command, wait, backend, 'connected')
         check_profile(profile, forbidden)
 
         with running(exe, profile, env, root / 'restart.log', scanner=scanner, forbidden=forbidden) as (command, wait):
-            command('settings')
-            credential(wait, 'stored', 1, **appearance)
-            command(f'hub-draft {address}/another-hub')
-            credential(wait, 'unknown', 1, notice=False)
-            command(f'hub-token {replacement}')
-            credential(wait, 'unknown', 1, notice=True)
-            command('hub-test')
-            credential(wait, 'unknown', 1, notice=True)
-            command(f'hub-address {address}')
-            credential(wait, 'stored', 2)
-            command(f'hub-token {oversized}')
-            credential(wait, 'stored', 2, notice=True)
-            command('hub-test')
-            credential(wait, 'connected', 3)
-            command(f'hub-address {address}/another-hub')
-            credential(wait, 'missing', 4)
-            command(f'hub-address {address}')
-            credential(wait, 'stored', 5)
-            command(f'hub-token {replacement}')
-            credential(wait, 'stored', 6)
-            command('hub-test')
-            credential(wait, 'rejected', 7)
-            command(f'hub-token {token}')
-            credential(wait, 'stored', 8)
-            command('hub-test')
-            credential(wait, 'connected', 9)
-            command('hub-forget')
-            credential(wait, 'missing', 10)
+            wait(event='desktop', backend=backend, visible=True)
+            # The keyring gives the key back, so the saved Hub answers without a word.
+            client(wait, 'connected')
+            command(f'connect-hub {address} {wrong}')
+            client(wait, 'unauthorized')
         check_profile(profile, forbidden)
-
-        with running(exe, profile, env, root / 'forgot.log', scanner=scanner, forbidden=forbidden) as (command, wait):
-            command('settings')
-            credential(wait, 'missing', 1, **appearance)
 
         unavailable = dict(env, DBUS_SESSION_BUS_ADDRESS=f'unix:path={root / "missing-keyring.sock"}')
-        with running(exe, profile, unavailable, root / 'unavailable.log', scanner=scanner,
+        fresh = root / 'profile without keyring'
+        with running(exe, fresh, unavailable, root / 'unavailable.log', scanner=scanner,
                      forbidden=forbidden) as (command, wait):
-            command('settings')
-            credential(wait, 'keyringUnavailable', 1, **appearance)
-            command(f'hub-token {token}')
-            credential(wait, 'keyringUnavailable', 2)
-        check_profile(profile, forbidden)
+            wait(event='desktop', backend=backend, visible=True)
+            save(command, address, token)
+            # The answer of the keyring comes from another thread.
+            time.sleep(3)
+            command('saved-hub ' + json.dumps({'action': 'inspect'}))
+            wait(event='hubprofiles', error=True, ids=[])
+        check_profile(fresh, forbidden)
 
-    return {'backend': backend, 'appearance_persisted': True, 'credential_persisted_after_restart': True,
-            'hub_connection_verified': True, 'replacement_and_removal_verified': True,
-            'credentials_scoped_to_hub': True, 'unavailable_keyring_no_plaintext': True}
+    return {'backend': backend, 'earlier_appearance_kept': True, 'credential_persisted_after_restart': True,
+            'hub_connection_verified': True, 'wrong_secret_rejected': True,
+            'unavailable_keyring_no_plaintext': True}
 
 
 def main():

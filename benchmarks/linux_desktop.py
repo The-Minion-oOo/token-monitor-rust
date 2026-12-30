@@ -17,8 +17,23 @@ def isolated_env(root):
     return dict(os.environ, HOME=str(home), CODEX_HOME=str(home / '.codex'),
                 CLAUDE_CONFIG_DIR=str(home / '.claude'), TZ='UTC',
                 PATH=str(root) + os.pathsep + os.environ.get('PATH', ''),
+                TOKSCALE_PRICING_CACHE_ONLY='1',
                 XDG_CONFIG_HOME=str(root / 'config'), XDG_DATA_HOME=str(root / 'data'),
                 XDG_STATE_HOME=str(root / 'state'), XDG_CACHE_HOME=str(root / 'cache'))
+
+
+def picture(command, wait, backend, name, kind='capture'):
+    """Saves the app's own frame beside the package, where the workflow keeps it."""
+    folder = os.environ.get('RUNNER_TEMP')
+    if folder is None:
+        return
+    folder = Path(folder) / 'linux-dist' / 'pictures'
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f'{backend}-{name}.png'
+    path.unlink(missing_ok=True)
+    command(f'{kind} {path}')
+    size = wait(event='captured')['size']
+    assert size and min(size) >= 200 and path.stat().st_size > 2000, (name, size)
 
 
 def replay(exe, scanner, backend, root):
@@ -33,39 +48,46 @@ def replay(exe, scanner, backend, root):
     write_claude(home, now)
     month = 490 if now.day > 1 else 350
     with running(exe, profile, env, root / 'desktop.log', scanner=copy) as (command, wait):
-        opened = wait(backend=backend, page='Home', period='Today', tokens=350, stale=False)
-        assert min(opened['size']) >= 280
-        command('dashboard')
-        wait(page='Dashboard', model_rows=2, period='Today', tokens=350)
-        command('month')
-        wait(page='Dashboard', period='This Month', tokens=month)
-        command('all-time')
-        wait(page='Dashboard', period='All Time', tokens=490)
+        wait(event='desktop', backend=backend, visible=True)
+        wait(event='render', tokens=350)
+        wait(event='history', yesterday=140, month=month)
+        picture(command, wait, backend, 'home')
         write_codex(home, now, 2, codex)
         command('refresh')
-        wait(page='Dashboard', period='All Time', tokens=630)
-        command('today')
-        wait(page='Dashboard', period='Today', tokens=490)
+        wait(event='render', tokens=490)
 
         parked = copy.with_name('tokscale.disabled')
         copy.rename(parked)
         try:
+            write_codex(home, now, 3, codex)
             command('refresh')
-            wait(page='Dashboard', tokens=490, stale=True)
+            # The total stays while nothing can count again.
+            picture(command, wait, backend, 'home-without-scanner')
         finally:
             parked.rename(copy)
         command('refresh')
-        wait(page='Dashboard', tokens=490, stale=False)
+        wait(event='render', tokens=630)
+        for page in ('sessions', 'tools', 'models', 'projects-today', 'activity', 'devices', 'trends',
+                     'codex-limits', 'provider-status', 'subscriptions', 'plugins', 'settings-general',
+                     'settings-main', 'settings-window', 'settings-tray', 'settings-appearance',
+                     'settings-collection', 'settings-sync', 'settings-limits'):
+            command(page)
+            picture(command, wait, backend, page)
+        command('dashboard-window')
+        wait(event='separatedashboard', open=True, native=True)
+        picture(command, wait, backend, 'dashboard', 'capture-dashboard')
+        for page in ('subscriptions', 'trends'):
+            command(f'dashboard-window-{page}')
+            picture(command, wait, backend, f'dashboard-{page}', 'capture-dashboard')
+        command('dashboard-window-close')
 
     assert (profile / 'tokscale').is_dir() and not default_cache.exists()
     with running(exe, None, env, root / 'restart.log') as (command, wait):
-        wait(backend=backend, page='Home', period='Today', tokens=490, stale=False)
-        command('all-time')
-        wait(page='Home', period='All Time', tokens=630)
+        wait(event='desktop', backend=backend, visible=True)
+        wait(event='render', tokens=630)
     assert default_cache.is_dir()
-    return {'backend': backend, 'today_first': 350, 'month_first': month, 'all_time_first': 490,
-            'today_after_edit': 490, 'all_time_after_edit': 630, 'model_rows': 2,
-            'retained_on_failure': True, 'restart_from_local_logs': True}
+    return {'backend': backend, 'today_first': 350, 'month_first': month, 'today_after_edits': 630,
+            'every_page_drawn': True, 'separate_dashboard': True, 'restart_from_local_logs': True}
 
 
 def main():

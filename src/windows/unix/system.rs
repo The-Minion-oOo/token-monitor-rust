@@ -3,11 +3,56 @@
 use super::native::HWND;
 use chrono::{DateTime, Utc};
 use eframe::egui::Context;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use serde::Serialize;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::process::{Command, Stdio};
+
+/// Whether the app runs through X11, also inside a Wayland desktop.
+pub(super) fn uses_x11() -> bool {
+    std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty())
+}
+
+/// Wayland hides no window, and without a tray icon nothing would bring it back.
+pub(super) fn can_hide(tray_missing: bool) -> bool {
+    uses_x11() && !tray_missing
+}
+
+/// What the desktop shows of the app, for a check with generated data.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(super) struct Shown {
+    backend: &'static str,
+    window_id: Option<u64>,
+    visible: bool,
+    tray: bool,
+    start_at_login: Option<bool>,
+}
+
+impl Shown {
+    pub(super) fn of(
+        frame: &eframe::Frame,
+        visible: bool,
+        tray: bool,
+        start_at_login: Option<bool>,
+    ) -> Option<Self> {
+        let (backend, window_id) = match frame.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Xlib(handle) => ("x11", Some(handle.window)),
+            RawWindowHandle::Xcb(handle) => ("x11", Some(handle.window.get().into())),
+            RawWindowHandle::Wayland(_) => ("wayland", None),
+            _ => return None,
+        };
+        Some(Self {
+            backend,
+            window_id,
+            visible,
+            tray,
+            start_at_login,
+        })
+    }
+}
 
 /// What Node.js calls this system.
 pub(super) const PLATFORM: &str = "linux";

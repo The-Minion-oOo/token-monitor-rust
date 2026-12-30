@@ -1,5 +1,6 @@
 use super::appearance::Palette;
 use super::hub_receiver::{SPEND, lifetime_history_row, spend_row};
+use super::keyring_gate::Gate;
 use super::own_hub::Choices;
 use super::secret_clipboard;
 use super::system;
@@ -229,6 +230,16 @@ pub struct AndroidSync {
     retry: Option<(Instant, Duration)>,
     revealed_secret: Option<Zeroizing<String>>,
     confirm_reset: bool,
+    waiting: Option<Waiting>,
+    gate: Gate,
+}
+
+/// What goes on once the keyring of this computer has answered.
+#[derive(Clone, Copy, PartialEq)]
+enum Waiting {
+    Resume,
+    Save,
+    Rotate,
 }
 
 impl AndroidSync {
@@ -257,6 +268,8 @@ impl AndroidSync {
             retry: None,
             revealed_secret: None,
             confirm_reset: false,
+            waiting: None,
+            gate: Gate::default(),
         };
         sync.reset_draft();
         let hub = sync.resume(RETRY_START);
@@ -293,6 +306,10 @@ impl AndroidSync {
     /// Windows signs in, so a missing address is tried again after `wait`.
     fn resume(&mut self, wait: Duration) -> Option<Hub> {
         let saved = self.saved.as_ref().filter(|saved| saved.enabled)?;
+        if !Gate::is_open() && self.waiting != Some(Waiting::Resume) {
+            self.waiting = Some(Waiting::Resume);
+            return None;
+        }
         let opened = saved.listen(self.profile());
         self.serve(opened, wait)
     }
@@ -324,6 +341,20 @@ impl AndroidSync {
 
     /// Returns true when a waiting pairing starts sharing.
     pub fn poll(&mut self, ctx: &egui::Context, hub: &mut Option<Hub>) -> bool {
+        if let Some(waiting) = self.waiting
+            && self.gate.answered(ctx, waiting != Waiting::Resume)
+        {
+            // Without the key each of these says why it can't go on.
+            let before = hub.is_some();
+            match waiting {
+                Waiting::Resume if hub.is_none() => *hub = self.resume(RETRY_START),
+                Waiting::Resume => (),
+                Waiting::Save => self.save_now(hub),
+                Waiting::Rotate => self.rotate_now(hub.as_ref()),
+            }
+            self.waiting = None;
+            return hub.is_some() != before;
+        }
         let Some((due, wait)) = self.retry else {
             return false;
         };
@@ -382,6 +413,14 @@ impl AndroidSync {
 
     /// Hosts on the address and port in the panel.
     fn save(&mut self, hub: &mut Option<Hub>) {
+        if Gate::is_open() {
+            self.save_now(hub);
+        } else {
+            self.waiting = Some(Waiting::Save);
+        }
+    }
+
+    fn save_now(&mut self, hub: &mut Option<Hub>) {
         if let Err(message) = self.start(hub) {
             self.message = Some((true, message));
         }
@@ -491,6 +530,13 @@ impl AndroidSync {
             }
         }
         Ok(())
+    }
+
+    fn rotate_now(&mut self, hub: Option<&Hub>) {
+        self.message = Some(match self.rotate(hub) {
+            Ok(()) => (false, "Shared secret regenerated."),
+            Err(message) => (true, message),
+        });
     }
 
     fn rotate(&mut self, hub: Option<&Hub>) -> Result<(), &'static str> {
@@ -796,10 +842,11 @@ impl AndroidSync {
             ));
             ui.horizontal_wrapped(|ui| {
                 if ui.button(phrase(ui, "Regenerate secret")).clicked() {
-                    self.message = Some(match self.rotate(hub) {
-                        Ok(()) => (false, "Shared secret regenerated."),
-                        Err(message) => (true, message),
-                    });
+                    if Gate::is_open() {
+                        self.rotate_now(hub);
+                    } else {
+                        self.waiting = Some(Waiting::Rotate);
+                    }
                 }
                 if ui.button(phrase(ui, "Cancel")).clicked() {
                     self.confirm_reset = false;

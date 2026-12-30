@@ -729,7 +729,7 @@ impl View {
         let parts = [
             (active > 0).then(|| active_text(language, active)),
             data.rate_text(ui),
-            Some(workspace.unwrap_or("Windows").to_owned()),
+            Some(workspace.unwrap_or(super::system::NAME).to_owned()),
         ];
         let sub = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let total = data.total();

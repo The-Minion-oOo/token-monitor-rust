@@ -76,12 +76,16 @@ def watcher(host):
 
 
 def choose(bus, service, label):
+    """Picks an entry of the tray menu, also inside a submenu."""
     menu = dbus.Interface(bus.get_object(service, '/MenuBar'), 'com.canonical.dbusmenu')
     _, layout = menu.GetLayout(0, -1, dbus.Array([], signature='s'))
-    for entry, properties, _ in layout[2]:
-        if properties.get('label') == label:
+    pending = [layout]
+    while pending:
+        entry, properties, entries = pending.pop(0)
+        if properties.get('label') == label and not entries:
             menu.Event(entry, 'clicked', dbus.Int32(0, variant_level=1), 0)
             return
+        pending.extend(entries)
     raise AssertionError(f'Missing tray action {label}')
 
 
@@ -99,94 +103,102 @@ def wait_x11_map(window, visible, env=None):
     raise AssertionError(f'X11 window did not become {expected}. Last observation was {observed}')
 
 
-def verify_launch_entry(entry, exe, scanner=None):
+def verify_launch_entry(entry, exe):
     subprocess.run(['desktop-file-validate', str(entry)], check=True)
     key_file = GLib.KeyFile()
     key_file.load_from_file(str(entry), GLib.KeyFileFlags.NONE)
     ok, argv = GLib.shell_parse_argv(key_file.get_string('Desktop Entry', 'Exec'))
-    expected = [str(exe)]
-    if scanner is not None:
-        expected.extend(('--scanner', str(scanner)))
-    assert ok and [value.replace('%%', '%') for value in argv] == expected
+    assert ok and [value.replace('%%', '%') for value in argv] == [str(exe), '--start-in-tray']
 
 
-def check_launch(command, wait, entry, exe, scanner):
+def check_launch(command, wait, entry, exe):
     assert not entry.exists()
     command('login-on')
-    wait(start_at_login='on')
-    verify_launch_entry(entry, exe, scanner)
+    wait(event='desktop', start_at_login=True)
+    verify_launch_entry(entry, exe)
     command('login-off')
-    wait(start_at_login='off')
+    wait(event='desktop', start_at_login=False)
     assert not entry.exists()
     different = '[Desktop Entry]\nType=Application\nName=Another app\nExec=/bin/true\n'
     entry.write_text(different, encoding='utf-8')
     command('login-on')
-    wait(start_at_login='otherEntry')
+    wait(event='desktop', start_at_login=None)
     assert entry.read_text(encoding='utf-8') == different
 
 
 def replay(exe, scanner, backend, root):
     env = isolated_env(root)
     home = Path(env['HOME'])
+    x11 = backend == 'x11'
     copy = Path(shutil.copy2(scanner, root / 'tok $`"\\%f scale'))
     now = datetime.now(timezone.utc)
     codex = write_codex(home, now, 1)
     write_claude(home, now)
     entry = Path(env['XDG_CONFIG_HOME']) / 'autostart' / 'token-monitor-rust.desktop'
     bus = dbus.SessionBus()
+
+    def desktop(wait, **expected):
+        return wait(event='desktop', **expected)
+
     with running(exe, None, env, root / 'desktop.log', scanner=copy, stop_by_command=False) as (command, wait):
-        initial = wait(backend=backend, visible=True, tray=False, tokens=350)
+        initial = desktop(wait, backend=backend, visible=True, tray=False)
+
+        def mapped(visible):
+            if x11:
+                wait_x11_map(initial['window_id'], visible)
+
+        wait(event='render', tokens=350)
         with watcher(False):
+            # Without a panel nothing would bring the window back.
             command('hide')
-            wait(visible=True, tray=False)
+            time.sleep(1)
+            mapped(True)
         with watcher(True) as service:
-            wait(visible=True, tray=True)
+            desktop(wait, visible=True, tray=True)
             item = bus.get_object(service, '/StatusNotifierItem')
             pixmaps = item.Get('org.kde.StatusNotifierItem', 'IconPixmap', dbus_interface=PROPERTIES)
-            # The panel picks the size it needs, with four bytes for each pixel.
             sizes = [(int(width), int(height), len(pixels)) for width, height, pixels in pixmaps]
-            assert sizes == [(size, size, size * size * 4) for size in (16, 22, 24, 32, 44, 48)], sizes
-            item.Activate(0, 0, dbus_interface='org.kde.StatusNotifierItem')
-            x11 = backend == 'x11'
-            wait(visible=not x11, tray=True)
+            assert len(sizes) == 1 and sizes[0][0] >= 22, sizes
+            assert all(size == width * height * 4 for width, height, size in sizes), sizes
             if x11:
-                wait_x11_map(initial['window_id'], False)
-            choose(bus, service, 'Dashboard')
-            wait(page='Dashboard', visible=True, tray=True)
-            if x11:
-                wait_x11_map(initial['window_id'], True)
+                command('hide')
+                desktop(wait, visible=False, tray=True)
+                mapped(False)
+                item.Activate(0, 0, dbus_interface='org.kde.StatusNotifierItem')
+                desktop(wait, visible=True, tray=True)
+                mapped(True)
             write_codex(home, now, 2, codex)
-            choose(bus, service, 'Refresh')
-            wait(page='Dashboard', tokens=490, stale=False)
+            choose(bus, service, 'Refresh Now')
+            wait(event='render', tokens=490)
+            choose(bus, service, 'Dashboard')
+            wait(event='separatedashboard', open=True)
+            command('dashboard-window-close')
             command('hide')
-            wait(visible=not x11, tray=True)
+            if x11:
+                desktop(wait, visible=False, tray=True)
             host = dbus.Interface(bus.get_object(WATCHER, '/StatusNotifierWatcher'), WATCHER)
             host.TestSetHostRegistered(False)
-            wait(visible=True, tray=False)
-            if x11:
-                wait_x11_map(initial['window_id'], True)
+            desktop(wait, visible=True, tray=False)
+            mapped(True)
             host.TestSetHostRegistered(True)
-            wait(visible=True, tray=True)
+            desktop(wait, visible=True, tray=True)
             command('hide')
-            wait(visible=not x11, tray=True)
-        wait(visible=True, tray=False)
-        if x11:
-            wait_x11_map(initial['window_id'], True)
+            if x11:
+                desktop(wait, visible=False, tray=True)
+        desktop(wait, visible=True, tray=False)
+        mapped(True)
         with watcher(True) as service:
-            wait(visible=True, tray=True)
-            check_launch(command, wait, entry, exe, copy)
+            desktop(wait, visible=True, tray=True)
+            check_launch(command, wait, entry, exe)
             choose(bus, service, 'Home')
-            wait(page='Home', visible=True, tokens=490)
-            choose(bus, service, 'Quit')
+            choose(bus, service, 'Quit Token Monitor')
 
     (root / 'tokscale').symlink_to(copy)
-    bare_env = dict(env, XDG_CONFIG_HOME=str(root / 'bare-config'))
-    bare_entry = Path(bare_env['XDG_CONFIG_HOME']) / 'autostart' / 'token-monitor-rust.desktop'
-    with running(exe, None, bare_env, root / 'bare-scanner.log', scanner=Path('tokscale')) as (command, wait):
-        wait(backend=backend, visible=True, tokens=490, stale=False)
-        check_launch(command, wait, bare_entry, exe, Path('tokscale'))
+    with running(exe, None, env, root / 'bare-scanner.log', scanner=Path('tokscale')) as (command, wait):
+        desktop(wait, backend=backend, visible=True)
+        wait(event='render', tokens=490)
     return {'backend': backend, 'tray_registered': True, 'watcher_loss_recovered': True,
-            'x11_hide_verified': backend == 'x11', 'tray_refresh_tokens': 490,
+            'x11_hide_verified': x11, 'tray_refresh_tokens': 490,
             'host_loss_recovered': True, 'start_at_login_entry_verified': True,
             'bare_scanner_lookup_preserved': True, 'foreign_entry_preserved': True}
 

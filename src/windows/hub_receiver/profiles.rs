@@ -1046,7 +1046,6 @@ impl Profiles {
         self.install(next)
     }
 
-    #[cfg(test)]
     pub fn resumes_on_startup(&self) -> bool {
         self.file.as_ref().is_some_and(|file| file.resume)
     }
