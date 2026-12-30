@@ -45,7 +45,7 @@ pub(super) fn prepare(snapshot: &Snapshot) -> Result<View, Fault> {
             .into_iter()
             .map(|(id, mut row)| {
                 if let Some(row) = row.as_object_mut() {
-                    for field in ["nativeSessionId", "t3ThreadId"] {
+                    for field in IDENTITIES {
                         if row.get(field).is_some_and(Value::is_null) {
                             row.remove(field);
                         }
@@ -140,10 +140,11 @@ pub(super) fn merge_range(
                     } else {
                         let mut row = value.clone();
                         let fields = row.as_object_mut().ok_or(Fault::Malformed)?;
-                        for field in ["nativeSessionId", "t3ThreadId"] {
+                        for field in IDENTITIES {
                             fields.remove(field);
                             merge_identity(fields, value, field);
                         }
+                        settle_threads(fields);
                         if fields.get("archived") != Some(&Value::Bool(true)) {
                             fields.remove("archived");
                         }
@@ -247,9 +248,10 @@ fn merge_session(existing: &mut Value, added: &Value) -> Result<(), Fault> {
             }
         }
     }
-    for field in ["nativeSessionId", "t3ThreadId"] {
+    for field in IDENTITIES {
         merge_identity(target, added, field);
     }
+    settle_threads(target);
     if !archived {
         target.remove("archived");
     }
@@ -267,6 +269,23 @@ fn merge_session(existing: &mut Value, added: &Value) -> Result<(), Fault> {
         target.insert("usageCoverage".into(), "observed-only".into());
     }
     Ok(())
+}
+
+/// Identities of a session that devices can disagree about.
+const IDENTITIES: [&str; 3] = ["nativeSessionId", "t3ThreadId", T3_PARENT];
+
+/// The T3 Code thread on another device that this one works for.
+const T3_PARENT: &str = "t3ParentThreadId";
+
+/// The parent belongs to the thread, so a conflict about either one leaves neither.
+fn settle_threads(row: &mut Map<String, Value>) {
+    let unclear = |field| row.get(field).is_some_and(Value::is_null);
+    if unclear("t3ThreadId") || unclear(T3_PARENT) {
+        row.insert("t3ThreadId".into(), Value::Null);
+        row.insert(T3_PARENT.into(), Value::Null);
+    } else if !row.contains_key("t3ThreadId") || row.get(T3_PARENT) == row.get("t3ThreadId") {
+        row.remove(T3_PARENT);
+    }
 }
 
 fn merge_identity(target: &mut Map<String, Value>, source: &Value, field: &str) {
@@ -369,6 +388,23 @@ mod tests {
         assert!(current["nativeSessionId"].is_null());
         assert!(current["t3ThreadId"].is_null());
         assert!(current.get("archived").is_none());
+    }
+
+    #[test]
+    fn a_thread_and_the_one_it_works_for_stay_together() {
+        let row = |thread: &str, parent: &str| json!({"client":"codex","totalTokens":10,"t3ThreadId":thread,"t3ParentThreadId":parent});
+        let bare = json!({"client":"codex","totalTokens":10,"t3ThreadId":"one"});
+        let mut same = bare.clone();
+        merge_session(&mut same, &row("one", "far")).unwrap();
+        assert_eq!(same["t3ParentThreadId"], "far");
+        for other in [row("one", "else"), row("two", "far")] {
+            let mut current = row("one", "far");
+            merge_session(&mut current, &other).unwrap();
+            assert!(current["t3ThreadId"].is_null() && current["t3ParentThreadId"].is_null());
+        }
+        let mut own = bare;
+        merge_session(&mut own, &row("one", "one")).unwrap();
+        assert!(own.get("t3ParentThreadId").is_none());
     }
 
     #[test]

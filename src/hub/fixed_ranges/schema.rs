@@ -358,7 +358,8 @@ fn safe_session(
                 .as_str()
                 .is_some_and(|text| text.is_empty() || devices::time(&value).is_some()),
             "latestModel" | "sessionKind" | "reasoningEffort" | "usageSource" | "usageCoverage"
-            | "parentClient" | "parentSessionId" | "nativeSessionId" | "t3ThreadId" => value
+            | "parentClient" | "parentSessionId" | "nativeSessionId" | "t3ThreadId"
+            | "t3ParentThreadId" => value
                 .as_str()
                 .is_some_and(|text| text.is_empty() || safe_text(text, 1024)),
             "projectId" | "projectLabel" => projects && safe_project_text(&value),

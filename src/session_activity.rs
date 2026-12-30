@@ -26,6 +26,7 @@ const MAX_ROLLOUTS: usize = 24;
 #[cfg(any(target_os = "macos", test))]
 const RESUMED_CHECK: TimeDelta = TimeDelta::seconds(30);
 const TAIL_BYTES: u64 = 1024 * 1024;
+#[cfg(desktop)]
 const LAST_LINES: u64 = 64 * 1024;
 const MAX_PENDING: usize = 32;
 
@@ -438,6 +439,7 @@ fn read_end(mut file: File, len: u64, most: u64) -> io::Result<(Vec<u8>, bool)> 
 }
 
 /// The time of the last line that has one. The scanner only knows when the last reply began.
+#[cfg(desktop)]
 pub(crate) fn last_time(file: File, len: u64) -> Option<i64> {
     let (bytes, partial) = read_end(file, len, LAST_LINES).ok()?;
     let lines: Vec<_> = complete_lines(&bytes, partial).collect();

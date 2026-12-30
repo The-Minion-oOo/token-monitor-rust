@@ -461,6 +461,15 @@ impl ClaudeActivityCatalog {
     }
 }
 
+/// The conversation whose folder holds this subagent's log, as in
+/// `project/conversation/subagents/agent-1.jsonl`.
+fn subagent_of<'a>(root: &Path, log: &'a Path) -> Option<&'a str> {
+    let folders = log.strip_prefix(root).ok()?.parent()?;
+    let parts: Vec<_> = folders.iter().collect();
+    let at = parts.iter().skip(2).position(|part| *part == "subagents")?;
+    parts[at + 1].to_str()
+}
+
 impl TitleCache {
     pub fn scan(
         &mut self,
@@ -740,6 +749,7 @@ impl TitleCache {
                             };
                             key.1 = id;
                         }
+                        let mut parent = None;
                         // A subagent's file is named after the agent.
                         if tool.is_buddy()
                             && !sources.contains_key(&key)
@@ -747,11 +757,19 @@ impl TitleCache {
                                 || path.iter().any(|part| part == "subagents"))
                             && let Some(id) = buddy::first_session_id(&path)
                         {
+                            // WorkBuddy names the conversation only in the path.
+                            parent = subagent_of(&root, &path)
+                                .filter(|_| tool == Tool::WorkBuddy)
+                                .map(|parent| (tool, parent.to_owned()))
+                                .filter(|parent| parent.1 != id && sources.contains_key(parent));
                             key.1 = id;
                         }
                         if let Some(source) = sources.get_mut(&key)
                             && source.transcript.is_none()
                         {
+                            if let Some((_, parent)) = parent {
+                                source.parent.get_or_insert(parent);
+                            }
                             let transcript = Transcript {
                                 tool,
                                 path,
@@ -2910,6 +2928,35 @@ mod tests {
             &[header, title("Count boxes")],
         );
         assert_eq!(titles(), ["Sort shelves", "My shelves", "Count boxes"]);
+    }
+
+    #[test]
+    fn a_subagent_of_workbuddy_belongs_to_the_conversation_beside_it() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::fixture(root.path());
+        let ids = ["chat", "helper", "nested", "stray"];
+        let projects = config.home.join(".workbuddy/projects/shop");
+        for (file, id) in [
+            ("chat.jsonl", "chat"),
+            ("chat/subagents/agent-1.jsonl", "helper"),
+            ("chat/subagents/team/agent-2.jsonl", "nested"),
+            // The conversation of this one is not known.
+            ("gone/subagents/agent-3.jsonl", "stray"),
+        ] {
+            let path = projects.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, format!("{}\n", json!({"sessionId": id}))).unwrap();
+        }
+        let keys = ids.map(|id| (Tool::WorkBuddy, id.to_owned()));
+        let catalog = TitleCache::default().scan_home(
+            &config,
+            keys.iter().cloned(),
+            &Default::default(),
+            || false,
+        );
+        let parents = keys.map(|key| catalog.sources[&key].parent.clone());
+        let chat = Some("chat".to_owned());
+        assert_eq!(parents, [None, chat.clone(), chat, None]);
     }
 
     // Elsewhere a locked file can still be read.
