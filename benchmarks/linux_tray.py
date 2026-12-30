@@ -170,9 +170,12 @@ def replay(exe, scanner, backend, root):
             write_codex(home, now, 2, codex)
             choose(bus, service, 'Refresh Now')
             wait(event='render', tokens=490)
-            choose(bus, service, 'Dashboard')
-            wait(event='separatedashboard', open=True)
-            command('dashboard-window-close')
+            if x11:
+                # An entry for a page also brings the window back.
+                command('hide')
+                desktop(wait, visible=False, tray=True)
+                choose(bus, service, 'Dashboard')
+                desktop(wait, visible=True, tray=True)
             command('hide')
             if x11:
                 desktop(wait, visible=False, tray=True)
