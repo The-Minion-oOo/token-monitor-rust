@@ -443,7 +443,9 @@ impl Settings {
         });
         note(ui, fill(ui, "You have {tag}", &[("tag", &VERSION)]));
         let height = (ui.ctx().content_rect().height() - 140.0).clamp(60.0, 380.0);
-        let area = egui::ScrollArea::vertical().max_height(height);
+        // The card can be higher than it was when it opened.
+        let area = egui::ScrollArea::vertical();
+        let area = area.max_height(height).min_scrolled_height(height);
         area.show(ui, |ui| self.notes(ui));
         dismissed
     }

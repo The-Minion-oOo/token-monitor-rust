@@ -891,7 +891,7 @@ pub(crate) fn choices_with_reset<T: Copy + PartialEq>(
         (pills(ui, value, options), reset)
     };
     // Above its options the label takes less room than beside them.
-    let beside = text_width(ui, phrase(ui, label)) + width < ui.available_width();
+    let beside = text_width(ui, phrase(ui, label)) + width + 10.0 < ui.available_width();
     let height = if beside { SWITCH_ROW } else { SWITCH_ROW - 8.0 };
     of_height(ui, height, |ui| ui.horizontal_wrapped(row).inner)
 }
