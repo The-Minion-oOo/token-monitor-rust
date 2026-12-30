@@ -31,6 +31,7 @@ const SOON: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 6;
 const MOST_FACES: usize = 400;
 const MOST_PEOPLE: usize = 20;
+const MOST_REPLAYS: usize = 12;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(in crate::windows) enum Span {
@@ -67,6 +68,13 @@ pub(super) enum Sort {
 }
 
 impl Sort {
+    pub(super) fn other(self) -> Self {
+        match self {
+            Self::Tokens => Self::Cost,
+            Self::Cost => Self::Tokens,
+        }
+    }
+
     fn id(self) -> &'static str {
         match self {
             Self::Tokens => "tokens",
@@ -84,6 +92,8 @@ pub(super) enum Ask {
     Near(Span, Sort, u64),
     People(Span, Sort, Vec<u64>),
     Person(u64),
+    /// How the ranks of these people went over the last days.
+    Replay(Span, Sort, Vec<u64>),
     Search(String),
     Face(u64),
 }
@@ -101,6 +111,11 @@ impl Ask {
             Self::People(span, sort, ids) => {
                 let ids: Vec<_> = ids.iter().map(u64::to_string).collect();
                 list("people", span, sort, format!("&ids={}", ids.join(",")))
+            }
+            Self::Replay(span, sort, ids) => {
+                let ids: Vec<_> = ids.iter().map(u64::to_string).collect();
+                let rest = format!("&ids={}&replay=1", ids.join(","));
+                list("people", span, sort, rest)
             }
             Self::Person(id) => format!("/v1/profiles/{id}"),
             Self::Search(text) => {
@@ -455,6 +470,7 @@ struct State {
 
 enum Found {
     Page(Page),
+    Past(Vec<Past>),
     Person(Box<Person>),
     Face(ColorImage),
 }
@@ -470,6 +486,7 @@ pub(super) struct Client {
     boards: HashMap<(Span, Sort), Board>,
     near: HashMap<(Span, Sort), Vec<Row>>,
     followed: HashMap<(Span, Sort), Vec<Row>>,
+    replays: HashMap<Ask, Arc<[Past]>>,
     people: HashMap<u64, Arc<Person>>,
     pub(super) found: Option<(String, Vec<Row>)>,
     faces: HashMap<u64, TextureHandle>,
@@ -498,6 +515,7 @@ impl Client {
             boards: HashMap::new(),
             near: HashMap::new(),
             followed: HashMap::new(),
+            replays: HashMap::new(),
             people: HashMap::new(),
             found: None,
             faces: HashMap::new(),
@@ -516,6 +534,10 @@ impl Client {
 
     pub(super) fn followed(&self, span: Span, sort: Sort) -> Option<&[Row]> {
         self.followed.get(&(span, sort)).map(Vec::as_slice)
+    }
+
+    pub(super) fn replay(&self, ask: &Ask) -> Option<Arc<[Past]>> {
+        self.replays.get(ask).cloned()
     }
 
     pub(super) fn person(&self, id: u64) -> Option<Arc<Person>> {
@@ -631,6 +653,12 @@ impl Client {
             (Ask::People(span, sort, _), Found::Page(page)) => {
                 self.followed.insert((span, sort), page.rows());
             }
+            (ask, Found::Past(past)) => {
+                if self.replays.len() >= MOST_REPLAYS {
+                    self.replays.clear();
+                }
+                self.replays.insert(ask, past.into());
+            }
             (Ask::Search(text), Found::Page(page)) => self.found = Some((text, page.rows())),
             (Ask::Person(id), Found::Person(person)) => {
                 if self.people.len() >= MOST_PEOPLE {
@@ -660,9 +688,56 @@ fn answer(ask: &Ask, answer: Result<Vec<u8>, http::Error>) -> Result<Found, Fail
     let found = match ask {
         Ask::Person(id) => person(&bytes, *id).map(|person| Found::Person(Box::new(person))),
         Ask::Face(_) => face(&bytes).map(Found::Face),
+        Ask::Replay(..) => past(&bytes).map(Found::Past),
         _ => serde_json::from_slice(&bytes).ok().map(Found::Page),
     };
     found.ok_or(Failure::Connection)
+}
+
+/// Somebody's rank on one day.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Ranked {
+    pub(super) day: NaiveDate,
+    pub(super) rank: u64,
+    pub(super) tokens: Option<f64>,
+    pub(super) cost: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Past {
+    pub(super) id: u64,
+    pub(super) live: bool,
+    pub(super) history: Vec<Ranked>,
+}
+
+/// Leaves out what this version doesn't know.
+fn past(bytes: &[u8]) -> Option<Vec<Past>> {
+    let answer: Value = serde_json::from_slice(bytes).ok()?;
+    let ranked = |day: &Value| {
+        let rank = day.get(1)?.as_u64().filter(|rank| *rank > 0)?;
+        let figure = |at: usize| day.get(at)?.as_f64().filter(|own| *own >= 0.0);
+        Some(Ranked {
+            day: day.get(0)?.as_str()?.parse().ok()?,
+            rank,
+            tokens: figure(2),
+            cost: figure(3),
+        })
+    };
+    let person = |row: &Value| {
+        let history = row["history"].as_array()?.iter().filter_map(ranked);
+        Some(Past {
+            id: row["id"].as_u64()?,
+            live: !matches!(row["live"], Value::Null | Value::Bool(false)),
+            history: history.collect(),
+        })
+    };
+    Some(
+        answer["rows"]
+            .as_array()?
+            .iter()
+            .filter_map(person)
+            .collect(),
+    )
 }
 
 fn face(bytes: &[u8]) -> Option<ColorImage> {
@@ -700,6 +775,19 @@ pub(super) mod tests {
             Ask::Near(_, _, 500) => return Err(http::Error::Status(404)),
             Ask::Near(_, _, id) => page((id - 1..=id + 1).map(|id| row(id, id)).collect()),
             Ask::People(_, _, ids) => page(ids.iter().map(|id| row(*id, *id)).collect()),
+            Ask::Replay(_, _, ids) => {
+                // Everybody changes places each day, and the last one came later.
+                let past = |(place, id): (usize, &u64)| {
+                    let days = if place + 1 == ids.len() { 12 } else { 1 };
+                    let history = (days..=14_u64).map(|day| {
+                        let rank = (id + day) % ids.len() as u64 + 1;
+                        json!([format!("2026-12-{day:02}"), rank, day * 1000, null])
+                    });
+                    json!({"id": id, "login": format!("user-{id}"), "live": "codex",
+                        "history": history.collect::<Vec<_>>()})
+                };
+                json!({"rows": ids.iter().enumerate().map(past).collect::<Vec<_>>()})
+            }
             Ask::Search(text) if text == "person 3" => page(vec![
                 json!({"id": 3, "login": "user-3", "name": "Person 3"}),
             ]),
@@ -740,6 +828,11 @@ pub(super) mod tests {
         assert_eq!(route(Ask::Near(Span::Day, Sort::Cost, 4)).1, near);
         let people = "/v1/people?period=all&sort=tokens&ids=4,9";
         assert_eq!(route(Ask::People(Span::All, sort, vec![4, 9])).1, people);
+        let replay = "/v1/people?period=all&sort=cost&ids=4,9&replay=1";
+        assert_eq!(
+            route(Ask::Replay(Span::All, Sort::Cost, vec![4, 9])).1,
+            replay
+        );
         assert_eq!(route(Ask::Person(4)).1, "/v1/profiles/4");
         assert_eq!(
             route(Ask::Search("a b&c=ü".into())).1,

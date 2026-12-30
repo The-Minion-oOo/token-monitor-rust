@@ -3,6 +3,7 @@
 //! it is on screen, and sends nothing about the usage on this computer.
 
 mod person;
+mod replay;
 mod service;
 mod wide;
 
@@ -20,7 +21,7 @@ use eframe::egui::{
 };
 use person::Open;
 use serde::{Deserialize, Serialize};
-use service::{Ask, BLOCK, Client, FRESH, Failure, REFRESH, Row, Sort, Span};
+use service::{Ask, BLOCK, Board, Client, FRESH, Failure, REFRESH, Row, Sort, Span};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -95,6 +96,7 @@ struct View {
     scope: Scope,
     search: SearchField,
     open: Option<Open>,
+    replay: Option<replay::Replay>,
     /// The places on screen in the last frame.
     places: Range<usize>,
     /// The last frame that drew the page.
@@ -111,6 +113,7 @@ impl Default for View {
             scope: Scope::default(),
             search: SearchField::default(),
             open: None,
+            replay: None,
             places: 0..0,
             frame: 0,
             fresh: true,
@@ -165,7 +168,15 @@ impl Leaderboard {
     pub(super) fn choose_span(&mut self, ui: &mut Ui, tabs: &TabBar<Span>) {
         let before = self.view.span;
         tabs.show(ui, &mut self.view.span, |_, _| ());
-        self.view.fresh |= self.view.span != before;
+        self.changed(self.view.span != before);
+    }
+
+    /// Another list takes the place of the replay.
+    fn changed(&mut self, changed: bool) {
+        if changed {
+            self.view.fresh = true;
+            self.view.replay = None;
+        }
     }
 
     fn save(&mut self, change: impl FnOnce(&mut Saved)) {
@@ -276,7 +287,13 @@ impl Leaderboard {
             self.found(ui, &words, query)
         } else {
             self.tools(ui);
-            self.ranking(ui, &words, age)
+            if self.view.replay.is_some() {
+                let scroll = super::page_scroll().id_salt("rank-replay");
+                let scroll = scroll.auto_shrink([false, false]);
+                scroll.show(ui, |ui| self.replay_ui(ui, &words, true)).inner
+            } else {
+                self.ranking(ui, &words, age)
+            }
         };
         match press {
             Some(Press::Person(row)) => self.show(ui, row),
@@ -311,20 +328,23 @@ impl Leaderboard {
             }
             let right = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(right, |ui| {
-                let name = phrase(ui, sort_name(self.view.sort));
+                let replay = self.view.replay.as_ref().map(replay::Replay::sort);
+                let name = phrase(ui, sort_name(replay.unwrap_or(self.view.sort)));
                 let label = format!("{}: {name}", phrase(ui, "Sort by"));
                 if action_button(ui, icons::SORT, Some(name), &label, false)
                     .on_hover_text(label)
                     .clicked()
                 {
-                    self.view.sort = match self.view.sort {
-                        Sort::Tokens => Sort::Cost,
-                        Sort::Cost => Sort::Tokens,
-                    };
+                    match &mut self.view.replay {
+                        Some(replay) => replay.switch_sort(),
+                        None => self.view.sort = self.view.sort.other(),
+                    }
                 }
+                ui.add_space(8.0);
+                self.replay_button(ui, "Trends", false);
             });
         });
-        self.view.fresh |= before != (self.view.scope, self.view.sort);
+        self.changed(before != (self.view.scope, self.view.sort));
         let line = row.response.rect.bottom() + 5.5;
         ui.painter().hline(
             ui.max_rect().x_range(),
@@ -1192,6 +1212,46 @@ mod tests {
 
     fn has(texts: &[String], text: &str) -> bool {
         texts.iter().any(|own| own == text)
+    }
+
+    #[test]
+    fn the_replay_takes_the_place_of_the_list_in_both_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut page = page(root.path());
+        // One day has no trend.
+        page.view.span = Span::Day;
+        assert!(!has(&draw(&ctx, &mut page), "Trends"));
+        page.view.span = Span::Month;
+        page.view.fresh = true;
+        assert!(has(&draw(&ctx, &mut page), "Trends"));
+        let rows = |page: &Leaderboard| page.replay_rows();
+        assert_eq!(rows(&page).len(), 50);
+        page.view.replay = Some(replay::Replay::new(rows(&page), Span::Month, Sort::Tokens));
+        let texts = draw(&ctx, &mut page);
+        assert!(has(&texts, "UTC") && has(&texts, "Person 1"), "{texts:?}");
+        // The whole list, where every rank is there once.
+        assert!(!has(&texts, "#51"));
+        // Another period ends it.
+        page.view.span = Span::All;
+        page.changed(true);
+        assert!(page.view.replay.is_none());
+
+        let wide = |page: &mut Leaderboard| {
+            draw_in(&ctx, page, vec2(1240.0, 900.0), |page, ui| {
+                page.dashboard(ui, currency::Display::usd());
+            })
+        };
+        page.other.span = Span::Month;
+        assert!(has(&wide(&mut page), "Rank trends"));
+        std::mem::swap(&mut page.view, &mut page.other);
+        page.view.replay = Some(replay::Replay::new(rows(&page), Span::Month, Sort::Tokens));
+        std::mem::swap(&mut page.view, &mut page.other);
+        let texts = wide(&mut page);
+        assert!(
+            has(&texts, "Users · UTC") && has(&texts, "@user-1"),
+            "{texts:?}"
+        );
     }
 
     #[test]

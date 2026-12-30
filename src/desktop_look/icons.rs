@@ -156,6 +156,19 @@ pub(crate) const PREVIOUS: Icon = Icon(0.0, 16.0, 1.4, "M10 3.5L5.5 8L10 12.5");
 pub(crate) const NEXT: Icon = Icon(0.0, 16.0, 1.4, "M6 3.5L10.5 8L6 12.5");
 pub(crate) const RECAP_PLAY: Icon = Icon(0.0, 16.0, 1.4, "M5.5 3.8v8.4L12 8z");
 pub(crate) const RECAP_PAUSE: Icon = Icon(0.0, 16.0, 1.4, "M6 4v8M10 4v8");
+/// Two lines that cross, for how ranks went.
+pub(crate) const RANKS: Icon = Icon(
+    0.0,
+    16.0,
+    1.5,
+    "M1.5 11.5C5 11.5 5 4.5 8.5 4.5C12 4.5 11 8 14.5 8M1.5 4.5C5 4.5 5 11.5 8.5 11.5",
+);
+pub(crate) const TREND_PLAY: Icon =
+    line("M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z");
+pub(crate) const TREND_PAUSE: Icon = line(
+    "M15 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM6 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z",
+);
+pub(crate) const EXCHANGE: Icon = line("M8 3 4 7l4 4M4 7h16m-4 14 4-4-4-4m4 4H4");
 pub(crate) const REPLAY: Icon = Icon(
     0.0,
     16.0,

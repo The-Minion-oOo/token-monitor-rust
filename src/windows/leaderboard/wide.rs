@@ -212,6 +212,8 @@ impl Leaderboard {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 span_segments(ui, &mut self.view.span);
                 ui.add_space(8.0);
+                self.replay_button(ui, "Rank trends", true);
+                ui.add_space(8.0);
                 if self.view.search.open {
                     let room = ui.available_width().min(260.0);
                     let field = vec2(room, 30.0);
@@ -228,7 +230,7 @@ impl Leaderboard {
                 self.view.search.button(ui, name);
             });
         });
-        self.view.fresh |= before != (self.view.scope, self.view.span);
+        self.changed(before != (self.view.scope, self.view.span));
     }
 
     fn table(
@@ -244,6 +246,14 @@ impl Leaderboard {
         let query = self.view.search.query.trim().to_lowercase();
         if self.view.search.open && !query.is_empty() {
             self.wide_found(ui, words, query, &table, height, faces);
+            return;
+        }
+        if self.view.replay.is_some() {
+            match self.replay_ui(ui, words, false) {
+                Some(super::Press::Person(row)) => self.show(ui, row),
+                Some(super::Press::Retry(ask)) => self.client.retry(&ask),
+                None => {}
+            }
             return;
         }
         self.table_head(ui, &table);
@@ -665,9 +675,11 @@ fn span_segments(ui: &mut Ui, span: &mut Span) -> bool {
     let names = super::span_names(crate::desktop_locale::language(ui));
     let options: Vec<_> = Span::EVERY
         .into_iter()
-        .zip(&names)
-        .map(|(span, name)| (span, name.0.as_str()))
+        .zip(names)
+        .map(|(span, name)| (span, name.0.to_uppercase()))
         .collect();
+    let options = options.iter().map(|(span, name)| (*span, name.as_str()));
+    let options: Vec<_> = options.collect();
     rows::segments(ui, 11.0, span, &options)
 }
 
@@ -708,6 +720,12 @@ fn close_button(ui: &mut Ui) -> bool {
     icons::paint(painter, icons::CLOSE, mark, color);
     ring(ui, place, 15.0, &button);
     button.clicked()
+}
+
+pub(super) fn tool_color(ui: &Ui, share: &Share) -> Color32 {
+    let palette = Palette::workspace(ui);
+    let used = tool(&share.name);
+    used.map_or(palette.vendor("default"), |tool| palette.tool_color(tool))
 }
 
 fn wide_row(
@@ -817,10 +835,7 @@ fn wide_row(
         return press.on_hover_cursor(CursorIcon::PointingHand);
     }
     let palette = Palette::workspace(ui);
-    let color_of = |share: &Share| {
-        let used = tool(&share.name);
-        used.map_or(palette.vendor("default"), |tool| palette.tool_color(tool))
-    };
+    let color_of = |share: &Share| tool_color(ui, share);
     if let Some(column) = &table.trend {
         let width = (column.end - column.start).min(130.0);
         let area =
@@ -861,7 +876,13 @@ fn wide_row(
 }
 
 /// The logos of the three largest tools, and what each tool makes up.
-fn mix_bar(ui: &Ui, row: &Row, at: egui::Pos2, width: f32, color_of: impl Fn(&Share) -> Color32) {
+pub(super) fn mix_bar(
+    ui: &Ui,
+    row: &Row,
+    at: egui::Pos2,
+    width: f32,
+    color_of: impl Fn(&Share) -> Color32,
+) {
     let look = Look::of(ui);
     let mut left = at.x;
     for share in row.tools.iter().take(3) {

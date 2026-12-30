@@ -128,11 +128,11 @@ pub(super) fn draw(
         tab(Pane::Overview, language.text(Text::Overview)),
         tab(Pane::Trends, language.text(Text::Trends)),
         tab(Pane::Subscriptions, language.text(Text::Subscriptions)),
-        tab(Pane::Recap, language.phrase("Recap")),
     ];
     if content.leaderboard.is_some() {
         tabs.push(tab(Pane::Leaderboard, language.text(Text::Leaderboard)));
     }
+    tabs.push(tab(Pane::Recap, language.phrase("Recap")));
     let pages = content.pages.iter();
     let pages = pages.map(|&page| tab(Pane::Plugin(page), language.phrase(page.title())));
     let pages: Vec<_> = pages.collect();
