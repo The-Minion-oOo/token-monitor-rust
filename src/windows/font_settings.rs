@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[cfg_attr(not(windows), path = "unix/installed_font.rs")]
+#[cfg_attr(target_os = "linux", path = "unix/installed_font.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/installed_font.rs")]
 mod installed_font;
 
 use installed_font::face;

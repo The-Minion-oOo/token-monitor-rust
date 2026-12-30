@@ -16,7 +16,7 @@ use crate::edge_geometry::Edge;
 use crate::usage::Tool;
 use chrono::Utc;
 use eframe::egui::{Context, Ui};
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 use native::tray_icon;
 use native::{icon_size, light_taskbar, notify};
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,8 @@ use tray_icon::menu::{
 };
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-#[cfg_attr(not(windows), path = "unix/tray.rs")]
+#[cfg_attr(target_os = "linux", path = "unix/tray.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/tray.rs")]
 mod native;
 
 const TOOLTIP_LENGTH: usize = 127;
@@ -901,7 +902,7 @@ impl Surface {
         if let Some(icon) = icon.as_ref().filter(|_| !settings.presence.show_icon) {
             let _ = icon.set_visible(false);
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         {
             let window = ctx.clone();
             tray_icon::on_panel_change(move || window.request_repaint());
@@ -956,12 +957,7 @@ impl Surface {
 
     /// The icon's place on the screen, in physical pixels.
     pub(super) fn icon_bounds(&self) -> Option<Rect> {
-        self.icon.as_ref()?.rect().map(|bounds| Rect {
-            x: bounds.position.x as i32,
-            y: bounds.position.y as i32,
-            width: bounds.size.width as i32,
-            height: bounds.size.height as i32,
-        })
+        native::bounds(self.icon.as_ref()?)
     }
 
     pub(super) fn presence(&self) -> Presence {

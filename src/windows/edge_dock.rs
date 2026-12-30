@@ -1,6 +1,7 @@
 mod cards;
 mod geometry;
-#[cfg_attr(not(windows), path = "unix/glass.rs")]
+#[cfg_attr(target_os = "linux", path = "unix/glass.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/glass.rs")]
 mod glass;
 mod hover;
 mod items;

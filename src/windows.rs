@@ -51,7 +51,8 @@ mod devices;
 mod display_options;
 mod edge_dock;
 mod export;
-#[cfg_attr(not(windows), path = "windows/unix/file_picker.rs")]
+#[cfg_attr(target_os = "linux", path = "windows/unix/file_picker.rs")]
+#[cfg_attr(target_os = "macos", path = "windows/mac/file_picker.rs")]
 pub(crate) mod file_picker;
 mod font_settings;
 mod footer;
@@ -75,6 +76,9 @@ mod limit_settings;
 mod limits_view;
 #[cfg_attr(not(windows), path = "windows/unix/main_placement.rs")]
 mod main_placement;
+#[cfg(target_os = "macos")]
+#[path = "windows/mac/material.rs"]
+mod material;
 mod model_chart;
 mod model_intelligence;
 mod model_settings;
@@ -87,7 +91,7 @@ mod outgoing;
 mod overflow_text;
 mod own_hub;
 mod page_header;
-#[cfg_attr(not(windows), path = "windows/unix/popover.rs")]
+#[cfg_attr(target_os = "linux", path = "windows/unix/popover.rs")]
 mod popover;
 #[cfg_attr(not(windows), path = "windows/unix/private_folder.rs")]
 mod private_folder;
@@ -110,15 +114,18 @@ mod settings;
 mod setup;
 mod shared_limits;
 mod shortcuts;
-#[cfg_attr(not(windows), path = "windows/unix/startup.rs")]
+#[cfg_attr(target_os = "linux", path = "windows/unix/startup.rs")]
+#[cfg_attr(target_os = "macos", path = "windows/mac/startup.rs")]
 mod startup;
 mod subscriptions;
 mod support_report;
-#[cfg_attr(not(windows), path = "windows/unix/surface.rs")]
+#[cfg_attr(target_os = "linux", path = "windows/unix/surface.rs")]
+#[cfg_attr(target_os = "macos", path = "windows/mac/surface.rs")]
 mod surface;
 mod surface_facts;
 mod sync_settings;
-#[cfg_attr(not(windows), path = "windows/unix/system.rs")]
+#[cfg_attr(target_os = "linux", path = "windows/unix/system.rs")]
+#[cfg_attr(target_os = "macos", path = "windows/mac/system.rs")]
 mod system;
 mod theme;
 mod token_rate;
@@ -166,7 +173,7 @@ use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
 use limit_readings::Quota;
 use model_settings::{Aliases, label as model_label};
 pub(crate) use native::HWND;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::HasWindowHandle;
 use search_field::SearchField;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -6344,16 +6351,7 @@ fn free_escape(ctx: &Context) -> bool {
 }
 
 fn frame_window(frame: &eframe::Frame) -> Option<HWND> {
-    let handle = frame.window_handle().ok()?;
-    #[cfg(windows)]
-    if let RawWindowHandle::Win32(handle) = handle.as_raw() {
-        return Some(handle.hwnd.get() as HWND);
-    }
-    #[cfg(not(windows))]
-    if !matches!(handle.as_raw(), RawWindowHandle::Win32(_)) {
-        return Some(native::WINDOW);
-    }
-    None
+    native::handle(frame.window_handle().ok()?.as_raw())
 }
 
 fn data_card<T>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> T) -> T {

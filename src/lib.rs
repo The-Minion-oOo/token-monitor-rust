@@ -48,8 +48,6 @@ mod icloud_device;
 mod icloud_subscriptions;
 #[cfg(all(target_os = "linux", feature = "linux-desktop"))]
 mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(any(target_os = "macos", test))]
 mod notch_geometry;
 #[cfg(desktop)]
@@ -114,11 +112,7 @@ pub fn run_desktop() -> eframe::Result {
     if let Some(result) = desktop_import::command() {
         return result.map_err(|error| eframe::Error::AppCreation(Box::new(error)));
     }
-    #[cfg(app)]
-    let result = windows::run();
-    #[cfg(target_os = "macos")]
-    let result = macos::run();
-    result
+    windows::run()
 }
 
 pub use output::warn;

@@ -7,22 +7,8 @@ use eframe::egui::{
     self, Context, CursorIcon, Order, Rect, ResizeDirection, Sense, ViewportCommand,
 };
 
-/// Only Windows has a taskbar to stay above.
-pub(super) mod taskbar {
-    use super::HWND;
-
-    pub(in crate::windows::chrome) struct Above(HWND);
-
-    impl Above {
-        pub(in crate::windows::chrome) fn open(_window: HWND) -> Option<Self> {
-            None
-        }
-
-        pub(in crate::windows::chrome) fn window(&self) -> HWND {
-            self.0
-        }
-    }
-}
+#[path = "no_taskbar.rs"]
+pub(super) mod taskbar;
 
 pub(in crate::windows) fn decorate(_window: HWND) {}
 

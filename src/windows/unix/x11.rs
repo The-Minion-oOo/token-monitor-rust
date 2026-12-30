@@ -570,27 +570,8 @@ pub(in crate::windows) fn paint(window: HWND, draw: impl FnOnce(HDC)) {
         return;
     };
     draw(canvas.dc());
-    let (width, height) = (at.width, at.height);
-    for (index, pixel) in canvas.pixels_mut().iter_mut().enumerate() {
-        let (x, y) = (index as i32 % width, index as i32 / width);
-        let cover = corner(x, y, width, height, round);
-        let part = |part: u8| (f32::from(part) * cover).round() as u8;
-        *pixel = [part(pixel[0]), part(pixel[1]), part(pixel[2]), part(255)];
-    }
+    canvas.round_off(round);
     canvas.show(window, at);
-}
-
-/// How much of a pixel is inside a rectangle with round corners.
-fn corner(x: i32, y: i32, width: i32, height: i32, diameter: i32) -> f32 {
-    if diameter <= 0 {
-        return 1.0;
-    }
-    let radius = diameter as f32 / 2.0;
-    let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
-    let (width, height) = (width as f32, height as f32);
-    let beyond = |at: f32, length: f32| (radius - at).max(at - (length - radius)).max(0.0);
-    let (across, down) = (beyond(x, width), beyond(y, height));
-    (radius - across.hypot(down) + 0.5).clamp(0.0, 1.0)
 }
 
 fn post(window: HWND, message: Message) {
@@ -906,29 +887,9 @@ pub(in crate::windows) mod fullscreen {
     }
 }
 
-/// Nothing tells these windows yet that the computer is locked, so they always count as seen.
-pub(in crate::windows) mod seen {
-    use super::HWND;
-
-    pub(in crate::windows) struct Watch;
-
-    impl Watch {
-        pub fn new(_window: HWND) -> Self {
-            Self
-        }
-    }
-}
-
-/// The windows here are above the bars of the desktop by themselves.
-pub(in crate::windows) mod taskbar {
-    use super::HWND;
-
-    pub(in crate::windows) const TIMER: usize = 21;
-
-    pub(in crate::windows) fn nudge(_window: HWND) {}
-
-    pub(in crate::windows) fn settled(_window: HWND) {}
-}
+#[path = "no_events.rs"]
+mod no_events;
+pub(in crate::windows) use no_events::{seen, taskbar};
 
 #[cfg(test)]
 mod tests {
@@ -949,14 +910,6 @@ mod tests {
             .collect();
         assert_eq!(found, [(0, 0, 2, 2), (3, 0, 1, 2), (0, 3, 4, 1)]);
         assert!(outline(&row("...."), 4).is_empty());
-    }
-
-    #[test]
-    fn corners_are_cut_and_the_middle_is_whole() {
-        assert_eq!(corner(0, 0, 40, 20, 12), 0.0);
-        assert_eq!(corner(20, 10, 40, 20, 12), 1.0);
-        assert_eq!(corner(39, 19, 40, 20, 12), 0.0);
-        assert_eq!(corner(0, 0, 40, 20, 0), 1.0);
     }
 
     #[test]

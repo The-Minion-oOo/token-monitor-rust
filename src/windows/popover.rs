@@ -1,16 +1,14 @@
 //! Opens the main window above the tray icon or beside the floating bubble.
 
-use super::dashboard_display_mode::is_dashboard;
+#[cfg_attr(windows, path = "popover/native.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/popover.rs")]
+mod native;
+
+use super::native::{HWND, POINT};
 use super::surface::{Rect, cursor, displays};
-use std::ptr::null_mut;
+use native::{change_state, hide, is_focused, is_minimized, place};
+pub(super) use native::{foreground, is_maximized, window_rect};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
-    HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsZoomed, SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWMINNOACTIVE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
-};
 
 const MARGIN: i32 = 4;
 const COLLAPSE_DELAY: Duration = Duration::from_millis(200);
@@ -37,19 +35,21 @@ pub(super) enum Foreground {
     Other,
 }
 
-pub(super) fn foreground(window: HWND) -> Foreground {
-    let foreground = unsafe { GetForegroundWindow() };
-    let mut process = 0;
-    unsafe { GetWindowThreadProcessId(foreground, &mut process) };
-    if foreground == window {
-        Foreground::Window
-    } else if foreground.is_null() {
-        Foreground::Nothing
-    } else if process == std::process::id() && !is_dashboard(foreground) {
-        Foreground::Dialog
-    } else {
-        Foreground::Other
-    }
+/// How a window is shown without the focus.
+#[derive(Clone, Copy)]
+pub(super) enum State {
+    Normal,
+    Minimized,
+}
+
+/// What moving a window does besides.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Raise {
+    No,
+    /// Shows it above every other window.
+    Show,
+    /// Leaves it on top of the ordinary windows.
+    Lower,
 }
 
 struct Peek {
@@ -91,9 +91,7 @@ impl Popover {
             })
         });
         if let Some(work) = work_area(icon) {
-            move_window(window, null_mut(), SWP_NOZORDER, |bounds| {
-                above_tray(icon, work, bounds)
-            });
+            move_window(window, Raise::No, |bounds| above_tray(icon, work, bounds));
         }
     }
 
@@ -155,7 +153,7 @@ impl Popover {
         };
         let peek = Peek {
             bubble,
-            minimized: unsafe { IsIconic(window) } != 0,
+            minimized: is_minimized(window),
             maximized: is_maximized(window),
         };
         let Some(bounds) = restore(window) else {
@@ -165,20 +163,20 @@ impl Popover {
         self.peek = Some(peek);
         self.away = None;
         let position = |bounds| beside_bubble(bubble, work, bounds);
-        if !move_window(window, HWND_TOPMOST, SWP_SHOWWINDOW, position) {
+        if !move_window(window, Raise::Show, position) {
             self.end_preview(window, false);
             return false;
         }
         if !floating {
             // The first call raised it. Leave it on top of the ordinary windows.
-            move_window(window, HWND_NOTOPMOST, 0, position);
+            move_window(window, Raise::Lower, position);
         }
         true
     }
 
     pub(super) fn poll_preview(&mut self, window: HWND) -> Option<Preview> {
         let bubble = self.peek.as_ref()?.bubble;
-        if unsafe { GetForegroundWindow() } == window {
+        if is_focused(window) {
             return Some(Preview::Focused);
         }
         let hovered = cursor().is_some_and(|at| {
@@ -206,12 +204,12 @@ impl Popover {
         let home = self.home.take();
         if !keep {
             // Winit still considers a hidden window hidden, so hide it directly.
-            unsafe { ShowWindow(window, SW_HIDE) };
+            hide(window);
             if let Some(home) = home {
                 move_home(window, home);
             }
             if peek.minimized {
-                change_state(window, SW_SHOWMINNOACTIVE, peek.maximized);
+                change_state(window, State::Minimized, peek.maximized);
                 return true;
             }
         }
@@ -220,48 +218,17 @@ impl Popover {
     }
 }
 
-fn placement(window: HWND) -> Option<WINDOWPLACEMENT> {
-    let mut placement = WINDOWPLACEMENT {
-        length: size_of::<WINDOWPLACEMENT>() as u32,
-        ..Default::default()
-    };
-    (unsafe { GetWindowPlacement(window, &mut placement) } != 0).then_some(placement)
-}
-
-/// Whether the window is maximized or returns to that when it is restored.
-pub(super) fn is_maximized(window: HWND) -> bool {
-    unsafe {
-        IsZoomed(window) != 0
-            || (IsIconic(window) != 0
-                && placement(window)
-                    .is_some_and(|placement| placement.flags & WPF_RESTORETOMAXIMIZED != 0))
-    }
-}
-
 /// Returns a minimized or maximized window to its normal size, then measures it.
 fn restore(window: HWND) -> Option<Rect> {
-    if unsafe { IsIconic(window) != 0 || IsZoomed(window) != 0 } {
-        change_state(window, SW_SHOWNOACTIVATE, false);
+    if is_minimized(window) || is_maximized(window) {
+        change_state(window, State::Normal, false);
     }
     window_rect(window)
 }
 
-/// `ShowWindow` would maximize a minimized window again if it was before.
-fn change_state(window: HWND, command: SHOW_WINDOW_CMD, maximize_later: bool) {
-    if let Some(mut placement) = placement(window) {
-        placement.showCmd = command as u32;
-        placement.flags = if maximize_later {
-            WPF_RESTORETOMAXIMIZED
-        } else {
-            0
-        };
-        unsafe { SetWindowPlacement(window, &placement) };
-    }
-}
-
 /// The saved position, or the nearest one on a display that is still there.
 fn move_home(window: HWND, (x, y): (i32, i32)) {
-    move_window(window, null_mut(), SWP_NOZORDER, |bounds| {
+    move_window(window, Raise::No, |bounds| {
         let home = Rect { x, y, ..bounds };
         let (center_x, center_y) = center(home);
         let displays = displays();
@@ -276,34 +243,19 @@ fn move_home(window: HWND, (x, y): (i32, i32)) {
 
 /// Moving to a display with another DPI resizes the window, so the position is
 /// worked out again for its new size.
-fn move_window(
-    window: HWND,
-    after: HWND,
-    flags: u32,
-    position: impl Fn(Rect) -> (i32, i32),
-) -> bool {
+fn move_window(window: HWND, raise: Raise, position: impl Fn(Rect) -> (i32, i32)) -> bool {
     let Some(before) = window_rect(window) else {
         return false;
     };
     let (x, y) = position(before);
-    let placed = place(window, after, x, y, flags);
+    let placed = place(window, raise, x, y);
     if let Some(moved) = window_rect(window)
         && (moved.width, moved.height) != (before.width, before.height)
     {
         let (x, y) = position(moved);
-        place(window, after, x, y, flags);
+        place(window, raise, x, y);
     }
     placed
-}
-
-fn place(window: HWND, after: HWND, x: i32, y: i32, flags: u32) -> bool {
-    let flags = flags | SWP_NOSIZE | SWP_NOACTIVATE;
-    unsafe { SetWindowPos(window, after, x, y, 0, 0, flags) != 0 }
-}
-
-pub(super) fn window_rect(window: HWND) -> Option<Rect> {
-    let mut bounds = RECT::default();
-    (unsafe { GetWindowRect(window, &mut bounds) } != 0).then(|| Rect::from_native(bounds))
 }
 
 fn center(bounds: Rect) -> (i32, i32) {
@@ -351,9 +303,12 @@ fn beside_bubble(bubble: Rect, work: Rect, window: Rect) -> (i32, i32) {
     clamp(Rect { x, y, ..window }, work, 0)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(super) mod tests {
+    use super::native::placement;
     use super::*;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_HIDE, ShowWindow};
 
     const WORK: Rect = Rect {
         x: -1920,
@@ -466,7 +421,7 @@ pub(super) mod tests {
     fn a_minimized_window_keeps_its_normal_position_through_tray_only_mode() {
         for maximized in [false, true] {
             let window = Fixture::open(0);
-            change_state(window.0, SW_SHOWMINNOACTIVE, maximized);
+            change_state(window.0, State::Minimized, maximized);
             assert!(unsafe { IsIconic(window.0) } != 0);
             let mut popover = Popover::default();
             popover.enter_tray(window.0);
@@ -536,7 +491,7 @@ pub(super) mod tests {
     fn a_minimized_window_previews_and_minimizes_again() {
         for maximized in [false, true] {
             let window = Fixture::open(0);
-            change_state(window.0, SW_SHOWMINNOACTIVE, maximized);
+            change_state(window.0, State::Minimized, maximized);
             let mut popover = Popover::default();
             assert!(popover.preview(window.0, primary_corner(), false));
             assert!(window.visible() && !is_maximized(window.0));

@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[cfg_attr(not(windows), path = "unix/chrome.rs")]
+#[cfg_attr(target_os = "linux", path = "unix/chrome.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/chrome.rs")]
 mod native;
 
 use native::taskbar;

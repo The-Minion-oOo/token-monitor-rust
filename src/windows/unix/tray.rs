@@ -1,6 +1,7 @@
 //! The tray icon on Linux: a StatusNotifierItem, which the panel of the desktop shows. The menu
 //! has the same types as the `tray-icon` crate, which needs GTK here.
 
+use super::super::surface::Rect;
 use std::collections::HashMap;
 use tray_icon::TrayIcon;
 use zbus::zvariant::Value;
@@ -13,6 +14,16 @@ pub(super) fn icon_size() -> i32 {
 /// GNOME's panel is dark in both of its styles, and nothing tells the colour of the others.
 pub(super) fn light_taskbar() -> bool {
     false
+}
+
+/// The icon's place on the screen, in physical pixels.
+pub(super) fn bounds(icon: &TrayIcon) -> Option<Rect> {
+    icon.rect().map(|bounds| Rect {
+        x: bounds.position.x as i32,
+        y: bounds.position.y as i32,
+        width: bounds.size.width as i32,
+        height: bounds.size.height as i32,
+    })
 }
 
 /// Whether no panel has the icon, once one was asked.

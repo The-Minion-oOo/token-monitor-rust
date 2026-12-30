@@ -70,21 +70,3 @@ pub(crate) fn choose(owner: crate::windows::HWND) -> Option<std::path::PathBuf> 
         "*.tmplugin",
     )
 }
-
-#[cfg(target_os = "macos")]
-pub(crate) fn choose() -> Option<std::path::PathBuf> {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
-    use objc2_foundation::ns_string;
-
-    let panel = NSOpenPanel::openPanel(MainThreadMarker::new()?);
-    panel.setCanChooseFiles(true);
-    panel.setCanChooseDirectories(false);
-    panel.setAllowsMultipleSelection(false);
-    panel.setMessage(Some(ns_string!("Choose a local plugin package.")));
-    panel.setPrompt(Some(ns_string!("Choose")));
-    if panel.runModal() != NSModalResponseOK {
-        return None;
-    }
-    Some(std::path::PathBuf::from(panel.URL()?.path()?.to_string()))
-}

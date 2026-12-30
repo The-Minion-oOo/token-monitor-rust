@@ -1,18 +1,16 @@
 //! Where the app finds its files at the start. It also lets a second launch show the window that
 //! already runs for the same profile.
 
-use eframe::egui::{IconData, ViewportBuilder};
+#[cfg_attr(target_os = "linux", path = "start.rs")]
+#[cfg_attr(target_os = "macos", path = "../mac/start.rs")]
+mod start;
+
 use sha2::{Digest, Sha256};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
 use std::{env, fs, io};
 
-/// The folder with everything that the app keeps.
-pub(super) fn app_data(_home: &Path) -> io::Result<PathBuf> {
-    crate::linux::default_profile()
-        .ok_or_else(|| io::Error::other("The application state folder is unavailable."))
-}
+pub(super) use start::*;
 
 /// The scanner that somebody chose. A name without a folder is one that the shell finds.
 pub(super) fn scanner(path: PathBuf) -> io::Result<PathBuf> {
@@ -26,43 +24,6 @@ fn installed(name: &Path) -> Option<PathBuf> {
     let paths = env::var_os("PATH")?;
     let mut files = env::split_paths(&paths).map(|folder| folder.join(name));
     files.find(|file| file.is_absolute() && file.is_file())
-}
-
-/// The scanner beside this program, also inside an AppImage, or an installed one.
-pub(super) fn bundled_scanner(_home: &Path) -> io::Result<PathBuf> {
-    let bundled = env::current_exe()?.with_file_name("tokscale");
-    if bundled.is_file() {
-        return Ok(bundled);
-    }
-    scanner("tokscale".into())
-}
-
-/// The desktop knows a window of the app by this name, and shows its icon in lists of windows.
-pub(super) fn window(window: ViewportBuilder) -> ViewportBuilder {
-    const SIZE: u16 = 128;
-    static ICON: OnceLock<Arc<IconData>> = OnceLock::new();
-    let icon = ICON.get_or_init(|| {
-        Arc::new(IconData {
-            rgba: crate::desktop_look::marks::app_icon(SIZE, false),
-            width: SIZE.into(),
-            height: SIZE.into(),
-        })
-    });
-    window
-        .with_app_id(crate::linux::APP_ID)
-        .with_icon(icon.clone())
-}
-
-/// Wayland tells no window where it is and moves none, so the app keeps its place and floats
-/// through X11 where the desktop has both.
-pub(super) fn event_loop() -> Option<eframe::EventLoopBuilderHook> {
-    super::system::uses_x11().then(|| {
-        Box::new(
-            |builder: &mut eframe::EventLoopBuilder<eframe::UserEvent>| {
-                winit::platform::x11::EventLoopBuilderExtX11::with_x11(builder);
-            },
-        ) as eframe::EventLoopBuilderHook
-    })
 }
 
 pub(super) struct Signal(PathBuf);

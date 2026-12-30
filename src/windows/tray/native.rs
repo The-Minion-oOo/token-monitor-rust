@@ -1,6 +1,7 @@
 //! What the tray asks Windows itself.
 
 use super::super::dashboard_backdrop;
+use super::super::surface::Rect;
 use tray_icon::TrayIcon;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
@@ -13,6 +14,16 @@ use windows_sys::w;
 /// The taskbar of Windows is always there, or comes back.
 pub(super) fn is_missing(_icon: &TrayIcon) -> bool {
     false
+}
+
+/// The icon's place on the screen, in physical pixels.
+pub(super) fn bounds(icon: &TrayIcon) -> Option<Rect> {
+    icon.rect().map(|bounds| Rect {
+        x: bounds.position.x as i32,
+        y: bounds.position.y as i32,
+        width: bounds.size.width as i32,
+        height: bounds.size.height as i32,
+    })
 }
 
 pub(super) fn light_taskbar() -> bool {

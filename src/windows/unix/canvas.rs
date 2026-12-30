@@ -125,6 +125,71 @@ impl Canvas {
         }
         &mut self.pixels
     }
+
+    /// Makes the picture opaque, up to round corners of this diameter.
+    pub(super) fn round_off(&mut self, diameter: i32) {
+        let (width, height) = (self.width, self.height);
+        for (index, pixel) in self.pixels_mut().iter_mut().enumerate() {
+            let (x, y) = (index as i32 % width, index as i32 / width);
+            let cover = corner(x, y, width, height, diameter);
+            let part = |part: u8| (f32::from(part) * cover).round() as u8;
+            *pixel = [part(pixel[0]), part(pixel[1]), part(pixel[2]), part(255)];
+        }
+    }
+}
+
+/// A shape in white, with its alpha.
+fn white(shape: &BezPath, width: u16, height: u16) -> Pixmap {
+    // One thread. The default can start a pool for each text.
+    let settings = RenderSettings {
+        num_threads: 0,
+        ..Default::default()
+    };
+    let mut canvas = RenderContext::new_with(width, height, settings);
+    canvas.set_paint(Color::WHITE);
+    canvas.fill_path(shape);
+    canvas.flush();
+    let mut picture = Pixmap::new(width, height);
+    canvas.render(&mut picture, &mut Resources::new());
+    picture
+}
+
+/// These outlines as one white picture.
+#[cfg(target_os = "macos")]
+pub(in crate::windows) fn shapes(
+    outlines: &[Vec<[f32; 2]>],
+    width: i32,
+    height: i32,
+) -> Option<Vec<[u8; 4]>> {
+    let (wide, high) = (u16::try_from(width).ok()?, u16::try_from(height).ok()?);
+    if wide == 0 || high == 0 {
+        return None;
+    }
+    let mut shape = BezPath::new();
+    for outline in outlines {
+        let mut points = outline.iter().map(|&[x, y]| (f64::from(x), f64::from(y)));
+        if let Some(first) = points.next() {
+            shape.move_to(first);
+            points.for_each(|point| shape.line_to(point));
+            shape.close_path();
+        }
+    }
+    let drawn = white(&shape, wide, high);
+    let (pixels, _) = drawn.data_as_u8_slice().as_chunks::<4>();
+    Some(pixels.to_vec())
+}
+
+/// How much of a pixel is inside a rectangle with round corners.
+fn corner(x: i32, y: i32, width: i32, height: i32, diameter: i32) -> f32 {
+    if diameter <= 0 {
+        return 1.0;
+    }
+    let radius = diameter as f32 / 2.0;
+    let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+    let (width, height) = (width as f32, height as f32);
+    let beyond = |at: f32, length: f32| (radius - at).max(at - (length - radius)).max(0.0);
+    let (across, down) = (beyond(x, width), beyond(y, height));
+    (radius - across.hypot(down) + 0.5).clamp(0.0, 1.0)
 }
 
 impl Drop for Canvas {
@@ -339,18 +404,9 @@ pub(in crate::windows) fn coverage(
     if wide == 0 || high == 0 {
         return None;
     }
-    // One thread. The default can start a pool for each text.
-    let settings = RenderSettings {
-        num_threads: 0,
-        ..Default::default()
-    };
-    let mut canvas = RenderContext::new_with(wide, high, settings);
-    canvas.set_paint(Color::WHITE);
-    canvas.fill_path(&(Affine::translate((0.0, font.baseline(height))) * font.outline(text).0));
-    canvas.flush();
-    let mut picture = Pixmap::new(wide, high);
-    canvas.render(&mut picture, &mut Resources::new());
-    let pixels = picture.data_as_u8_slice().chunks_exact(4);
+    let path = Affine::translate((0.0, font.baseline(height))) * font.outline(text).0;
+    let drawn = white(&path, wide, high);
+    let pixels = drawn.data_as_u8_slice().chunks_exact(4);
     Some(pixels.map(|pixel| pixel[3]).collect())
 }
 
@@ -431,6 +487,14 @@ pub(in crate::windows) fn text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corners_are_cut_and_the_middle_is_whole() {
+        assert_eq!(corner(0, 0, 40, 20, 12), 0.0);
+        assert_eq!(corner(20, 10, 40, 20, 12), 1.0);
+        assert_eq!(corner(39, 19, 40, 20, 12), 0.0);
+        assert_eq!(corner(0, 0, 40, 20, 0), 1.0);
+    }
 
     fn whole(width: i32, height: i32) -> RECT {
         RECT {

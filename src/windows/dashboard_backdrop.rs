@@ -10,7 +10,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
-#[cfg_attr(not(windows), path = "unix/backdrop.rs")]
+#[cfg_attr(target_os = "linux", path = "unix/backdrop.rs")]
+#[cfg_attr(target_os = "macos", path = "mac/backdrop.rs")]
 mod system;
 
 #[cfg(windows)]
@@ -84,10 +85,11 @@ impl Background {
         } else {
             self
         };
-        // Only Windows has materials. Elsewhere a window lets through what is behind it.
+        // macOS has one material, and Linux none. A window there lets through what is behind it.
         let selected = match selected {
-            Self::Inherit | Self::Solid => selected,
-            _ if cfg!(not(any(windows, test))) => Self::Transparent,
+            Self::Inherit | Self::Solid | Self::Transparent => selected,
+            _ if cfg!(all(target_os = "linux", not(test))) => Self::Transparent,
+            _ if cfg!(all(target_os = "macos", not(test))) => Self::Acrylic,
             _ => selected,
         };
         match selected {
