@@ -90,6 +90,7 @@ impl View {
         ctx.set_global_style(sans);
         let event = egui::Frame::new()
             .fill(palette.panel_fill(self.alpha))
+            .corner_radius(crate::windows::chrome::corners(ui.ctx()))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 palette.workspace_style(ui, false);

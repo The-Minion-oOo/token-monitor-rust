@@ -12,6 +12,20 @@ pub(super) mod taskbar;
 
 pub(in crate::windows) fn decorate(_window: HWND) {}
 
+/// How round the app draws the corners of a window. Nothing else does it on Linux.
+pub(in crate::windows) fn corners(ctx: &Context) -> u8 {
+    let fills = ctx.input(|input| {
+        let view = input.viewport();
+        view.maximized == Some(true) || view.fullscreen == Some(true)
+    });
+    // Without transparency they would be black.
+    if fills || !crate::windows::dashboard_backdrop::transparency_allowed() {
+        0
+    } else {
+        14
+    }
+}
+
 pub(super) fn install_frame(_window: HWND) {}
 
 /// Returns whether the desktop can be asked for it.

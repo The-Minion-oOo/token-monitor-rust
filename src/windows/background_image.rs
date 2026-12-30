@@ -149,7 +149,15 @@ impl BackgroundImage {
         );
     }
 
-    pub(super) fn paint(&self, painter: &Painter, rect: Rect, palette: Palette, opacity: u8) {
+    /// `corners` says how round the window is that it fills.
+    pub(super) fn paint(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        palette: Palette,
+        opacity: u8,
+        corners: u8,
+    ) {
         let Some(texture) = &self.texture else {
             return;
         };
@@ -162,13 +170,15 @@ impl BackgroundImage {
         // Compose the theme tint over the image while keeping the combined image layer at the
         // saved opacity. The main window's material stays below both draws.
         let image_alpha = (255.0 * (opacity - tint) / (1.0 - tint)).round() as u8;
-        painter.image(
-            texture.id(),
+        let tinted = Color32::from_white_alpha(image_alpha);
+        let picture = egui::epaint::RectShape::filled(rect, corners, tinted);
+        let part = cover_uv(rect, texture.resolution_vec2());
+        painter.add(picture.with_texture(texture.id(), part));
+        painter.rect_filled(
             rect,
-            cover_uv(rect, texture.resolution_vec2()),
-            Color32::from_white_alpha(image_alpha),
+            corners,
+            palette.panel_fill((tint * 255.0).round() as u8),
         );
-        painter.rect_filled(rect, 0, palette.panel_fill((tint * 255.0).round() as u8));
     }
 }
 

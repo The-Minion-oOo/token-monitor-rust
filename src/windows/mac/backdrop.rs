@@ -54,7 +54,7 @@ pub(super) fn show_system_backdrop(own: HWND, _kind: Surface) -> bool {
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
-        material::round(&view, material::CORNER);
+        material::round(&view, material::corner());
         let below = NSWindowOrderingMode::Below;
         around.addSubview_positioned_relativeTo(&view, below, Some(&content));
         Some(())

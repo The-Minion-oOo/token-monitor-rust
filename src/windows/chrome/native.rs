@@ -23,6 +23,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use winit::platform::windows::WindowExtWindows;
 
+/// Windows rounds its windows itself.
+pub(in crate::windows) fn corners(_ctx: &eframe::egui::Context) -> u8 {
+    0
+}
+
 /// The icon and the round corners of a window that Windows gives no frame.
 pub(in crate::windows) fn decorate(window: HWND) {
     set_icon(window);

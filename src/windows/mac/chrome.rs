@@ -1,7 +1,7 @@
 //! The frame of a window without system decorations. macOS resizes it at its edges, and winit
 //! asks for the rest.
 
-use super::super::material::CORNER;
+use super::super::material::corner;
 use super::super::native::{HWND, window};
 use super::CaptionPixels;
 use eframe::egui::Context;
@@ -20,12 +20,17 @@ pub(in crate::windows) fn decorate(own: HWND) {
     if let Some(around) = around {
         around.setWantsLayer(true);
         if let Some(layer) = around.layer() {
-            layer.setCornerRadius(CORNER.into());
+            layer.setCornerRadius(corner().into());
             layer.setMasksToBounds(true);
         }
     }
     window.setHasShadow(true);
     window.invalidateShadow();
+}
+
+/// The window itself has round corners here.
+pub(in crate::windows) fn corners(_ctx: &Context) -> u8 {
+    0
 }
 
 pub(super) fn install_frame(own: HWND) {

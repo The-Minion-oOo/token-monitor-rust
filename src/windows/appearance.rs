@@ -602,6 +602,7 @@ impl Settings {
             rect,
             palette,
             self.draft.background_image_opacity,
+            super::chrome::corners(ui.ctx()),
         );
     }
 

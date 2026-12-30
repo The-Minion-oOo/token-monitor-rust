@@ -11,7 +11,11 @@ use objc2_app_kit::{
 use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize};
 
 /// How round the corners of every window are, in points.
-pub(super) const CORNER: i32 = 12;
+pub(super) fn corner() -> i32 {
+    // macOS 26 made its own windows rounder. Its kernel is version 25.
+    let kernel = super::system::version().map_or(0, |[major, ..]| major);
+    if kernel >= 25 { 14 } else { 10 }
+}
 
 /// Always in its active look, like the window of a heads-up display.
 pub(super) fn view(mtm: MainThreadMarker) -> Retained<NSVisualEffectView> {

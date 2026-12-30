@@ -6368,6 +6368,7 @@ impl eframe::App for TrayApp {
         let previous_mode = self.chrome.window_mode();
         egui::Frame::new()
             .fill(self.chrome.background(palette))
+            .corner_radius(chrome::corners(ui.ctx()))
             .inner_margin(egui::Margin {
                 left: 14,
                 right: 14,
