@@ -1029,8 +1029,7 @@ fn ide_roots(home: &Path, xdg: &Path) -> Vec<(Tool, PathBuf)> {
         .into_iter()
         .filter_map(nonblank_path)
         .collect();
-    antigravity
-        .extend(["antigravity-cli", "antigravity-acp"].map(|app| command_line.join(app)));
+    antigravity.extend(["antigravity-cli", "antigravity-acp"].map(|app| command_line.join(app)));
     for gemini in std::iter::once(&gemini).chain(&own) {
         let apps = [
             "antigravity",

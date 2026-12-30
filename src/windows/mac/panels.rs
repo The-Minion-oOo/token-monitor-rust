@@ -20,8 +20,8 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapInfo, CGColorSpace, CGImage,
-    CGImageAlphaInfo,
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGImage, CGImageAlphaInfo,
+    CGImageByteOrderInfo,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSRect, NSRunLoop,
@@ -276,7 +276,7 @@ pub(in crate::windows) fn image(
         return None;
     }
     let space = CGColorSpace::new_device_rgb()?;
-    let kind = CGBitmapInfo::ByteOrder32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
+    let kind = CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
     // The image is a copy, so the pixels only have to live until then.
     let context = unsafe {
         let start = pixels.as_mut_ptr().cast();

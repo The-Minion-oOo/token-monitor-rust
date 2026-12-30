@@ -133,7 +133,7 @@ impl Panel {
         self.waiting
             .setFrame(rect(edge + camera_gap, text_y, edge, 18.0));
         let language = next.language;
-        let counted = |text, count: usize| language.fill(text, &[("count", &count)]);
+        let counted = |text, count: u8| language.fill(text, &[("count", &count)]);
         self.running.setStringValue(&NSString::from_str(&counted(
             "{count} running",
             next.activity.running,

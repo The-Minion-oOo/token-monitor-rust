@@ -88,15 +88,41 @@ impl Native {
     }
 }
 
-/// The other windows need no handle here, so the one of the app stands for them.
-pub(in crate::windows) fn is_dashboard(_window: HWND) -> bool {
-    true
+/// The other windows need no handle on Linux, so the one of the app stands for them.
+#[cfg(target_os = "linux")]
+mod windows {
+    use super::HWND;
+
+    pub(in crate::windows) fn is_dashboard(_window: HWND) -> bool {
+        true
+    }
+
+    pub(in crate::windows) fn find(root: HWND) -> Option<HWND> {
+        Some(root)
+    }
+
+    pub(in crate::windows) fn find_titled(root: HWND, _name: &'static str) -> Option<HWND> {
+        Some(root)
+    }
 }
 
-pub(in crate::windows) fn find(root: HWND) -> Option<HWND> {
-    Some(root)
+#[cfg(target_os = "macos")]
+mod windows {
+    use super::HWND;
+    use crate::windows::dashboard_display_mode::TITLE;
+    use crate::windows::native::{titled, window};
+
+    pub(in crate::windows) fn is_dashboard(own: HWND) -> bool {
+        window(own).is_some_and(|window| window.title().to_string() == TITLE)
+    }
+
+    pub(in crate::windows) fn find(_root: HWND) -> Option<HWND> {
+        titled(TITLE)
+    }
+
+    pub(in crate::windows) fn find_titled(_root: HWND, name: &'static str) -> Option<HWND> {
+        titled(name)
+    }
 }
 
-pub(in crate::windows) fn find_titled(root: HWND, _name: &'static str) -> Option<HWND> {
-    Some(root)
-}
+pub(in crate::windows) use windows::*;

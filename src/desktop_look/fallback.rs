@@ -42,29 +42,16 @@ mod installed {
         }
     }
 
-    fn bold(language: Language) -> Option<Face> {
-        let file = match language {
-            Language::SimplifiedChinese => "msyhbd.ttc",
-            Language::TraditionalChinese => "msjhbd.ttc",
-            Language::Japanese => "YuGothB.ttc",
-            Language::Korean => "malgunbd.ttf",
-            _ => return None,
-        };
-        Some(Face(file, 0, None))
-    }
-
-    /// The bold letters of a language that has none in the window's own fonts.
-    pub(in crate::desktop_look) fn bold_font(
-        folder: &Path,
-        language: Language,
-    ) -> Option<FontData> {
-        let face = bold(language)?;
-        let bytes = map(File::open(folder.join(face.0)).ok()?)?;
-        intact(&bytes, face.1)?;
-        Some(font_data(Arc::new(bytes), &face))
+    pub(super) fn bold(language: Language) -> &'static [Face] {
+        match language {
+            Language::SimplifiedChinese => &[Face("msyhbd.ttc", 0, None)],
+            Language::TraditionalChinese => &[Face("msjhbd.ttc", 0, None)],
+            Language::Japanese => &[Face("YuGothB.ttc", 0, None)],
+            Language::Korean => &[Face("malgunbd.ttf", 0, None)],
+            _ => &[],
+        }
     }
 }
-pub(super) use installed::bold_font;
 
 #[cfg(target_os = "macos")]
 mod installed {
@@ -96,6 +83,16 @@ mod installed {
             ],
             Language::Japanese => &[Face("ヒラギノ角ゴシック W3.ttc", 0, None)],
             Language::Korean => &[Face("AppleSDGothicNeo.ttc", 0, None)],
+            _ => &[],
+        }
+    }
+
+    pub(super) fn bold(language: Language) -> &'static [Face] {
+        match language {
+            Language::SimplifiedChinese => &[Face("Hiragino Sans GB.ttc", 2, None)],
+            Language::TraditionalChinese => &[Face("STHeiti Medium.ttc", 0, None)],
+            Language::Japanese => &[Face("ヒラギノ角ゴシック W6.ttc", 0, None)],
+            Language::Korean => &[Face("AppleSDGothicNeo.ttc", 6, None)],
             _ => &[],
         }
     }
@@ -160,18 +157,17 @@ mod installed {
         }
     }
 
-    /// The bold letters of a language that has none in the window's own fonts.
-    pub(in crate::desktop_look) fn bold_font(
-        folder: &Path,
-        language: Language,
-    ) -> Option<FontData> {
-        let regular = cjk(language).first()?.1;
-        let faces = [
-            Face("NotoSansCJK-Bold.ttc", regular, None),
-            Face("NotoSansCJK-VF.ttc", regular, Some(700.0)),
-        ];
-        let folders = folders(folder);
-        faces.iter().find_map(|face| open(folder, &folders, face))
+    pub(super) fn bold(language: Language) -> &'static [Face] {
+        const SHEET: &str = "NotoSansCJK-Bold.ttc";
+        const VARIABLE: &str = "NotoSansCJK-VF.ttc";
+        // The sheet has the languages in the same order as the regular one.
+        match language {
+            Language::Japanese => &[Face(SHEET, 0, None), Face(VARIABLE, 0, Some(700.0))],
+            Language::Korean => &[Face(SHEET, 1, None), Face(VARIABLE, 1, Some(700.0))],
+            Language::SimplifiedChinese => &[Face(SHEET, 2, None), Face(VARIABLE, 2, Some(700.0))],
+            Language::TraditionalChinese => &[Face(SHEET, 3, None), Face(VARIABLE, 3, Some(700.0))],
+            _ => &[],
+        }
     }
 }
 
@@ -262,6 +258,13 @@ impl Fallback {
         let folders = self.folders.get_or_init(|| folders(&self.folder));
         open(&self.folder, folders, &face)
     }
+}
+
+/// The bold letters of a language that has none in the window's own fonts.
+pub(super) fn bold_font(root: &Path, language: Language) -> Option<FontData> {
+    let faces = installed::bold(language);
+    let folders = (!faces.is_empty()).then(|| folders(root))?;
+    faces.iter().find_map(|face| open(root, &folders, face))
 }
 
 /// Maps a face from the first of the `folders` below `root` that has its file.

@@ -2,7 +2,7 @@
 
 use super::super::surface::{Rect, from_points};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSAppearanceCustomization, NSApplication};
+use objc2_app_kit::NSApplication;
 use std::process::{Command, Stdio};
 use tray_icon::TrayIcon;
 

@@ -1093,8 +1093,6 @@ fn surface_label(ui: &Ui, surface: Surface) -> &'static str {
 }
 
 pub(crate) use picker::choose as choose_windows;
-#[cfg(target_os = "macos")]
-pub(crate) use picker::choose as choose_mac;
 
 #[cfg(test)]
 pub(crate) mod tests {
