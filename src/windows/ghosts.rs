@@ -105,7 +105,7 @@ pub(super) fn list(ui: &mut Ui, height: f32, paint: impl FnOnce(&Ghosts<'_>)) {
 
 /// The width of a part in every second row.
 fn even(index: usize, wide: f32, short: f32) -> f32 {
-    if index % 2 == 0 { wide } else { short }
+    if index.is_multiple_of(2) { wide } else { short }
 }
 
 /// Tools or models on Home.

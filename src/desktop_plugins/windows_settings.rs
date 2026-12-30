@@ -170,6 +170,7 @@ impl Plugins {
                     ui,
                     "No plugins found. Choose Install from file to add a supported package.",
                 );
+                ui.add_space(9.0);
             }
             return action;
         }

@@ -1,11 +1,13 @@
 use super::cards::{Kind, Line, Meter};
 use super::geometry::{Edge, Geometry, Place};
+use super::glass::{Glass, Outline};
 use super::hover::{Change, Handle, Hover, Pointer, View};
 use super::items::{Cell, Item};
 use super::places::{Home, Spot, nearest};
 use super::rail_motion::{self, Motion};
+use super::shape::{self, Tint};
 use super::stack::{self, Head, Side, Stack};
-use super::{Event, Layout, QuotaHistory, Readouts, TriggerRange, Visibility, shape};
+use super::{Event, Layout, QuotaHistory, Readouts, TriggerRange, Visibility};
 use crate::desktop_locale::Language;
 use crate::desktop_look::marks::Mark;
 use crate::live_rate::RateUnit;
@@ -141,6 +143,9 @@ struct State {
     wheel: i32,
     data: Option<Readouts>,
     geometry: Option<Geometry>,
+    glass: Option<Glass>,
+    /// Whether the last picture was to have glass behind it.
+    blurs: bool,
     displays: Vec<Display>,
     hover: Hover,
     handle: Handle,
@@ -299,6 +304,8 @@ impl State {
             wheel: 0,
             data: None,
             geometry: None,
+            glass: None,
+            blurs: false,
             displays: Vec::new(),
             hover: Hover::new(true),
             handle: Handle::default(),
@@ -454,22 +461,57 @@ impl State {
     }
 
     /// Shows the dock at its place. Everything outside its outline stays transparent.
-    fn draw(&self, window: HWND, geometry: Geometry) -> bool {
+    fn draw(&mut self, window: HWND, geometry: Geometry) -> bool {
+        let blur = self.data.as_ref().is_some_and(|data| data.glass.blur);
+        if blur != self.blurs {
+            self.blurs = blur;
+            // Windows 10 has none, and trying once is enough.
+            self.glass = blur.then(Glass::open).flatten();
+        }
         let Some(data) = &self.data else {
             return true;
         };
-        self.picture(geometry, data)
-            .is_some_and(|canvas| canvas.show(window, geometry.window))
+        let Some((canvas, outlines)) = self.picture(geometry, data) else {
+            return false;
+        };
+        if !canvas.show(window, geometry.window) {
+            return false;
+        }
+        // The handle is a plain line in the colour of the accent.
+        let open = self.hover.view != View::Peek && unsafe { IsWindowVisible(window) } != 0;
+        if let Some(glass) = &mut self.glass {
+            if open {
+                glass.place(window, geometry.window, outlines);
+            } else {
+                glass.hide();
+            }
+        }
+        true
     }
 
-    fn picture(&self, geometry: Geometry, data: &Readouts) -> Option<Canvas> {
+    /// How much of the background is left. Without the blur it has to carry the text.
+    fn tint(&self, data: &Readouts) -> Tint {
+        let least = if self.glass.is_some() { 0 } else { 230 };
+        let alpha = if self.hover.view == View::Peek {
+            255
+        } else {
+            data.glass.alpha.max(least)
+        };
+        Tint {
+            base: data.palette.panel,
+            alpha: f32::from(alpha) / 255.0,
+        }
+    }
+
+    fn picture(&self, geometry: Geometry, data: &Readouts) -> Option<(Canvas, Vec<Outline>)> {
         let mut canvas = Canvas::new(geometry.window.width, geometry.window.height)?;
         paint_content(canvas.dc, geometry, self, data);
         let row = self.hover.view.card();
         let row = row.map(|card| card.saturating_sub(self.first).min(geometry.rows - 1));
         let line = data.palette.outline();
-        shape::cut(canvas.pixels_mut(), geometry, geometry.edge, row, line);
-        Some(canvas)
+        let (pixels, tint) = (canvas.pixels_mut(), self.tint(data));
+        let outlines = shape::cut(pixels, geometry, geometry.edge, row, line, tint);
+        Some((canvas, outlines))
     }
 
     fn cell(&self, index: usize) -> Option<&Cell> {
@@ -551,6 +593,13 @@ impl State {
         let suppressed = self.suppressed();
         let visible = self.geometry.is_some() && !suppressed;
         let changed = fullscreen::show(window, visible);
+        if let Some(glass) = self.glass.as_ref().filter(|_| !visible) {
+            glass.hide();
+        } else if changed.is_some()
+            && let Some(geometry) = self.geometry
+        {
+            self.drawn(window, geometry);
+        }
         self.sync_turning(window);
         if self.benchmark
             && let Some(focus_preserved) = changed
@@ -1915,6 +1964,7 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows::appearance::Glass as Plain;
 
     #[test]
     fn the_painted_edge_takes_clicks_but_does_not_speed_up_dwell() {
@@ -2131,6 +2181,7 @@ mod tests {
             ..Layout::default()
         };
         let readouts = Readouts {
+            glass: Plain::SOLID,
             scope: None,
             cells: Vec::new(),
             language: Language::English,
@@ -2227,6 +2278,7 @@ mod tests {
             // are far from it too.
             state.displays = crate::windows::surface::tests::two_displays();
             state.data = Some(Readouts {
+                glass: Plain::SOLID,
                 scope: None,
                 cells: Vec::new(),
                 language: Language::English,
@@ -2273,6 +2325,7 @@ mod tests {
             cells(&state.items, facts, &style(false, false)).cells
         });
         state.data = Some(Readouts {
+            glass: Plain::SOLID,
             scope: None,
             cells,
             language: Language::English,
@@ -2288,7 +2341,7 @@ mod tests {
         assert_eq!(state.turning, client_animations_enabled());
         let picture = |state: &State| {
             let (geometry, data) = (state.geometry.unwrap(), state.data.as_ref().unwrap());
-            state.picture(geometry, data).unwrap().pixels().to_vec()
+            state.picture(geometry, data).unwrap().0.pixels().to_vec()
         };
         let first = picture(&state);
         state.turn = 1;
@@ -2378,6 +2431,7 @@ mod tests {
             ..Line::from("42 tok/s".to_owned())
         }];
         state.data = Some(Readouts {
+            glass: Plain::SOLID,
             scope: None,
             cells,
             language: Language::English,
@@ -2437,6 +2491,7 @@ mod tests {
             })
             .collect();
         state.data = Some(Readouts {
+            glass: Plain::SOLID,
             scope: None,
             cells,
             language: Language::English,
@@ -2452,7 +2507,7 @@ mod tests {
                 .unwrap();
             let size = (geometry.window.width, geometry.window.height);
             crate::windows::surface::tests::picture(name, size, |dc| unsafe {
-                BitBlt(dc, 0, 0, size.0, size.1, drawn.dc, 0, 0, SRCCOPY);
+                BitBlt(dc, 0, 0, size.0, size.1, drawn.0.dc, 0, 0, SRCCOPY);
             })
         };
         let height = state.geometry.unwrap().card.unwrap().height;
@@ -2512,6 +2567,7 @@ mod tests {
             cells(&state.items, facts, &style(false, false)).cells
         });
         state.data = Some(Readouts {
+            glass: Plain::SOLID,
             scope: None,
             cells,
             language: Language::English,
@@ -2629,6 +2685,7 @@ mod tests {
             cells[3].models.truncate(1);
             state.models = models;
             state.data = Some(Readouts {
+                glass: Plain::SOLID,
                 scope: None,
                 cells,
                 language: Language::English,
@@ -2643,7 +2700,7 @@ mod tests {
                 .unwrap();
             let size = (geometry.window.width, geometry.window.height);
             crate::windows::surface::tests::picture(name, size, |dc| unsafe {
-                BitBlt(dc, 0, 0, size.0, size.1, drawn.dc, 0, 0, SRCCOPY);
+                BitBlt(dc, 0, 0, size.0, size.1, drawn.0.dc, 0, 0, SRCCOPY);
             })
         };
         for (card, name) in [(0, "sessions"), (1, "limits")] {
@@ -2739,6 +2796,7 @@ mod tests {
         state.hover.view = View::Card(active);
         state.history = shown;
         state.data = Some(Readouts {
+            glass: Plain::SOLID,
             scope: None,
             cells,
             language,
@@ -2747,7 +2805,7 @@ mod tests {
         });
         let data = state.data.as_ref().unwrap();
         let size = (geometry.window.width, geometry.window.height);
-        let mut drawn = state.picture(geometry, data).unwrap();
+        let (mut drawn, _) = state.picture(geometry, data).unwrap();
         for [blue, green, red, alpha] in drawn.pixels_mut() {
             // The transparent parts show the desktop behind them.
             for part in [blue, green, red] {

@@ -131,8 +131,11 @@ fn check_with(
         let hash = Sha256::new().chain_update(key).chain_update([0]);
         hash.chain_update(chosen).finalize().into()
     };
-    let known = memory.lock().expect("Claude accounts");
-    let known = known.places.get(&mark(first)).cloned();
+    // The lock ends here, because the answers below need it again.
+    let known = {
+        let memory = memory.lock().expect("Claude accounts");
+        memory.places.get(&mark(first)).cloned()
+    };
     let fresh = known
         .as_ref()
         .filter(|(at, _)| at.elapsed() <= IDENTITY_AGE);
@@ -214,8 +217,8 @@ fn capabilities(organization: &Value) -> BTreeSet<String> {
 fn eligible(body: &Value, chosen: &str) -> Result<Vec<Value>, Error> {
     let list = [body, &body["organizations"], &body["data"]];
     let list = list.into_iter().find_map(Value::as_array);
-    let all: Vec<_> = list.ok_or(Error::Invalid)?.iter().cloned().collect();
-    let all: Vec<_> = all.into_iter().filter(|own| id(own).is_some()).collect();
+    let all = list.ok_or(Error::Invalid)?.iter();
+    let all: Vec<_> = all.filter(|own| id(own).is_some()).cloned().collect();
     let api_only = |own: &Value| {
         let own = capabilities(own);
         own.len() == 1 && own.contains("api")
@@ -472,15 +475,10 @@ mod tests {
 
     const KEY: &str = "sk-ant-sid01-synthetic";
 
+    type Read = Result<(Snapshot, Option<Zeroizing<String>>), Error>;
+
     /// Answers like the website and writes down what it was asked for.
-    fn site(
-        answers: Value,
-        chosen: &str,
-        memory: &Mutex<Memory>,
-    ) -> (
-        Result<(Snapshot, Option<Zeroizing<String>>), Error>,
-        Vec<String>,
-    ) {
+    fn site(answers: Value, chosen: &str, memory: &Mutex<Memory>) -> (Read, Vec<String>) {
         let asked = RefCell::new(Vec::new());
         let read = check_with(
             &format!("sessionKey={KEY}"),
@@ -539,7 +537,8 @@ mod tests {
     #[test]
     fn a_session_shows_the_limits_of_each_organization() {
         let memory = Mutex::default();
-        let (read, asked) = site(answers(), "", &memory);
+        let answers = answers();
+        let (read, asked) = site(answers.clone(), "", &memory);
         let (snapshot, renewed) = read.unwrap();
         assert!(renewed.is_none());
         assert_eq!(asked.len(), 6);
@@ -571,7 +570,7 @@ mod tests {
         assert_eq!(key.key, format!("sha256:{:x}", hash.finalize()));
 
         // Who the accounts are and the money paid ahead aren't asked for each time.
-        let (read, asked) = site(answers(), "", &memory);
+        let (read, asked) = site(answers, "", &memory);
         assert_eq!(read.unwrap().0.rows, snapshot.rows);
         assert_eq!(asked.len(), 2);
     }

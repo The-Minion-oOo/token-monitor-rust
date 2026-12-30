@@ -70,7 +70,7 @@ pub(crate) fn no_line(ui: &mut Ui) {
     set_above(ui, false, 0);
 }
 
-fn divider_id() -> Id {
+pub(crate) fn divider_id() -> Id {
     Id::unique("settings-row-divider")
 }
 
@@ -1496,9 +1496,31 @@ pub(crate) fn fold_card(
     open: Option<bool>,
     add: impl FnOnce(&mut Ui),
 ) -> Fold {
+    let text = caption(ui, title, Look::of(ui).muted.gamma_multiply(0.9));
+    titled_fold_card(ui, title, text, detail, open, add)
+}
+
+/// Like [`fold_card`] with a title in small letters.
+pub(crate) fn plain_fold_card(
+    ui: &mut Ui,
+    title: &str,
+    open: Option<bool>,
+    add: impl FnOnce(&mut Ui),
+) -> Fold {
+    let text = RichText::new(phrase(ui, title)).color(Look::of(ui).muted);
+    titled_fold_card(ui, title, text, "", open, add)
+}
+
+fn titled_fold_card(
+    ui: &mut Ui,
+    title: &str,
+    text: RichText,
+    detail: &str,
+    open: Option<bool>,
+    add: impl FnOnce(&mut Ui),
+) -> Fold {
     frame_with(ui, [10, 3, 3], LINE, None, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let text = caption(ui, title, Look::of(ui).muted.gamma_multiply(0.9));
         fold(ui, title, text, detail, open, 22.0, |ui| {
             style(ui);
             add(ui);

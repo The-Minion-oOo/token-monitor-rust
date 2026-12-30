@@ -2,6 +2,7 @@ mod alibaba_team;
 pub(super) mod cli;
 mod cline;
 mod copilot;
+mod guide;
 mod hermes;
 mod kiro;
 mod minimax_code;
@@ -1020,6 +1021,7 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
     let Some(source) = Provider::find(id).map(|provider| provider.source) else {
         return;
     };
+    guide::ui(ui, id);
     let label = match source {
         Source::Copilot => "GitHub Copilot user token",
         Source::ThirdParty(mode) => {
@@ -1055,12 +1057,8 @@ pub(super) fn credential_ui(ui: &mut Ui, id: &str, credential: &mut Credential) 
         rows::switch_row(ui, label, &mut credential.extra_requests);
     }
     if source == Source::Web(web::Provider::Claude) {
-        for text in [
-            "Paste the sk-ant- sessionKey value from Claude browser storage.",
-            "Without an organization, every one of this sign-in is shown.",
-        ] {
-            rows::note(ui, phrase(ui, text));
-        }
+        let text = "Without an organization, every one of this sign-in is shown.";
+        rows::note(ui, phrase(ui, text));
     }
     if source == Source::Web(web::Provider::OpenAi) {
         let text = "On the billing page, open the developer tools of your browser (F12) and reload. Choose the request credit_grants under Network. Copy the values of Authorization and OpenAI-Organization from its request headers. This is a session of the website, not an API key, so paste it again when it has expired.";

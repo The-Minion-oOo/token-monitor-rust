@@ -299,12 +299,14 @@ fn draw_grid(
         // Or the grid springs back from its new place and keeps that speed.
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
     }
-    let output = area
-        .id_salt("home-activity-grid")
+    let area = area
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false])
-        .max_height(height)
-        .show(ui, |ui| {
+        .max_height(height);
+    // One place for the grid, wherever the page draws it. Another would begin at its left end.
+    let own = egui::UiBuilder::new().scope_id(egui::Id::unique("home-activity-grid"));
+    let output = ui.scope_builder(own, |ui| {
+        area.show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
             if !visible {
                 return;
@@ -391,7 +393,9 @@ fn draw_grid(
                     );
                 }
             }
-        });
+        })
+    });
+    let output = output.inner;
     ui.spacing_mut().scroll.kinetic.rubber_band = rubber_band;
     if !place.settled {
         ui.request_repaint();

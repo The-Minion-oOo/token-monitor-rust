@@ -142,6 +142,7 @@ impl Provider {
         match self {
             Self::Claude => Some(("Organization (optional)", 128)),
             Self::Notion => Some(("Workspace ID", 36)),
+            Self::Trae => Some(("Device ID (optional)", 128)),
             Self::Devin => Some(("Organization ID, name or address", 256)),
             Self::OpenAi => Some(("Organization ID", 128)),
             Self::OpenCodeConsole => Some(("Workspace ID or address (optional)", 256)),
@@ -169,6 +170,7 @@ impl Provider {
             Self::Gemini => workspace.trim().is_empty() || google_account(workspace).is_some(),
             Self::Grok => grok_user_id(workspace).is_some(),
             Self::OpenAi => valid_id(workspace.trim()),
+            Self::Trae => workspace.trim().is_empty() || valid_id(workspace.trim()),
             Self::Qoder => qoder_target(workspace).is_some(),
             _ => true,
         };
@@ -465,11 +467,13 @@ impl Provider {
                 parsers::mistral_vibe(&json(&body)?)?
             }
             Self::Trae => {
-                let headers = [
+                let device = Some(workspace.trim()).filter(|device| !device.is_empty());
+                let mut headers = vec![
                     ("Authorization", credential.header.as_str()),
                     ("Accept", "application/json"),
                     ("X-User-Region", "CN"),
                 ];
+                headers.extend(device.map(|device| ("X-Device-Id", device)));
                 let body = get("/trae/api/v2/pay/ide_user_ent_usage", empty, &headers)?;
                 parsers::trae(&json(&body)?)?
             }
