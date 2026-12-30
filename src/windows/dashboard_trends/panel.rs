@@ -612,7 +612,7 @@ impl Panel {
         tip.popup = tip.popup.frame(egui::Frame::new().inner_margin(ROOM));
         tip.show(|ui| {
             drawer::glass_hint_with(ui, ROOM, 11, 0.78, |ui| match graph {
-                Graph::Bars => self.bar_tip(ui, &self.days[slot]),
+                Graph::Bars => self.bar_tip(ui, &self.days[slot], false),
                 Graph::Candles => {
                     let end = self.days.len() - (slots - 1 - slot) * geometry.stride;
                     let days = &self.days[end.saturating_sub(geometry.stride)..end];
@@ -622,14 +622,15 @@ impl Panel {
         });
     }
 
-    fn bar_tip(&self, ui: &mut Ui, day: &Day) {
+    /// `exact` counts the tokens to the last one.
+    fn bar_tip(&self, ui: &mut Ui, day: &Day, exact: bool) {
         let date = self.look.language.short_date(day.date);
         let Some(usage) = &day.usage else {
             ui.label(bold(ui, format!("{date} · {}", phrase(ui, NO_RECORD))));
             return;
         };
         let mode = detail_tokens::Mode::read(ui);
-        let short = |amount: &TrendAmount| match self.query.pricing {
+        let short = |amount: &TrendAmount| match exact || self.query.pricing {
             true => self.exact(amount),
             false => mode.compact_count(amount.tokens, self.look.language),
         };
@@ -806,7 +807,7 @@ impl Panel {
             None => palette.secondary,
         };
         cell(ui, delta, &change, font, color, Align::Max);
-        response.on_hover_ui(|ui| self.bar_tip(ui, day))
+        response.on_hover_ui(|ui| self.bar_tip(ui, day, true))
     }
 
     /// Returns the day that was pressed and its row.
