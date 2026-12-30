@@ -174,7 +174,7 @@ impl TrayApp {
     pub(super) fn devices_ui(&mut self, ui: &mut Ui) {
         self.sync_detail_visibility(ui.ctx());
         let (aliases, currency) = (&self.model_settings.aliases, self.currency.display());
-        egui::ScrollArea::vertical()
+        super::page_scroll()
             .id_salt("devices")
             .auto_shrink([false, false])
             .show(ui, |ui| self.devices.show(ui, aliases, currency));

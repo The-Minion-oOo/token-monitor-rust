@@ -2,6 +2,7 @@ mod cards;
 mod graph;
 
 use super::dashboard_work::Rows;
+use super::scroll_fade::Fade;
 use super::{appearance::Palette, dashboard_attribution, dashboard_work, detail_tokens, surface};
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{Look, capitals, scaled};
@@ -592,7 +593,8 @@ fn draw_column(
         .filter_map(|node| node.usage.tokens)
         .max()
         .unwrap_or(1);
-    egui::ScrollArea::vertical()
+    let fade = Fade::begin(ui);
+    let list = egui::ScrollArea::vertical()
         .id_salt(("live-flow-lane", title as u32))
         .auto_shrink([false, true])
         .max_height(280.0)
@@ -646,6 +648,7 @@ fn draw_column(
                 }
             }
         });
+    fade.ends(ui, &list);
     (ports, hover)
 }
 

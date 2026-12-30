@@ -618,7 +618,7 @@ impl SessionView {
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
         }
         let salt = "session-results";
-        let mut list = egui::ScrollArea::vertical()
+        let mut list = super::page_scroll()
             .id_salt(salt)
             .auto_shrink([false, false]);
         let reset_scroll = std::mem::take(&mut self.reset_scroll);
@@ -848,7 +848,7 @@ impl SessionView {
             .unwrap_or(0);
         let focus = &self.focus_result;
         let mut focused = None;
-        egui::ScrollArea::vertical()
+        super::page_scroll()
             .id_salt("session-group")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -2446,7 +2446,7 @@ fn show_turns(
         .max(1);
     let mut toggle = None;
     let pitch = height + ui.spacing().item_spacing.y;
-    let mut area = egui::ScrollArea::vertical();
+    let mut area = super::page_scroll();
     if let Some(offset) = groups.restored_scroll(turns, pitch) {
         area = area.vertical_scroll_offset(offset);
     }

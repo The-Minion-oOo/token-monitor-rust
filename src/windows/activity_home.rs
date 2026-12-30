@@ -5,6 +5,7 @@ use super::{
     detail_tokens::compact,
     ghosts,
     home::{ActiveDaysRange, jump_mark, usage_lines::heading_line},
+    scroll_fade::{Fade, Side},
 };
 use crate::calendar::home_activity_start;
 use crate::desktop_locale::{self, Text, fill, phrase};
@@ -312,6 +313,7 @@ fn draw_grid(
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .auto_shrink([false, false])
         .max_height(height);
+    let fade = Fade::begin(ui);
     let output = area.show(ui, |ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
         if !visible {
@@ -354,7 +356,7 @@ fn draw_grid(
             if left + 35.0 <= ui.clip_rect().left() || left >= ui.clip_rect().right() {
                 continue;
             }
-            if day.date.day() == 1 && left >= ui.clip_rect().left() {
+            if day.date.day() == 1 {
                 paint.text(
                     egui::pos2(left, rect.top() + GRID_HEIGHT + 15.0),
                     egui::Align2::LEFT_BOTTOM,
@@ -402,7 +404,11 @@ fn draw_grid(
     if !place.settled {
         ui.request_repaint();
     }
-    place.scrolled(output.state.clamped_offset().x);
+    let scrolled = output.state.clamped_offset().x;
+    if scrolled > 2.0 {
+        fade.side(ui, output.inner_rect, Side::Left, 9.0);
+    }
+    place.scrolled(scrolled);
     ui.data_mut(|data| data.insert_temp(Place::id(), place));
     selected
 }

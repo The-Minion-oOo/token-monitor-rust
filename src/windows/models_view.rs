@@ -66,34 +66,32 @@ impl View {
         };
         let palette = Palette::workspace(ui);
         let open = &mut self.open;
-        egui::ScrollArea::vertical()
-            .id_salt("model-usage")
-            .show(ui, |ui| {
-                for (place, (id, name, value, row)) in rows.iter().enumerate() {
-                    let style = || {
-                        let codex_only = row.codex_only();
-                        let color = match row.model {
-                            "unknown" if codex_only => palette.tool_color(Tool::Codex),
-                            "unknown" => palette.secondary,
-                            _ => palette.model_color(row.model),
-                        };
-                        (model_mark(row.model, codex_only), color)
+        super::page_scroll().id_salt("model-usage").show(ui, |ui| {
+            for (place, (id, name, value, row)) in rows.iter().enumerate() {
+                let style = || {
+                    let codex_only = row.codex_only();
+                    let color = match row.model {
+                        "unknown" if codex_only => palette.tool_color(Tool::Codex),
+                        "unknown" => palette.secondary,
+                        _ => palette.model_color(row.model),
                     };
-                    let line = Row {
-                        key: id,
-                        style: &style,
-                        name,
-                        hint: (*id != row.model && *id != UNATTRIBUTED).then_some(row.model),
-                        tokens: row.tokens,
-                        cost: Some((row.cost_usd, row.unpriced)),
-                        length: usage_rows::length(*value, peak),
-                    };
-                    let detail = |ui: &mut Ui| usage_rows::categories(ui, row.tokens, row.parts);
-                    motion::reorder(ui, id, place, |ui| {
-                        usage_rows::show(ui, &line, currency, open, Some(detail));
-                    });
-                }
-            });
+                    (model_mark(row.model, codex_only), color)
+                };
+                let line = Row {
+                    key: id,
+                    style: &style,
+                    name,
+                    hint: (*id != row.model && *id != UNATTRIBUTED).then_some(row.model),
+                    tokens: row.tokens,
+                    cost: Some((row.cost_usd, row.unpriced)),
+                    length: usage_rows::length(*value, peak),
+                };
+                let detail = |ui: &mut Ui| usage_rows::categories(ui, row.tokens, row.parts);
+                motion::reorder(ui, id, place, |ui| {
+                    usage_rows::show(ui, &line, currency, open, Some(detail));
+                });
+            }
+        });
     }
 
     fn no_matches(&mut self, ui: &mut Ui) {

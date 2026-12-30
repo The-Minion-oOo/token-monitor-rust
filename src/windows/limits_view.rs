@@ -767,8 +767,9 @@ pub(super) fn page(ui: &mut Ui, accounts: &[Account], beside: Beside<'_>) -> Opt
         return None;
     }
     let mut refresh = None;
-    egui::ScrollArea::vertical()
+    super::page_scroll()
         .id_salt("limits")
+        .content_margin(super::PAGE_MARGIN)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;

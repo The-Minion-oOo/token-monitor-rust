@@ -3,7 +3,7 @@ use crate::desktop_locale::{Text, fill, language, phrase, text, tokens_label};
 use crate::desktop_look::marks::{self, Mark};
 use crate::hub_client::{Connection, NamedRange, SessionReport, SessionRequest, State, Status};
 use crate::usage::Tool;
-use eframe::egui::{ComboBox, ScrollArea, Ui};
+use eframe::egui::{ComboBox, Ui};
 use std::fmt::Display;
 
 #[derive(Clone, Default, PartialEq)]
@@ -278,7 +278,7 @@ fn show(ui: &mut Ui, report: &SessionReport) {
     }
     let line = ui.text_style_height(&eframe::egui::TextStyle::Body);
     let row_height = 2.0 * line + 8.0;
-    ScrollArea::vertical()
+    crate::windows::page_scroll()
         .id_salt("remote-session-results")
         .auto_shrink([false, false])
         .show_rows(ui, row_height, report.rows.len(), |ui, positions| {

@@ -207,7 +207,7 @@ impl TrayApp {
         } else {
             room
         };
-        egui::ScrollArea::vertical()
+        super::page_scroll()
             .id_salt("settings-sections")
             .max_height(height)
             .auto_shrink([false, true])

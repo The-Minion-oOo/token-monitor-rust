@@ -90,6 +90,7 @@ mod rate_chart;
 mod recap;
 mod release_check;
 mod reset_forecast;
+mod scroll_fade;
 mod search_field;
 mod secret_clipboard;
 mod service_icon;
@@ -1500,6 +1501,18 @@ impl Period {
     }
 }
 
+/// A page of the main window. It scrolls without a bar, which would cover the numbers at its edge.
+fn page_scroll() -> egui::ScrollArea {
+    let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+    egui::ScrollArea::vertical().scroll_bar_visibility(hidden)
+}
+
+/// The free space on the right of a page whose rows don't leave it themselves.
+const PAGE_MARGIN: egui::Margin = egui::Margin {
+    right: 2,
+    ..egui::Margin::ZERO
+};
+
 fn saved_tokens(history: Option<&History>, date: NaiveDate) -> Option<ByTool<u64>> {
     history?.daily(date).map(|row| row.tokens)
 }
@@ -2064,7 +2077,7 @@ impl ProjectView {
             ));
         }
         let scroll_salt = "project-results";
-        let mut list = egui::ScrollArea::vertical()
+        let mut list = page_scroll()
             .id_salt(scroll_salt)
             .auto_shrink([false, false]);
         if std::mem::take(&mut self.reset_scroll) {
@@ -4099,7 +4112,7 @@ impl TrayApp {
             .history
             .as_ref()
             .filter(|history| history.through == today);
-        egui::ScrollArea::vertical()
+        page_scroll()
             .id_salt("activity-calendar")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -4542,8 +4555,10 @@ impl TrayApp {
         let mut recap = false;
         // The first section starts a little lower than the other views.
         ui.add_space(2.0);
-        egui::ScrollArea::vertical()
+        let fade = scroll_fade::Fade::begin(ui);
+        let page = page_scroll()
             .id_salt("home")
+            .content_margin(PAGE_MARGIN)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = home::usage_lines::LINE_GAP;
@@ -4653,6 +4668,10 @@ impl TrayApp {
                     destination = Some(Page::Settings);
                 }
             });
+        // It grows with the first points of the way.
+        let under = page.state.clamped_offset().y / 24.0;
+        let size = 14.0 * under.clamp(0.0, 1.0);
+        fade.side(ui, page.inner_rect, scroll_fade::Side::Top, size);
         if self.benchmark
             && self.period == Period::Today
             && let Some(snapshot) = snapshot
