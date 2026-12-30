@@ -451,7 +451,7 @@ impl Graph {
                     .push((index, tokens, active));
             }
         }
-        for row in &rows.top {
+        for row in rows.top.iter().take(END_CAP) {
             let entry = &report.entries[row.entry];
             let mut memberships = BTreeMap::<usize, (u64, bool)>::new();
             for &member in &entry.members {

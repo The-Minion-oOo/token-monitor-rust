@@ -233,9 +233,6 @@ impl Rows {
                 (&first.title, first.session.tool, &first.session.id),
             )
         };
-        if top.len() > KEPT {
-            top.select_nth_unstable_by(KEPT, |a, b| order(a).cmp(&order(b)));
-        }
         // Every active row counts towards its workspace, also one below the limit.
         let running: BTreeSet<_> = live
             .keys()
@@ -267,7 +264,6 @@ impl Rows {
                 *active_in.entry(workspace).or_default() += 1;
             }
         }
-        top.truncate(KEPT);
         top.sort_unstable_by(|a, b| order(a).cmp(&order(b)));
         let first = top.iter().filter(|row| row.state != State::Idle);
         let active_workspace = first
@@ -441,6 +437,8 @@ impl View {
             language.text(empty).to_owned()
         } else if self.mode == Mode::Devices {
             language.count(rows as u128)
+        } else if self.mode == Mode::Workspaces {
+            language.count(rows.min(ROW_LIMIT) as u128)
         } else {
             match (self.rows.active, data.report) {
                 (_, None) => String::new(),
@@ -497,21 +495,41 @@ impl View {
             return self.workspaces(ui, data, report);
         }
         let mut open = None;
-        let shown = if self.mode == Mode::Running {
-            self.rows.active.min(ROW_LIMIT)
-        } else {
-            ROW_LIMIT
+        let shown = match self.mode {
+            Mode::Running => &self.rows.top[..self.rows.active],
+            _ => &self.rows.top[..],
         };
-        for (index, row) in self.rows.top.iter().take(shown).enumerate() {
-            if index > 0 {
-                divider(ui);
-            }
-            let entry = &report.entries[row.entry];
-            let key = &report.sessions[entry.members[0]].session.id;
-            let click =
-                motion::reorder(ui, key, index, |ui| self.session_row(ui, data, report, row));
-            open = click.or(open);
-        }
+        // Only the rows in view are laid out, however many the range has.
+        // The background of a row under the pointer is wider than the list.
+        let beside = vec2(drawer::INSET.x, 0.0);
+        let room = ui.available_rect_before_wrap().expand2(beside);
+        let mut list = ui.new_child(egui::UiBuilder::new().max_rect(room));
+        egui::ScrollArea::vertical()
+            .id_salt(("work-sessions", self.mode as u8))
+            .content_margin(beside)
+            .max_height(scaled(ui, SESSIONS_HEIGHT))
+            // Or it only takes what the window has left below it.
+            .min_scrolled_height(scaled(ui, SESSIONS_HEIGHT))
+            .show_rows(
+                &mut list,
+                scaled(ui, SESSION_ROW),
+                shown.len(),
+                |ui, range| {
+                    for index in range {
+                        let row = &shown[index];
+                        if index > 0 {
+                            divider(ui);
+                        }
+                        let entry = &report.entries[row.entry];
+                        let key = &report.sessions[entry.members[0]].session.id;
+                        let click = motion::reorder(ui, key, index, |ui| {
+                            self.session_row(ui, data, report, row)
+                        });
+                        open = click.or(open.take());
+                    }
+                },
+            );
+        ui.advance_cursor_after_rect(list.min_rect().shrink2(beside));
         open
     }
 
@@ -568,7 +586,9 @@ impl View {
         let id = ("work-session", format!("{item:?}"));
         let click = drawer::click_row(ui, id, SESSION_ROW, &name);
 
+        // The scroll bar has room beside the figures.
         let rect = click.rect.shrink2(vec2(8.0, 7.0));
+        let rect = rect.with_max_x(rect.right() - 4.0);
         let middle = rect.center().y;
         let mark = pos2(rect.left() + 7.0, middle);
         Mark::tool(tool).paint(ui, mark, 14.0, click.hovered());
@@ -734,6 +754,7 @@ impl View {
 }
 
 const SESSION_ROW: f32 = 47.0;
+const SESSIONS_HEIGHT: f32 = 540.0;
 
 pub(super) fn active_text(language: Language, count: usize) -> String {
     let count = language.count(count as u128);
