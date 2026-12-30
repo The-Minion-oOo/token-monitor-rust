@@ -16,8 +16,22 @@ use listener::Listener;
 const MOD_ALT: u32 = 1;
 const MOD_CONTROL: u32 = 2;
 const MOD_SHIFT: u32 = 4;
+/// Only a Mac has this one.
+const MOD_COMMAND: u32 = 8;
 
-const INVALID: &str = "Use Ctrl or Alt, optionally Shift, and a letter, number, F1–F24 (except F12), Space, Tab, or Enter.";
+/// The modifiers with their names, in the order that shortcuts are written in.
+const MODIFIERS: [(u32, &str); 4] = [
+    (MOD_COMMAND, "Cmd+"),
+    (MOD_CONTROL, "Ctrl+"),
+    (MOD_ALT, "Alt+"),
+    (MOD_SHIFT, "Shift+"),
+];
+
+const INVALID: &str = if cfg!(target_os = "macos") {
+    "Use Command, Control or Option, optionally Shift, and a letter, number, F1–F24 (except F12), Space, Tab, or Enter."
+} else {
+    "Use Ctrl or Alt, optionally Shift, and a letter, number, F1–F24 (except F12), Space, Tab, or Enter."
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Chord {
@@ -35,7 +49,7 @@ impl Chord {
         while let Some(part) = parts.next() {
             let upper = part.to_ascii_uppercase();
             if parts.peek().is_none() {
-                if modifiers & (MOD_CONTROL | MOD_ALT) == 0 {
+                if modifiers & (MOD_COMMAND | MOD_CONTROL | MOD_ALT) == 0 {
                     return Err(INVALID);
                 }
                 let key = match upper.as_str() {
@@ -59,6 +73,7 @@ impl Chord {
                 return Ok(Some(Self { modifiers, key }));
             }
             let flag = match upper.as_str() {
+                "CMD" | "COMMAND" if cfg!(target_os = "macos") => MOD_COMMAND,
                 "CTRL" | "CONTROL" => MOD_CONTROL,
                 "ALT" => MOD_ALT,
                 "SHIFT" => MOD_SHIFT,
@@ -74,11 +89,13 @@ impl Chord {
 
     fn from_key(key: Key, modifiers: Modifiers) -> Result<Option<Self>, &'static str> {
         let mut text = String::new();
-        for (pressed, label) in [
-            (modifiers.ctrl, "Ctrl+"),
-            (modifiers.alt, "Alt+"),
-            (modifiers.shift, "Shift+"),
-        ] {
+        let pressed = [
+            modifiers.mac_cmd,
+            modifiers.ctrl,
+            modifiers.alt,
+            modifiers.shift,
+        ];
+        for (pressed, (_, label)) in pressed.into_iter().zip(MODIFIERS) {
             if pressed {
                 text.push_str(label);
             }
@@ -90,11 +107,7 @@ impl Chord {
 
 impl Display for Chord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (flag, label) in [
-            (MOD_CONTROL, "Ctrl+"),
-            (MOD_ALT, "Alt+"),
-            (MOD_SHIFT, "Shift+"),
-        ] {
+        for (flag, label) in MODIFIERS {
             if self.modifiers & flag != 0 {
                 f.write_str(label)?;
             }
@@ -106,6 +119,14 @@ impl Display for Chord {
             0x70..=0x87 => write!(f, "F{}", self.key - 0x6f),
             key => write!(f, "{}", char::from(key as u8)),
         }
+    }
+}
+
+/// A shortcut with the names on the keys of this computer.
+fn on_keyboard(shortcut: String) -> String {
+    match cfg!(target_os = "macos") {
+        true => shortcut.replace("Alt+", "Option+"),
+        false => shortcut,
     }
 }
 
@@ -270,6 +291,7 @@ impl Settings {
                         return false;
                     }
                     if matches!(key, Key::Delete | Key::Backspace)
+                        && !modifiers.mac_cmd
                         && !modifiers.ctrl
                         && !modifiers.alt
                         && !modifiers.shift
@@ -301,6 +323,7 @@ impl Settings {
             &self.saved
         }
         .to_owned();
+        let value = on_keyboard(value);
         let padding = 4.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
         let width = text_width(ui, &value) + text_width(ui, phrase(ui, "Clear")) + padding;
         let buttons = |ui: &mut Ui, _| {
@@ -325,6 +348,7 @@ impl Settings {
         match status {
             Status::Text(text) => note(ui, text),
             Status::Taken(shortcut) => {
+                let shortcut = on_keyboard(shortcut);
                 let text = "Could not register {shortcut}. It may conflict with another app.";
                 note(ui, fill(ui, text, &[("shortcut", &shortcut)]));
             }

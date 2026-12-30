@@ -394,7 +394,9 @@ impl Zoom {
                 else {
                     return true;
                 };
-                if zoom.is_some() || !modifiers.ctrl || modifiers.alt || modifiers.mac_cmd {
+                let held = modifiers.ctrl && !modifiers.mac_cmd
+                    || cfg!(target_os = "macos") && modifiers.mac_cmd;
+                if zoom.is_some() || !held || modifiers.alt {
                     return true;
                 }
                 let next = match key {
