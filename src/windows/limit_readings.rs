@@ -247,6 +247,8 @@ pub(super) struct Account {
     pub(super) reset_credits: Option<u64>,
     /// When the saved resets expire, the first one first.
     pub(super) reset_ends: Vec<DateTime<Utc>>,
+    /// The address or the name in the provider's own answer. It isn't sent to a Hub.
+    pub(super) name: Option<String>,
     /// Only for a reading of another computer.
     pub(super) origin: Option<Origin>,
 }
@@ -329,6 +331,9 @@ pub(super) struct Credits {
     pub(super) left: f64,
 }
 
+/// The name of the row that says it, also in the list of usage items.
+pub(super) const SPEND: &str = "Spend";
+
 /// What was spent from a balance.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Spend {
@@ -354,24 +359,50 @@ pub(super) enum Counter {
 }
 
 impl Spend {
-    /// Its parts in the words of the details beside a reading.
-    pub(super) fn text(&self) -> Option<String> {
-        let since = self.since.map(|since| since.with_timezone(&Local));
-        let total = since.map_or("in total".into(), |since| {
-            format!("since {}", since.format("%Y-%m-%d"))
-        });
+    /// The row below a balance: its summary, and the parts for the info mark when they say
+    /// more than the summary.
+    pub(super) fn note(&self, language: Language) -> Option<Window> {
+        let amount = |value: f64| written(&self.currency, &money(value));
         let parts = [
-            (self.today, "today"),
-            (self.week, "in 7 days"),
-            (self.month, "this month"),
-            (self.total, &total),
+            ("Today", self.today),
+            ("Week", self.week),
+            ("Month", self.month),
+            ("All time", self.total),
         ];
-        let parts = parts.into_iter().filter_map(|(amount, period)| {
-            let amount = written(&self.currency, &money(amount?));
-            Some(format!("{amount} spent {period}"))
+        let parts = parts.into_iter();
+        let mut parts: Vec<_> = parts
+            .filter_map(|(period, value)| Some((period, amount(value?))))
+            .collect();
+        let main = |period: &str| matches!(period, "Today" | "Month");
+        let preferred = parts.iter().any(|(period, _)| main(period));
+        let shown = parts
+            .iter()
+            .filter(|(period, _)| !preferred || main(period));
+        let shown = shown.take(2).map(|(period, amount)| match *period {
+            "Today" => language.fill("Today {value}", &[("value", amount)]),
+            "Month" => language.fill("Month {value}", &[("value", amount)]),
+            period => format!("{} {amount}", language.phrase(period)),
         });
-        let parts: Vec<_> = parts.collect();
-        (!parts.is_empty()).then(|| parts.join(" · "))
+        let shown: Vec<_> = shown.collect();
+        if shown.is_empty() {
+            return None;
+        }
+        // An amount the app adds up itself says when that began.
+        if let Some(since) = self.since.filter(|_| self.total.is_some())
+            && let Some((_, total)) = parts.last_mut()
+        {
+            let date = since.with_timezone(&Local).format("%Y-%m-%d");
+            let since = language.fill("since {date}", &[("date", &date)]);
+            *total = format!("{total} ({since})");
+        }
+        let more = parts.len() > shown.len() || self.since.is_some();
+        let summary = shown.join(" · ");
+        let mut row = Window::named(SPEND.into(), None, None, Some(summary), None);
+        row.note_only = true;
+        let details = parts.into_iter();
+        let details = details.map(|(period, amount)| LocalDetail::Text(period, amount));
+        row.local_details = more.then(|| details.collect());
+        Some(row)
     }
 }
 
@@ -699,6 +730,17 @@ impl Window {
 
     pub(super) fn left(&self) -> Option<f64> {
         self.used.map(|used| 100.0 - used)
+    }
+
+    /// The same, with nothing left of a balance that is used up.
+    pub(super) fn left_or_empty(&self) -> Option<f64> {
+        self.left().or_else(|| {
+            let amount = match (&self.money, self.credit_balance) {
+                (Some((_, total)), _) => total.parse().ok()?,
+                (None, credits) => credits?,
+            };
+            (!self.spent && amount <= 0.0).then_some(0.0)
+        })
     }
 
     pub(super) fn shows_meter(&self) -> bool {
@@ -1656,7 +1698,7 @@ pub(super) mod tests {
 
 #[cfg(test)]
 mod foot_tests {
-    use super::Foot;
+    use super::*;
 
     #[test]
     fn the_line_below_a_bar_counts_like_the_bar() {
@@ -1676,5 +1718,64 @@ mod foot_tests {
         };
         assert_eq!(both(money("USD")), ["$80.00 / $70.00", "$0.00 / $70.00"]);
         assert_eq!(both(money("SEK"))[1], "0.00 SEK / 70.00 SEK");
+    }
+
+    #[test]
+    fn a_spend_row_sums_up_and_keeps_the_rest_for_its_mark() {
+        let row = |spend: Spend| {
+            let spend = Spend {
+                currency: "USD".into(),
+                ..spend
+            };
+            let row = spend.note(Language::English)?;
+            let details = row.local_details.iter().flat_map(|rows| rows.iter());
+            let details: Vec<_> = details.map(|row| row.text(Language::English)).collect();
+            Some((row.value(Language::English, false), details.join(", ")))
+        };
+        let (today, month) = (Some(0.42), Some(12.1));
+        let short = Spend {
+            today,
+            month,
+            ..Default::default()
+        };
+        assert_eq!(
+            row(short.clone()),
+            Some(("Today $0.42 · Month $12.10".into(), "".into()))
+        );
+        let full = Spend {
+            week: Some(5.0),
+            total: Some(40.0),
+            ..short
+        };
+        let all = "Today · $0.42, Week · $5.00, Month · $12.10, All time · $40.00";
+        assert_eq!(
+            row(full),
+            Some(("Today $0.42 · Month $12.10".into(), all.into()))
+        );
+        let total = Spend {
+            total: Some(9.0),
+            since: Some("2026-12-01T12:00:00Z".parse().unwrap()),
+            ..Default::default()
+        };
+        let since = "All time · $9.00 (since 2026-12-01)";
+        assert_eq!(row(total), Some(("All time $9.00".into(), since.into())));
+        assert_eq!(row(Spend::default()), None);
+    }
+
+    #[test]
+    fn an_empty_balance_has_nothing_left() {
+        let balance = |amount: &str| {
+            let mut window = Window::named("Balance".into(), None, None, None, None);
+            window.money = Some(("USD".into(), amount.into()));
+            window
+        };
+        assert_eq!(balance("0.00").left_or_empty(), Some(0.0));
+        assert_eq!(balance("-1.25").left_or_empty(), Some(0.0));
+        assert_eq!(balance("0.01").left_or_empty(), None);
+        let mut spent = balance("0.00");
+        spent.spent = true;
+        assert_eq!(spent.left_or_empty(), None);
+        let half = Window::named("Weekly".into(), None, Some(50.0), None, None);
+        assert_eq!(half.left_or_empty(), Some(50.0));
     }
 }

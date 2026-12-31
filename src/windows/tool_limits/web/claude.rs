@@ -215,6 +215,7 @@ fn read(
         plan: None,
         notices: Vec::new(),
         accounts,
+        name: None,
     })
 }
 
@@ -290,6 +291,8 @@ fn place(body: &Value, organization: &Value) -> Place {
                 &[&stable],
             )),
             plan: plan(organization, membership.unwrap_or(&Value::Null), account),
+            name: super::super::readings::person(field(account, &["email_address", "email"]))
+                .or_else(|| super::super::readings::person(&organization["name"])),
             ..Account::default()
         },
     }

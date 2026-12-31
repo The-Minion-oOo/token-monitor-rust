@@ -134,6 +134,8 @@ pub(super) struct Snapshot {
     pub notices: Vec<&'static str>,
     /// What is known about the accounts of the rows beside their plan.
     pub accounts: Vec<Account>,
+    /// The address or the name of the account, only for this screen.
+    pub name: Option<String>,
 }
 
 impl Snapshot {
@@ -169,6 +171,7 @@ impl Snapshot {
                     accounts.push(known.cloned().unwrap_or_else(|| Account {
                         key: row.account.clone(),
                         plan,
+                        name: self.name.clone(),
                         ..Default::default()
                     }));
                     accounts.len() - 1
@@ -214,10 +217,14 @@ pub(super) fn parse(
     let (mut observed, mut spending_enabled, mut plan) = (received, None, None);
     let mut notices = Vec::new();
     let rows = match source {
-        Source::OpenCode => opencode(&body)?,
+        Source::OpenCode => {
+            plan = Some("Go".into());
+            opencode(&body)?
+        }
         Source::Factory => factory(&body, received)?,
         Source::DeepSeek => {
             spending_enabled = Some(body["is_available"].as_bool().ok_or(Error::Invalid)?);
+            plan = Some(PAY_AS_YOU_GO.into());
             deepseek(&body)?
         }
         Source::MimoBalance => {
@@ -230,35 +237,24 @@ pub(super) fn parse(
         Source::MiniMaxBalanceCn => minimax_balance(&body, "CNY")?,
         Source::Kimi => coding::kimi(&body)?,
         Source::Cline => coding::cline(&body)?,
-        Source::ZaiGlobal | Source::ZaiChina => coding::glm(&body)?,
-        Source::ZaiTeam => {
-            let fields = [
-                "planName",
-                "plan_name",
-                "packageName",
-                "package_name",
-                "plan",
-                "plan_type",
-                "planType",
-                "level",
-            ];
-            plan = fields
-                .into_iter()
-                .find_map(|key| body["data"][key].as_str().and_then(plan_name))
-                .map(|name| {
-                    name.split_whitespace()
-                        .map(|word| match word.to_ascii_lowercase().as_str() {
-                            "glm" => "GLM",
-                            "zai" | "z.ai" => "Z.ai",
-                            _ => word,
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .or_else(|| Some("Team".into()));
+        Source::ZaiGlobal | Source::ZaiChina => {
+            plan = zai_plan(&body);
             coding::glm(&body)?
         }
-        Source::OpenRouterKey => cloud::openrouter_key(&body, received)?,
+        Source::ZaiTeam => {
+            plan = zai_plan(&body).or_else(|| Some("Team".into()));
+            coding::glm(&body)?
+        }
+        Source::OpenRouterKey => {
+            let key = &body["data"];
+            plan = match (&key["is_management_key"], &key["is_free_tier"]) {
+                (Value::Bool(true), _) => Some("Management".into()),
+                (_, Value::Bool(true)) => Some("Free".into()),
+                (_, Value::Bool(false)) => Some(PAY_AS_YOU_GO.into()),
+                _ => None,
+            };
+            cloud::openrouter_key(&body, received)?
+        }
         Source::OpenRouterCredits => cloud::openrouter_credits(&body)?,
         Source::Ollama => cloud::ollama(&body, &mut notices)?,
         Source::Ark => cloud::ark(&body, &mut notices)?,
@@ -273,6 +269,7 @@ pub(super) fn parse(
         Source::Muse => {
             let (rows, as_of) = muse(&body)?;
             observed = as_of.map_or(received, |at| at.min(received));
+            plan = body["allowance"]["tier"].as_str().and_then(plan_name);
             rows
         }
         Source::Copilot
@@ -298,6 +295,7 @@ pub(super) fn parse(
         plan,
         notices,
         accounts: Vec::new(),
+        name: None,
     })
 }
 
@@ -347,6 +345,7 @@ pub(super) fn typesafe_report(report: &str, observed: DateTime<Utc>) -> Result<S
         plan: None,
         notices: vec!["Imported from the pasted TypeSafe billing report."],
         accounts: Vec::new(),
+        name: None,
     })
 }
 
@@ -756,6 +755,31 @@ pub(super) fn reset_at(value: &Value) -> Result<Option<DateTime<Utc>>, Error> {
     positive_epoch(ms).map(Some)
 }
 
+const PAY_AS_YOU_GO: &str = "Pay-as-you-go";
+
+/// The answer about the limits names the plan in one of these fields.
+fn zai_plan(body: &Value) -> Option<String> {
+    let fields = [
+        "planName",
+        "plan_name",
+        "packageName",
+        "package_name",
+        "plan",
+        "plan_type",
+        "planType",
+        "level",
+    ];
+    let mut names = fields.iter().filter_map(|key| body["data"][key].as_str());
+    let name = names.find_map(plan_name)?;
+    let words = name.split_whitespace();
+    let words = words.map(|word| match word.to_ascii_lowercase().as_str() {
+        "glm" => "GLM",
+        "zai" | "z.ai" => "Z.ai",
+        _ => word,
+    });
+    Some(words.collect::<Vec<_>>().join(" "))
+}
+
 /// `pro_trial` as `Pro Trial`. A name from a provider is shown, so it has to be short.
 pub(super) fn plan_name(name: &str) -> Option<String> {
     let words = name.split(['_', '-', ' ']).filter(|word| !word.is_empty());
@@ -768,6 +792,13 @@ pub(super) fn plan_name(name: &str) -> Option<String> {
     let shown = !name.is_empty() && name.len() <= 80 && !has_address(&name);
     let shown = shown && !name.chars().any(char::is_control);
     shown.then_some(name)
+}
+
+/// The address or the name of an account from an answer.
+pub(super) fn person(value: &Value) -> Option<String> {
+    let name = value.as_str()?.trim();
+    let shown = !name.is_empty() && name.len() <= 254 && !name.chars().any(char::is_control);
+    shown.then(|| name.to_owned())
 }
 
 pub(super) fn label(value: &Value) -> Option<&str> {

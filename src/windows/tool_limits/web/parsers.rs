@@ -11,7 +11,7 @@ pub(super) use cursor::Cursor;
 pub(super) use deepseek::deepseek;
 pub(super) use kimi::kimi;
 pub(super) use mimo::{mimo_body, mimo_console};
-pub(super) use ollama_html::ollama;
+pub(super) use ollama_html::{ollama, ollama_name, ollama_plan};
 pub(super) use openai::openai_credits;
 pub(super) use opencode::{opencode_balance, opencode_go};
 pub(super) use workbuddy::{workbuddy, workbuddy_enterprise};
@@ -24,8 +24,8 @@ use uuid::Uuid;
 use super::{Error, workspace_id};
 use crate::windows::limit_readings::Credits;
 use crate::windows::tool_limits::readings::{
-    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, plan_name, shown, spent,
-    usd,
+    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, person, plan_name,
+    shown, spent, usd,
 };
 
 fn time(value: &Value) -> Option<DateTime<Utc>> {
@@ -428,6 +428,37 @@ pub(super) fn qoder_credits(body: &Value, team: bool) -> Result<Vec<Reading>, Er
     Ok(vec![row])
 }
 
+pub(super) fn zed_plan(body: &Value) -> Option<String> {
+    let name = body["plan"].as_str()?.trim();
+    plan_name(name.strip_prefix("token_based_").unwrap_or(name))
+}
+
+pub(super) fn hark_plan(body: &Value) -> Option<String> {
+    let plan = &body["plan"];
+    let name = match plan["id"].as_str() {
+        Some("free") => "Hark Pro",
+        Some("pro") => "Hark Pro 2",
+        Some("scale") => "Hark Pro 3",
+        Some("pro4") => "Hark Pro 4",
+        _ => plan["name"].as_str()?,
+    };
+    plan_name(name)
+}
+
+pub(super) fn command_code_plan(body: &Value) -> Option<String> {
+    let data = &body["data"];
+    let id = data["planId"].as_str().or(data["plan_id"].as_str())?;
+    let name = match id.trim().to_ascii_lowercase().as_str() {
+        "individual-go" => "Go",
+        "individual-goat" => "GOAT",
+        "individual-pro" => "Pro",
+        "individual-max" => "Max 10x",
+        "individual-ultra" => "Max 20x",
+        _ => return None,
+    };
+    Some(name.into())
+}
+
 pub(super) fn zed(body: &Value) -> Result<Vec<Reading>, Error> {
     let current = &body["current_usage"];
     if !current.is_object() {
@@ -826,7 +857,12 @@ pub(super) fn opendesign(body: &Value, id: &str) -> Result<Vec<Reading>, Error> 
     Ok(rows)
 }
 
-pub(super) fn notion_workspace(body: &Value, expected: Uuid) -> Result<Uuid, Error> {
+/// The person, and the plan of the workspace.
+pub(super) fn notion_workspace(
+    body: &Value,
+    expected: Uuid,
+) -> Result<(Uuid, Option<String>), Error> {
+    let mut plan = None;
     let map = body
         .as_object()
         .filter(|map| map.len() == 1)
@@ -850,8 +886,11 @@ pub(super) fn notion_workspace(body: &Value, expected: Uuid) -> Result<Uuid, Err
         if value["id"].as_str().and_then(workspace_id) != Some(id) {
             return Err(Error::Forbidden);
         }
+        let tier = value["subscription_tier"].as_str().unwrap_or_default();
+        let tier = tier.to_ascii_lowercase();
+        plan = plan_name(&tier).filter(|_| matches!(tier.as_str(), "business" | "enterprise"));
     }
-    Ok(user)
+    Ok((user, plan))
 }
 
 pub(super) fn notion(body: &Value, now: DateTime<Utc>) -> Result<Vec<Reading>, Error> {
@@ -926,4 +965,46 @@ pub(super) fn notion(body: &Value, now: DateTime<Utc>) -> Result<Vec<Reading>, E
         )?);
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_answer_about_the_limits_names_the_plan() {
+        let named = |plan: Option<String>| plan.unwrap_or_default();
+        let hark = |plan: Value| named(hark_plan(&json!({ "plan": plan })));
+        assert_eq!(hark(json!({"id": "scale", "name": "Scale"})), "Hark Pro 3");
+        assert_eq!(hark(json!({"id": "new", "name": "Hark Max"})), "Hark Max");
+        let zed = |plan: &str| named(zed_plan(&json!({ "plan": plan })));
+        assert_eq!(zed("token_based_zed_pro"), "Zed Pro");
+        assert_eq!(zed("someone@example.com"), "");
+        let code = |id: &str| named(command_code_plan(&json!({"data": {"planId": id}})));
+        assert_eq!(code("individual-max"), "Max 10x");
+        assert_eq!(code("something-new"), "");
+        let head = "<p id=\"header-email\" class=\"x\"> Ada@Example.com </p>";
+        assert_eq!(named(ollama_name(head)), "ada@example.com");
+        let page = |html: &str| named(ollama_plan(html));
+        let badge = "<span>Included usage</span >\n <span class=\"badge\">pro</span>";
+        assert_eq!(page(badge), "Pro");
+        assert_eq!(page("<h2>Usage credits <span>max</span></h2>"), "Max");
+        assert_eq!(page("<p>Included usage resets soon</p>"), "");
+    }
+
+    #[test]
+    fn a_workspace_of_notion_names_its_plan() {
+        let id = |last: u8| format!("00000000-0000-4000-8000-0000000000{last:02}");
+        let (user, space) = (id(1), id(2));
+        let plan = |tier: &str| {
+            let body = json!({&user: {
+                "notion_user": {&user: {"value": {"id": user}}},
+                "space": {&space: {"value": {"id": space, "subscription_tier": tier}}},
+            }});
+            notion_workspace(&body, space.parse().unwrap()).unwrap().1
+        };
+        assert_eq!(plan("Business").as_deref(), Some("Business"));
+        assert_eq!(plan("free"), None);
+    }
 }

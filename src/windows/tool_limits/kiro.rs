@@ -1,11 +1,10 @@
-use crate::windows::limit_readings::Foot;
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 
 use super::{
     Error, MAX_KEY_LENGTH, cli,
-    readings::{Amount, Reading, Snapshot, meter},
+    readings::{Amount, Reading, Snapshot, meter, plan_name},
 };
-use crate::windows::limit_readings::End;
+use crate::windows::limit_readings::{End, Foot};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -114,7 +113,7 @@ pub(super) fn import(report: &str, observed: DateTime<Utc>) -> Result<Snapshot, 
     {
         return Err(Error::KiroReport);
     }
-    let mut heading = false;
+    let (mut heading, mut plan) = (false, None);
     let mut credits = None;
     let mut reset_text = None;
     for raw in report.lines() {
@@ -127,6 +126,10 @@ pub(super) fn import(report: &str, observed: DateTime<Utc>) -> Result<Snapshot, 
                     .is_some_and(|part| part.trim_start().starts_with("KIRO ")));
         if plan_header && std::mem::replace(&mut heading, true) {
             return Err(Error::KiroReport);
+        }
+        if plan_header && let Some((_, name)) = line.rsplit_once("KIRO ") {
+            let name = name.split(['┃', '│', '|']).next().unwrap_or_default();
+            plan = plan_name(&name.trim().to_lowercase());
         }
         let credit_line = line.split_once('(').filter(|(prefix, body)| {
             matches!(prefix.trim(), "" | "Credits") && body.contains(" covered in plan)")
@@ -184,9 +187,10 @@ pub(super) fn import(report: &str, observed: DateTime<Utc>) -> Result<Snapshot, 
         rows: rows.into_iter().flatten().collect(),
         observed,
         spending_enabled: None,
-        plan: None,
+        plan,
         notices: vec!["Imported from the pasted report."],
         accounts: Vec::new(),
+        name: None,
     })
 }
 

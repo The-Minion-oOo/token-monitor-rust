@@ -1,4 +1,4 @@
-use super::readings::{Amount, Snapshot, cline_plan, identify, meter, number, spent};
+use super::readings::{Amount, Snapshot, cline_plan, identify, meter, number, person, spent};
 use super::{AccountIdentity, AccountProvider, Error, http, web};
 use chrono::{DateTime, Datelike, Local, Utc};
 use serde_json::Value;
@@ -73,6 +73,8 @@ pub(super) fn check(
         Err(error) => return Err(error),
     };
     let profile = extra_requests.then(|| read(PROFILE).ok()).flatten();
+    let name = profile.as_ref();
+    let name = name.and_then(|body| person(&body["data"]["email"]));
     let id = profile
         .filter(|body| body["success"] != false)
         .and_then(|body| web::verified_provider_id(&body["data"]["id"]));
@@ -109,6 +111,7 @@ pub(super) fn check(
         plan: None,
         notices: Vec::new(),
         accounts: Vec::new(),
+        name,
     })
 }
 

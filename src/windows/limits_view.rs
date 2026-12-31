@@ -18,7 +18,7 @@ use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_providers::{CODEX, Entry, Place, Providers};
 use super::limit_readings::{
-    self, Credits, End, Kind, Provider, Quota, Spend, State, Status, Window, reading,
+    self, Credits, End, Kind, Provider, Quota, SPEND, State, Status, Window, reading,
 };
 use super::limit_settings::{self, QuotaHistory};
 use super::reset_forecast;
@@ -388,6 +388,7 @@ pub(super) fn ordered_accounts(
                 identify(state.account, key.and_then(|account| account.key.as_ref()));
             let origin = key.and_then(|account| account.origin.as_ref());
             let name = name.or_else(|| origin?.name.clone());
+            let name = name.or_else(|| key?.name.clone());
             let account = Account {
                 provider: state.provider,
                 status: state.status,
@@ -1149,7 +1150,14 @@ fn window_title(
 /// The meters, two on a line. A balance and the odd one at the end take the whole width.
 fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     let colors = [limit_color(ui, account.provider), name_color(ui, account)];
-    let windows = account.windows();
+    let mut windows = account.windows();
+    // What was spent has a row of its own below its balance.
+    for at in (0..windows.len()).rev() {
+        let spend = windows[at].spend.as_ref();
+        if let Some(note) = spend.and_then(|spend| spend.note(language(ui))) {
+            windows.insert(at + 1, note);
+        }
+    }
     let top = ui.cursor().min;
     let area = Rect::from_min_size(top, vec2(ui.available_width(), 0.0));
     let info = if account.provider.id() == "antigravity" {
@@ -1230,7 +1238,12 @@ fn window_rows<'a>(
             ui.add_space(10.0);
         }
         let resets = window.reset.is_some() || next.is_some_and(|next| next.reset.is_some());
-        let rect = line(ui, if resets { 41.0 } else { 25.0 });
+        let height = match resets {
+            _ if window.note_only && window.label == SPEND => 14.0,
+            true => 41.0,
+            false => 25.0,
+        };
+        let rect = line(ui, height);
         let width = if next.is_some() {
             (rect.width() - gap) / 2.0
         } else {
@@ -1253,8 +1266,7 @@ fn window_rows<'a>(
             let card = limit_settings::history_card(ui.ctx()) == QuotaHistory::Hover;
             let detail = window.detail.as_ref();
             let detail = detail.filter(|_| !(card && window.used.is_some()));
-            let spend = window.spend.as_ref().and_then(Spend::text);
-            if detail.is_some() || spend.is_some() {
+            if let Some(detail) = detail {
                 let id = ui.scope_id().with(("window", &window.label, window.owner));
                 let hit = if window.local_details.is_some() {
                     rect.with_max_x(rect.right() - 16.0)
@@ -1263,9 +1275,7 @@ fn window_rows<'a>(
                 };
                 let response = ui.interact(hit, id, Sense::hover());
                 response.on_hover_ui(|ui| {
-                    for text in spend.iter().chain(detail) {
-                        ui.label(language(ui).refill(&DETAILS, text));
-                    }
+                    ui.label(language(ui).refill(&DETAILS, detail));
                 });
             }
         }
@@ -1402,7 +1412,7 @@ fn value_now(language: Language, window: &Window, show_used: bool, now: DateTime
 
 /// What a reading says beside its percentage. The first one that fits counts, so the longer
 /// ones come first.
-const DETAILS: [&str; 20] = [
+const DETAILS: [&str; 15] = [
     "{used} of {total} credits used",
     "{count} credits used",
     "{used} of {total} requests used",
@@ -1413,11 +1423,6 @@ const DETAILS: [&str; 20] = [
     "{amount} remaining of {total}",
     "{amount} remaining",
     "{share}% of {total}",
-    "{amount} spent today",
-    "{amount} spent in 7 days",
-    "{amount} spent this month",
-    "{amount} spent in total",
-    "{amount} spent since {date}",
     "{used} of {total} used",
     "{amount} used",
     "Key expires {time}",
@@ -1462,11 +1467,14 @@ fn ghost(ui: &mut Ui) {
     }
 }
 
-/// Accounts with the least left first. One without a percentage counts as full.
+/// Accounts with the least left first. An empty balance has nothing left, and any other reading
+/// without a percentage counts as full.
 fn by_remaining(a: &Account, b: &Account) -> Ordering {
     let left = |account: &Account| {
         let windows = account.quota.iter().flat_map(|quota| &quota.windows);
-        windows.filter_map(Window::left).fold(100.0, f64::min)
+        windows
+            .filter_map(Window::left_or_empty)
+            .fold(100.0, f64::min)
     };
     left(a).total_cmp(&left(b))
 }

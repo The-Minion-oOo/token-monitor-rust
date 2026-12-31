@@ -1130,8 +1130,9 @@ fn check(source: Source, credential: &Credential, cancel: &AtomicBool) -> Result
     }
     if source == Source::Antigravity {
         let mut snapshot = readings::parse(source, &cli::check(source, cancel)?, Utc::now())?;
-        let account = cli::antigravity_account(cancel);
-        snapshot.rows = readings::identify(snapshot.rows, account);
+        let account = cli::antigravity_account(cancel).unzip();
+        snapshot.name = account.1;
+        snapshot.rows = readings::identify(snapshot.rows, account.0);
         return Ok(snapshot);
     }
     check_api_with(source, credential, cancel, |host, route, headers| {
@@ -1430,6 +1431,7 @@ fn check_api_with(
                         plan: None,
                         notices: Vec::new(),
                         accounts: Vec::new(),
+                        name: None,
                     });
                 }
             }

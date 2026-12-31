@@ -107,7 +107,7 @@ fn the_limits_meter_draws_only_the_funds_that_remain() {
         let reset = ended.then(|| Utc::now() - TimeDelta::seconds(10));
         let mut balance = Window::named("Balance".into(), None, None, None, reset);
         balance.money = Some(("USD".into(), amount.into()));
-        balance.spend = Some(Spend {
+        balance.spend = Some(limit_readings::Spend {
             currency: "USD".into(),
             month: Some(6.0),
             ..Default::default()
@@ -227,10 +227,6 @@ fn details_follow_the_language_and_other_texts_stay() {
         (
             "12.5% of $20 · $17.50 remaining",
             "12.5% de $20 · $17.50 restantes",
-        ),
-        (
-            "¥3.00 spent this month · ¥9.00 spent in total",
-            "¥3.00 gastados este mes · ¥9.00 gastados en total",
         ),
         ("Monthly tool allowance", "Cuota mensual de herramientas"),
         ("Kimi 12% · Code 3%", "Kimi 12% · Code 3%"),

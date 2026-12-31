@@ -536,6 +536,7 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
         credits: None,
         reset_credits: row["resetCredits"]["availableCount"].as_u64(),
         reset_ends: reset_ends(&row["resetCredits"]),
+        name: None,
         origin: None,
     };
     let mut windows = Vec::new();

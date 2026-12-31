@@ -142,7 +142,7 @@ pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Erro
 }
 
 /// The Google account `agy` is signed in to. Its usage report doesn't say.
-pub(super) fn antigravity_account(cancel: &AtomicBool) -> Option<AccountIdentity> {
+pub(super) fn antigravity_account(cancel: &AtomicBool) -> Option<(AccountIdentity, String)> {
     let exe = executable("agy")?;
     antigravity_account_with(|args, seconds| {
         let mut command = command(&exe, &["AGY_"]).ok()?;
@@ -162,7 +162,7 @@ pub(super) fn antigravity_account(cancel: &AtomicBool) -> Option<AccountIdentity
 /// A version without `--status` would start a sign-in instead, so its help is read first.
 fn antigravity_account_with(
     mut run: impl FnMut(&[&str], u64) -> Option<String>,
-) -> Option<AccountIdentity> {
+) -> Option<(AccountIdentity, String)> {
     let help = run(&["help", "login"], 3)?;
     let mut flags = help
         .lines()
@@ -178,7 +178,10 @@ fn antigravity_account_with(
     let (name, domain) = email.split_once('@')?;
     let whole = !name.is_empty() && !domain.is_empty() && !domain.contains('@');
     let plain = whole && email.len() <= 254 && !email.contains(char::is_whitespace);
-    plain.then(|| AccountIdentity::from_verified_parts(AccountProvider::Antigravity, &[email]))
+    plain.then(|| {
+        let key = AccountIdentity::from_verified_parts(AccountProvider::Antigravity, &[email]);
+        (key, email.to_owned())
+    })
 }
 
 /// Grok writes its build after the number, as in `grok 2.1.0 (1a2b3c)`.
@@ -690,7 +693,7 @@ mod tests {
             AccountProvider::Antigravity,
             &["ada@example.com"],
         );
-        assert_eq!(named, Some(expected));
+        assert_eq!(named, Some((expected, "ada@example.com".into())));
         assert_eq!(asked, ["help login", "login --status"]);
         for status in [
             "Not signed in.",

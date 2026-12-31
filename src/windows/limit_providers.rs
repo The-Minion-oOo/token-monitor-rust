@@ -4,7 +4,7 @@
 use super::codex_limits::Limits;
 use super::limit_checks::{Checks, Origin, Wanted};
 use super::limit_credentials::{Credentials, Record};
-use super::limit_readings::{State, Status};
+use super::limit_readings::{SPEND, State, Status};
 use super::limit_settings;
 use super::limits_view::{Account, list::Change};
 use super::profile_json::{self, Stored};
@@ -536,6 +536,11 @@ impl Providers {
         quota
             .windows
             .retain(|window| !hides(&window.title(Language::English, false)));
+        if quota.windows.iter().any(|window| window.spend.is_some()) && hides(SPEND) {
+            for window in &mut quota.windows {
+                window.spend = None;
+            }
+        }
         for account in &mut quota.accounts {
             if account.credits.is_some() && hides(CREDITS) {
                 account.credits = None;
@@ -562,6 +567,9 @@ impl Providers {
         for account in own {
             for window in account.quota.iter().flat_map(|quota| &quota.windows) {
                 add(window.title(Language::English, false), true, true);
+                if window.spend.is_some() {
+                    add(SPEND.into(), true, true);
+                }
             }
             let details = account.details();
             if details.is_some_and(|account| account.credits.is_some()) {
