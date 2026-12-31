@@ -1230,7 +1230,7 @@ mod standalone_tests {
     use super::*;
 
     /// Checks ages until the snapshot is as expected. A running Hub can get there first with its own
-    /// check.
+    /// check. A hosted computer can stand still for minutes in between.
     pub(super) async fn check_ages_until(
         latest: watch::Sender<LatestSnapshot>,
         uploads: Arc<Mutex<uploads::Uploads>>,
@@ -1246,7 +1246,7 @@ mod standalone_tests {
         };
         tokio::select! {
             _ = update_staleness(state) => {},
-            change = tokio::time::timeout(Duration::from_secs(120), changes.wait_for(expected)) => {
+            change = tokio::time::timeout(Duration::from_secs(600), changes.wait_for(expected)) => {
                 change.unwrap().unwrap();
             }
         }

@@ -78,13 +78,21 @@ fn this_computer_can_be_read() {
     let first = sampler.sample(true);
     assert_eq!(first.cpu, None);
     sampler.processes();
-    let until = Instant::now() + std::time::Duration::from_millis(400);
+    let end = Instant::now() + std::time::Duration::from_secs(60);
     let mut work = 0_u64;
-    while Instant::now() < until {
-        work = work.wrapping_mul(31).wrapping_add(7);
-    }
-    let second = sampler.sample(false);
-    assert!(work != 1 && second.cpu.is_some_and(|cpu| cpu > 0.0 && cpu <= 100.0));
+    let second = loop {
+        let until = Instant::now() + std::time::Duration::from_millis(400);
+        while Instant::now() < until {
+            work = work.wrapping_mul(31).wrapping_add(7);
+        }
+        let reading = sampler.sample(false);
+        // A hosted computer can stand still, and then nothing was counted.
+        if reading.cpu.is_some_and(|cpu| cpu > 0.0) {
+            break reading;
+        }
+        assert!(Instant::now() < end, "{reading:?}");
+    };
+    assert!(work != 1 && second.cpu.is_some_and(|cpu| cpu <= 100.0));
     assert!(second.ram > 1e8 && second.ram < second.total);
     assert!(second.gpus.is_empty() && second.gpu.is_none() && second.read.is_none());
     let processes = sampler.processes();
