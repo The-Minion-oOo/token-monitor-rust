@@ -426,6 +426,12 @@ impl AndroidSync {
         LOOK_AGAIN[usize::from(open == 2)]
     }
 
+    /// Lists the networks for the page. The Hub follows what the page shows.
+    fn look_again(&mut self, hub: &mut Option<Hub>) {
+        self.refresh_addresses();
+        self.follow_networks(hub);
+    }
+
     /// Opens the Hub on the chosen networks that are there now, and closes it on all others.
     fn follow_networks(&mut self, hub: &mut Option<Hub>) {
         let Some(hub) = hub else {
@@ -878,21 +884,20 @@ impl AndroidSync {
 
     /// Where the Hub can be reached, and how a phone gets there.
     fn phone_ui(&mut self, ui: &mut Ui, hub: &mut Option<Hub>) -> bool {
+        // A network that joined since then is there without asking for it.
+        if self.listed.elapsed() > LIST_AGAIN {
+            self.look_again(hub);
+        }
         let Some(running) = hub.as_ref() else {
             self.pair.close();
             return false;
         };
         let before = running.address;
-        // A network that joined since then is there without asking for it.
-        if self.listed.elapsed() > LIST_AGAIN {
-            self.refresh_addresses();
-        }
         let https = self.shared_https().to_owned();
         let reach = self.reach(running);
         if let Some(reach) = &reach {
             if self.pair.tabs_ui(ui) {
-                self.refresh_addresses();
-                self.follow_networks(hub);
+                self.look_again(hub);
             }
             // Both ways take the same room, so nothing moves when they change.
             if self.pair.needs_height(ui, reach) {
@@ -1599,7 +1604,26 @@ mod tests {
         assert_eq!(SocketAddr::from(saved.address), at(2));
         assert_eq!(*saved.secret().unwrap(), *secret);
 
-        // The router gives this computer another address.
+        // The router gives this computer another address while the page is open. The page lists
+        // the networks more often than the Hub looks at them.
+        let draw = |sync: &mut AndroidSync, hub: &mut Option<Hub>| {
+            sync.listed = Instant::now()
+                .checked_sub(LIST_AGAIN + Duration::from_secs(1))
+                .unwrap();
+            drawn(|ui| {
+                sync.ui(ui, hub);
+            });
+            assert!(!sync.poll(&ctx, hub));
+        };
+        join(vec![tailscale(), network(4, Some("home"))]);
+        draw(&mut sync, &mut hub);
+        assert_eq!(more(&hub), [at(3), at(4)]);
+        assert!(answers(4) && !answers(2));
+        join(vec![tailscale(), network(2, Some("home"))]);
+        draw(&mut sync, &mut hub);
+        assert_eq!(more(&hub), [at(2), at(3)]);
+
+        // It does so without the page too.
         join(vec![tailscale(), network(4, Some("home"))]);
         look(&mut sync, &mut hub);
         assert_eq!(more(&hub), [at(3), at(4)]);

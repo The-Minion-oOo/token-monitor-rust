@@ -16,7 +16,7 @@ The code is JSON with `type`, `version`, `url` and `secret`, as in [my proposal 
 
 ### Home network and Tailscale together
 
-The Hub listens on this PC, on the address in the home network and on the Tailscale address, and on no other. The page shows for each network whether the Hub is open there. If one is missing, the other goes on, and the missing one opens once it is back. The app looks every 10 seconds while one is missing and every 30 seconds otherwise.
+The Hub listens on this PC, on the address in the home network and on the Tailscale address, and on no other. The page shows for each network whether the Hub is open there. If one is missing, the other goes on, and the missing one opens once it is back. The app looks every 10 seconds while one is missing or the page is open, and every 30 seconds otherwise.
 
 When the router gives this computer another address, the Hub follows on Windows and Linux. It recognizes the home network by the hardware address of its router, of which it saves a hash. In any other network, such as a café, it stays closed until I choose **Use this network**. If the system didn't know the router when I allowed the phone, and always on macOS, the Hub stays with the address it had and doesn't follow.
 
