@@ -178,7 +178,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"
-windows-numerics = "0.3"
+windows-numerics = "0.101"
 zstd = { version = "0.13.3", default-features = false }
 zeroize = "1.9"
 resvg = { version = "0.50", default-features = false }
