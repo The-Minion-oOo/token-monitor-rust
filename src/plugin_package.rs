@@ -544,7 +544,7 @@ fn quota_alert_settings(
 fn model_scores(id: &str, files: &BTreeMap<String, String>) -> Option<String> {
     let encoded = files
         .get("snapshot.mjs")
-        .filter(|_| id == "model-intelligence")?;
+        .filter(|encoded| id == "model-intelligence" && encoded.len() <= MANIFEST_LIMIT)?;
     String::from_utf8(STANDARD.decode(encoded).ok()?).ok()
 }
 
