@@ -14,7 +14,7 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust
         run: rustup default stable
       - name: Test Hub
@@ -39,7 +39,7 @@ jobs:
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust and musl
         run: |
           rustup default stable
@@ -54,7 +54,7 @@ jobs:
           cp LICENSE target/x86_64-unknown-linux-musl/release/{token-monitor-hub,token-monitor-agent} "$RUNNER_TEMP/console/"
           cd "$RUNNER_TEMP/console"
           sha256sum token-monitor-hub token-monitor-agent > SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-musl-console
           path: ${{ runner.temp }}/console/

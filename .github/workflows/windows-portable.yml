@@ -14,8 +14,8 @@ jobs:
   package:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Install Windows x64 Rust
@@ -50,7 +50,7 @@ jobs:
           & $scanner --version
           if ($LASTEXITCODE -ne 0) { throw 'Packaged scanner failed.' }
       - name: Check out the pinned quota alert fixture
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: Javis603/token-monitor
           ref: ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4
@@ -87,7 +87,7 @@ jobs:
         run: |
           python -B benchmarks/windows_plugin_quota_alerts.py --reference-only --reference upstream-plugin-fixtures
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x64-portable-preview
           path: |

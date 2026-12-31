@@ -34,7 +34,7 @@ jobs:
         arch: ${{ fromJSON(inputs.architecture == 'arm64' && '["arm64"]' || inputs.architecture == 'x86_64' && '["x86_64"]' || '["arm64","x86_64"]') }}
     runs-on: ${{ matrix.arch == 'x86_64' && 'macos-15-intel' || 'macos-26' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Build the WidgetKit layout fixture
@@ -96,7 +96,7 @@ jobs:
           python3 -B benchmarks/discord_presence_desktop.py \
             --exe "$RUNNER_TEMP/mac-smoke/Token Monitor Rust.app/Contents/MacOS/token-monitor-rust"
       - name: Check out the pinned plugin fixtures
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: Javis603/token-monitor
           ref: ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4
@@ -180,7 +180,7 @@ jobs:
             --javis "${apps[0]}/Contents/MacOS/$executable" --scanner "$scanner" \
             --rust-artifact "${archives[0]}" --javis-artifact "$reference/$asset" \
             --output "$RUNNER_TEMP/desktop-benchmark.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-desktop-${{ matrix.arch }}
           path: ${{ runner.temp }}/macos/
