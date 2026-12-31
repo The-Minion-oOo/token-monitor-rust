@@ -1437,7 +1437,7 @@ fn paint_history(
     let grid = palette.secondary;
     let base = |y: f32| [[0.0, y], [width as f32, y]];
     picture.line(&base(at([0.0, 0.0])[1] + scale(1.5)), 1.0, grid, 0.3);
-    if chart.cycle {
+    if chart.cycle && chart.money.is_none() {
         picture.line(&[at([0.0, 1.0]), at([1.0, 0.0])], scale(1.0), color, 0.3);
     }
     for points in &chart.lines {

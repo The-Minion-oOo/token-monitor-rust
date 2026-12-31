@@ -234,15 +234,22 @@ impl Archive {
             let spend = window.spend.as_ref()?;
             Some((label(&super::spend_key(window)?)?, spend.counter?))
         };
-        let counters: Vec<_> = quota.windows.iter().filter_map(counter).collect();
+        let mut counters: Vec<_> = quota.windows.iter().filter_map(counter).collect();
+        // Every balance has a history too, also when the provider gives its spend.
+        for (key, left) in quota.windows.iter().filter_map(super::balance) {
+            let Some(bucket) = label(&key) else { continue };
+            if counters.iter().all(|(known, _)| *known != bucket) {
+                counters.push((bucket, super::Counter::Left(left)));
+            }
+        }
         let spend_labels: BTreeMap<_, _> = quota
             .windows
             .iter()
-            .filter_map(|window| {
-                let key = super::spend_key(window)?;
-                let bucket = label(&key)?;
-                Some((bucket, key))
+            .flat_map(|window| {
+                let left = super::balance(window).map(|(key, _)| key);
+                super::spend_key(window).into_iter().chain(left)
             })
+            .filter_map(|key| Some((label(&key)?, key)))
             .collect();
         let (changed, mut samples) = add(
             &mut file.accounts,

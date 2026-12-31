@@ -854,7 +854,6 @@ pub(super) const PHRASES: &[[&str; 7]] = &[
     ["Daily", "每日", "每日", "일일", "日次", "Diária", "Diaria"],
     ["Daily Breakdown", "每日明細", "每日明细", "일별 내역", "日別明細", "Detalhamento diário", "Desglose diario"],
     ["Daily quota usage", "每日額度用量", "每日额度用量", "일일 할당량 사용량", "1日の割り当て使用量", "Uso diário da cota", "Uso diario de la cuota"],
-    ["Daily spending", "每日支出", "每日支出", "일별 지출", "日別の支出", "Gasto diário", "Gasto diario"],
     ["Daily tokens from the Token Monitor archive.", "來自 Token Monitor 封存的每日 tokens。", "来自 Token Monitor 存档的每日 tokens。", "Token Monitor 보관 파일의 일별 토큰입니다.", "Token Monitor のアーカイブから取り込んだ日別トークンです。", "Tokens diários do arquivo do Token Monitor.", "Tokens diarios del archivo de Token Monitor."],
     ["Dark", "深色", "深色", "어둡게", "ダーク", "Escuro", "Oscura"],
     ["Dashboard card", "儀表板卡片", "仪表板卡片", "대시보드 카드", "ダッシュボードカード", "Cartão do painel", "Tarjeta del panel"],

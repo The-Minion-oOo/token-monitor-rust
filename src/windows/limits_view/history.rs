@@ -5,7 +5,8 @@ use super::super::limit_settings::QuotaHistory;
 use super::{Account, DETAILS, ends, font, line};
 use crate::desktop_locale::{fill, language, phrase};
 use crate::desktop_look::{Look, bold_font};
-use crate::windows::limit_history::{Chart, DAYS, spend_days};
+use crate::windows::codex_limits::history::balance;
+use crate::windows::limit_history::{Chart, DAYS, short};
 use crate::windows::limit_readings::{End, Window};
 use crate::windows::limit_settings;
 use crate::windows::surface;
@@ -250,11 +251,7 @@ fn on_the_way(ui: &Ui, app: Rect, area: Rect, card: Rect) -> bool {
 }
 
 fn history_window(window: &Window) -> bool {
-    window.used.is_some()
-        || window
-            .spend
-            .as_ref()
-            .is_some_and(|spend| spend.counter.is_some())
+    window.used.is_some() || balance(window).is_some()
 }
 
 /// One of the windows of the account. Returns whether it was clicked.
@@ -359,47 +356,6 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
             muted(ui, &detail.text(language));
         }
     }
-    if let Some(spend) = &window.spend
-        && spend.counter.is_some()
-    {
-        let spent = spend_days(quota, window, now);
-        let peak = spent
-            .days
-            .iter()
-            .flatten()
-            .copied()
-            .fold(f64::MIN_POSITIVE, f64::max);
-        ui.add_space(8.0);
-        ui.label(phrase(ui, "Daily spending"));
-        let bars = spent
-            .days
-            .map(|day| day.map(|amount| (amount / peak) as f32));
-        let picked = ui
-            .push_id("spend-days", |ui| draw_days(ui, bars, color))
-            .inner;
-        let index = picked.unwrap_or(DAYS - 1);
-        let name = if index == DAYS - 1 {
-            phrase(ui, "Today").to_owned()
-        } else {
-            date(now - TimeDelta::days((DAYS - 1 - index) as i64))
-        };
-        let amount = spent.days[index].map_or_else(
-            || phrase(ui, "Insufficient data").to_owned(),
-            |amount| format!("{} {amount:.2}", spend.currency),
-        );
-        muted(ui, &format!("{name} · {amount}"));
-        if spent.unallocated > 0.0 {
-            let amount = format!("{} {:.2}", spend.currency, spent.unallocated);
-            muted(
-                ui,
-                &fill(
-                    ui,
-                    "Not allocated to time buckets: {amount}",
-                    &[("amount", &amount)],
-                ),
-            );
-        }
-    }
     let Some(chart) = chart else { return };
     ui.add_space(8.0);
     let trend = if chart.cycle {
@@ -440,14 +396,15 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
     ends(ui, row, 0.0, [first, last]);
     ui.add_space(8.0);
     let name = picked.map_or_else(|| phrase(ui, "Today").to_owned(), day);
-    let used = chart.days[picked.unwrap_or(DAYS - 1)].map(|used| format!("{used:.0}%"));
+    let used = chart.days[picked.unwrap_or(DAYS - 1)].map(|used| chart.amount(used));
     let used = used.unwrap_or_else(|| phrase(ui, "Insufficient data").to_owned());
     let reading = format!("{name} · {used}");
     let row = line(ui, 16.0);
     ends(ui, row, 0.0, [(&reading, &body, look.text), quiet]);
 
     let reset = window.reset.filter(|reset| *reset > now);
-    let skipped = (chart.skipped >= 0.5).then(|| format!("{:.0}%", chart.skipped));
+    let least = if chart.money.is_some() { 0.005 } else { 0.5 };
+    let skipped = (chart.skipped >= least).then(|| chart.amount(chart.skipped));
     if reset.is_none() && skipped.is_none() {
         return;
     }
@@ -490,13 +447,17 @@ fn draw_trend(
             plot.bottom() - y * plot.height(),
         )
     };
-    for (left, label) in [(1.0, "100%"), (0.5, ""), (0.0, "0%")] {
+    let (most, none) = match &chart.money {
+        Some((_, top)) => (short(*top).to_string(), "0"),
+        None => ("100%".into(), "0%"),
+    };
+    for (left, label) in [(1.0, most.as_str()), (0.5, ""), (0.0, none)] {
         let y = at([0.0, left]).y;
         paint.hline(plot.x_range(), y, Stroke::new(1.0, look.line(0.13)));
         let place = pos2(area.left(), y);
         paint.text(place, Align2::LEFT_CENTER, label, small.clone(), look.muted);
     }
-    if chart.cycle {
+    if chart.cycle && chart.money.is_none() {
         let guide = Stroke::new(1.0, look.tint(color, 0.35));
         let even = [at([0.0, 1.0]), at([1.0, 0.0])];
         paint.extend(Shape::dashed_line(&even, guide, 3.0, 4.0));
