@@ -59,7 +59,8 @@ struct Owned(Ref);
 
 impl Owned {
     fn new(object: Ref) -> Option<Self> {
-        (!object.is_null()).then_some(Self(object))
+        // Only what is there may be given back. macOS ends the app otherwise.
+        (!object.is_null()).then(|| Self(object))
     }
 
     fn text(text: &CStr) -> Option<Self> {
@@ -128,14 +129,14 @@ impl Entry {
         // SAFETY: This is an entry of the registry.
         let failed =
             unsafe { IORegistryEntryGetChildIterator(self.0, c"IOService".as_ptr(), &mut found) };
-        (failed == 0).then_some(Self(found))
+        (failed == 0).then(|| Self(found))
     }
 
     /// The next entry of a walk.
     fn next(&self) -> Option<Self> {
         // SAFETY: This is a walk.
         let next = unsafe { IOIteratorNext(self.0) };
-        (next != 0).then_some(Self(next))
+        (next != 0).then(|| Self(next))
     }
 
     fn property(&self, key: &Owned) -> Option<Owned> {
@@ -402,4 +403,18 @@ fn pid(name: &Owned) -> Option<u32> {
     }
     let text = CStr::from_bytes_until_nul(&text).ok()?.to_str().ok()?;
     text.strip_prefix("pid ")?.split_once(',')?.0.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_figure_that_is_missing_is_nothing_to_give_back() {
+        assert!(Owned::new(null()).is_none());
+        assert!(Entry(0).next().is_none());
+        let key = Owned::text(c"No device has this").unwrap();
+        let all = Entry::all(c"IOService").unwrap();
+        assert!(all.next().unwrap().property(&key).is_none());
+    }
 }

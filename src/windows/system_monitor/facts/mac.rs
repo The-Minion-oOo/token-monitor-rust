@@ -106,7 +106,8 @@ struct Owned(Ref);
 
 impl Owned {
     fn new(object: Ref) -> Option<Self> {
-        (!object.is_null()).then_some(Self(object))
+        // Only what is there may be given back. macOS ends the app otherwise.
+        (!object.is_null()).then(|| Self(object))
     }
 
     fn text(text: &CStr) -> Option<Self> {
@@ -309,7 +310,7 @@ impl Smc {
             }
             let failed = IOServiceOpen(service, mach_task_self_, 0, &mut connection);
             IOObjectRelease(service);
-            (failed == 0).then_some(Self(connection))
+            (failed == 0).then(|| Self(connection))
         }
     }
 
