@@ -1,6 +1,7 @@
 //! The date tabs every view shares.
 
-use super::footer::{menu_frame, menu_item, shaded};
+use super::footer::menu_item;
+use super::popups::menu_frame;
 use super::{Period, motion};
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{Look, pointer_last, rows::text_width};
@@ -261,32 +262,29 @@ fn range_menu(
         .gap(6.0)
         .frame(menu_frame(ui))
         .show(|ui| {
-            shaded(ui, |ui| {
-                let labels = Period::MIDDLE.map(|period| {
-                    let label = language.text(period.title());
-                    // The other languages already write these like a sentence.
-                    let (first, rest) =
-                        label.split_at(label.chars().next().map_or(0, char::len_utf8));
-                    format!("{first}{}", rest.to_lowercase())
-                });
-                let widths = labels
-                    .each_ref()
-                    .map(|label| 14.0 + text_width(ui, label).ceil());
-                let width = widths.into_iter().fold(122.0, f32::max);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let mut index = 0;
-                let items = labels.map(|label| {
-                    index += 1;
-                    menu_item(ui, width, None, &label, Period::MIDDLE[index - 1] == middle)
-                });
-                if let Some(index) = items.iter().position(egui::Response::clicked) {
-                    ui.close();
-                    tab.request_focus();
-                    return Some(Period::MIDDLE[index]);
-                }
-                menu_keys(ui, &items, focus);
-                None
-            })
+            let labels = Period::MIDDLE.map(|period| {
+                let label = language.text(period.title());
+                // The other languages already write these like a sentence.
+                let (first, rest) = label.split_at(label.chars().next().map_or(0, char::len_utf8));
+                format!("{first}{}", rest.to_lowercase())
+            });
+            let widths = labels
+                .each_ref()
+                .map(|label| 14.0 + text_width(ui, label).ceil());
+            let width = widths.into_iter().fold(122.0, f32::max);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let mut index = 0;
+            let items = labels.map(|label| {
+                index += 1;
+                menu_item(ui, width, None, &label, Period::MIDDLE[index - 1] == middle)
+            });
+            if let Some(index) = items.iter().position(egui::Response::clicked) {
+                ui.close();
+                tab.request_focus();
+                return Some(Period::MIDDLE[index]);
+            }
+            menu_keys(ui, &items, focus);
+            None
         })
         .and_then(|popup| popup.inner)
 }

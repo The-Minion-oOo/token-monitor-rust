@@ -872,6 +872,7 @@ mod tests {
                 subscribers: Arc::new(Semaphore::new(1)),
                 uploads: Arc::new(Mutex::new(Uploads::default())),
                 upload_slots: slots(),
+                systems: Default::default(),
             },
         )
     }

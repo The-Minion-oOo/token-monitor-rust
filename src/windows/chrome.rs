@@ -233,8 +233,9 @@ impl Chrome {
     }
 
     pub(super) fn taskbar_settings(&mut self, ui: &mut Ui) {
-        // Nothing asks a Linux desktop for that in a way that all of them follow.
-        if cfg!(target_os = "linux") {
+        // Wayland knows no way to ask for it.
+        #[cfg(target_os = "linux")]
+        if !super::system::uses_x11() {
             return;
         }
         let mut hidden = self.hide_taskbar;

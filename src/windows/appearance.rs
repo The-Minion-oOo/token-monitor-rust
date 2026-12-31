@@ -208,7 +208,7 @@ impl Palette {
             egui::Visuals::light()
         };
         visuals.panel_fill = self.panel;
-        visuals.window_fill = self.panel;
+        super::popups::style(&mut visuals, self.panel, self.look().line(0.22));
         // Text fields. Every other sunken area mixes its own strength from the plain color.
         visuals.extreme_bg_color = self.panel.lerp_to_gamma(self.sunken, 0.48);
         visuals.override_text_color = Some(self.text);
@@ -559,6 +559,7 @@ impl Settings {
         let system = ctx.system_theme();
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
         crate::desktop_look::follow_expand_requests(ctx);
+        super::popups::install(ctx);
         saved.apply(ctx, system);
         Self {
             path,

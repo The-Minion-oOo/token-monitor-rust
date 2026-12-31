@@ -143,6 +143,7 @@ pub(crate) const EXTERNAL_LINK: Icon =
     line("M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6");
 pub(crate) const ARROW_LEFT: Icon = line("m12 19-7-7 7-7M19 12H5");
 pub(crate) const SORT: Icon = line("m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16");
+pub(crate) const BOTH_WAYS: Icon = line("M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4");
 /// One line with an arrow at both ends.
 pub(crate) const SORT_LINE: Icon = line("M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4");
 /// The bolt of the live rate, from Basil Icons.
@@ -156,12 +157,37 @@ pub(crate) const PREVIOUS: Icon = Icon(0.0, 16.0, 1.4, "M10 3.5L5.5 8L10 12.5");
 pub(crate) const NEXT: Icon = Icon(0.0, 16.0, 1.4, "M6 3.5L10.5 8L6 12.5");
 pub(crate) const RECAP_PLAY: Icon = Icon(0.0, 16.0, 1.4, "M5.5 3.8v8.4L12 8z");
 pub(crate) const RECAP_PAUSE: Icon = Icon(0.0, 16.0, 1.4, "M6 4v8M10 4v8");
+pub(crate) const RECAP_STOP: Icon = Icon(0.0, 16.0, 1.4, "M4.8 4.8h6.4v6.4H4.8z");
+pub(crate) const RECAP_COPY: Icon = Icon(
+    0.0,
+    16.0,
+    1.4,
+    "M5.5 6.5A1.2 1.2 0 0 1 6.7 5.3h5.6a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H6.7a1.2 1.2 0 0 1-1.2-1.2zM10.5 5.3V3.9A1.2 1.2 0 0 0 9.3 2.7H3.7A1.2 1.2 0 0 0 2.5 3.9v5.6a1.2 1.2 0 0 0 1.2 1.2h1.8",
+);
+/// Two lines that cross, for how ranks went.
+pub(crate) const RANKS: Icon = Icon(
+    0.0,
+    16.0,
+    1.5,
+    "M1.5 11.5C5 11.5 5 4.5 8.5 4.5C12 4.5 11 8 14.5 8M1.5 4.5C5 4.5 5 11.5 8.5 11.5",
+);
+pub(crate) const TREND_PLAY: Icon =
+    line("M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z");
+pub(crate) const TREND_PAUSE: Icon = line(
+    "M15 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM6 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z",
+);
+pub(crate) const EXCHANGE: Icon = line("M8 3 4 7l4 4M4 7h16m-4 14 4-4-4-4m4 4H4");
 pub(crate) const REPLAY: Icon = Icon(
     0.0,
     16.0,
     1.4,
     "M12.5 8a4.5 4.5 0 1 1-1.6-3.4M11.2 2.2v2.6H8.6",
 );
+pub(crate) const SYSTEM_PAUSE: Icon = line(
+    "M15 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM6 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z",
+);
+pub(crate) const SYSTEM_PLAY: Icon =
+    line("M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z");
 // The setup's icons.
 pub(crate) const ONWARD: Icon = Icon(0.0, 14.0, 1.5, "M3.2 7h7.6M7.6 3.8L10.8 7l-3.2 3.2");
 pub(crate) const LOCK: Icon = Icon(
@@ -464,6 +490,7 @@ mod tests {
             EXTERNAL_LINK,
             ARROW_LEFT,
             SORT,
+            BOTH_WAYS,
             SEARCH,
             CHEVRON_LEFT,
             CHEVRON_RIGHT,
@@ -476,6 +503,10 @@ mod tests {
             COIN,
             POWER,
             RECAP_PAUSE,
+            RECAP_STOP,
+            SYSTEM_PAUSE,
+            SYSTEM_PLAY,
+            RECAP_COPY,
             REPLAY,
             CIRCLE,
             ARROW_UP,

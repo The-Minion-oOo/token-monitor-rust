@@ -29,6 +29,48 @@ fn read() -> (String, String) {
     windows(registry_text)
 }
 
+/// The full name of the system for its own user, with the edition and the build where there are
+/// such. This is more than a Hub hears.
+#[cfg(desktop)]
+pub(crate) fn release() -> (String, Option<String>) {
+    let (name, version) = os();
+    #[cfg(windows)]
+    {
+        // The product can still be called Windows 10 on Windows 11. Only its edition counts.
+        let product = registry_text("ProductName").unwrap_or_default();
+        let edition = edition(&product);
+        let edition = Some(edition).filter(|edition| !name.ends_with(edition.as_str()));
+        let build = registry_text("CurrentBuildNumber").map(|build| {
+            let update = registry_number("UBR");
+            update.map_or(build.clone(), |update| format!("{build}.{update}"))
+        });
+        let parts = [Some(name.clone()), edition, Some(version.clone())];
+        let parts = parts.into_iter().flatten().filter(|part| !part.is_empty());
+        (parts.collect::<Vec<_>>().join(" "), build)
+    }
+    #[cfg(not(windows))]
+    (format!("{name} {version}").trim().to_owned(), None)
+}
+
+/// What is left of "Windows 10 Pro" without the name and the version.
+#[cfg(any(windows, test))]
+fn edition(product: &str) -> String {
+    let mut words = product.split_whitespace().peekable();
+    words.next_if_eq(&"Microsoft");
+    if words.next_if_eq(&"Windows").is_some() {
+        words.next_if_eq(&"Server");
+        words.next_if(|word| word.starts_with(|first: char| first.is_ascii_digit()));
+    }
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// What the processor calls itself.
+#[cfg(windows)]
+pub(crate) fn processor() -> String {
+    let key = windows_sys::w!(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+    text_under(key, "ProcessorNameString").unwrap_or_default()
+}
+
 /// Windows 11 still calls itself Windows 10 in the registry.
 #[cfg(windows)]
 fn windows(value: impl Fn(&str) -> Option<String>) -> (String, String) {
@@ -54,7 +96,38 @@ fn windows(value: impl Fn(&str) -> Option<String>) -> (String, String) {
 }
 
 #[cfg(windows)]
+const VERSION: windows_sys::core::PCWSTR =
+    windows_sys::w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+
+#[cfg(windows)]
 fn registry_text(name: &str) -> Option<String> {
+    text_under(VERSION, name)
+}
+
+#[cfg(windows)]
+fn registry_number(name: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+    };
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let (mut number, mut bytes) = (0_u32, size_of::<u32>() as u32);
+    // SAFETY: Both names end with a zero, and there is room for the number.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            VERSION,
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut number).cast(),
+            &mut bytes,
+        )
+    };
+    (read == windows_sys::Win32::Foundation::ERROR_SUCCESS).then_some(number)
+}
+
+#[cfg(windows)]
+fn text_under(key: windows_sys::core::PCWSTR, name: &str) -> Option<String> {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
     let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
@@ -64,7 +137,7 @@ fn registry_text(name: &str) -> Option<String> {
     let read = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
-            windows_sys::w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
+            key,
             name.as_ptr(),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
@@ -183,6 +256,18 @@ mod tests {
             text("Windows Server 2025", "build 26100")
         );
         assert_eq!(named(&[]), text("Windows", ""));
+    }
+
+    #[test]
+    fn the_edition_comes_without_the_version() {
+        for (product, expected) in [
+            ("Windows 10 Pro", "Pro"),
+            ("Microsoft Windows Server 2025 Standard", "Standard"),
+            ("Windows 11", ""),
+            ("", ""),
+        ] {
+            assert_eq!(edition(product), expected);
+        }
     }
 
     #[test]

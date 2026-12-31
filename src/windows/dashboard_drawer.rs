@@ -180,6 +180,7 @@ impl Drawer {
             light: look.overlay(1.0),
             shine: [0.075, 0.025],
             radius: f32::from(corner),
+            fade: 1.0,
         };
         let modal = egui::Modal::new(id)
             .area(area)
@@ -543,6 +544,7 @@ pub(super) fn glass_hint_with<R>(
         light: look.overlay(1.0),
         shine: [0.0, 0.0],
         radius: f32::from(corner),
+        fade: 1.0,
     };
     let pane = ui.data_mut(|data| {
         let id = egui::Id::unique("glass-hint");

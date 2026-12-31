@@ -17,7 +17,13 @@ The most sessions at once and the longest run can’t be split by year afterward
 
 ## The card
 
-The last scene has a card with the picture and a few figures. Choose 4:5, 1:1 or 16:9, dark or light, and whether it shows the cost. **Save PNG** asks where to put the file, and **Copy PNG** puts the picture on the clipboard. The card never has project names, session titles or what I paid.
+The last scene has a card with the picture and a few figures. Choose 4:5, 1:1 or 16:9, dark or light, and whether it shows the cost. **Save image** asks where to put the file, and the button with the two sheets puts the picture on the clipboard. The card never has project names, session titles or what I paid.
+
+## The video
+
+**Save video** records the story as a film with the shape and the theme of the card. It draws every frame by itself, so it doesn’t matter how fast the computer is, and nothing is uploaded. A minute of film took about five seconds here and has about 75 MB. The button at the bottom stops it.
+
+Windows and macOS make an MP4 with the encoder of the system. On Linux the app uses GStreamer. It makes an MP4 where the plugins for H.264 are installed, and a WebM otherwise. Without GStreamer the app says so.
 
 ## The invitation
 
@@ -29,6 +35,6 @@ Nothing is read or worked out before the page is opened. The page reads the hist
 
 The picture only draws while something moves. It comes to rest about half a minute after the last scene or two seconds after a pause, and then it draws nothing. Leaving the page, minimizing the window or closing it frees the particles, the textures and the figures. With Windows animations off, each scene stands still from the start and playback goes from one to the next.
 
-If the graphics driver can't run the particle renderer, Recap uses a lighter 2D view. Playback, chapter changes, and **Save PNG** and **Copy PNG** still work.
+If the graphics driver can't run the particle renderer, Recap uses a lighter 2D view. Playback, chapter changes, and saving and copying the card still work.
 
 [Comparison with Javis](WINDOWS_MATCHED_PARITY.md#yearly-recap)

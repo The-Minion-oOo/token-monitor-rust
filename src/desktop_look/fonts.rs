@@ -386,11 +386,39 @@ pub(crate) fn install(ctx: &Context, translations: Option<&'static [u8]>, langua
     }
     embolden(&mut fonts);
     ctx.set_fonts(fonts);
-    let translated = translations.is_some();
+    fall_back(ctx, folder, translations.is_some(), languages, chosen);
+}
+
+/// Has other text drawn with installed fonts.
+fn fall_back(
+    ctx: &Context,
+    folder: PathBuf,
+    translated: bool,
+    languages: &[Language],
+    chosen: Arc<Chosen>,
+) {
     let fallback = Arc::new(Fallback::new(folder, languages, translated, chosen));
     ctx.set_font_providers(vec![fallback.clone()]);
     ctx.add_plugin(Order(fallback.clone()));
     ctx.with_plugin(|order: &mut Order| order.0 = fallback);
+}
+
+/// A context that draws as `from` does, for pictures outside its windows.
+pub(crate) fn copy(from: &Context) -> Context {
+    let ctx = Context::default();
+    let (data, theme) = (from.data(|data| data.clone()), from.theme());
+    let style = from.global_style();
+    ctx.data_mut(|all| *all = data);
+    ctx.set_theme(theme);
+    ctx.set_global_style(style);
+    ctx.set_fonts(from.fonts(|fonts| fonts.definitions().clone()));
+    let installed = ctx.data(|data| data.get_temp::<Installed>(chosen_id()));
+    if let Some((translations, languages)) = installed {
+        let folder = folder().unwrap_or_default();
+        let chosen = Chosen::of(&ctx);
+        fall_back(&ctx, folder, translations.is_some(), &languages, chosen);
+    }
+    ctx
 }
 
 /// Loads the Dashboard's text, which no other window needs.

@@ -26,52 +26,62 @@ use crate::windows::{
     model_settings, rate_chart,
     sessions::context_color,
     surface_facts::Facts,
+    system_monitor::{Metric, dock::CardPlot},
 };
 use chrono::{DateTime, Utc};
-use eframe::egui::{Color32, Pos2};
+use eframe::egui::{Color32, ColorImage, Pos2};
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// One row of a card.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Line {
-    pub(super) kind: Kind,
+pub(in crate::windows) struct Line {
+    pub(in crate::windows) kind: Kind,
     /// The logo in front of the text.
-    pub(super) mark: Option<Mark<'static>>,
+    pub(in crate::windows) mark: Option<Mark<'static>>,
     /// What a session does, and whether its last turn ended.
-    pub(super) state: Option<(State, bool)>,
-    pub(super) text: String,
+    pub(in crate::windows) state: Option<(State, bool)>,
+    pub(in crate::windows) text: String,
     /// What stands at the right end.
-    pub(super) value: String,
+    pub(in crate::windows) value: String,
     /// A quieter text: the cost below a total, or the share after an amount.
-    pub(super) note: String,
+    pub(in crate::windows) note: String,
     /// When the limit of a window starts again, or ends.
-    pub(super) resets: Option<(End, DateTime<Utc>)>,
+    pub(in crate::windows) resets: Option<(End, DateTime<Utc>)>,
     /// The share of a small bar before the value, in percent, and the color of both.
-    pub(super) gauge: Option<(u8, Option<Color32>)>,
-    pub(super) meter: Option<Meter>,
+    pub(in crate::windows) gauge: Option<(u8, Option<Color32>)>,
+    pub(in crate::windows) meter: Option<Meter>,
     /// What the row shows when it opens.
-    pub(super) history: Option<Chart>,
+    pub(in crate::windows) history: Option<Chart>,
     /// The recent rates, drawn in place of the row.
-    pub(super) curve: Vec<Pos2>,
+    pub(in crate::windows) curve: Vec<Pos2>,
     /// A click on the row changes the unit of the live rate.
-    pub(super) switches: bool,
+    pub(in crate::windows) switches: bool,
     /// The time that the text also names.
-    pub(super) moment: Option<Moment>,
+    pub(in crate::windows) moment: Option<Moment>,
     /// When the prompt cache runs out, whose minutes take the place of the value.
-    pub(super) cache_ends_ms: Option<i64>,
+    pub(in crate::windows) cache_ends_ms: Option<i64>,
     /// The group of sessions that a click opens.
-    pub(super) opens: Option<String>,
+    pub(in crate::windows) opens: Option<String>,
     /// The group that has to be open to show this row.
-    pub(super) within: Option<String>,
+    pub(in crate::windows) within: Option<String>,
     /// Whether Codex on this computer uses the account that this row names, or can.
-    pub(super) codex: Option<InCodex>,
+    pub(in crate::windows) codex: Option<InCodex>,
+    /// The icon of a program, in place of a logo.
+    pub(in crate::windows) icon: Option<Arc<ColorImage>>,
+    /// How busy this computer was.
+    pub(in crate::windows) plot: Option<CardPlot>,
+    /// How busy a device is, one short value for each part of it.
+    pub(in crate::windows) strip: Vec<(Metric, String)>,
+    /// Names with a value each, and the colour of the name.
+    pub(in crate::windows) pairs: Vec<(String, String, Option<Color32>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum InCodex {
+pub(in crate::windows) enum InCodex {
     Current,
     /// The button that Codex gets the account of this slot with.
     Switch(u64, Button),
@@ -79,7 +89,7 @@ pub(super) enum InCodex {
 
 /// It is written when the row is drawn, so nothing has to follow it while the card is closed.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Moment {
+pub(in crate::windows) enum Moment {
     /// When a limit was read, and whether that is too long ago.
     Read(DateTime<Utc>, bool),
     /// The last use of a session, and whether it still works.
@@ -87,7 +97,7 @@ pub(super) enum Moment {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) enum Kind {
+pub(in crate::windows) enum Kind {
     #[default]
     Plain,
     Caption,
@@ -108,17 +118,31 @@ pub(super) enum Kind {
     Rate,
     /// A dot with a name above an amount, beside another one.
     Reading,
+    /// The line of a part of the computer, with its scale and its time.
+    Plot,
+    /// Short values beside each other, each below its icon.
+    Strip,
+    /// A program with its icon, a small bar and its value.
+    Task,
+    /// One large value, or the values of two directions behind their names.
+    Amounts,
+    /// Names above their values, side by side with a line between them.
+    Stats,
+    /// A device, and at the end whether it is this one.
+    Device,
+    /// A remark in place of rows, or above them.
+    Quiet,
 }
 
 /// `left` is what remains of a quota, and `shown` the share to fill.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Meter {
-    pub(super) left: Option<f64>,
-    pub(super) shown: f64,
+pub(in crate::windows) struct Meter {
+    pub(in crate::windows) left: Option<f64>,
+    pub(in crate::windows) shown: f64,
     /// `None` takes the color of the card.
-    pub(super) color: Option<Color32>,
+    pub(in crate::windows) color: Option<Color32>,
     /// The longer windows of a quota stand back behind its session.
-    pub(super) quiet: bool,
+    pub(in crate::windows) quiet: bool,
 }
 
 impl From<String> for Line {
@@ -131,7 +155,7 @@ impl From<String> for Line {
 }
 
 impl Line {
-    pub(super) fn caption(text: String, value: String) -> Self {
+    pub(in crate::windows) fn caption(text: String, value: String) -> Self {
         Self {
             kind: Kind::Caption,
             value,
@@ -139,7 +163,7 @@ impl Line {
         }
     }
 
-    pub(super) fn section(text: String, value: String) -> Self {
+    pub(in crate::windows) fn section(text: String, value: String) -> Self {
         Self {
             kind: Kind::Section,
             ..Self::caption(text, value)
@@ -184,13 +208,20 @@ impl Line {
     }
 
     /// The whole row in one text, for the replays.
-    pub(super) fn whole(&self) -> String {
+    pub(in crate::windows) fn whole(&self) -> String {
         let (language, now) = (Language::English, Utc::now());
-        joined(&[
-            &self.label(language, now),
-            &self.end(language, now),
-            self.note.as_str(),
-        ])
+        let mut parts = vec![
+            self.label(language, now).into_owned(),
+            self.end(language, now).into_owned(),
+        ];
+        let pairs = self.pairs.iter();
+        parts.extend(pairs.map(|(name, value, _)| format!("{name} {value}").trim().to_owned()));
+        if let Some(plot) = &self.plot {
+            parts.extend([plot.most.clone(), plot.end.clone()]);
+        }
+        let strip: Vec<_> = self.strip.iter().map(|(_, value)| value.as_str()).collect();
+        parts.extend([strip.join(" "), self.note.clone()]);
+        joined(&parts)
     }
 }
 

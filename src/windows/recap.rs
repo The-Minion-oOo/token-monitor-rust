@@ -13,6 +13,7 @@ mod particles;
 mod shaders;
 mod stage;
 mod story;
+mod video;
 
 pub(super) use data::{Desk, Frame, HERE};
 pub(super) use invite::{Invite, season};

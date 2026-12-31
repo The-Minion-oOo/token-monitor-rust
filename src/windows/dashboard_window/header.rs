@@ -128,11 +128,14 @@ pub(super) fn draw(
         tab(Pane::Overview, language.text(Text::Overview)),
         tab(Pane::Trends, language.text(Text::Trends)),
         tab(Pane::Subscriptions, language.text(Text::Subscriptions)),
-        tab(Pane::Recap, language.phrase("Recap")),
     ];
+    if content.machines.is_some() {
+        tabs.push(tab(Pane::System, language.phrase("System")));
+    }
     if content.leaderboard.is_some() {
         tabs.push(tab(Pane::Leaderboard, language.text(Text::Leaderboard)));
     }
+    tabs.push(tab(Pane::Recap, language.phrase("Recap")));
     let pages = content.pages.iter();
     let pages = pages.map(|&page| tab(Pane::Plugin(page), language.phrase(page.title())));
     let pages: Vec<_> = pages.collect();
@@ -162,7 +165,8 @@ pub(super) fn draw(
                 f32::INFINITY,
                 egui::TextStyle::Body,
             );
-        (text.size().x + 2.0 * ui.spacing().button_padding.x + 2.0)
+        // With the icon, the arrow and the room at both ends.
+        (text.size().x + 50.0)
             .ceil()
             .clamp(60.0, if narrow { 132.0 } else { 240.0 })
             .min((ui.available_width() - 350.0).max(60.0))

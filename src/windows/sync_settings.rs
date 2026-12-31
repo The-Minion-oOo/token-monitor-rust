@@ -242,6 +242,8 @@ impl TrayApp {
         if started || renamed {
             self.publish_hub();
         }
+        let (hub, device) = self.monitor_hub();
+        let target = hub.map(|hub| super::system_monitor::target(&hub, &device));
         let mut host = self
             .android_sync
             .as_mut()
@@ -270,6 +272,7 @@ impl TrayApp {
             if client {
                 self.hub_receiver.this_device_ui(ui);
             }
+            self.monitor_settings.share_ui(ui, target.as_deref());
             change = self.hub_receiver.additional_ui(
                 ui,
                 &mut self.model_settings,

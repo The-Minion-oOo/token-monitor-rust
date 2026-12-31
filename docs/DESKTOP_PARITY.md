@@ -1,6 +1,6 @@
 # Desktop parity with Token Monitor
 
-I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The releases up to v0.116.0 have [their own list](PARITY_CHECKLIST.md#javis-v01090-to-v01160). The links below lead to the tested workflows and their remaining checks. The [project checklist](PARITY_CHECKLIST.md) tracks each development step and the separate Windows visual pass. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0)
+I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The releases up to v0.117.0 have [their own list](PARITY_CHECKLIST.md#javis-v01090-to-v01170). The links below lead to the tested workflows and their remaining checks. The [project checklist](PARITY_CHECKLIST.md) tracks each development step and the separate Windows visual pass. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0)
 
 ## Verified workflows
 
@@ -20,7 +20,7 @@ I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The rele
 
 macOS and Linux have the app of Windows now: the same window, pages, setup, tray, Edge Dock, floating bubble and settings, from the same code. The smaller apps that came before are gone, and their profiles are taken over. I tested both with generated data on hosted computers. A Mac and a Linux computer on a desk still have to follow.
 
-These parts differ from Javis v0.116.0 on a Mac:
+These parts differ from Javis v0.117.0 on a Mac:
 
 - The Notch Panel shows running and waiting Codex sessions and today’s tokens. Javis’s panel has pages, limits, gestures and more settings.
 - The window background is the frosted glass of macOS or transparent. Liquid Glass of macOS 26 is missing.
@@ -114,7 +114,7 @@ The Intel and Apple silicon package replays render the small, medium, and large 
 | --- | --- |
 | 11.11 and 11.13–11.15 | Real provider accounts, remaining sign-in methods, WSL layouts and databases, and other host paths. [Tool quotas #104](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104) · [Web quotas #108](https://github.com/The-Minion-oOo/token-monitor-rust/issues/108) · [WSL #110](https://github.com/The-Minion-oOo/token-monitor-rust/issues/110) · [Provider acceptance #112](https://github.com/The-Minion-oOo/token-monitor-rust/issues/112) |
 | 12.7 | Matching and ordering for the remaining shared quota cards. [Shared settings #126](https://github.com/The-Minion-oOo/token-monitor-rust/issues/126) |
-| Newer releases | Cursor sync, ChatGPT and Codex cloud tasks with real accounts, pairing through a real HTTPS proxy, the Edge Dock on several displays, windows at 125% to 175%, and matched captures. [List by release](PARITY_CHECKLIST.md#javis-v01090-to-v01160) |
+| Newer releases | Cursor sync, ChatGPT and Codex cloud tasks with real accounts, pairing through a real HTTPS proxy, the Edge Dock on several displays, windows at 125% to 175%, and matched captures. [List by release](PARITY_CHECKLIST.md#javis-v01090-to-v01170) |
 | 13.6 | Pair and reconnect on a physical Android phone over a private route, and see the limits and subscriptions there. [Physical phone #165](https://github.com/The-Minion-oOo/token-monitor-rust/issues/165) |
 | 14.6 and 15.5 | Physical Mac VoiceOver, keyboard and pointer, sign-in, displays and fullscreen. Physical Linux FUSE launch and sign-in. [macOS #176](https://github.com/The-Minion-oOo/token-monitor-rust/issues/176) · [Linux #186](https://github.com/The-Minion-oOo/token-monitor-rust/issues/186) |
 | 16.1, 16.2 and 16.4 | WidgetKit gallery and live refresh on a signed install, actual iCloud delivery, and activity in a signed-in Discord client. [WidgetKit #188](https://github.com/The-Minion-oOo/token-monitor-rust/issues/188) · [iCloud #190](https://github.com/The-Minion-oOo/token-monitor-rust/issues/190) · [Discord #194](https://github.com/The-Minion-oOo/token-monitor-rust/issues/194) |

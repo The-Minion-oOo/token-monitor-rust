@@ -95,6 +95,56 @@ fn import(path: &Path) -> io::Result<String> {
     Ok(text)
 }
 
+/// The icon in a PNG or an SVG file, which belongs to an app of this computer.
+#[cfg(target_os = "linux")]
+pub(super) fn file_image(path: &Path) -> Option<ColorImage> {
+    let bytes = std::fs::read(path).ok()?;
+    if path.extension().is_some_and(|kind| kind == "svg") {
+        let image = draw_svg(&bytes).ok()?;
+        return Some(ColorImage::from_rgba_unmultiplied(
+            [SIZE as usize; 2],
+            &image,
+        ));
+    }
+    png_image(&bytes)
+}
+
+#[cfg(not(windows))]
+pub(super) fn png_image(bytes: &[u8]) -> Option<ColorImage> {
+    let image = read_png(bytes).ok()?;
+    Some(ColorImage::from_rgba_unmultiplied(
+        [SIZE as usize; 2],
+        &image,
+    ))
+}
+
+/// The picture in an icon file of macOS that is closest to what is shown.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn icns_picture(file: &[u8]) -> Option<&[u8]> {
+    let word = |at: usize| Some(u32::from_be_bytes(file.get(at..at + 4)?.try_into().ok()?));
+    if !file.starts_with(b"icns") {
+        return None;
+    }
+    let mut at = 8;
+    let mut found: Option<(usize, &[u8])> = None;
+    while let Some(length) = word(at + 4).filter(|length| *length >= 8) {
+        let kind = &file[at..at + 4];
+        let picture = file.get(at + 8..at + length as usize)?;
+        // 64, 128, 256, 512, 1024 and 32 pixels, in the order they are wanted.
+        let kinds: [&[u8]; 8] = [
+            b"ic12", b"ic07", b"ic13", b"ic08", b"ic14", b"ic09", b"ic10", b"ic11",
+        ];
+        if let Some(rank) = kinds.iter().position(|known| *known == kind)
+            && picture.starts_with(b"\x89PNG")
+            && found.is_none_or(|(best, _)| rank < best)
+        {
+            found = Some((rank, picture));
+        }
+        at += length as usize;
+    }
+    found.map(|(_, picture)| picture)
+}
+
 fn read_png(bytes: &[u8]) -> io::Result<RgbaImage> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err(io::ErrorKind::InvalidData.into());
@@ -182,6 +232,27 @@ mod tests {
     fn svg(shapes: &str) -> io::Result<RgbaImage> {
         let head = r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 32 16">"#;
         draw_svg(format!("{head}{shapes}</svg>").as_bytes())
+    }
+
+    #[test]
+    fn an_icon_file_of_macos_has_several_pictures() {
+        let part = |kind: &[u8; 4], data: &[u8]| {
+            [&kind[..], &(data.len() as u32 + 8).to_be_bytes(), data].concat()
+        };
+        let png = |name: &str| [b"\x89PNG", name.as_bytes()].concat();
+        let parts = [
+            part(b"TOC ", b"list"),
+            part(b"ic09", &png("512")),
+            part(b"ic07", &png("128")),
+            part(b"ic12", b"not a png"),
+            part(b"ic08", &png("256")),
+        ]
+        .concat();
+        let file = [b"icns\0\0\0\0", &parts[..]].concat();
+        assert_eq!(icns_picture(&file), Some(&png("128")[..]));
+        assert_eq!(icns_picture(b"icns\0\0\0\0"), None);
+        assert_eq!(icns_picture(&file[..file.len() - 1]), None);
+        assert_eq!(icns_picture(b"png"), None);
     }
 
     #[test]

@@ -32,7 +32,7 @@ void main() {
 ";
 /// The first pass takes the page away under the rounded shape, and the second adds the glass.
 const SHOW: &str = "
-in vec2 uv; uniform sampler2D uTex; uniform vec2 uSize; uniform vec2 uAround; uniform float uRadius; uniform vec4 uTint; uniform vec4 uLight; uniform vec2 uShine; uniform float uPass; out vec4 o;
+in vec2 uv; uniform sampler2D uTex; uniform vec2 uSize; uniform vec2 uAround; uniform float uRadius; uniform vec4 uTint; uniform vec4 uLight; uniform vec2 uShine; uniform float uPass; uniform float uFade; out vec4 o;
 void main() {
   vec2 q = abs(uv - .5) * uSize - uSize * .5 + uRadius;
   float shape = clamp(.5 - length(max(q, 0.)) + uRadius, 0., 1.);
@@ -40,7 +40,7 @@ void main() {
   vec4 glass = page * (1. - uTint.a) + uTint;
   float shine = mix(uShine.y, uShine.x, uv.y);
   glass = glass * (1. - shine) + uLight * shine;
-  o = (uPass < .5 ? vec4(1.) : glass) * shape;
+  o = (uPass < .5 ? vec4(1.) : glass) * shape * uFade;
 }
 ";
 
@@ -53,6 +53,8 @@ pub(super) struct Glass {
     pub(super) light: Color32,
     pub(super) shine: [f32; 2],
     pub(super) radius: f32,
+    /// 1 once it is all there.
+    pub(super) fade: f32,
 }
 
 struct Lens {
@@ -104,21 +106,26 @@ impl Lens {
         }
     }
 
-    /// `area` is the place on `screen` in pixels from its bottom left.
-    fn draw(
+    /// How far the copy reaches around an area, and its size, in pixels.
+    fn whole([_, _, width, height]: [i32; 4], scale: f32) -> (i32, [i32; 2]) {
+        let around = (AROUND * scale) as i32;
+        (around, [width, height].map(|side| side + 2 * around))
+    }
+
+    /// Blurs a copy of what is on `screen` now. `area` is a place on it in pixels from its bottom
+    /// left.
+    fn take(
         &mut self,
         screen: Option<glow::Framebuffer>,
         area: [i32; 4],
         scale: f32,
-        glass: Glass,
     ) -> Result<(), String> {
         let [x, y, width, height] = area;
         if width <= 0 || height <= 0 {
             return Ok(());
         }
         let shrink = BLUR * scale / SPREAD;
-        let around = (AROUND * scale) as i32;
-        let whole = [width, height].map(|side| side + 2 * around);
+        let (around, whole) = Self::whole(area, scale);
         let small = whole.map(|side| (side as f32 / shrink).ceil() as i32);
         let copies = self.copies(small)?;
         let gl = &self.gl;
@@ -158,12 +165,32 @@ impl Lens {
                 values.set("uStep", step);
                 gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             }
+        }
+        Ok(())
+    }
+
+    /// Draws the copy under the glass in the same area.
+    fn show(&self, screen: Option<glow::Framebuffer>, area: [i32; 4], scale: f32, glass: Glass) {
+        let [x, y, width, height] = area;
+        let Some([copy, _]) = &self.copies else {
+            return;
+        };
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let (around, whole) = Self::whole(area, scale);
+        let gl = &self.gl;
+        // SAFETY: As above.
+        unsafe {
+            gl.disable(glow::SCISSOR_TEST);
+            gl.bind_vertex_array(Some(self.corners));
             gl.bind_framebuffer(glow::FRAMEBUFFER, screen);
             gl.viewport(x, y, width, height);
             gl.enable(glow::BLEND);
             gl.use_program(Some(self.show));
             let values = Values(gl, self.show);
-            values.texture("uTex", 0, copies[0].0);
+            values.texture("uTex", 0, copy.texture);
+            values.set("uFade", [f64::from(glass.fade)]);
             values.set("uSize", [f64::from(width), f64::from(height)]);
             values.set(
                 "uAround",
@@ -184,7 +211,6 @@ impl Lens {
                 gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             }
         }
-        Ok(())
     }
 }
 
@@ -209,16 +235,33 @@ enum State {
     Failed,
 }
 
-/// Blurs the page behind one panel. What it keeps on the graphics card goes when this does.
+#[derive(Clone, Copy)]
+enum Step {
+    Take,
+    Show(Glass),
+}
+
+/// Blurs the page behind one panel at a time. What it keeps on the graphics card goes when this
+/// does.
 #[derive(Clone, Default)]
 pub(super) struct Pane(Arc<Mutex<State>>);
 
 impl Pane {
     /// `glass` over the page in `rect`, or `None` once the graphics card has failed to draw it.
     pub(super) fn paint(&self, ctx: &Context, rect: Rect, glass: Glass) -> Option<Shape> {
+        let steps = self.around(ctx, rect, glass)?;
+        Some(Shape::Vec(steps.into()))
+    }
+
+    /// The same in two steps, for a shadow that goes between them. The first draws nothing.
+    pub(super) fn around(&self, ctx: &Context, rect: Rect, glass: Glass) -> Option<[Shape; 2]> {
         if matches!(*self.0.lock(), State::Failed) {
             return None;
         }
+        Some([Step::Take, Step::Show(glass)].map(|step| self.step(ctx, rect, step)))
+    }
+
+    fn step(&self, ctx: &Context, rect: Rect, step: Step) -> Shape {
         let (state, ctx) = (Arc::clone(&self.0), ctx.clone());
         let draw = CallbackFn::new(move |info, painter| {
             let mut state = state.lock();
@@ -231,8 +274,11 @@ impl Pane {
             if let State::Ready(lens) = &mut *state {
                 let at = info.viewport_in_pixels();
                 let at = [at.left_px, at.from_bottom_px, at.width_px, at.height_px];
-                if lens.draw(screen, at, info.pixels_per_point, glass).is_err() {
-                    *state = State::Failed;
+                let scale = info.pixels_per_point;
+                match step {
+                    Step::Take if lens.take(screen, at, scale).is_err() => *state = State::Failed,
+                    Step::Take => {}
+                    Step::Show(glass) => lens.show(screen, at, scale, glass),
                 }
             }
             if matches!(*state, State::Failed) {
@@ -241,9 +287,9 @@ impl Pane {
             // SAFETY: As above.
             unsafe { gl.bind_framebuffer(glow::FRAMEBUFFER, screen) };
         });
-        Some(Shape::Callback(PaintCallback {
+        Shape::Callback(PaintCallback {
             rect,
             callback: Arc::new(draw),
-        }))
+        })
     }
 }

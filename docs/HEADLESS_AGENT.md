@@ -20,8 +20,6 @@ Setup asks for the language first and goes on in it. Then it asks what this comp
 
 I choose the role, who can connect and the secret with ↑ and ↓, or with the number of a choice, and then Enter. `setup --plain` asks for the numbers line by line instead. Setup does that by itself in a terminal that is too small or can’t draw the choices, and on Windows while a screen reader runs. On Linux and macOS, use `--plain` with a screen reader.
 
-I choose the role, who can connect and the secret with ↑ and ↓, or with the number of a choice, and then Enter. `setup --plain` asks for the numbers line by line instead. Setup does that by itself in a terminal that is too small or can’t draw the choices, and on Windows while a screen reader runs. On Linux and macOS, use `--plain` with a screen reader.
-
 | Role | What it does |
 | --- | --- |
 | Agent | Sends the usage of this computer to a Hub |
@@ -106,9 +104,9 @@ The code for this comes with the desktop part, so the agent has it on Windows an
 
 The agent downloads no prices. If the desktop app is on this computer, it copies the price lists that **Refresh prices** saved there under **Settings → Collection → Models and pricing**, and the rates you entered yourself, whenever the app has newer ones. If your rates are gone from the app, the agent removes its copy too. A `custom-pricing.json` that you wrote or changed in `tokscale` in the agent’s folder stays as it is. Without the app or its prices, a cost is only known where the log of the tool or Tokscale itself has it, and the rest is counted as tokens without a price. The agent of Javis downloads the lists every hour.
 
-## Prices
+## Share how busy the computer is
 
-The agent downloads no prices. If the desktop app is on this computer, it copies the price lists that **Refresh prices** saved there under **Settings → Collection → Models and pricing**, and the rates you entered yourself, whenever the app has newer ones. If your rates are gone from the app, the agent removes its copy too. A `custom-pricing.json` that you wrote or changed in `tokscale` in the agent’s folder stays as it is. Without the app or its prices, a cost is only known where the log of the tool or Tokscale itself has it, and the rest is counted as tokens without a price. The agent of Javis downloads the lists every hour.
+With `--system`, or `TOKEN_MONITOR_SYSTEM=1` in the environment as in Javis’s agent, the agent also sends the totals of the processor, memory, graphics, network and disk to the Hub. It is off by default. The names of programs are never sent. [System monitor](SYSTEM_MONITOR.md#other-computers)
 
 ## Without setup
 

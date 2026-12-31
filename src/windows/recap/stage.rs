@@ -292,6 +292,10 @@ pub(super) struct Stage {
     pub still: bool,
     /// Set by Pause: when in the picture that was.
     paused: Option<f64>,
+    /// The room above and below where the picture fades.
+    pub edge: [f64; 2],
+    /// Every frame is drawn in full, however long it takes.
+    pub steady: bool,
 }
 
 impl Stage {
@@ -318,6 +322,8 @@ impl Stage {
             spin: Spin::default(),
             still: false,
             paused: None,
+            edge: [HEADER, BAR],
+            steady: false,
         }
     }
 
@@ -413,7 +419,7 @@ impl Stage {
             light: self.light,
             ink: self.ink,
             quiet: self.quiet,
-            edge: [HEADER * 2.0 / self.size[1], BAR * 2.0 / self.size[1]],
+            edge: self.edge.map(|edge| edge * 2.0 / self.size[1]),
             gain: gain * (1.0 + flare * 0.9),
             glow: glow * (1.0 + flare),
             min_px: 1.15 * (scale * 0.8).max(1.0),
@@ -508,6 +514,9 @@ impl Stage {
     /// Sustained slow frames trade detail for motion, never the other way round. One long gap
     /// is a window that was covered; most of them long is a slow machine.
     fn weigh(&mut self, elapsed: f64) {
+        if self.steady {
+            return;
+        }
         if self.speed <= SMEAR_FROM {
             self.costs.push(elapsed);
         }

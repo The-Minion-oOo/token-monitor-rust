@@ -93,8 +93,8 @@ words! { Word;
     CacheWrite => ["Cache write", "快取寫入", "缓存写入", "캐시 쓰기", "キャッシュ書き込み", "Gravação em cache", "Escritura en caché"],
     Output => ["Output", "輸出", "输出", "출력", "出力", "Saída", "Salida"],
     // The same three where there is little room.
-    Read => ["Read", "讀取", "读取", "읽기", "読取", "Leitura", "Lectura"],
-    Write => ["Write", "寫入", "写入", "쓰기", "書込", "Gravação", "Escritura"],
+    Read => ["Read", "讀取", "读取", "읽기", "読み込み", "Leitura", "Lectura"],
+    Write => ["Write", "寫入", "写入", "쓰기", "書き込み", "Gravação", "Escritura"],
     Unknown => ["Unknown", "未知", "未知", "알 수 없음", "不明", "Desconhecido", "Desconocido"],
     Other => ["Other", "其他", "其他", "기타", "その他", "Outros", "Otros"],
     CacheHit => ["Cache hit", "快取命中率", "缓存命中率", "캐시 적중률", "キャッシュ率", "Taxa de cache", "Acierto de caché"],

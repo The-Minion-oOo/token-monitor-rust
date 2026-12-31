@@ -315,6 +315,7 @@ impl Settings {
             clients: parse_clients(&self.clients)?,
             limits: limits::parse(&self.limits).ok_or_else(|| self.problem(Text::BadLimits))?,
             limits_spend: self.limits_spend,
+            system: super::environment_system(),
             share_lifetime_history: self.history && self.share_lifetime_history,
             history: self.history,
             watch: self.watch && cfg!(desktop),

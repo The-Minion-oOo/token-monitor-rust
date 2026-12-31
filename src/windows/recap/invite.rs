@@ -10,8 +10,8 @@ use crate::recap::{MIN_ACTIVE_DAYS, Notes, YearNote};
 use crate::scanner_report::{ModelReport, Tool};
 use crate::windows::appearance::Palette;
 use crate::windows::dashboard_window::DeviceState;
-use crate::windows::footer::{menu_frame, shaded};
 use crate::windows::motion;
+use crate::windows::popups::menu_frame;
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
@@ -220,7 +220,7 @@ impl Invite {
                 // The frame keeps 4 of the 14 points around the text.
                 inside.set_width((view.width() - 32.0).min(300.0) - 8.0);
                 inside.spacing_mut().item_spacing.y = 0.0;
-                shaded(inside, |ui| {
+                let ui = inside;
                     if view.height() > 320.0 {
                         let (rect, image) =
                             ui.allocate_exact_size(vec2(ui.available_width(), 144.0), Sense::hover());
@@ -268,7 +268,6 @@ impl Invite {
                         .inner
                     })
                     .inner
-                })
             });
         let (play, later) = modal.inner;
         if play {

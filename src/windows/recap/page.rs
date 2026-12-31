@@ -9,6 +9,7 @@ use super::marks::{Core, Fades, Pin};
 use super::particles::Mask;
 use super::stage::Stage;
 use super::story::{self, Story, Told};
+use super::video::{self, Reel};
 use crate::desktop_locale::phrase;
 use crate::desktop_look::{Look, bold_font, scaled};
 use crate::desktop_ui::Compact;
@@ -147,6 +148,9 @@ pub(in crate::windows) struct Page {
     pub(super) hide_names: bool,
     pub(super) card: card::Choice,
     film: Option<Box<Film>>,
+    pub(super) video: video::Export,
+    /// Set while this page is drawn for a video, which nobody can touch.
+    pub(super) reel: Option<Reel>,
     #[cfg(test)]
     calm: bool,
 }
@@ -188,7 +192,7 @@ impl Theme {
 
 /// The story while it is on.
 pub(super) struct Film {
-    frame: Frame,
+    pub frame: Frame,
     seen_data: Arc<Data>,
     weight: [f64; 5],
     pub compact: Compact,
@@ -295,7 +299,7 @@ impl Page {
         #[cfg(test)]
         return self.calm;
         #[cfg(not(test))]
-        !crate::windows::motion::allowed()
+        !(self.reel.is_some() || crate::windows::motion::allowed())
     }
 
     pub(super) fn chapter(&self) -> Chapter {
@@ -386,9 +390,12 @@ impl Page {
             return;
         }
         self.chapter = Some(next);
-        // Playback ends where the story does.
-        if next == Chapter::Finale {
+        // Playback ends where the story does. A video shows the end for a while.
+        if next == Chapter::Finale && self.reel.is_none() {
             self.playing = false;
+        }
+        if next == Chapter::Clock && self.reel.is_some() {
+            self.seen.push(next);
         }
         if next == Chapter::Output {
             self.seen.retain(|chapter| *chapter != Chapter::Output);
@@ -457,6 +464,12 @@ impl Page {
     fn clockwork(&mut self, ui: &Ui, film: &mut Film, dt: f64) {
         let chapter = self.chapter();
         film.dwell += dt;
+        let (ask, hold) = if self.reel.is_some() {
+            (video::ASK, video::hold(chapter))
+        } else {
+            (ask(chapter), hold(chapter))
+        };
+        self.follow_reel(film, hold);
         if self.early(film) {
             let late = film.stage.view().map_or(0.0, |view| view.late);
             let seconds = film.stage.shape().map_or(5.0, |shape| shape.seconds);
@@ -466,7 +479,7 @@ impl Page {
             }
             return;
         }
-        let asks = !self.revealed() && film.dwell > ask(chapter);
+        let asks = !self.revealed() && film.dwell > ask;
         if chapter == Chapter::Output && asks {
             self.reveal(ui, film);
         } else if !self.playing {
@@ -474,15 +487,33 @@ impl Page {
             if asks {
                 self.reveal(ui, film);
             }
-        } else if film.dwell > hold(chapter) {
+        } else if film.dwell > hold {
             self.go(ui, film, self.index(film) + 1);
+        }
+    }
+
+    /// Notes how much of a video is there.
+    fn follow_reel(&mut self, film: &Film, hold: f64) {
+        let beats = film.beats(self.chapter()).len() as f64;
+        let share = if self.early(film) {
+            let late = film.stage.view().map_or(0.0, |view| view.late);
+            let seconds = film.stage.shape().map_or(5.0, |shape| shape.seconds);
+            (film.stage.time() - late) / seconds.max(0.5)
+        } else {
+            film.dwell / hold.max(0.5)
+        };
+        let told = self.index(film) as f64 + (film.beat as f64 + share.clamp(0.0, 1.0)) / beats;
+        let ends = self.chapter() == Chapter::Finale && !self.early(film) && film.dwell > hold;
+        if let Some(reel) = &mut self.reel {
+            reel.told = reel.told.max(told / film.snap.chapters.len() as f64);
+            reel.over |= ends;
         }
     }
 
     /// Makes the story out of the data, or `None` when there is nothing to tell.
     fn build(&mut self, ui: &Ui, frame: &Frame, compact: Compact, theme: Theme) -> Option<Film> {
         let data = &frame.data;
-        let snap = Snapshot::new(
+        let mut snap = Snapshot::new(
             data.history(),
             &Options {
                 today: data.key.today,
@@ -492,6 +523,11 @@ impl Page {
                 notes: &data.notes,
             },
         )?;
+        if self.reel.as_ref().is_some_and(|reel| reel.hide_cost) {
+            snap.cost = None;
+            snap.value = None;
+            snap.chapters.retain(|chapter| *chapter != Chapter::Value);
+        }
         let field = Field::new(&snap);
         let text = match snap.range {
             Range::Year(year) => year.to_string(),
@@ -499,6 +535,10 @@ impl Page {
         };
         let mut stage = Stage::new();
         stage.set_field(field.seed.clone());
+        if self.reel.is_some() {
+            stage.edge = video::STAGE_EDGE;
+            stage.steady = true;
+        }
         Some(Film {
             frame: frame.clone(),
             seen_data: Arc::clone(data),
@@ -576,7 +616,8 @@ impl Page {
 
     /// Follows the data, the settings and the size of the window.
     fn follow(&mut self, ui: &Ui, frame: &Frame, size: [f64; 2]) {
-        let (compact, theme) = (detail_tokens::compact(ui), Theme::of(ui));
+        let compact = detail_tokens::compact(ui);
+        let theme = (self.reel.as_ref()).map_or_else(|| Theme::of(ui), |reel| reel.theme);
         let current = self.film.as_deref().is_some_and(|film| {
             film.frame.data.key.scope == frame.data.key.scope
                 && film.frame.data.key.today == frame.data.key.today
@@ -634,7 +675,11 @@ impl Page {
     /// Draws the page. The picture goes to `back`, behind all of the window.
     pub(in crate::windows) fn show(&mut self, ui: &mut Ui, frame: &Frame, back: ShapeIdx) {
         let window = ui.ctx().viewport_rect();
-        let side = 22.0 + (window.width() - 1380.0).max(0.0) * 0.5;
+        let side = if self.reel.is_some() {
+            video::SIDE
+        } else {
+            22.0 + (window.width() - 1380.0).max(0.0) * 0.5
+        };
         let mut stage = window;
         stage.min.y = ui.available_rect_before_wrap().top();
         self.follow(ui, frame, [window.width(), window.height()].map(f64::from));
@@ -676,7 +721,7 @@ impl Page {
                 ui.painter().set(back, picture);
             }
             let mut export = std::mem::take(&mut film.export);
-            if self.chapter() == Chapter::Finale {
+            if self.chapter() == Chapter::Finale && self.reel.is_none() {
                 export.follow(ui, self.card, &film_of(&film, self));
             }
             film.export = export;
@@ -704,12 +749,21 @@ impl Page {
             return Vec::new();
         };
         let mut below = area;
-        below.max.y -= CAPTION;
+        let (under, over) = if self.reel.is_some() {
+            (video::CAPTION, video::TOP)
+        } else {
+            (CAPTION, 4.0)
+        };
+        below.max.y -= under;
         self.caption(ui, film, below);
-        let plates = super::marks::draw(ui, film, &view, area.top() + 4.0);
+        let plates = super::marks::draw(ui, film, &view, area.top() + over);
         self.draw_core(ui, film, &view);
-        super::marks::draw_day(ui, film, self.hide_names, &view);
-        self.draw_bar(ui, film, area);
+        if self.reel.is_some() {
+            video::draw_brand(ui, film.theme.quiet, area);
+        } else {
+            super::marks::draw_day(ui, film, self.hide_names, &view);
+            self.draw_bar(ui, film, area);
+        }
         plates
     }
 

@@ -17,7 +17,7 @@ use crate::windows::codex_limits::account_switch::Button;
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
-    composition::draw::{Picture, logo, refresh},
+    composition::draw::{Picture, logo, named, refresh},
     emit_benchmark,
     limit_history::{Chart, DAYS},
     limit_readings::Provider,
@@ -29,9 +29,10 @@ use crate::windows::{
         displays, fill, focus, follow_pointer, fullscreen, is_none, is_shown, kill_timer, px,
         raise, rect, release_pointer, seen, set_timer, text,
     },
+    system_monitor::{Metric, dock::CardPlot},
 };
 use chrono::Utc;
-use eframe::egui::{Color32, Pos2};
+use eframe::egui::{Color32, ColorImage, Pos2};
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -1254,6 +1255,109 @@ fn ring(
     picture
 }
 
+/// The mark of a part of the computer inside a ring of how busy it is, or the one of all devices.
+fn system_mark(
+    side: i32,
+    (metric, share): (Option<Metric>, Option<f64>),
+    palette: Palette,
+) -> Picture {
+    let mut picture = Picture::new(side, side);
+    let scale = side as f32 / 42.0;
+    let Some(metric) = metric else {
+        let mark = named("system-fleet", side, palette.text, palette);
+        picture.put(&mark, 0, 0);
+        return picture;
+    };
+    let (center, ink) = ([side as f32 / 2.0; 2], metric.dock_ink());
+    picture.arc(center, 18.5 * scale, 1.0, 4.0 * scale, (ink, 0.2));
+    if let Some(share) = share.filter(|share| *share > 0.0) {
+        let share = share as f32 / 100.0;
+        picture.arc(center, 18.5 * scale, share, 4.0 * scale, (ink, 1.0));
+    }
+    let size = (17.0 * scale).round() as i32;
+    let mark = named(metric.logo(), size, palette.text, palette);
+    picture.put(&mark, (side - size) / 2, (side - size) / 2);
+    picture
+}
+
+/// The line of a part of the computer, with the room under it and four quiet rules.
+fn paint_plot(dc: HDC, area: RECT, plot: &CardPlot, unit: f32, palette: Palette) {
+    // The rules are as fine as the picture is small.
+    let mut picture = Picture::new(area.right - area.left, area.bottom - area.top);
+    let [width, height] = [picture.width as f32, picture.height as f32];
+    let edge = [width * 5.0 / 560.0, height * 5.0 / 150.0];
+    let inside = [width - 2.0 * edge[0], height - 2.0 * edge[1]];
+    let place = |[x, y]: [f32; 2]| [edge[0] + x * inside[0], edge[1] + y * inside[1]];
+    for step in 0..=4 {
+        let [_, y] = place([0.0, step as f32 / 4.0]);
+        let mut left = 0.0;
+        while left < width {
+            let dash = [
+                left,
+                y - 0.25 * unit,
+                (0.8 * edge[0]).min(width - left),
+                0.5 * unit,
+            ];
+            picture.block(dash, palette.text, 0.13);
+            left += 1.8 * edge[0];
+        }
+    }
+    for (ink, filled, runs) in &plot.lines {
+        for run in runs {
+            let points: Vec<_> = run.iter().copied().map(place).collect();
+            if *filled {
+                for ends in points.windows(2) {
+                    let [from, to] = [ends[0], ends[1]];
+                    for x in from[0].round() as i32..to[0].round() as i32 {
+                        let part = (x as f32 + 0.5 - from[0]) / (to[0] - from[0]).max(0.01);
+                        let y = from[1] + (to[1] - from[1]) * part.clamp(0.0, 1.0);
+                        picture.block([x as f32, y, 1.0, (height - y).max(0.0)], *ink, 0.09);
+                    }
+                }
+            }
+            picture.line(&points, 1.5 * unit, *ink, 1.0);
+            // A dot marks the newest reading.
+            if let Some(last) = run.last().filter(|last| last[0] > 0.999) {
+                picture.line(&[place(*last)], 5.0 * unit, *ink, 1.0);
+            }
+        }
+    }
+    picture.paint(dc, area.left, area.top, palette.panel);
+}
+
+/// The icon of a program, made to fit.
+fn program_icon(icon: &ColorImage, side: i32) -> Picture {
+    let mut picture = Picture::new(side, side);
+    let [wide, high] = icon.resolution();
+    let span = |at: i32, whole: usize| {
+        let from = at as usize * whole / side.max(1) as usize;
+        let to = (at as usize + 1) * whole / side.max(1) as usize;
+        from..to.max(from + 1).min(whole.max(1))
+    };
+    if wide == 0 || high == 0 {
+        return picture;
+    }
+    for y in 0..side {
+        for x in 0..side {
+            let mut sum = [0_u32; 4];
+            let mut count = 0;
+            for row in span(y, high) {
+                for pixel in &icon.pixels()[row * wide..][span(x, wide)] {
+                    // The colours already have their transparency in them.
+                    for (sum, part) in sum.iter_mut().zip(pixel.to_array()) {
+                        *sum += u32::from(part);
+                    }
+                    count += 1;
+                }
+            }
+            let [r, g, b, a] = sum.map(|part| (part / count.max(1)) as u8);
+            let color = Color32::from_rgba_premultiplied(r, g, b, a);
+            picture.pixels[(y * side + x) as usize] = color.to_srgba_unmultiplied();
+        }
+    }
+    picture
+}
+
 /// One line, or two when the text is wider than the room for it.
 fn lines_of<'a>(text: &'a str, font: &Font, room: i32) -> Vec<&'a str> {
     let wide = font.measure_width(text).is_some_and(|width| width > room);
@@ -1462,8 +1566,13 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         });
         let reading = (value.0, &value.1, cell.value.as_str(), ink, Some(0));
         let gap = scale(if compact { 2 } else { 3 });
-        if let Some(provider) = cell.provider {
-            let side = scale(if compact { 34 } else { 42 });
+        if cell.provider.is_some() || cell.system.is_some() {
+            let side = scale(match (cell.system, compact) {
+                (Some((None, _)), false) => 24,
+                (Some((None, _)), true) => 22,
+                (_, false) => 42,
+                (_, true) => 34,
+            });
             let gap = scale(if compact { 2 } else { 7 });
             let top = (row.start + row.end - side - gap - value.0) / 2 + scale(1);
             // A waiting ring keeps its full strength without animations.
@@ -1473,8 +1582,11 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 cell.running
             };
             let turn = moves.then_some(state.turn);
-            let ring = ring(side, cell.left, cell.waiting, turn, provider, palette);
-            ring.paint(dc, rail.x + (rail.width - side) / 2, top, palette.panel);
+            let picture = match (cell.provider, cell.system) {
+                (Some(provider), _) => ring(side, cell.left, cell.waiting, turn, provider, palette),
+                (None, system) => system_mark(side, system.unwrap_or_default(), palette),
+            };
+            picture.paint(dc, rail.x + (rail.width - side) / 2, top, palette.panel);
             lines(row_index, top + side + gap..row.end, 0, &[reading]);
         } else {
             if cell.button {
@@ -1575,6 +1687,16 @@ impl Space {
 
     fn font(&self, points: f32, weight: i32) -> Font {
         Font::mono((points * self.unit * self.zoom).round() as i32, weight)
+    }
+
+    /// Bold letters as far apart as plain ones, which Windows spaces wider at small sizes.
+    fn bold(&self, points: f32) -> Font {
+        let [plain, bold] = [400, 600].map(|weight| {
+            let font = self.font(points, weight);
+            font.measure_width("0000000000").unwrap_or(0)
+        });
+        let apart = (plain - bold) as f32 / 10.0;
+        self.font(points, 600).spaced(apart.round() as i32)
     }
 
     /// The button behind the name of an account in the row at `top`. A long name makes room.
@@ -1709,6 +1831,17 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
             }
             write(&title, head, &cell.title, ink);
         }
+        Head::System => {
+            let metric = cell.system.and_then(|(metric, _)| metric);
+            let (name, tone) = metric.map_or(("system-fleet", ink), |metric| {
+                (metric.logo(), metric.dock_ink())
+            });
+            let size = px(18.0 * zoom);
+            let top = (head.top + head.bottom - size) / 2;
+            named(name, size, tone, palette).paint(dc, head.left, top, palette.panel);
+            head.left += px(26.0 * zoom);
+            write(&space.bold(12.0), head, &cell.title, ink);
+        }
     }
 
     let room = card.height as f32 / unit - (stack::TOP + stack::BOTTOM) as f32;
@@ -1822,7 +1955,7 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
                 let side = px(5.0 * zoom);
                 let mut dot = Picture::new(side, side);
                 let (tone, strength) = match line.gauge {
-                    Some(_) => (color, 1.0),
+                    Some((_, own)) => (own.unwrap_or(color), 1.0),
                     None => (ink, 0.22),
                 };
                 let middle = [side as f32 / 2.0; 2];
@@ -1873,6 +2006,134 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
                     paint_curve(dc, curve, &line.curve, tone, palette);
                 }
             }
+            Kind::Plot => {
+                if let Some(plot) = &line.plot {
+                    paint_plot(dc, part(0.0, 74.0), plot, unit * zoom, palette);
+                    write(&tiny, part(-3.0, 11.0), &plot.most, quiet);
+                    let below = part(80.0, 11.0);
+                    ending(&tiny, below, &plot.end, quiet);
+                    write(&tiny, below, &plot.start, quiet);
+                }
+            }
+            Kind::Strip => {
+                let whole = part(0.0, 34.0);
+                let count = line.strip.len().max(1) as i32;
+                let size = px(15.0 * zoom);
+                for (index, (metric, value)) in (0..).zip(&line.strip) {
+                    let wide = whole.right - whole.left;
+                    let column = RECT {
+                        left: whole.left + wide * index / count,
+                        right: whole.left + wide * (index + 1) / count,
+                        top: whole.top + size + px(3.0 * zoom),
+                        bottom: whole.bottom,
+                    };
+                    let left = (column.left + column.right - size) / 2;
+                    let mark = named(metric.logo(), size, metric.dock_ink(), palette);
+                    mark.paint(dc, left, whole.top, palette.panel);
+                    text(dc, &small, column, value, ink, true);
+                }
+            }
+            Kind::Task => {
+                let mut bounds = part(0.0, 15.0);
+                let size = px(15.0 * zoom);
+                let top = (bounds.top + bounds.bottom - size) / 2;
+                if let Some(icon) = &line.icon {
+                    let icon = program_icon(icon, size);
+                    icon.paint(dc, bounds.left, top, palette.panel);
+                } else if let Some(logo) = line.mark {
+                    mark(logo, bounds, 15.0);
+                } else {
+                    let square = RECT {
+                        top,
+                        right: bounds.left + size,
+                        bottom: top + size,
+                        ..bounds
+                    };
+                    round(square, 4.0, 0.12);
+                    text(dc, &font(9.0, 600), square, &line.note, ink, true);
+                }
+                bounds.left += size + px(5.0);
+                ending(&small, bounds, &end, ink);
+                bounds.right -= px(66.0 * zoom);
+                if let Some(meter) = line.meter {
+                    let middle = (bounds.top + bounds.bottom) / 2;
+                    let track = RECT {
+                        left: bounds.right - px(width * 0.2),
+                        top: middle - px(2.0),
+                        right: bounds.right,
+                        bottom: middle + px(2.0),
+                    };
+                    paint_meter(dc, track, meter, color, palette, false);
+                    bounds.right = track.left - px(6.0);
+                }
+                write(&small, bounds, &name, ink);
+            }
+            Kind::Amounts => {
+                let whole = part(0.0, 27.0);
+                // The small texts stand on the line of the large value.
+                let low = RECT {
+                    top: whole.top + px(4.0 * zoom),
+                    bottom: whole.bottom + px(4.0 * zoom),
+                    ..whole
+                };
+                let large = space.bold(21.0);
+                let mut left = whole.left;
+                let mut put = |font: &Font, bounds: RECT, text: &str, tone| {
+                    write(font, RECT { left, ..bounds }, text, tone);
+                    left += font.measure_width(text).unwrap_or(0) + px(3.0 * zoom);
+                };
+                for (index, (name, value, tone)) in line.pairs.iter().enumerate() {
+                    if index > 0 {
+                        put(&small, low, " ", quiet);
+                    }
+                    if !name.is_empty() {
+                        put(&small, low, name, tone.unwrap_or(quiet));
+                    }
+                    if index == 0 {
+                        put(&large, whole, value, ink);
+                    } else {
+                        put(&space.bold(11.0), low, value, ink);
+                    }
+                }
+                if !line.note.is_empty() {
+                    put(&small, low, &line.note, quiet);
+                }
+            }
+            Kind::Stats => {
+                let whole = part(0.0, 32.0);
+                let wide = whole.right - whole.left;
+                let count = line.pairs.len().max(1) as i32;
+                for (index, (name, value, _)) in (0..).zip(&line.pairs) {
+                    let mut column = RECT {
+                        left: whole.left + wide * index / count,
+                        right: whole.left + wide * (index + 1) / count,
+                        top: whole.top,
+                        bottom: whole.top + px(12.0 * zoom),
+                    };
+                    if index > 0 {
+                        let rule = RECT {
+                            right: column.left + 1,
+                            bottom: whole.bottom,
+                            ..column
+                        };
+                        fill(dc, rule, palette.panel.blend(ink.gamma_multiply(0.09)));
+                        column.left += px(11.0);
+                    }
+                    write(&small, column, name, quiet);
+                    let below = RECT {
+                        top: whole.top + px(18.0 * zoom),
+                        bottom: whole.bottom,
+                        ..column
+                    };
+                    write(&space.bold(12.0), below, value, ink);
+                }
+            }
+            Kind::Device => {
+                let mut bounds = part(0.0, 20.0);
+                bounds.right = ending(&small, bounds, &end, palette.success()) - gap;
+                write(&space.bold(15.0), bounds, &name, ink);
+            }
+            Kind::Quiet => write(&title, part(0.0, 15.0), &name, quiet),
             Kind::Section | Kind::Caption => {
                 let mut bounds = part(0.0, 12.0);
                 bounds.right = ending(&small, bounds, &end, quiet) - gap;
@@ -2935,6 +3196,28 @@ mod tests {
                 Kind::Reading => (&small, &small, 118 - 11),
                 Kind::Rate => (&figure, &small, 134),
                 Kind::Below => (&tiny, &tiny, 252 - 13),
+                Kind::Plot => (&tiny, &tiny, 252),
+                Kind::Strip => (&small, &small, 252 / 5),
+                Kind::Task => (&small, &small, 252 - 20),
+                Kind::Device => (&title, &small, 252),
+                Kind::Quiet => (&title, &title, 252),
+                Kind::Amounts | Kind::Stats => {
+                    let columns = line.pairs.len() as i32;
+                    let amounts = line.kind == Kind::Amounts;
+                    let mut taken = 0;
+                    for (index, (name, value, _)) in line.pairs.iter().enumerate() {
+                        let large = mono(if amounts && index == 0 { 21 } else { 12 }, 600);
+                        let value = large.measure_width(value).unwrap();
+                        taken += small.measure_width(name).unwrap() + value + 6;
+                        if !amounts {
+                            check(language, &small, 252 / columns - 11, name);
+                        }
+                    }
+                    if amounts {
+                        fits(language, taken, 252, &line.whole());
+                    }
+                    return;
+                }
             };
             let now = Utc::now();
             let (text, value) = (line.label(language, now), line.end(language, now));
@@ -2989,7 +3272,8 @@ mod tests {
                         rail,
                         cell.detail.as_deref().unwrap_or(""),
                     );
-                    let logo = if cell.provider.is_some() { 20 } else { 0 };
+                    let marked = cell.provider.is_some() || cell.system.is_some();
+                    let logo = if marked { 20 } else { 0 };
                     let beside = |text: &str| match text {
                         "" => 0,
                         text => small.measure_width(text).unwrap() + 8,

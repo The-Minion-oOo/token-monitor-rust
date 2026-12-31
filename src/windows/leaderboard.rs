@@ -3,11 +3,11 @@
 //! it is on screen, and sends nothing about the usage on this computer.
 
 mod person;
+mod replay;
 mod service;
 mod wide;
 
 use super::date_control::TabBar;
-use super::page_header::action_button;
 use super::search_field::SearchField;
 use super::{appearance::Palette, currency, dashboard_drawer::text, detail_tokens, motion};
 use crate::desktop_locale::{self, Language, Text, fill, phrase};
@@ -20,7 +20,7 @@ use eframe::egui::{
 };
 use person::Open;
 use serde::{Deserialize, Serialize};
-use service::{Ask, BLOCK, Client, FRESH, Failure, REFRESH, Row, Sort, Span};
+use service::{Ask, BLOCK, Board, Client, FRESH, Failure, REFRESH, Row, Sort, Span};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -95,6 +95,7 @@ struct View {
     scope: Scope,
     search: SearchField,
     open: Option<Open>,
+    replay: Option<replay::Replay>,
     /// The places on screen in the last frame.
     places: Range<usize>,
     /// The last frame that drew the page.
@@ -111,6 +112,7 @@ impl Default for View {
             scope: Scope::default(),
             search: SearchField::default(),
             open: None,
+            replay: None,
             places: 0..0,
             frame: 0,
             fresh: true,
@@ -165,7 +167,15 @@ impl Leaderboard {
     pub(super) fn choose_span(&mut self, ui: &mut Ui, tabs: &TabBar<Span>) {
         let before = self.view.span;
         tabs.show(ui, &mut self.view.span, |_, _| ());
-        self.view.fresh |= self.view.span != before;
+        self.changed(self.view.span != before);
+    }
+
+    /// Another list takes the place of the replay.
+    fn changed(&mut self, changed: bool) {
+        if changed {
+            self.view.fresh = true;
+            self.view.replay = None;
+        }
     }
 
     fn save(&mut self, change: impl FnOnce(&mut Saved)) {
@@ -276,7 +286,13 @@ impl Leaderboard {
             self.found(ui, &words, query)
         } else {
             self.tools(ui);
-            self.ranking(ui, &words, age)
+            if self.view.replay.is_some() {
+                let scroll = super::page_scroll().id_salt("rank-replay");
+                let scroll = scroll.auto_shrink([false, false]);
+                scroll.show(ui, |ui| self.replay_ui(ui, &words, true)).inner
+            } else {
+                self.ranking(ui, &words, age)
+            }
         };
         match press {
             Some(Press::Person(row)) => self.show(ui, row),
@@ -299,32 +315,42 @@ impl Leaderboard {
     fn tools(&mut self, ui: &mut Ui) {
         let look = Look::of(ui);
         let before = (self.view.scope, self.view.sort);
-        let row = ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for (scope, name) in SCOPES {
-                if scope == Scope::Near && self.saved.me.is_none() {
-                    continue;
-                }
+        let near = self.saved.me.is_some();
+        let scopes = SCOPES
+            .into_iter()
+            .filter(|(scope, _)| near || *scope != Scope::Near);
+        let wide = |ui: &Ui, name| {
+            let name = phrase(ui, name).to_owned();
+            let text = ui.painter().layout_no_wrap(name, font(ui, 12.0), look.text);
+            text.size().x
+        };
+        // The buttons go below the tabs where both don't fit beside each other.
+        let tabs: f32 = scopes.clone().map(|(_, name)| wide(ui, name) + 16.0).sum();
+        let trends = if self.replay_rows().is_empty() {
+            0.0
+        } else {
+            wide(ui, "Trends") + 45.0
+        };
+        let sorts = Sort::ALL.map(|sort| wide(ui, sort_name(sort)));
+        let sort = sorts.into_iter().fold(0.0, f32::max) + 24.0;
+        let apart = tabs + trends + sort > ui.available_width();
+        let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.x);
+        let mut row = ui.horizontal(|ui| {
+            for (scope, name) in scopes {
                 if scope_tab(ui, phrase(ui, name), self.view.scope == scope).clicked() {
                     self.view.scope = scope;
                 }
             }
-            let right = egui::Layout::right_to_left(egui::Align::Center);
-            ui.with_layout(right, |ui| {
-                let name = phrase(ui, sort_name(self.view.sort));
-                let label = format!("{}: {name}", phrase(ui, "Sort by"));
-                if action_button(ui, icons::SORT, Some(name), &label, false)
-                    .on_hover_text(label)
-                    .clicked()
-                {
-                    self.view.sort = match self.view.sort {
-                        Sort::Tokens => Sort::Cost,
-                        Sort::Cost => Sort::Tokens,
-                    };
-                }
-            });
+            if !apart {
+                self.actions(ui);
+            }
         });
-        self.view.fresh |= before != (self.view.scope, self.view.sort);
+        if apart {
+            ui.add_space(4.0 - ui.spacing().item_spacing.y);
+            row = ui.horizontal(|ui| self.actions(ui));
+        }
+        ui.spacing_mut().item_spacing.x = gap;
+        self.changed(before != (self.view.scope, self.view.sort));
         let line = row.response.rect.bottom() + 5.5;
         ui.painter().hline(
             ui.max_rect().x_range(),
@@ -333,6 +359,31 @@ impl Leaderboard {
         );
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(6.0);
+    }
+
+    /// At the right end: the replay and what the list is ranked by.
+    fn actions(&mut self, ui: &mut Ui) {
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        ui.with_layout(right, |ui| {
+            let replay = self.view.replay.as_ref().map(replay::Replay::sort);
+            let name = phrase(ui, sort_name(replay.unwrap_or(self.view.sort)));
+            let label = format!("{}: {name}", phrase(ui, "Sort by"));
+            let sort = sort_button(ui, name, &label).on_hover_text(label);
+            if sort.clicked() {
+                match &mut self.view.replay {
+                    Some(replay) => replay.switch_sort(),
+                    None => self.view.sort = self.view.sort.other(),
+                }
+            }
+            if !self.replay_rows().is_empty() {
+                let line = Stroke::new(1.0, Look::of(ui).overlay(0.14));
+                let middle = sort.rect.center().y;
+                let x = sort.rect.left() - 4.0;
+                ui.painter().vline(x, middle - 6.0..=middle + 6.0, line);
+                ui.add_space(10.0);
+            }
+            self.replay_button(ui, "Trends", false);
+        });
     }
 
     fn ranking(&mut self, ui: &mut Ui, words: &Words, age: Duration) -> Option<Press> {
@@ -694,6 +745,26 @@ fn scope_tab(ui: &mut Ui, name: &str, chosen: bool) -> Response {
     ui.painter()
         .galley_with_override_text_color(at, label, color);
     tab
+}
+
+/// Names what the list is ranked by, with two arrows at the end.
+fn sort_button(ui: &mut Ui, name: &str, label: &str) -> Response {
+    let look = Look::of(ui);
+    let text = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), font(ui, 12.0), look.text);
+    let size = vec2((text.size().x + 24.0).max(66.0), 28.0);
+    let (rect, button) = ui.allocate_exact_size(size, Sense::click());
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    ring(ui, rect, 7.0, &button);
+    let lit = button.hovered() || button.has_focus();
+    let color = if lit { look.text } else { look.muted };
+    let icon = Rect::from_center_size(rect.right_center() - vec2(6.0, 0.0), vec2(12.0, 12.0));
+    icons::paint(ui.painter(), icons::BOTH_WAYS, icon, color);
+    let at = icon.left_center() - vec2(5.0 + text.size().x, text.size().y / 2.0);
+    ui.painter()
+        .galley_with_override_text_color(at, text, color);
+    button
 }
 
 fn ring(ui: &Ui, rect: Rect, corner: f32, response: &Response) {
@@ -1192,6 +1263,52 @@ mod tests {
 
     fn has(texts: &[String], text: &str) -> bool {
         texts.iter().any(|own| own == text)
+    }
+
+    #[test]
+    fn the_replay_takes_the_place_of_the_list_in_both_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut page = page(root.path());
+        // One day has no trend.
+        page.view.span = Span::Day;
+        assert!(!has(&draw(&ctx, &mut page), "Trends"));
+        page.view.span = Span::Month;
+        page.view.fresh = true;
+        assert!(has(&draw(&ctx, &mut page), "Trends"));
+        let rows = |page: &Leaderboard| page.replay_rows();
+        assert_eq!(rows(&page).len(), 50);
+        page.view.replay = Some(replay::Replay::new(rows(&page), Span::Month, Sort::Tokens));
+        // It plays at once, and a slow computer may be past the first day by now.
+        let first_day = |replay: &mut Option<replay::Replay>| replay.as_mut().unwrap().seek(0.0);
+        draw(&ctx, &mut page);
+        first_day(&mut page.view.replay);
+        let texts = draw(&ctx, &mut page);
+        assert!(has(&texts, "UTC") && has(&texts, "Person 1"), "{texts:?}");
+        // The whole list, where every rank is there once.
+        assert!(!has(&texts, "#51"));
+        // Another period ends it.
+        page.view.span = Span::All;
+        page.changed(true);
+        assert!(page.view.replay.is_none());
+
+        let wide = |page: &mut Leaderboard| {
+            draw_in(&ctx, page, vec2(1240.0, 900.0), |page, ui| {
+                page.dashboard(ui, currency::Display::usd());
+            })
+        };
+        page.other.span = Span::Month;
+        assert!(has(&wide(&mut page), "Rank trends"));
+        std::mem::swap(&mut page.view, &mut page.other);
+        page.view.replay = Some(replay::Replay::new(rows(&page), Span::Month, Sort::Tokens));
+        std::mem::swap(&mut page.view, &mut page.other);
+        wide(&mut page);
+        first_day(&mut page.other.replay);
+        let texts = wide(&mut page);
+        assert!(
+            has(&texts, "Users · UTC") && has(&texts, "@user-1"),
+            "{texts:?}"
+        );
     }
 
     #[test]

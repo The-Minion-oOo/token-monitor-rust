@@ -619,6 +619,23 @@ pub(in crate::windows) fn logo(mark: marks::Mark<'_>, size: i32, palette: Palett
     }
 }
 
+/// A logo of the app in this color.
+pub(in crate::windows) fn named(
+    name: &'static str,
+    size: i32,
+    ink: Color32,
+    palette: Palette,
+) -> Rc<Picture> {
+    let look = Look {
+        ink,
+        ..Look::on_card(palette)
+    };
+    match marks::Mark::Provider(name).logo() {
+        Ok(logo) => shape(logo, size, look),
+        Err(first) => letter(first, size, ink, look).into(),
+    }
+}
+
 /// The arrow of a refresh button.
 pub(in crate::windows) fn refresh(size: i32, ink: Color32, palette: Palette) -> Rc<Picture> {
     const ARROW: marks::Logo = (

@@ -2,6 +2,7 @@
 
 use super::date_control::menu_keys;
 use super::display_options::Options;
+use super::popups::menu_frame;
 use super::*;
 use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::outlined;
@@ -167,7 +168,7 @@ impl Switcher {
                 .gap(6.0)
                 .frame(menu_frame(ui))
                 .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
-                .show(|ui| shaded(ui, |ui| menu(ui, views, current, rect.width(), focus)));
+                .show(|ui| menu(ui, views, current, rect.width(), focus));
             if let Some(popup) = popup {
                 self.menu = Some(popup.response.rect);
                 if popup.inner.is_some() {
@@ -263,44 +264,6 @@ fn galley(ui: &Ui, text: &str, width: f32) -> Arc<egui::Galley> {
         width,
         egui::TextStyle::Body,
     )
-}
-
-/// The surface behind the view and date menus.
-pub(super) fn menu_frame(ui: &Ui) -> egui::Frame {
-    let look = Look::of(ui);
-    egui::Frame::popup(ui.style())
-        .fill(look.panel)
-        .stroke(Stroke::new(1.0, look.line(0.22)))
-        .corner_radius(7)
-        .inner_margin(4)
-        .shadow(egui::Shadow {
-            offset: [0, 10],
-            blur: 28,
-            spread: 0,
-            color: egui::Color32::from_black_alpha(51),
-        })
-}
-
-/// Draws the shade of a menu behind its lines. It is lighter at the bottom.
-pub(super) fn shaded<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let shade = ui.painter().add(egui::Shape::Noop);
-    let result = add(ui);
-    let look = Look::of(ui);
-    let rect = ui.min_rect().expand(4.0);
-    let mut edge = Vec::new();
-    let shape = egui::epaint::RoundedRect::new(rect, 6.0);
-    egui::epaint::tessellator::path::rounded_rectangle(&mut edge, shape);
-    let mut mesh = egui::Mesh::default();
-    for point in std::iter::once(&rect.center()).chain(&edge) {
-        let down = (point.y - rect.top()) / rect.height();
-        mesh.colored_vertex(*point, look.overlay(egui::lerp(0.075..=0.025, down)));
-    }
-    let count = edge.len() as u32;
-    for index in 0..count {
-        mesh.add_triangle(0, 1 + index, 1 + (index + 1) % count);
-    }
-    ui.painter().set(shade, mesh);
-    result
 }
 
 /// One line of those menus. An icon shows at its given size.

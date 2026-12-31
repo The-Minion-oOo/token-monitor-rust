@@ -17,7 +17,10 @@ use super::leaderboard::Leaderboard;
 use super::limit_providers::{Entry, Place, Providers};
 use super::native::HWND;
 use super::{Action, BenchmarkEvent, Period, currency, emit_benchmark, profile_json, surface};
-use super::{billing_calendar, billing_history, footer, model_intelligence, model_settings, recap};
+use super::{
+    billing_calendar, billing_history, footer, model_intelligence, model_settings, recap,
+    system_monitor,
+};
 use super::{
     dashboard_dates, dashboard_display_mode, dashboard_flow, dashboard_ribbon, dashboard_trends,
 };
@@ -26,6 +29,7 @@ use crate::desktop_look::{install_sans, sans_style};
 use crate::desktop_plugins::DashboardPage;
 use crate::hub::DeviceReport;
 use crate::hub::history::dashboard::{DeviceHistories, trends::TrendDays};
+use crate::system_monitor::service::Monitor;
 use crate::usage::{Collector, DetailReport, DetailSurface, DetailView};
 use eframe::egui::{self, Context, ViewportBuilder, ViewportCommand, ViewportId};
 use serde::{Deserialize, Serialize};
@@ -153,6 +157,7 @@ pub(super) enum Pane {
     Overview,
     Trends,
     Subscriptions,
+    System,
     Recap,
     Leaderboard,
     Plugin(DashboardPage),
@@ -161,7 +166,10 @@ pub(super) enum Pane {
 impl Pane {
     /// Whether the page shows the chosen dates.
     fn dated(self) -> bool {
-        !matches!(self, Self::Subscriptions | Self::Recap | Self::Leaderboard)
+        !matches!(
+            self,
+            Self::Subscriptions | Self::System | Self::Recap | Self::Leaderboard
+        )
     }
 }
 
@@ -236,6 +244,9 @@ struct WindowContent {
     billing_view: billing::DashboardView,
     model_intelligence: model_intelligence::View,
     recap: recap::Page,
+    system: system_monitor::Page,
+    /// What the page of the monitor knows about the devices, while the monitor is on.
+    machines: Option<system_monitor::Frame>,
     frame: Option<Frame>,
     observation: Option<ViewportObservation>,
     /// The shared style and the Dashboard's own style made from it.
@@ -279,6 +290,8 @@ impl WindowContent {
             billing_view: billing::DashboardView::default(),
             model_intelligence: model_intelligence::View::default(),
             recap: recap::Page::default(),
+            system: system_monitor::Page::new(Monitor::default()),
+            machines: None,
             frame: None,
             observation: None,
             style: None,
@@ -328,6 +341,7 @@ pub(super) struct Window {
     sender: Sender<Action>,
     billing: Arc<Mutex<Billing>>,
     leaderboard: Arc<Mutex<Leaderboard>>,
+    monitor: Monitor,
     demand: Option<DetailView>,
     revision: u64,
     work_demand: Option<crate::projects::ProjectRange>,
@@ -429,6 +443,7 @@ impl Window {
                 period,
                 range_buttons,
             ))),
+            monitor: Monitor::default(),
             sender,
             billing,
             leaderboard,
@@ -476,6 +491,50 @@ impl Window {
         }
     }
 
+    /// Takes the monitor that all windows share.
+    pub(super) fn set_monitor(&mut self, monitor: Monitor) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        content.system = system_monitor::Page::new(monitor.clone());
+        drop(content);
+        self.monitor = monitor;
+    }
+
+    /// Shows the monitor among the tabs while it is on, with what is known about the devices.
+    pub(super) fn offer_system(&mut self, ctx: &Context, machines: Option<system_monitor::Frame>) {
+        let mut content = self.content.lock().expect("Dashboard content");
+        if content.machines == machines {
+            return;
+        }
+        let ends = machines.is_none();
+        content.machines = machines;
+        drop(content);
+        if ends && self.pane == Pane::System {
+            self.set_pane(ctx, Pane::Overview);
+        }
+        if self.shown() {
+            ctx.request_repaint_of(id());
+        }
+    }
+
+    /// Opens the monitor at a metric of this computer, or at the list of all devices.
+    pub(super) fn open_system(&mut self, ctx: &Context, metric: Option<system_monitor::Metric>) {
+        self.select_device(ctx, 0);
+        self.set_pane(ctx, Pane::System);
+        let mut content = self.content.lock().expect("Dashboard content");
+        content.system.focus(metric);
+        ctx.request_repaint_of(id());
+    }
+
+    pub(super) fn showing_system(&self) -> bool {
+        self.reading() && self.pane == Pane::System
+    }
+
+    /// The devices as they are, whichever of them are chosen.
+    pub(super) fn devices(&self) -> DeviceState {
+        let content = self.content.lock().expect("Dashboard content");
+        content.devices.clone()
+    }
+
     /// Tells the Refresh button in the header what became of a refresh.
     pub(super) fn refreshing(&self, ctx: &Context, change: impl FnOnce(&mut footer::Refresh)) {
         change(&mut self.content.lock().expect("Dashboard content").refresh);
@@ -500,6 +559,7 @@ impl Window {
             self.trend_query = dashboard_trends::Query::default();
             let mut content = self.content.lock().expect("Dashboard content");
             *content = WindowContent::new(self.preferences, self.period, range_buttons);
+            content.system = system_monitor::Page::new(self.monitor.clone());
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
         }
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -523,6 +583,8 @@ impl Window {
             let mut content = self.content.lock().expect("Dashboard content");
             content.settings_popup = settings_popup::View::default();
             content.recap.rest();
+            content.system.rest();
+            content.recap.stop_video();
             content
                 .frame
                 .take_if(|frame| matches!(frame, Frame::Recap(_)));
@@ -594,8 +656,10 @@ impl Window {
             }
             if observation.closed || observation.minimized {
                 content.recap.rest();
+                content.system.rest();
                 return;
             }
+            content.recap.follow_video(ui);
             let pointer = if observation.native && ctx.current_pass_index() == 0 {
                 ctx.input(|input| pointer_timing.take(input))
             } else {
@@ -683,6 +747,8 @@ impl Window {
                         billing_view,
                         model_intelligence: models,
                         recap,
+                        system,
+                        machines,
                         period: previous_period,
                         devices,
                         ..
@@ -732,6 +798,11 @@ impl Window {
                                 ui.small(desktop_locale::text(ui, Text::CollectingUsage));
                             }
                         },
+                        Pane::System => {
+                            if let Some(machines) = machines {
+                                system.show(ui, machines);
+                            }
+                        }
                         Pane::Leaderboard => {
                             let mut page = leaderboard.lock().expect("Leaderboard");
                             if refresh {
@@ -761,6 +832,7 @@ impl Window {
                 content.overview.close_drawer();
                 content.overview.close_flow();
                 content.recap.rest();
+                content.system.rest();
                 content.pane = pane;
                 content.frame = None;
                 send(Action::DashboardWindowTab(pane));
@@ -1132,11 +1204,13 @@ impl Window {
         // The plugin of a page can end before the window hears that its tab was chosen.
         let pane = match pane {
             Pane::Plugin(page) if !content.pages.contains(&page) => Pane::Overview,
+            Pane::System if content.machines.is_none() => Pane::Overview,
             pane => pane,
         };
         self.pane = pane;
         if content.pane != pane {
             content.recap.rest();
+            content.system.rest();
             content.pane = pane;
             content.frame = None;
         }

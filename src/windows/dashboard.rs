@@ -817,7 +817,8 @@ impl OverviewFrame {
                     data_card(ui, hero);
                 }
                 lower_band::gap(ui);
-                let topology = |ui: &mut Ui| {
+                let stage_view = preferences.map(|prefs| prefs.activity_stage as u8);
+                let stage = |ui: &mut Ui| {
                     if let Some(preferences) = preferences {
                         let stage = preferences.activity_stage;
                         let metric = preferences.activity_metric.unwrap_or_default();
@@ -888,6 +889,10 @@ impl OverviewFrame {
                             status,
                         );
                     }
+                };
+                let topology = |ui: &mut Ui| {
+                    let animated = super::motion::visible(ui);
+                    super::motion::height(ui, "stage", stage_view, animated, stage);
                 };
                 let draw_limits = |ui: &mut Ui, height: f32| {
                     if preferences.is_some() {

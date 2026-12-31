@@ -9,7 +9,7 @@ repository = "https://github.com/The-Minion-oOo/token-monitor-rust"
 default-run = "token-monitor-rust"
 
 [features]
-linux-desktop = ["dep:aws-lc-rs", "dep:chrono-tz", "dep:copilot-sdk", "dep:eframe", "dep:global-hotkey", "dep:image", "dep:ksni", "dep:libsqlite3-sys", "dep:memmap2", "dep:notify", "dep:percent-encoding", "dep:quick-xml", "dep:raw-window-handle", "dep:resvg", "dep:secret-service", "dep:sha1", "dep:skrifa", "dep:vello_cpu", "dep:winit", "dep:x11rb", "dep:zbus", "dep:zeroize", "dep:zstd"]
+linux-desktop = ["dep:aws-lc-rs", "dep:chrono-tz", "dep:copilot-sdk", "dep:eframe", "dep:global-hotkey", "dep:glutin", "dep:image", "dep:ksni", "dep:libloading", "dep:libsqlite3-sys", "dep:memmap2", "dep:notify", "dep:percent-encoding", "dep:quick-xml", "dep:raw-window-handle", "dep:resvg", "dep:secret-service", "dep:sha1", "dep:skrifa", "dep:vello_cpu", "dep:winit", "dep:x11rb", "dep:zbus", "dep:zeroize", "dep:zstd"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
@@ -51,8 +51,10 @@ chrono-tz = { version = "0.10", optional = true }
 copilot-sdk = { version = "=2.0.12", optional = true, default-features = false }
 eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "glow", "links", "wayland", "x11"] }
 global-hotkey = { version = "0.11", optional = true }
+glutin = { version = "0.32", optional = true, default-features = false, features = ["egl"] }
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png"] }
 ksni = { version = "0.3.9", optional = true }
+libloading = { version = "0.8", optional = true }
 # SQLite itself, so every distribution reads the databases with the same version.
 libsqlite3-sys = { version = "0.41", optional = true, features = ["bundled"] }
 memmap2 = { version = "0.9", optional = true }
@@ -79,6 +81,7 @@ chrono-tz = "0.10"
 copilot-sdk = { version = "=2.0.12", default-features = false }
 dispatch2 = { version = "0.3", default-features = false, features = ["alloc", "objc2", "std"] }
 global-hotkey = "0.11"
+glutin = { version = "0.32", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 libc = "0.2"
 libloading = "0.8"
@@ -113,6 +116,7 @@ zstd = { version = "0.13.3", default-features = false }
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3.7", default-features = false }
 chrono-tz = "0.10"
+glutin = { version = "0.32", default-features = false, features = ["wgl"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 copilot-sdk = { version = "=2.0.12", default-features = false }
 notify = { version = "9", default-features = false }
@@ -120,6 +124,8 @@ percent-encoding = "2"
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls-no-alpn", "socks"] }
 winit = { version = "0.30", default-features = false }
 windows-sys = { version = "0.61", features = [
+    "Wdk_Graphics_Direct3D",
+    "Wdk_System_SystemInformation",
     "Wdk_System_SystemServices",
     "Wdk_System_Threading",
     "Win32_Devices_Display",
@@ -136,6 +142,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
     "Win32_System_Pipes",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
@@ -159,6 +166,8 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_WinRT_Composition",
     "Win32_System_WinRT_Graphics_Direct2D",

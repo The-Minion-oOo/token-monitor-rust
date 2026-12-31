@@ -4482,6 +4482,7 @@ dependencies = [
  "egui",
  "egui-winit",
  "global-hotkey",
+ "glutin",
  "http",
  "iana-time-zone",
  "image",

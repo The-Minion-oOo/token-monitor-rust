@@ -18,11 +18,13 @@ use crate::windows::{
     limit_readings::{self, Choice, Provider, Quota},
     limit_settings, limits_view, ordered_rows,
     surface_facts::{self, Facts, period_name},
+    system_monitor::{Metric, dock::View},
 };
 use chrono::{DateTime, Utc};
 use eframe::egui::Ui;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Instant;
 
 pub(super) const MAX_ITEMS: usize = 24;
@@ -66,6 +68,11 @@ pub(super) enum Item {
         show_usage: bool,
         #[serde(default = "on")]
         show_sessions: bool,
+    },
+    /// How busy this computer is, or without a metric all devices.
+    System {
+        #[serde(default)]
+        metric: Option<Metric>,
     },
 }
 
@@ -130,6 +137,7 @@ impl Item {
         match (self, other) {
             (Self::Usage { period: a, .. }, Self::Usage { period: b, .. }) => a == b,
             (Self::Limits { provider: a, .. }, Self::Limits { provider: b, .. }) => a == b,
+            (Self::System { metric: a }, Self::System { metric: b }) => a == b,
             (a, b) => std::mem::discriminant(&a) == std::mem::discriminant(&b),
         }
     }
@@ -145,6 +153,7 @@ impl Item {
             Self::CacheHit => "Cache hit rate",
             Self::Refresh => "Refresh",
             Self::Limits { provider, .. } => provider.label(),
+            Self::System { metric } => metric.map_or("All devices", Metric::name),
         }
     }
 
@@ -161,7 +170,7 @@ impl Item {
             Self::LiveRate { per_minute, .. } => surface_facts::rate_unit(per_minute),
             Self::CacheHit => "Cache",
             Self::Limits { provider, .. } => provider.short_label(),
-            Self::Sessions { .. } | Self::Refresh => self.name(),
+            Self::Sessions { .. } | Self::Refresh | Self::System { .. } => self.name(),
         }
     }
 
@@ -182,6 +191,14 @@ impl Item {
             Self::CacheHit => "CACHE",
             Self::Refresh => "REFRESH",
             Self::Limits { provider, .. } => provider.short_label(),
+            Self::System { metric } => match metric {
+                Some(Metric::Cpu) => "CPU",
+                Some(Metric::Memory) => "RAM",
+                Some(Metric::Gpu) => "GPU",
+                Some(Metric::Network) => "NET",
+                Some(Metric::Disk) => "DISK",
+                None => "ALL",
+            },
         }
     }
 
@@ -237,6 +254,10 @@ impl Item {
             }
             Self::CacheHit => note(ui, "Today's input tokens that came from the cache."),
             Self::Refresh => note(ui, "Refreshes usage and limits without opening the app."),
+            Self::System { .. } => note(
+                ui,
+                "Show CPU, memory, GPU, disk and network activity. Hub sharing is optional.",
+            ),
             Self::Limits {
                 provider,
                 window,
@@ -311,6 +332,8 @@ pub(super) fn editor(
     // The providers that are on, in their order.
     enabled: &[Provider],
     quotas: &[Quota],
+    // Whether the monitor of the system is on.
+    monitor: bool,
     hidden: &mut Vec<u64>,
 ) -> Option<Option<Vec<Item>>> {
     let mut next = items.to_vec();
@@ -362,10 +385,18 @@ pub(super) fn editor(
                 by_tool: false,
                 detail: Detail::Tools,
             };
+            let system: Vec<_> = Metric::ALL
+                .map(Some)
+                .into_iter()
+                .chain([None])
+                .filter(|_| monitor)
+                .map(|metric| Item::System { metric })
+                .collect();
             let groups = [
                 ("Limits", missing(limits.map(Item::limits).collect())),
                 ("Usage", missing(usage.into_iter().chain(rates).collect())),
                 ("Sessions", missing(vec![sessions])),
+                ("System monitor", missing(system.clone())),
                 ("Actions", missing(vec![Item::Refresh])),
             ];
             if groups.iter().all(|(_, items)| items.is_empty()) {
@@ -403,6 +434,9 @@ pub(super) struct Cell {
     pub(super) waiting: bool,
     /// The quota is an old one of another computer, so it warns of nothing.
     pub(super) stale: bool,
+    /// A part of the computer, whose mark sits in a ring, or all devices, and how far the ring is
+    /// filled.
+    pub(super) system: Option<(Option<Metric>, Option<f64>)>,
     /// It has the picture of a button in place of a value.
     pub(super) button: bool,
     /// Whether the rate is live, which the dot in front of the note shows.
@@ -440,6 +474,7 @@ pub(super) struct Cells {
 }
 
 pub(super) struct Style {
+    pub(super) system: Arc<View>,
     pub(super) palette: Palette,
     /// The gauges show what is left of a context.
     pub(super) context_left: bool,
@@ -497,6 +532,7 @@ impl Item {
             running: false,
             waiting: false,
             stale: false,
+            system: None,
             button: false,
             live: None,
             title: language.phrase(self.name()).into(),
@@ -644,6 +680,19 @@ impl Item {
                 } else {
                     let text = language.phrase("No cache data today");
                     cell.rows.push(text.to_owned().into());
+                }
+            }
+            Self::System { metric } => {
+                cell.hint = language.phrase("System monitor");
+                if let Some(metric) = metric {
+                    let (value, share) = style.system.rail(metric);
+                    cell.value = value;
+                    cell.system = Some((Some(metric), share));
+                    cell.rows = style.system.card(metric, language);
+                } else {
+                    cell.value = style.system.devices().to_string();
+                    cell.system = Some((None, None));
+                    cell.rows = style.system.fleet(language);
                 }
             }
             Self::Refresh => {
@@ -934,6 +983,7 @@ pub(super) mod tests {
             mask_emails: false,
             hidden: Vec::new(),
             codex: Vec::new(),
+            system: Arc::new(crate::windows::system_monitor::dock::tests::view()),
         }
     }
 
@@ -974,6 +1024,10 @@ pub(super) mod tests {
                 Item::CacheHit,
                 Item::Refresh,
             ])
+            .chain(Metric::ALL.map(|metric| Item::System {
+                metric: Some(metric),
+            }))
+            .chain([Item::System { metric: None }])
             .collect()
     }
 
@@ -1179,7 +1233,7 @@ pub(super) mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                editor(ui, &[], false, &enabled, &[], &mut Vec::new());
+                editor(ui, &[], false, &enabled, &[], true, &mut Vec::new());
             });
             output.textures_delta.clear();
             output.platform_output.accesskit_update.unwrap().nodes
@@ -1378,7 +1432,8 @@ pub(super) mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                if let Some(edited) = editor(ui, items, *automatic, &[], &[], &mut Vec::new()) {
+                if let Some(edited) = editor(ui, items, *automatic, &[], &[], true, &mut Vec::new())
+                {
                     *automatic = edited.is_none();
                     *items = edited.unwrap_or_else(|| vec![Item::TODAY, Item::RECENT, Item::QUOTA]);
                 }
@@ -1444,7 +1499,10 @@ pub(super) mod tests {
         assert_eq!(items, [Item::TODAY, Item::RECENT, Item::QUOTA]);
 
         let labels = drawn(|ui| {
-            assert_eq!(editor(ui, &[], false, &[], &[], &mut Vec::new()), None);
+            assert_eq!(
+                editor(ui, &[], false, &[], &[], true, &mut Vec::new()),
+                None
+            );
         });
         assert!(
             labels
@@ -1468,7 +1526,9 @@ pub(super) mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                if let Some(Some(edited)) = editor(ui, items, false, &[], &[], &mut Vec::new()) {
+                if let Some(Some(edited)) =
+                    editor(ui, items, false, &[], &[], true, &mut Vec::new())
+                {
                     *items = edited;
                 }
             });
