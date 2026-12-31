@@ -1005,6 +1005,7 @@ fn routes(state: ServerState) -> Router {
         .route("/api/v2/subscriptions", put(subscriptions::put))
         .route("/api/system", get(system::get).put(system::put))
         .route("/api/stats/stream", get(stream))
+        .fallback(unknown)
         .layer(axum::middleware::from_fn_with_state(
             Arc::default(),
             refusals::slow,
@@ -1042,6 +1043,14 @@ fn unauthorized() -> Response {
         .headers_mut()
         .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
     response
+}
+
+/// An address that this Hub doesn't have, which only those with the secret are told.
+async fn unknown(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &state.latest.borrow().secret) {
+        return unauthorized();
+    }
+    reply(StatusCode::NOT_FOUND, json!({"error": "not_found"}))
 }
 
 fn unavailable() -> Response {
