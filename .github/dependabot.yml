@@ -1,0 +1,22 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      # The space at the end keeps Dependabot from adding a colon.
+      prefix: "[Chore] "
+    groups:
+      # One pull request for all small updates. A major version gets its own.
+      rust-libraries:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "[Chore] "
+    groups:
+      actions:
+        patterns: ["*"]
