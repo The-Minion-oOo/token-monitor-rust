@@ -1157,13 +1157,12 @@ fn window_title(
 fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     let colors = [limit_color(ui, account.provider), name_color(ui, account)];
     let mut windows = account.windows();
-    // What was spent has a row of its own below its balance.
-    for at in (0..windows.len()).rev() {
-        let spend = windows[at].spend.as_ref();
-        if let Some(note) = spend.and_then(|spend| spend.note(language(ui))) {
-            windows.insert(at + 1, note);
-        }
-    }
+    // What was spent has a row of its own at the end.
+    let spends = windows.iter().filter_map(|window| window.spend.as_ref());
+    let notes: Vec<_> = spends
+        .filter_map(|spend| spend.note(language(ui)))
+        .collect();
+    windows.extend(notes);
     let top = ui.cursor().min;
     let area = Rect::from_min_size(top, vec2(ui.available_width(), 0.0));
     let info = if account.provider.id() == "antigravity" {
@@ -1250,7 +1249,7 @@ fn window_rows<'a>(
     codex: Option<&[Window]>,
 ) -> Vec<DetailTarget<'a>> {
     let mut windows = windows.into_iter().peekable();
-    let mut first = true;
+    let mut space = 0.0;
     let mut info = Vec::new();
     while let Some(window) = windows.next() {
         let fits = |window: &Window| {
@@ -1264,9 +1263,7 @@ fn window_rows<'a>(
             None
         };
         let row = std::iter::once(window).chain(next);
-        if !std::mem::take(&mut first) {
-            ui.add_space(10.0);
-        }
+        ui.add_space(space);
         let resets = window.reset.is_some() || next.is_some_and(|next| next.reset.is_some());
         let height = match resets {
             true => 41.0,
@@ -1274,6 +1271,8 @@ fn window_rows<'a>(
             false if !window.shows_meter() => 14.0,
             false => 25.0,
         };
+        // A line of text brings some space of its own.
+        space = if height == 25.0 { 9.0 } else { 7.0 };
         let rect = line(ui, height);
         let width = if next.is_some() {
             (rect.width() - gap) / 2.0
@@ -1394,7 +1393,7 @@ fn detail_button(ui: &mut Ui, row: Rect, window: &Window, details: &[limit_readi
     let color = if response.hovered() || response.has_focus() {
         look.accent
     } else {
-        look.muted
+        look.muted.gamma_multiply(0.6)
     };
     let icon = Rect::from_center_size(rect.center(), vec2(11.0, 11.0));
     icons::paint(ui.painter(), icons::INFO, icon, color);
