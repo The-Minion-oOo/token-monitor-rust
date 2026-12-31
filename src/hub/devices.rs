@@ -434,6 +434,8 @@ impl Device {
         }
         if let Some(day) = self.history_day {
             object["periodWindows"]["today"]["key"] = json!(day);
+            let month = day.format("%Y-%m").to_string();
+            object["periodWindows"]["month"]["key"] = month.into();
         }
         if let Some(tracked) = &self.tracked {
             object["trackedClients"] = json!(tracked);
@@ -1247,6 +1249,8 @@ pub(super) fn combined(
     }
     merged.history = history::aggregate(&sources, history_day);
     history::decorate_stats(&mut merged.stats, &merged.history);
+    history::complete_days(&mut merged.history);
+    merged.stats["staleAfterMs"] = DEFAULT_STALE_MS.into();
     history::decorate_device_revision(&mut merged.stats, &mut merged.devices);
     merged
 }

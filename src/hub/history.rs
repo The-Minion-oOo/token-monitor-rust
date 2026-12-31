@@ -934,6 +934,42 @@ fn summary(
     result
 }
 
+/// How strong a day is on a calendar, from 0 to 4 beside the largest one.
+fn intensity(value: f64, most: f64) -> u8 {
+    match value / most {
+        share if share >= 0.75 => 4,
+        share if share >= 0.5 => 3,
+        share if share >= 0.25 => 2,
+        share if share > 0.0 => 1,
+        _ => 0,
+    }
+}
+
+/// Adds what clients expect of each day besides its figures: how strong it is, and which tokens
+/// are of an unknown kind.
+pub(super) fn complete_days(history: &mut Value) {
+    let tokens = |row: &Value| count(&row["tokens"]).unwrap_or(0);
+    let price = |row: &Value| cost(&row["cost"]).unwrap_or(0.0);
+    let days = rows(&history["daily"]);
+    let most = days.fold((0_u64, 0.0_f64), |(most, dear), row| {
+        (most.max(tokens(row)), dear.max(price(row)))
+    });
+    for row in history["daily"].as_array_mut().into_iter().flatten() {
+        let all = tokens(row);
+        let by_tokens = intensity(all as f64, most.0 as f64);
+        let by_cost = intensity(price(row), most.1);
+        row["tokenIntensity"] = by_tokens.into();
+        row["costIntensity"] = by_cost.into();
+        // Older clients know only this one.
+        row["intensity"] = by_cost.into();
+        if row["tokenComponentsAvailable"] != true && row["unclassifiedTokens"].is_null() {
+            let known = ["cacheReadTokens", "cacheWriteTokens", "outputTokens"];
+            let known: u64 = known.iter().filter_map(|part| count(&row[*part])).sum();
+            row["unclassifiedTokens"] = all.saturating_sub(known).into();
+        }
+    }
+}
+
 pub(crate) fn decorate_stats(stats: &mut Value, history: &Value) {
     let mut hash = DefaultHasher::new();
     history.hash(&mut hash);
@@ -1337,6 +1373,28 @@ impl RangeHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_day_says_how_strong_it_is_and_what_is_unknown() {
+        let mut history = json!({"daily":[
+            {"date":"2026-12-29","tokens":100,"cost":1.0,"outputTokens":30},
+            {"date":"2026-12-30","tokens":40,"cost":4.0,"tokenComponentsAvailable":true},
+            {"date":"2026-12-31","tokens":0},
+        ]});
+        complete_days(&mut history);
+        let read = |field: &str| -> Vec<_> {
+            rows(&history["daily"])
+                .map(|row| row[field].as_u64())
+                .collect()
+        };
+        assert_eq!(read("tokenIntensity"), [Some(4), Some(2), Some(0)]);
+        assert_eq!(read("costIntensity"), [Some(2), Some(4), Some(0)]);
+        assert_eq!(read("intensity"), read("costIntensity"));
+        assert_eq!(read("unclassifiedTokens"), [Some(70), None, Some(0)]);
+        let mut empty = json!({"daily":[]});
+        complete_days(&mut empty);
+        assert_eq!(empty, json!({"daily":[]}));
+    }
 
     #[test]
     fn combined_lifetime_summary_counts_a_shared_day_once() {

@@ -10,6 +10,8 @@ The Windows app can share its usage totals and limits with the existing Token Mo
 2. Under **Address**, select the Tailscale IPv4 address if the PC and phone are on the same tailnet. For trusted home Wi-Fi, select the PC’s private network address. Leave the port at 17324 unless it’s already in use, then choose **Save**.
 3. In the Android app, open **Settings → Connection → Add Hub**. Enter the Hub address shown on Windows. On Windows, choose **Show** or **Copy secret** and enter that value in Android. For the Wi-Fi route, turn on **Use Wi-Fi as the main Hub address**.
 
+The button with the small squares beside the address opens **Pair phone**, a QR code with the address and the secret. It is made on this computer and closes when the window loses the focus, the address changes or the secret is regenerated. Keep it private, because anyone who photographs it can read the usage until the secret changes. It appears for a private or Tailscale address and for a public HTTPS address, not for one that only this PC can reach. The code has the format of [my proposal for Token Monitor](https://github.com/Javis603/token-monitor/pull/1596). The released Android app can’t scan it yet. [Scanning in the Android app](https://github.com/The-Minion-oOo/token-monitor-android/issues/207)
+
 While hosting is on, restarting the app opens the Hub on the saved address again. If that address isn’t available yet, the Hub waits and starts once it is. If a new port or address can’t be opened, the panel says why and the running Hub stays on its current one.
 
 Choosing another sync method stops the Hub and disconnects clients. Choosing **Host hub on this device** again keeps the port and secret but always starts on 127.0.0.1. Select the Tailscale or network address and choose **Save** to share it again.
@@ -60,6 +62,8 @@ For this setup on a separate device, pass `--hub-bind` with an explicit private 
 - Limits of the providers that are turned on in the app: the plan, what is left, when it resets, and when it was read. Saved keys, sign-ins, email addresses and the names I give my accounts stay on the computer. The key that stands for an account can be checked against a known email address, and a Hub passes on the addresses that the original desktop app sends. [How the Hub combines them](WINDOWS_HUB_DEVICES.md#limits-of-every-device)
 - Subscriptions are the list that the Hub’s devices share. [How they share it](WINDOWS_SUBSCRIPTIONS.md#one-list-on-every-device)
 - Paired clients receive model identifiers, including custom model aliases, in the model breakdowns. Labels that fall outside the supported model identifier format and rows beyond each tool’s limit are combined under **Other models**.
+
+I fed the same two made-up devices to this Hub and to the one of Token Monitor v0.117.0, and compared every answer that the Android app asks for. The totals, costs, tools, models, days, limits and subscriptions are the same. `/api/stats` leaves out `ageMs`, because `receivedAt` says the same.
 
 Android can check the Hub identity before pairing. Usage reads and the live stream require the bearer secret. Producer uploads use their own authenticated endpoints. [Desktop Hub API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md) · [Windows producer uploads](WINDOWS_HUB_UPLOADS.md)
 

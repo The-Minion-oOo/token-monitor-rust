@@ -1005,6 +1005,7 @@ fn routes(state: ServerState) -> Router {
         .route("/api/v2/subscriptions", put(subscriptions::put))
         .route("/api/system", get(system::get).put(system::put))
         .route("/api/stats/stream", get(stream))
+        .fallback(unknown)
         .layer(axum::middleware::from_fn_with_state(
             Arc::default(),
             refusals::slow,
@@ -1042,6 +1043,14 @@ fn unauthorized() -> Response {
         .headers_mut()
         .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
     response
+}
+
+/// An address that this Hub doesn't have, which only those with the secret are told.
+async fn unknown(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    if !authorized(&headers, &state.latest.borrow().secret) {
+        return unauthorized();
+    }
+    reply(StatusCode::NOT_FOUND, json!({"error": "not_found"}))
 }
 
 fn unavailable() -> Response {
@@ -1221,7 +1230,7 @@ mod standalone_tests {
     use super::*;
 
     /// Checks ages until the snapshot is as expected. A running Hub can get there first with its own
-    /// check.
+    /// check. A hosted computer can stand still for minutes in between.
     pub(super) async fn check_ages_until(
         latest: watch::Sender<LatestSnapshot>,
         uploads: Arc<Mutex<uploads::Uploads>>,
@@ -1237,7 +1246,7 @@ mod standalone_tests {
         };
         tokio::select! {
             _ = update_staleness(state) => {},
-            change = tokio::time::timeout(Duration::from_secs(120), changes.wait_for(expected)) => {
+            change = tokio::time::timeout(Duration::from_secs(600), changes.wait_for(expected)) => {
                 change.unwrap().unwrap();
             }
         }

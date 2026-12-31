@@ -47,6 +47,14 @@ fn recently_active(last_active_ms: Option<i64>, now_ms: i64) -> bool {
     active_within(ACTIVITY_MS, last_active_ms, now_ms)
 }
 
+fn written_lately(transcript: &crate::transcripts::Transcript, now: DateTime<Utc>) -> bool {
+    let written = std::fs::metadata(&transcript.path).and_then(|meta| meta.modified());
+    let written = written
+        .ok()
+        .map(|at| DateTime::<Utc>::from(at).timestamp_millis());
+    active_within(READING_MS, written, now.timestamp_millis())
+}
+
 /// Whole minutes until a prompt cache runs out.
 pub(crate) fn minutes_left(ends_ms: i64, now: DateTime<Utc>) -> Option<i64> {
     let left = ends_ms - now.timestamp_millis();
@@ -699,8 +707,10 @@ impl HomeSessions {
                 row.last_active_ms = row.last_active_ms.max(last);
                 if row.key.0.records_activity()
                     && today_keys.contains(&row.key)
-                    && row.readable(now)
                     && let Some(transcript) = &source.transcript
+                    // After a pause the log is written again before a scan has noticed.
+                    && (row.readable(now)
+                        || running.reaches(&transcript.path) && written_lately(transcript, now))
                 {
                     let known = previous.remove(&row.key);
                     let reading = if cancelled() || Instant::now() >= activity_deadline {
@@ -715,6 +725,12 @@ impl HomeSessions {
                         None
                     } else {
                         let mut reading = transcript.live(now, known.as_ref()).ok();
+                        if let Some(reading) = &reading
+                            && reading.live.state != State::Idle
+                        {
+                            let written = reading.written_ms().filter(|at| *at <= now_ms);
+                            row.last_active_ms = row.last_active_ms.max(written);
+                        }
                         if let Some(Reading { live, .. }) = &mut reading {
                             live.subagent = live.state == State::Idle
                                 && row.recently_active(now)
@@ -1505,6 +1521,36 @@ mod tests {
         assert!(next(false).is_some());
         std::fs::remove_file(registry.join(format!("{pid}.json"))).unwrap();
         assert_eq!(next(true), None);
+    }
+
+    #[test]
+    fn a_session_works_again_after_a_pause_before_any_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, now) = (Config::fixture(root.path()), Utc::now());
+        for (number, event, minutes, expected) in [
+            (1, "task_started", 17, State::Running),
+            (2, "task_started", 200, State::Running),
+            (3, "task_complete", 17, State::Idle),
+        ] {
+            let mut session = codex_session(&config, now, number, 1, event);
+            let paused = now - chrono::TimeDelta::minutes(minutes);
+            session.last_active_ms = Some(paused.timestamp_millis());
+            let mut home = HomeSessions::default();
+            home.today(&Snapshot {
+                day: now.date_naive(),
+                total: 0,
+                tools: BTreeMap::new(),
+                sessions: vec![session],
+            });
+            let (running, projects) = (Default::default(), |_, _| BTreeMap::new());
+            // The log was written a moment after the test took the time.
+            let now = Utc::now() + chrono::TimeDelta::seconds(1);
+            let rows = home.update(&config, now, 5, &running, projects, || false);
+            let row = &rows.unwrap().recorded[0];
+            assert_eq!(row.state(now), expected, "{event} after {minutes} minutes");
+            let known = row.last_active_ms == Some(paused.timestamp_millis());
+            assert_eq!(known, expected == State::Idle);
+        }
     }
 
     #[test]

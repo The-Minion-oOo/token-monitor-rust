@@ -12,7 +12,7 @@ The Windows build shows usage history and estimated costs, including per-model b
 
 ## What you can try
 
-This guide describes Preview 6 and the current source.
+This guide describes Preview 7 and the current source.
 
 - **Watch your year.** The **Recap** tab of the Windows Dashboard tells a year of usage as a short animation, with a card to save or copy and a video to save. [Yearly recap](WINDOWS_RECAP.md)
 - **Explore your usage.** Filter sessions by date and tool, find a title, and inspect the recorded replies. Review daily trends, projects, models, and streaks. [Sessions](WINDOWS_SESSIONS_VISUAL.md) · [Dashboard](WINDOWS_DASHBOARD.md) · [Projects and Activity](WINDOWS_MATCHED_PARITY.md#projects-and-activity-navigation)
@@ -21,6 +21,7 @@ This guide describes Preview 6 and the current source.
 - **Keep an eye on limits.** The Windows **Limits** page shows what is left and when it resets for each provider you turn on. Hover over a meter to see its last 14 days. With a Hub, the limits of all your devices show up together. The Hub sends them to the Android app too. I haven’t checked them on a phone yet. [Limits of every device](WINDOWS_HUB_DEVICES.md#limits-of-every-device) · [Codex](WINDOWS_CODEX_LIMITS.md) · [Claude Code](WINDOWS_CLAUDE_LIMITS.md) · [Other providers](WINDOWS_TOOL_QUOTAS.md) · [Limit history](WINDOWS_QUOTA_HISTORY.md)
 - **Look at the community leaderboard.** On Windows, choose **Leaderboard** under **Settings → Main** and turn on **Show in switcher**. The view and the Dashboard tab show who uses how many tokens, with a page for each person. Search for someone, follow people, or mark your own account with **This is me**. The app only reads the public ranking from `leaderboard.javis-ai.com` and pictures from GitHub, while the page is open. It has no sign-in and sends nothing about your usage.
 - **See how busy the computer is.** Turn on **System monitor** under **Settings → General → Experimental features**. The Dashboard then has a **System** page, and Home and the Edge Dock can show parts of it. Other devices only appear once you share their totals with your Hub. [System monitor](SYSTEM_MONITOR.md)
+- **Pair a phone with a QR code.** While the app hosts a Hub on a network address, the button beside the address shows the code. The released Android app can’t scan it yet. [Pairing](ANDROID_HUB.md#pair-from-windows-settings)
 - **Share your subscriptions.** On Windows, record what you pay and see what the usage would have cost. Devices on a Hub can share one list, and the app asks before it does. [Subscriptions](WINDOWS_SUBSCRIPTIONS.md)
 - **Count tools inside WSL.** On Windows, open **Settings → Collection** and turn on **Scan tools inside WSL**. It starts off and reads only distributions that are running. Leave it off if a headless agent already collects from that distribution, or its usage counts twice. [WSL usage and its limits](WINDOWS_WSL_USAGE.md)
 - **Count ChatGPT tasks.** On Windows, **Settings → Collection → Codex Work** can count the tasks that ChatGPT runs on this computer and the Codex cloud tasks you start here. Both switches are experimental and start off, because they connect to OpenAI with your Codex sign-in. [What is sent and what counts](WINDOWS_COLLECTION.md#tasks-from-chatgpt)

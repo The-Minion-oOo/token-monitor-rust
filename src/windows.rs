@@ -95,6 +95,7 @@ mod outgoing;
 mod overflow_text;
 mod own_hub;
 mod page_header;
+mod pair_phone;
 #[cfg_attr(target_os = "linux", path = "windows/unix/popover.rs")]
 mod popover;
 mod popups;

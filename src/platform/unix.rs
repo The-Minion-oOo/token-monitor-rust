@@ -363,7 +363,12 @@ mod tests {
         let first = open_alone(&path).unwrap();
         assert!(open_alone(&path).is_err());
         drop(first);
-        assert!(open_alone(&path).is_ok());
+        // A program that another test starts right now has the file too until it runs.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while open_alone(&path).is_err() {
+            assert!(std::time::Instant::now() < end);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[test]
