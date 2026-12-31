@@ -60,7 +60,7 @@ impl Fixture {
         let started = Instant::now();
         let mut changed = false;
         loop {
-            changed |= self.accounts.poll(&self.ctx, true);
+            changed |= self.accounts.poll(&self.ctx, Some(true));
             let accounts = &self.accounts;
             if !accounts.busy() && accounts.looking.is_none() {
                 return changed;
@@ -275,6 +275,27 @@ fn a_sign_in_uses_a_folder_that_goes_and_renews_a_login_in_use() {
     // It is in place already, so putting it there changes nothing.
     store::replace(&*test.live, &before, &expected).unwrap();
     assert!(before == test.live.read().unwrap());
+}
+
+#[test]
+fn a_sign_in_ends_while_the_provider_is_off() {
+    let mut test = Fixture::new();
+    test.cli(SIGNS_IN[0], SIGNS_IN[1]);
+    let next = test.root.path().join("next.json");
+    fs::write(&next, login(WORK, "work")).unwrap();
+    test.accounts.add(&test.ctx);
+    let started = Instant::now();
+    while !test.accounts.poll(&test.ctx, None) {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!test.accounts.signing_in() && !test.accounts.busy());
+    assert_eq!(test.accounts.saved().len(), 1);
+    // Nothing looks at the login of the CLI until the provider is on.
+    test.accounts.poll(&test.ctx, None);
+    assert!(test.accounts.looking.is_none());
+    test.accounts.poll(&test.ctx, Some(false));
+    assert!(test.accounts.looking.is_some());
 }
 
 #[test]

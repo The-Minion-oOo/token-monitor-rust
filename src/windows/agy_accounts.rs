@@ -405,8 +405,11 @@ impl Accounts {
 
     /// Takes what has ended and looks at the login of the CLI when it is time. Returns whether
     /// the accounts have to be checked anew.
-    pub(super) fn poll(&mut self, ctx: &Context, shown: bool) -> bool {
+    /// Without `shown` the provider is off, and nothing looks at that login.
+    pub(super) fn poll(&mut self, ctx: &Context, shown: Option<bool>) -> bool {
         let mut changed = false;
+        let on = shown.is_some();
+        let shown = shown.unwrap_or(false);
         let before = std::mem::replace(&mut self.shown, shown);
         let came = shown && !before;
         if let Some(ended) = self.signing_in.as_ref().and_then(Task::poll) {
@@ -433,7 +436,7 @@ impl Accounts {
         }
         let due = self.looked.is_none_or(|at| at.elapsed() >= LOOK) || came;
         let busy = self.looking.is_some() || self.changing.is_some();
-        if due && !busy && !self.saved.is_empty() {
+        if on && due && !busy && !self.saved.is_empty() {
             self.looked = Some(Instant::now());
             let (live, find) = (Arc::clone(&self.live), Arc::clone(&self.find));
             self.looking = Task::start(ctx, move |stop| look(&*live, find(), stop));

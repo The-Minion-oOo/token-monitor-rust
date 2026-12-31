@@ -272,7 +272,8 @@ impl TrayApp {
             if !listed {
                 this_icon(ui);
             }
-            if client {
+            // The form has the switch itself, and saving it would overrule a second one.
+            if client && !self.hub_receiver.changes_connection() {
                 self.hub_receiver.this_device_ui(ui);
             }
             self.monitor_settings.share_ui(ui, target.as_deref());

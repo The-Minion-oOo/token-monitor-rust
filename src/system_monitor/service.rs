@@ -385,7 +385,12 @@ async fn run(shared: Arc<Shared>) {
         }
         // Without anyone who looks, only the next share is worth waking up for.
         let next = match (need, last.sample, last.shared) {
-            (Some(need), Some(sample), _) if last.disk => sample + need.each(),
+            (Some(need), Some(sample), shared) if last.disk => {
+                let next = sample + need.each();
+                // Other devices don't wait for a slow reading of this one.
+                let share = shared.filter(|_| binding.share && hub.is_some());
+                share.map_or(next, |shared| next.min(shared + share_each))
+            }
             (Some(_), Some(sample), _) => sample + EACH,
             (None, _, Some(shared)) if binding.share => shared + share_each,
             _ => Instant::now() + EACH,

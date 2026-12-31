@@ -119,7 +119,8 @@ impl TrayApp {
     /// Follows the accounts of the Antigravity CLI. An account that was added again isn't paused.
     pub(super) fn follow_agy_accounts(&mut self, ctx: &egui::Context, shown: bool) {
         let on = self.limit_providers.enabled("antigravity") && !self.benchmark;
-        if !on || !self.agy_accounts.poll(ctx, shown) {
+        // Accounts can also be added and removed while the provider is off.
+        if !self.agy_accounts.poll(ctx, on.then_some(shown)) {
             return;
         }
         if let Some(slot) = self.agy_accounts.take_fresh()
