@@ -2,7 +2,7 @@
 //! them, with or without the ones of this computer.
 
 use super::dashboard_work::{Entry, WorkReport};
-use super::{Session, SessionCost, SessionMetadata, Tokens, Tool, empty_tool_counts};
+use super::{HomeSession, Session, SessionCost, SessionMetadata, Tokens, Tool, empty_tool_counts};
 use crate::hub::projects::Project as SharedProject;
 use crate::hub_client::work::DeviceWork;
 use crate::projects::{Project, ProjectRange, ProjectReport};
@@ -109,6 +109,19 @@ impl DevicesWork {
 }
 
 impl WorkReport {
+    /// The latest sessions of the other devices, for the list on Home.
+    pub(crate) fn home_sessions(&self, most: usize) -> Vec<HomeSession> {
+        let mut rows: Vec<_> = (self.sessions.iter().enumerate())
+            .filter(|(_, row)| row.owner.is_some())
+            .collect();
+        rows.sort_by_key(|(_, row)| std::cmp::Reverse(row.session.last_active_ms));
+        let rows = rows.into_iter().take(most);
+        rows.map(|(index, row)| {
+            HomeSession::shared(row, &self.setups[index], self.remote_activity.get(&index))
+        })
+        .collect()
+    }
+
     /// Adds the sessions of another report.
     fn add(&mut self, other: &Self) {
         let first = self.sessions.len();

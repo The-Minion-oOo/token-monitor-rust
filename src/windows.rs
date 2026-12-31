@@ -2574,6 +2574,7 @@ struct TrayApp {
     recap_invite: recap::Invite,
     recap_desk: recap::Desk,
     device_desk: device_work::Desk,
+    main_desk: device_work::Desk,
     appearance: appearance::Settings,
     display: display_options::Settings,
     last_view: display_options::Last,
@@ -2894,6 +2895,7 @@ impl TrayApp {
             recap_invite: recap::Invite::open(&state_root),
             recap_desk: recap::Desk::default(),
             device_desk: device_work::Desk::default(),
+            main_desk: device_work::Desk::default(),
             session_settings,
             appearance,
             display,
@@ -4220,7 +4222,18 @@ impl TrayApp {
         range: crate::projects::ProjectRange,
         ctx: &Context,
     ) -> Option<Result<Arc<Vec<Arc<crate::hub_client::work::DeviceWork>>>, &'static str>> {
-        let (hub, receiver) = (&self.hub, &self.hub_receiver);
+        let hubs = (&self.hub, &self.hub_receiver);
+        Self::works_of(&mut self.device_desk, hubs, scope, range, ctx)
+    }
+
+    /// The Dashboard and the main window can show different devices and days.
+    fn works_of(
+        desk: &mut device_work::Desk,
+        (hub, receiver): (&Option<Hub>, &hub_receiver::Receiver),
+        scope: &dashboard_window::DeviceState,
+        range: crate::projects::ProjectRange,
+        ctx: &Context,
+    ) -> Option<Result<Arc<Vec<Arc<crate::hub_client::work::DeviceWork>>>, &'static str>> {
         let endpoint = || {
             if scope.uses_hosted_hub() {
                 hub.as_ref()?.endpoint()
@@ -4229,7 +4242,37 @@ impl TrayApp {
             }
         };
         let today = Local::now().date_naive();
-        self.device_desk.works(scope, range, today, endpoint, ctx)
+        desk.works(scope, range, today, endpoint, ctx)
+    }
+
+    /// The sessions that the other devices worked on this month, the latest ones.
+    fn other_home_sessions(&mut self, ctx: &Context) -> Vec<HomeSession> {
+        const MOST: usize = 60;
+        let Some(feed) = self.all_devices.feed().filter(|_| self.all_devices.any()) else {
+            return Vec::new();
+        };
+        let mut scope = dashboard_window::DeviceState::default();
+        scope.sync(Some(feed.clone()));
+        let range = crate::projects::ProjectRange::Month;
+        let today = Local::now().date_naive();
+        let works = Self::works_of(
+            &mut self.main_desk,
+            (&self.hub, &self.hub_receiver),
+            &scope,
+            range,
+            ctx,
+        );
+        let Some(Ok(works)) = works else {
+            return Vec::new();
+        };
+        let work = self.main_desk.together(&works, None, range, today);
+        let mut rows = work.report.home_sessions(MOST);
+        if self.session_settings.titles_hidden() {
+            for row in &mut rows {
+                row.title = None;
+            }
+        }
+        rows
     }
 
     fn device_work_frame(
@@ -4706,6 +4749,9 @@ impl TrayApp {
         if self.home_settings.shows(home::Section::Devices) {
             self.read_devices(ui.ctx());
         }
+        let shows_sessions = self.home_settings.shows(home::Section::Sessions);
+        let others = shows_sessions.then(|| self.other_home_sessions(ui.ctx()));
+        let others = others.unwrap_or_default();
         // Without a record, the section takes no room.
         let mut billing = self
             .home_settings
@@ -4737,6 +4783,12 @@ impl TrayApp {
             &self.home_sessions
         } else {
             &saved_sessions
+        };
+        let home_sessions = home_sessions.to_vec();
+        let home_sessions = if others.is_empty() {
+            home_sessions
+        } else {
+            crate::usage::with_other_devices(&home_sessions, &others)
         };
         let (home_limits, limit_options) = self.home_limits(ui.ctx());
         let active_days_range = self.home_settings.active_days_range();
@@ -4812,11 +4864,12 @@ impl TrayApp {
                         home::Section::Sessions => {
                             sessions_destination = home::session_rows::show(
                                 ui,
-                                home_sessions,
+                                &home_sessions,
                                 &self.session_view.claude_processes,
                                 &self.model_settings.aliases,
                                 session_limit,
                                 self.home_settings.detailed_sessions(),
+                                |id| self.all_devices.name(id),
                             );
                         }
                         home::Section::Tools => {
