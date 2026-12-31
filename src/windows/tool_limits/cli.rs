@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 
 use super::{BailianSite, Error, Source};
 use crate::platform::{HOME_VARIABLE, child_job, in_background, waiting};
+use crate::windows::agy_accounts;
 use crate::windows::codex_limits::claude::command::own_folder;
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use crate::windows::proxy;
 
 const OUTPUT_LIMIT: usize = 256 * 1024;
-const NO_AGY_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 
 /// What any of these CLIs can need: its home, where it finds other programs and
 /// certificates, and the proxy.
@@ -83,6 +83,45 @@ pub(in crate::windows) fn add_folder(command: &mut Command, exe: &Path) {
     }
 }
 
+/// A command of the Antigravity CLI. With `home` it uses only the login in that folder.
+pub(in crate::windows) fn agy(exe: &Path, home: Option<&Path>) -> Result<Command, Error> {
+    // With them the CLI keeps its login in a file.
+    let mut own = agy_accounts::REMOTE.to_vec();
+    own.push("AGY_");
+    let mut command = command(exe, &own)?;
+    command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    if let Some(home) = home {
+        let path = env::var_os("PATH").unwrap_or_default();
+        let folders = exe.parent().map(Path::to_owned).into_iter();
+        let path = env::join_paths(folders.chain(env::split_paths(&path)));
+        command
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true")
+            .env("PATH", path.map_err(|_| Error::Unavailable)?);
+    }
+    Ok(command)
+}
+
+/// What the CLI reports of its account, or of the one in `home`.
+pub(super) fn agy_usage(
+    exe: &Path,
+    home: Option<&Path>,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Error> {
+    let run = |args: &[&str], seconds| {
+        let mut command = agy(exe, home)?;
+        command.args(args);
+        run_command(command, Duration::from_secs(seconds), cancel)
+    };
+    let version = version(&run(&["--version"], 3)?, "agy");
+    // An older one takes the command for a question to a model.
+    if version.is_none_or(|version| version < (1, 5, 22)) {
+        return Err(Error::OldCli);
+    }
+    run(&["usage", "--json"], 20)
+}
+
 pub(super) fn bailian(exe: &Path, own: &[&str]) -> Result<Command, Error> {
     let mut command = command(exe, own)?;
     command
@@ -114,7 +153,6 @@ pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Erro
         );
     }
     let (name, own, minimum, update) = match source {
-        Source::Antigravity => ("agy", "AGY_", (1, 5, 22), NO_AGY_UPDATE),
         // Without its other variables it uses the account in the sign-in file of that folder.
         Source::Grok => ("grok", "GROK_HOME", (2, 0, 0), ("NO_COLOR", "1")),
         Source::Muse => ("muse", "MUSE_", (1, 4, 13), ("MUSE_NO_AUTO_UPDATE", "1")),
@@ -141,12 +179,15 @@ pub(super) fn check(source: Source, cancel: &AtomicBool) -> Result<Vec<u8>, Erro
     run(&["usage", "--json"][..], 20)
 }
 
-/// The Google account `agy` is signed in to. Its usage report doesn't say.
-pub(super) fn antigravity_account(cancel: &AtomicBool) -> Option<(AccountIdentity, String)> {
-    let exe = executable("agy")?;
+/// The Google account `agy` is signed in to, or the one in `home`. Its usage report doesn't say.
+pub(in crate::windows) fn antigravity_account(
+    exe: &Path,
+    home: Option<&Path>,
+    cancel: &AtomicBool,
+) -> Option<(AccountIdentity, String)> {
     antigravity_account_with(|args, seconds| {
-        let mut command = command(&exe, &["AGY_"]).ok()?;
-        command.args(args).env(NO_AGY_UPDATE.0, NO_AGY_UPDATE.1);
+        let mut command = agy(exe, home).ok()?;
+        command.args(args);
         let limit = Duration::from_secs(seconds);
         // It can write its help to either output.
         let run = if args[0] == "help" {
@@ -175,13 +216,11 @@ fn antigravity_account_with(
     let email = status
         .strip_prefix("signed in as ")?
         .strip_suffix(" (google oauth)")?;
-    let (name, domain) = email.split_once('@')?;
-    let whole = !name.is_empty() && !domain.is_empty() && !domain.contains('@');
-    let plain = whole && email.len() <= 254 && !email.contains(char::is_whitespace);
-    plain.then(|| {
-        let key = AccountIdentity::from_verified_parts(AccountProvider::Antigravity, &[email]);
-        (key, email.to_owned())
-    })
+    agy_accounts::valid_email(email).then(|| (antigravity_identity(email), email.to_owned()))
+}
+
+pub(super) fn antigravity_identity(email: &str) -> AccountIdentity {
+    AccountIdentity::from_verified_parts(AccountProvider::Antigravity, &[email])
 }
 
 /// Grok writes its build after the number, as in `grok 2.1.0 (1a2b3c)`.

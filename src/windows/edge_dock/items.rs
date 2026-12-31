@@ -1,6 +1,6 @@
 //! The items on the rail, their settings and what each card shows.
 
-use super::cards::{self, InCodex, Kind, Line, Meter, Moment, breakdown};
+use super::cards::{self, InUse, Kind, Line, Meter, Moment, breakdown};
 use super::rail_motion::{Unit, Value};
 use crate::desktop_locale::{Language, Text, language};
 use crate::desktop_look::rows::{choices, menu, note, switch_row};
@@ -8,7 +8,7 @@ use crate::hub::shared_settings::has_address;
 use crate::live_rate::RateUnit;
 use crate::session_activity::State;
 use crate::usage::Tool;
-use crate::windows::codex_limits::account_switch::Button;
+use crate::windows::codex_limits::account_switch::{Buttons, Cli};
 use crate::windows::{
     Period, RangeUsage,
     appearance::Palette,
@@ -280,9 +280,8 @@ impl Item {
                     Headline::One(id) => id,
                     _ => own.first().map_or(0, |owner| owner.id),
                 };
-                let codex = *provider == Provider::CODEX;
                 let mut accounts = vec![(Headline::Lowest, "Lowest remaining")];
-                if codex {
+                if Cli::of(*provider).is_some() {
                     accounts.insert(0, (Headline::Active, "Current account"));
                 } else if *account == Headline::Active {
                     *account = Headline::Lowest;
@@ -493,7 +492,7 @@ pub(super) struct Style {
     /// The accounts that the dock leaves out.
     pub(super) hidden: Vec<u64>,
     /// The accounts that Codex on this computer can be switched to.
-    pub(super) codex: Vec<(u64, Button)>,
+    pub(super) switches: Buttons,
 }
 
 pub(super) fn cells(items: &[Item], facts: &Facts<'_>, style: &Style) -> Cells {
@@ -724,7 +723,13 @@ impl Item {
                 };
                 let own = facts.quotas.iter().filter(own);
                 let accounts = own.clone().count();
-                let current = provider == Provider::CODEX && account == Headline::Active;
+                // The account in use has the headline only while it has a reading.
+                let used = |quota: &Quota| {
+                    limits_view::whose(facts.details.accounts, quota).is_some_and(|own| own.1)
+                };
+                let current = account == Headline::Active
+                    && (provider == Provider::CODEX
+                        || Cli::of(provider).is_some() && own.clone().any(used));
                 let lowest = limit_readings::lowest_account(own.clone(), Some(provider), window);
                 let shown = match account {
                     Headline::One(id) => own.clone().find(|quota| quota.owner.id == id),
@@ -792,17 +797,18 @@ impl Item {
                         rows.extend(resets.map(|(count, ends)| Line::caption(count, ends)));
                         rows
                     };
-                    let codex = |quota: &Quota| {
-                        let (slot, current) = limits_view::whose(facts.details.accounts, quota)
-                            .filter(|_| provider == Provider::CODEX)?;
-                        let mut buttons = style.codex.iter();
-                        let button = buttons.find(|own| Some(own.0) == slot);
-                        let button = button.map(|&(slot, state)| InCodex::Switch(slot, state));
-                        current.then_some(InCodex::Current).or(button)
+                    let in_use = |quota: &Quota| {
+                        let cli = Cli::of(provider)?;
+                        let (slot, current) = limits_view::whose(facts.details.accounts, quota)?;
+                        let mut buttons = style.switches.iter();
+                        let button = buttons.find(|own| own.0 == cli && Some(own.1) == slot);
+                        let button =
+                            button.map(|&(cli, slot, state)| InUse::Switch(cli, slot, state));
+                        current.then_some(InUse::Current).or(button)
                     };
                     let title = |quota: &Quota| Line {
                         value: plan(quota),
-                        codex: codex(quota),
+                        in_use: in_use(quota),
                         ..name(quota).into()
                     };
                     if accounts > 1 {
@@ -987,7 +993,7 @@ pub(super) mod tests {
             running: true,
             mask_emails: false,
             hidden: Vec::new(),
-            codex: Vec::new(),
+            switches: Vec::new(),
             system: Arc::new(crate::windows::system_monitor::dock::tests::view()),
         }
     }

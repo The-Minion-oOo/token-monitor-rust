@@ -3,6 +3,7 @@ mod activity_home;
 mod activity_stage;
 mod advanced_settings;
 pub(crate) mod agent_limits;
+mod agy_accounts;
 mod all_devices;
 mod amp_sync;
 mod android_sync;
@@ -175,6 +176,7 @@ use appearance::{Palette, TextSize, muted};
 #[cfg(test)]
 use chrono::Days;
 use chrono::{DateTime, Local, NaiveDate, Utc};
+use codex_limits::account_switch::Cli;
 use codex_limits::history::archive::Archive;
 use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
 use limit_readings::Quota;
@@ -224,7 +226,7 @@ enum Action {
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
     /// The account at this place of the menu becomes the one of Codex.
-    TrayCodex(usize),
+    TrayAccount(Cli, usize),
     Dock(edge_dock::Event),
     Setup(setup::Event),
     TrayWindow(Option<chrome::WindowMode>),
@@ -2574,6 +2576,7 @@ struct TrayApp {
     limit_history: Arc<Archive>,
     limit_checks: limit_checks::Checks,
     codex_limits: codex_limits::Limits,
+    agy_accounts: agy_accounts::Accounts,
     claude_limits: codex_limits::Limits,
     limit_reports: tool_limits::Reports,
     reset_forecast: reset_forecast::Client,
@@ -2901,6 +2904,7 @@ impl TrayApp {
             limit_history,
             limit_checks,
             codex_limits,
+            agy_accounts: agy_accounts::Accounts::open(&state_root),
             claude_limits,
             limit_reports: Default::default(),
             limit_list: Default::default(),
@@ -5327,6 +5331,7 @@ impl TrayApp {
             !self.benchmark && !self.quitting && !self.setup.is_due(),
             self.limit_settings.saved(),
             &self.limit_credentials,
+            Some(&self.agy_accounts),
             &mut self.limit_checks,
             [&mut self.codex_limits, &mut self.claude_limits],
         );
@@ -5949,10 +5954,10 @@ impl eframe::App for TrayApp {
                     self.set_page(page, ctx);
                     self.set_visible(ctx, true);
                 }
-                Action::TrayCodex(place) => {
-                    if let Some(slot) = self.tray.codex_slot(place) {
-                        self.codex_limits.switch_account(slot, ctx);
-                        self.tray.asked_codex = true;
+                Action::TrayAccount(cli, place) => {
+                    if let Some(slot) = self.tray.account_slot(cli, place) {
+                        self.switch_account(cli, slot, ctx);
+                        self.tray.asked_switch[cli as usize] = true;
                     }
                 }
                 Action::TrayDock(shortcut) => {
@@ -5967,9 +5972,9 @@ impl eframe::App for TrayApp {
                     }
                     self.tray.sync_dock(&self.edge_dock);
                 }
-                Action::Dock(edge_dock::Event::Codex(slot)) => {
-                    self.codex_limits.switch_account(slot, ctx);
-                    self.tray.asked_codex = true;
+                Action::Dock(edge_dock::Event::Account(cli, slot)) => {
+                    self.switch_account(cli, slot, ctx);
+                    self.tray.asked_switch[cli as usize] = true;
                 }
                 Action::Dock(event) => {
                     if self.edge_dock.handle(event) {
@@ -6451,6 +6456,8 @@ impl eframe::App for TrayApp {
             // Another profile can be the active one now.
             self.configure_limits();
         }
+        let settings = self.page == Page::Settings && visible;
+        self.follow_agy_accounts(ctx, open || settings);
         let changed = updated || checked || self.claude_quota != claude_quota;
         self.claude_quota = claude_quota;
         let due = self.readings_due(changed, ctx);
@@ -6611,7 +6618,7 @@ impl eframe::App for TrayApp {
             self.chrome.keeps_above_taskbar(),
             facts,
         );
-        self.edge_dock.set_codex(self.codex_limits.switch_buttons());
+        self.edge_dock.set_switches(self.switch_buttons());
         let monitor = self.monitor_settings.enabled().then_some(&self.monitor);
         self.edge_dock
             .follow_system(ctx, monitor, devices::computer_name(), || {
@@ -6632,14 +6639,17 @@ impl eframe::App for TrayApp {
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), facts);
         let language = desktop_locale::language_of(ctx);
-        self.tray.sync_codex(self.codex_limits.menu(ctx), language);
-        if self.tray.asked_codex
-            && let Some(failed) = self.codex_limits.switch_ended()
-        {
-            self.tray.asked_codex = false;
-            if let Some(why) = failed.filter(|_| !self.benchmark) {
-                let title = language.phrase("Codex account switch failed");
-                self.tray.notify(title, language.phrase(why), true);
+        for cli in Cli::ALL {
+            let (menu, ended) = self.account_menu(cli, ctx);
+            self.tray.sync_accounts(cli, menu, language);
+            let asked = &mut self.tray.asked_switch[cli as usize];
+            if let Some(failed) = ended.filter(|_| *asked) {
+                *asked = false;
+                if let Some(why) = failed.filter(|_| !self.benchmark) {
+                    let provider = [("provider", &cli.label() as &dyn std::fmt::Display)];
+                    let title = language.fill("{provider} account switch failed", &provider);
+                    self.tray.notify(&title, language.phrase(why), true);
+                }
             }
         }
         if due {

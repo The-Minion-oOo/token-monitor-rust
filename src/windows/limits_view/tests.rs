@@ -138,6 +138,7 @@ struct Profile {
     providers: Providers,
     credentials: Credentials,
     reports: Reports,
+    agy: crate::windows::agy_accounts::Accounts,
     hub: Receiver,
     shared: Shared,
     history_closed: bool,
@@ -172,6 +173,7 @@ impl Profile {
             providers: Providers::start(root.path(), Default::default(), None, found),
             credentials: Credentials::open(root.path()),
             reports: Reports::default(),
+            agy: crate::windows::agy_accounts::Accounts::open(root.path()),
             hub: Receiver::open(root.path(), &Default::default()),
             shared: Shared::default(),
             history_closed: false,
@@ -195,6 +197,7 @@ impl Profile {
             providers: &mut self.providers,
             credentials: &mut self.credentials,
             reports: &mut self.reports,
+            agy: &mut self.agy,
             hub: &mut self.hub,
             accounts,
             shared: &self.shared,
@@ -1894,7 +1897,7 @@ fn the_card_over_a_name_shows_the_saved_plan_and_what_the_usage_was_worth() {
 
 #[test]
 fn an_added_codex_account_has_the_button_that_codex_gets_it_with() {
-    use crate::windows::codex_limits::account_switch::Button;
+    use crate::windows::codex_limits::account_switch::{Button, Cli};
 
     let window = Window::timed(300, 40.0, Some(Utc::now() + TimeDelta::hours(2)));
     let own = |slot, signed_in| limit_readings::State {
@@ -1909,6 +1912,10 @@ fn an_added_codex_account_has_the_button_that_codex_gets_it_with() {
     let accounts = accounts(vec![own(1, true), own(2, false), own(3, false)], names);
     let mut screen = Screen::new(420.0);
     let mut shown = |buttons: Vec<(u64, Button)>, name: &str| {
+        let buttons = buttons.into_iter();
+        let buttons = buttons
+            .map(|(slot, button)| (Cli::Codex, slot, button))
+            .collect();
         let switches = switch::Switches::new(buttons);
         let beside = Beside {
             switches: Some(&switches),
@@ -1918,7 +1925,7 @@ fn an_added_codex_account_has_the_button_that_codex_gets_it_with() {
         screen.frame(Vec::new(), &mut draw);
         let text = screen.text.clone();
         screen.click(name, &mut draw);
-        (text, switches.clicked.take())
+        (text, switches.clicked.take().map(|(_, slot)| slot))
     };
     let work = "Use Work as this device’s Codex account";
     let both = |state| vec![(2, state), (3, Button::Switch)];

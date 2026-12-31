@@ -487,6 +487,7 @@ impl TrayApp {
                     providers: &mut self.limit_providers,
                     credentials: &mut self.limit_credentials,
                     reports: &mut self.limit_reports,
+                    agy: &mut self.agy_accounts,
                     hub: &mut self.hub_receiver,
                     accounts: &self.limit_accounts,
                     shared: &self.shared_limits,

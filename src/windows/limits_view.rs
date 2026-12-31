@@ -13,6 +13,7 @@ mod switch;
 use super::TrayApp;
 use super::appearance::Palette;
 use super::billing_services;
+use super::codex_limits::account_switch::{Buttons, Cli};
 use super::dashboard_window::{DeviceSource, DeviceState};
 use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
@@ -26,6 +27,7 @@ use super::reset_forecast;
 use super::shared_limits::{Notice, own_key};
 use super::subscriptions::Binding;
 use super::tool_limits;
+use super::tray::AccountMenu;
 use crate::desktop_locale::{Language, fill, language, language_of, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons, paint};
@@ -37,6 +39,8 @@ use plan::{Line, Plans};
 use refresh::Refresh;
 use std::cmp::Ordering;
 use std::time::Duration;
+
+type SwitchEnded = Option<Option<&'static str>>;
 
 impl TrayApp {
     pub(super) fn limits_page(&mut self, ui: &mut Ui) {
@@ -52,7 +56,7 @@ impl TrayApp {
             .into_iter()
             .filter(|notice| self.limit_providers.enabled(notice.provider))
             .collect();
-        let switches = switch::Switches::new(self.codex_limits.switch_buttons());
+        let switches = switch::Switches::new(self.switch_buttons());
         let mut billing = self.billing.lock().expect("Billing");
         let refresh = billing.with_data(&ui.ctx().clone(), frame, |data| {
             let plans = data.map(|data| plan::Plans { data, computer });
@@ -70,12 +74,62 @@ impl TrayApp {
             )
         });
         drop(billing);
-        if let Some(slot) = switches.clicked.take() {
-            self.codex_limits.switch_account(slot, ui.ctx());
+        if let Some((cli, slot)) = switches.clicked.take() {
+            self.switch_account(cli, slot, ui.ctx());
         }
         if let Some(index) = refresh {
             self.refresh_account(ui.ctx(), index);
         }
+    }
+
+    /// The accounts that Codex and the Antigravity CLI can be switched to.
+    pub(super) fn switch_buttons(&self) -> Buttons {
+        let codex = self.codex_limits.switch_buttons().into_iter();
+        let codex = codex.map(|(slot, button)| (Cli::Codex, slot, button));
+        let on = self.limit_providers.enabled("antigravity");
+        let paused = |slot| !on || self.limit_providers.is_paused(slot);
+        let agy = self.agy_accounts.buttons(paused).into_iter();
+        let agy = agy.map(|(slot, button)| (Cli::Antigravity, slot, button));
+        codex.chain(agy).collect()
+    }
+
+    /// The accounts of a CLI for the tray menu, and why the last switch failed once it has ended.
+    pub(super) fn account_menu(&self, cli: Cli, ctx: &egui::Context) -> (AccountMenu, SwitchEnded) {
+        match cli {
+            Cli::Codex => (
+                self.codex_limits.menu(ctx),
+                self.codex_limits.switch_ended(),
+            ),
+            Cli::Antigravity => {
+                let on = self.limit_providers.enabled("antigravity");
+                let paused = |slot| self.limit_providers.is_paused(slot);
+                let menu = on.then(|| self.agy_accounts.menu(ctx, paused));
+                (menu.unwrap_or_default(), self.agy_accounts.switch_ended())
+            }
+        }
+    }
+
+    pub(super) fn switch_account(&mut self, cli: Cli, slot: u64, ctx: &egui::Context) {
+        match cli {
+            Cli::Codex => self.codex_limits.switch_account(slot, ctx),
+            Cli::Antigravity => self.agy_accounts.switch(slot, ctx),
+        }
+    }
+
+    /// Follows the accounts of the Antigravity CLI. An account that was added again isn't paused.
+    pub(super) fn follow_agy_accounts(&mut self, ctx: &egui::Context, shown: bool) {
+        let on = self.limit_providers.enabled("antigravity") && !self.benchmark;
+        if !on || !self.agy_accounts.poll(ctx, shown) {
+            return;
+        }
+        if let Some(slot) = self.agy_accounts.take_fresh()
+            && self.limit_providers.is_paused(slot)
+        {
+            let _ = self.limit_providers.set_paused(slot, false);
+        }
+        self.configure_limits();
+        self.limit_checks.refresh(Some("antigravity"));
+        ctx.request_repaint();
     }
 
     /// Checks every enabled provider again. Returns false when there is none.
@@ -922,9 +976,7 @@ fn provider(ui: &mut Ui, own: &[Account], beside: Beside<'_>) -> Option<usize> {
             }
             if account.signed_in {
                 signed_in(ui, title, account);
-            } else if entry.id == CODEX
-                && let Some(switches) = beside.switches
-            {
+            } else if let Some(switches) = beside.switches {
                 switches.ui(ui, account, title);
             }
             let center = title.right_center() + vec2(12.0, 0.0);

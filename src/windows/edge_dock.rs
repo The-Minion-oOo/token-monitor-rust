@@ -11,7 +11,7 @@ mod rail_motion;
 mod shape;
 mod stack;
 
-use super::codex_limits::account_switch::Button;
+use super::codex_limits::account_switch::{Buttons, Cli};
 use super::{
     Action,
     appearance::{Glass, Palette, TextSize},
@@ -228,7 +228,7 @@ pub(super) enum Event {
         per_minute: bool,
     },
     /// A click on the button that Codex gets the account of this slot with.
-    Codex(u64),
+    Account(Cli, u64),
     /// The rail can be seen now, or no longer.
     Seen,
     /// A display was added, removed or changed.
@@ -418,7 +418,7 @@ pub(super) struct Dock {
         Glass,
     )>,
     last_forecast: Option<String>,
-    codex: Vec<(u64, Button)>,
+    switches: Buttons,
     /// Whether the monitor of the system is on.
     monitored: bool,
     system: Watch,
@@ -448,7 +448,7 @@ impl Dock {
             providers: Vec::new(),
             last_style: None,
             last_forecast: None,
-            codex: Vec::new(),
+            switches: Vec::new(),
             monitored: false,
             system: Watch::default(),
             expiry: None,
@@ -603,7 +603,7 @@ impl Dock {
                 self.save_layout(next);
                 false
             }
-            Event::Seen | Event::Codex(_) => false,
+            Event::Seen | Event::Account(..) => false,
             Event::Displays => {
                 self.displays = None;
                 self.placed = false;
@@ -826,10 +826,10 @@ impl Dock {
         index.is_some()
     }
 
-    /// The accounts that Codex can be switched to, for the card of its limits.
-    pub(super) fn set_codex(&mut self, buttons: Vec<(u64, Button)>) {
-        if self.codex != buttons {
-            self.codex = buttons;
+    /// The accounts that a CLI can be switched to, for the card of its limits.
+    pub(super) fn set_switches(&mut self, buttons: Buttons) {
+        if self.switches != buttons {
+            self.switches = buttons;
             self.invalidate();
         }
     }
@@ -899,7 +899,7 @@ impl Dock {
             running: self.saved.running_mark,
             mask_emails: masked,
             hidden: self.saved.hidden_accounts.clone(),
-            codex: self.codex.clone(),
+            switches: self.switches.clone(),
             system: self.system.view(),
         };
         let facts = facts();

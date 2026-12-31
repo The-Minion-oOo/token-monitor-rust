@@ -1,4 +1,4 @@
-use super::cards::{InCodex, Kind, Line, Meter};
+use super::cards::{InUse, Kind, Line, Meter};
 use super::geometry::{Edge, Geometry, Grab, Place};
 use super::glass::Glass;
 use super::hover::{Change, Handle, Hover, Pointer, View};
@@ -13,7 +13,7 @@ use crate::desktop_look::marks::Mark;
 use crate::live_rate::RateUnit;
 use crate::session_activity::State as Activity;
 use crate::usage::Tool;
-use crate::windows::codex_limits::account_switch::Button;
+use crate::windows::codex_limits::account_switch::{Button, Cli};
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
@@ -693,7 +693,7 @@ impl State {
         if self.layout.quota_history == QuotaHistory::Hover {
             self.open_history(window, self.history_row());
         }
-        let over = self.codex_row();
+        let over = self.switch_row();
         if self.over != over {
             self.over = over;
             self.reflow(window, false);
@@ -773,17 +773,17 @@ impl State {
         self.card_rows().get(row)?.history.as_ref().map(|_| row)
     }
 
-    /// The row under the pointer with a button for Codex, and whether the button is under it.
-    fn codex_row(&self) -> Option<(usize, bool)> {
+    /// The row under the pointer with a button for its account, and whether the button is under it.
+    fn switch_row(&self) -> Option<(usize, bool)> {
         let at = cursor().filter(|_| self.pointer() == Pointer::Card)?;
         let row = self.line_at(at)?.checked_sub(1)?;
-        Some((row, self.codex_button(row, at)?.1))
+        Some((row, self.switch_button(row, at)?.1))
     }
 
     /// The account that the button of a row is for, and whether it is at this place.
-    fn codex_button(&self, row: usize, at: POINT) -> Option<(u64, bool)> {
+    fn switch_button(&self, row: usize, at: POINT) -> Option<((Cli, u64), bool)> {
         let line = *self.card_rows().get(row)?;
-        let Some(InCodex::Switch(slot, _)) = line.codex else {
+        let Some(InUse::Switch(cli, slot, _)) = line.in_use else {
             return None;
         };
         let (geometry, data) = (self.geometry?, self.data.as_ref()?);
@@ -793,7 +793,10 @@ impl State {
         let button = space.button(line, top, data.language)?;
         let (x, y) = (at.x - geometry.window.x, at.y - geometry.window.y);
         let inside = (button.left..button.right).contains(&x);
-        Some((slot, inside && (button.top..button.bottom).contains(&y)))
+        Some((
+            (cli, slot),
+            inside && (button.top..button.bottom).contains(&y),
+        ))
     }
 
     /// Changes what the open card shows here. Returns whether there was a switch.
@@ -816,8 +819,8 @@ impl State {
             }
             return switches;
         };
-        if let Some((slot, true)) = self.codex_button(row, at) {
-            (self.tell)(Event::Codex(slot));
+        if let Some(((cli, slot), true)) = self.switch_button(row, at) {
+            (self.tell)(Event::Account(cli, slot));
             return true;
         }
         let rows = self.card_rows();
@@ -1707,7 +1710,7 @@ impl Space {
 
     /// The button behind the name of an account in the row at `top`. A long name makes room.
     fn button(&self, line: &Line, top: f32, language: Language) -> Option<RECT> {
-        let Some(InCodex::Switch(_, state)) = line.codex else {
+        let Some(InUse::Switch(_, _, state)) = line.in_use else {
             return None;
         };
         let row = self.place([0.0, self.width()], top, 13.0 * self.zoom);
@@ -2178,8 +2181,8 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
                     sign.paint(dc, bounds.left, middle, palette.panel);
                     bounds.left += px(16.0 * zoom);
                 }
-                match line.codex {
-                    Some(InCodex::Current) => {
+                match line.in_use {
+                    Some(InUse::Current) => {
                         let size = px(8.0 * zoom);
                         let mut check = Picture::new(size, size);
                         let points = [[0.16, 0.54], [0.4, 0.78], [0.86, 0.24]];
@@ -2192,7 +2195,7 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
                         check.paint(dc, left, top, palette.panel);
                     }
                     // Like on the Limits page it waits for the pointer, unless it says something.
-                    Some(InCodex::Switch(_, button)) => {
+                    Some(InUse::Switch(_, _, button)) => {
                         let lit = state.over.filter(|over| over.0 == index).map(|over| over.1);
                         if let Some(area) = space.button(line, top, language)
                             && (lit.is_some() || button != Button::Switch)
@@ -2773,14 +2776,14 @@ mod tests {
 
         // Codex gets another account only with the button itself, also when its name is long.
         for name in ["Work", "a.very.long.address.of.an.account@example.com"] {
-            let account = |codex| Line {
+            let account = |in_use| Line {
                 value: "Plus".into(),
-                codex: Some(codex),
+                in_use: Some(in_use),
                 ..Line::from(name.to_owned())
             };
-            let button = InCodex::Switch(7, Button::Switch);
+            let button = InUse::Switch(Cli::Codex, 7, Button::Switch);
             state.data.as_mut().unwrap().cells[1].rows =
-                vec![account(InCodex::Current), account(button)];
+                vec![account(InUse::Current), account(button)];
             open(&mut state, 1);
             let count = told.lock().unwrap().len();
             for (part, line) in [(1, 1), (5, 1), (9, 1), (1, 2)] {
@@ -2792,16 +2795,19 @@ mod tests {
             let card = state.geometry.unwrap();
             let left = card.window.x + card.card.unwrap().x;
             let hits: Vec<_> = (left..left + card.card.unwrap().width)
-                .filter(|&x| state.codex_button(1, on(x)).unwrap().1)
+                .filter(|&x| state.switch_button(1, on(x)).unwrap().1)
                 .collect();
             // It stands behind the name and before the plan.
             assert!(hits.len() > 30 && hits[0] > row.x);
             assert!(*hits.last().unwrap() < left + card.card.unwrap().width - 40);
-            assert_eq!(state.codex_button(1, row), Some((7, false)));
-            assert_eq!(state.codex_button(0, on(hits[0])), None);
+            assert_eq!(state.switch_button(1, row), Some(((Cli::Codex, 7), false)));
+            assert_eq!(state.switch_button(0, on(hits[0])), None);
             assert_eq!(told.lock().unwrap().len(), count);
             assert!(state.switch(window, on(hits[5])));
-            assert!(matches!(told.lock().unwrap().last(), Some(Event::Codex(7))));
+            assert!(matches!(
+                told.lock().unwrap().last(),
+                Some(Event::Account(Cli::Codex, 7))
+            ));
         }
     }
 
