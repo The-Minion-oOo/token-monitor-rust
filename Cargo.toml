@@ -42,7 +42,7 @@ memmap2 = "0.9"
 qrcodegen = "1.8"
 quick-xml = { version = "0.41", features = ["serialize"] }
 raw-window-handle = "0.6"
-skrifa = { version = "0.49", default-features = false, features = ["std"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 tray-icon = { version = "0.28", default-features = false }
 vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_pipeline"] }
 
