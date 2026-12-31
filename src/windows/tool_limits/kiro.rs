@@ -1,3 +1,4 @@
+use crate::windows::limit_readings::Foot;
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 
 use super::{
@@ -176,6 +177,7 @@ pub(super) fn import(report: &str, observed: DateTime<Utc>) -> Result<Snapshot, 
         Amount::Used(used.min(total) / total * 100.0),
         reset,
     );
+    row.foot = Some(Foot::Count { used, limit: total });
     row.detail = Some(format!("{used} of {total} credits used"));
     let rows = [Some(row), bonus(report, observed)];
     Ok(Snapshot {
@@ -207,6 +209,7 @@ fn bonus(report: &str, observed: DateTime<Utc>) -> Option<Reading> {
     });
     let mut row = meter("Bonus", Amount::Used(share.min(100.0)), days);
     row.end = End::Expiry;
+    row.foot = Some(Foot::Count { used, limit: total });
     row.detail = Some(format!("{used} of {total} credits used"));
     Some(row)
 }

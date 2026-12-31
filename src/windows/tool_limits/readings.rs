@@ -1,4 +1,5 @@
 use crate::hub::shared_settings::has_address;
+use crate::windows::limit_readings::Foot;
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::Value;
 use std::sync::Arc;
@@ -58,6 +59,7 @@ pub(super) struct Reading {
     pub local_details: Vec<LocalDetail>,
     pub spend_detail: bool,
     pub note_only: bool,
+    pub foot: Option<Foot>,
     pub credits: Option<Credits>,
     pub spend: Option<Spend>,
     pub account: Option<AccountIdentity>,
@@ -118,6 +120,7 @@ impl Reading {
         window.end = self.end;
         window.spend_detail = self.spend_detail;
         window.note_only = self.note_only;
+        window.foot = self.foot.clone();
         window
     }
 }
@@ -409,6 +412,7 @@ pub(super) fn meter(
         local_details: Vec::new(),
         spend_detail: false,
         note_only: false,
+        foot: None,
         credits: None,
         spend: None,
         account: None,

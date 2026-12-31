@@ -1,3 +1,4 @@
+use crate::windows::limit_readings::Foot;
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 use serde_json::Value;
 
@@ -49,6 +50,7 @@ pub(super) fn alibaba(body: &Value, coding: bool) -> Result<Vec<Reading>, Error>
                 nonnegative(&body[key]["usedQuota"]),
                 nonnegative(&body[key]["totalQuota"]),
             ) {
+                row.foot = Some(Foot::Tokens { used, limit: total });
                 let (used, total) = (shown(used), shown(total));
                 row.detail = Some(format!("{used} of {total} quota units used"));
             }

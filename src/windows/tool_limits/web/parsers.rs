@@ -16,6 +16,7 @@ pub(super) use openai::openai_credits;
 pub(super) use opencode::{opencode_balance, opencode_go};
 pub(super) use workbuddy::{workbuddy, workbuddy_enterprise};
 
+use crate::windows::limit_readings::Foot;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 use uuid::Uuid;
@@ -58,6 +59,15 @@ fn notion_expiry(row: &Value) -> Result<Option<DateTime<Utc>>, Error> {
         .transpose()
 }
 
+fn dollars(used: f64, limit: f64) -> Foot {
+    let currency = "USD".to_owned();
+    Foot::Money {
+        used,
+        limit,
+        currency,
+    }
+}
+
 fn quota(
     label: impl Into<String>,
     used: f64,
@@ -73,6 +83,12 @@ fn quota(
         Amount::Used((used / limit * 100.0).min(100.0)),
         reset,
     );
+    row.foot = Some(match units {
+        "USD" => dollars(used, limit),
+        "cents" => dollars(used / 100.0, limit / 100.0),
+        "tokens" => Foot::Tokens { used, limit },
+        _ => Foot::Count { used, limit },
+    });
     let (used, limit) = (shown(used), shown(limit));
     row.detail = Some(format!("{used} of {limit} {units} used"));
     row.spend_detail = matches!(units, "USD" | "cents");

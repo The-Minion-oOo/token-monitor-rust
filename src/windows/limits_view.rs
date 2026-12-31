@@ -1322,12 +1322,16 @@ fn meter(
         let text = window.reset.map_or_else(String::new, |reset| {
             reset_text(language(ui), window.end, reset, now)
         });
+        let compact = crate::windows::detail_tokens::compact(ui.ctx());
+        let amount = window.foot.as_ref().filter(|_| !ended);
+        let amount = amount.map(|amount| amount.text(show_used, |count| compact.count(count)));
+        let amount = amount.unwrap_or_default();
         let font = font(ui, 9.0);
         ends(
             ui,
             foot,
             0.0,
-            [(&text, &font, look.muted), ("", &font, look.muted)],
+            [(&text, &font, look.muted), (&amount, &font, look.muted)],
         );
     }
     top

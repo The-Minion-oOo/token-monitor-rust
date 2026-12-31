@@ -262,6 +262,65 @@ pub(super) struct Origin {
     pub(super) source: Option<&'static str>,
 }
 
+/// What a limit counts, for the line below its bar.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Foot {
+    /// Such as `120/500`.
+    Count {
+        used: f64,
+        limit: f64,
+    },
+    /// Such as `124M / 305M`.
+    Tokens {
+        used: f64,
+        limit: f64,
+    },
+    /// Such as `$47.42 / $70.00`.
+    Money {
+        used: f64,
+        limit: f64,
+        currency: String,
+    },
+    Text(String),
+}
+
+impl Foot {
+    /// Counts what is used or what is left, as the bar does.
+    pub(super) fn text(&self, show_used: bool, compact: impl Fn(u128) -> String) -> String {
+        let shown = |used: f64, limit: f64| {
+            if show_used {
+                used
+            } else {
+                (limit - used).max(0.0)
+            }
+        };
+        match self {
+            Self::Count { used, limit } => {
+                let plain = |value: f64| ((value * 100.0).round() / 100.0).to_string();
+                format!("{}/{}", plain(shown(*used, *limit)), plain(*limit))
+            }
+            Self::Tokens { used, limit } => {
+                let count = |value: f64| compact(value.max(0.0).round() as u128);
+                format!("{} / {}", count(shown(*used, *limit)), count(*limit))
+            }
+            Self::Money {
+                used,
+                limit,
+                currency,
+            } => {
+                let money = |value: f64| match currency.as_str() {
+                    "USD" => format!("${value:.2}"),
+                    "CNY" => format!("¥{value:.2}"),
+                    "EUR" => format!("€{value:.2}"),
+                    other => format!("{value:.2} {other}"),
+                };
+                format!("{} / {}", money(shown(*used, *limit)), money(*limit))
+            }
+            Self::Text(text) => text.clone(),
+        }
+    }
+}
+
 /// Credits a window counts, for adding up several accounts.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Credits {
@@ -401,6 +460,7 @@ pub(super) struct Window {
     pub(super) spend_detail: bool,
     /// The provider supplied a number without a quota meter.
     pub(super) note_only: bool,
+    pub(super) foot: Option<Foot>,
     pub(super) typesafe_usage: Option<Arc<TypeSafeUsage>>,
     pub(super) label: String,
     /// The length of a Codex or Claude window. Zero for the other providers.
@@ -535,6 +595,7 @@ impl Window {
             spent: false,
             spend_detail: false,
             note_only: false,
+            foot: None,
             typesafe_usage: None,
             credits: None,
             spend: None,
@@ -606,6 +667,7 @@ impl Window {
             spent: false,
             spend_detail: false,
             note_only: false,
+            foot: None,
             typesafe_usage: None,
             credits: None,
             spend: None,
@@ -1589,5 +1651,30 @@ pub(super) mod tests {
             Choice::Primary
         );
         assert_eq!(Provider::CLAUDE.tool(), Some(Tool::Claude));
+    }
+}
+
+#[cfg(test)]
+mod foot_tests {
+    use super::Foot;
+
+    #[test]
+    fn the_line_below_a_bar_counts_like_the_bar() {
+        let compact = |count: u128| format!("{}M", count / 1_000_000);
+        let both = |foot: Foot| [true, false].map(|used| foot.text(used, compact));
+        let (used, limit) = (120.0, 500.0);
+        assert_eq!(both(Foot::Count { used, limit }), ["120/500", "380/500"]);
+        let (used, limit) = (10.25, 20.5);
+        assert_eq!(both(Foot::Count { used, limit }), ["10.25/20.5"; 2]);
+        let (used, limit) = (181e6, 305e6);
+        let tokens = Foot::Tokens { used, limit };
+        assert_eq!(both(tokens), ["181M / 305M", "124M / 305M"]);
+        let money = |currency: &str| Foot::Money {
+            used: 80.0,
+            limit: 70.0,
+            currency: currency.into(),
+        };
+        assert_eq!(both(money("USD")), ["$80.00 / $70.00", "$0.00 / $70.00"]);
+        assert_eq!(both(money("SEK"))[1], "0.00 SEK / 70.00 SEK");
     }
 }

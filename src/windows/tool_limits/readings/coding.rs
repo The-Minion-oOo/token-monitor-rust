@@ -1,4 +1,5 @@
 use super::{Amount, Error, Reading, epoch_seconds_or_millis, field as get, meter, number};
+use crate::windows::limit_readings::Foot;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
@@ -323,6 +324,7 @@ pub(in crate::windows::tool_limits) fn kimi(raw: &Value) -> Result<Vec<Reading>,
                 round_pct(used - code),
                 round_pct(code)
             ));
+            monthly.foot = monthly.detail.clone().map(Foot::Text);
         }
         rows.push(monthly);
     }
