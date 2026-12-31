@@ -176,6 +176,7 @@ mod tests {
             plan: None,
             notices: Vec::new(),
             accounts: Vec::new(),
+            name: None,
         }
     }
 

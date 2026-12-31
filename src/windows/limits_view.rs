@@ -18,9 +18,10 @@ use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_providers::{CODEX, Entry, Place, Providers};
 use super::limit_readings::{
-    self, Credits, End, Kind, Provider, Quota, Spend, State, Status, Window, reading,
+    self, Credits, End, Foot, Kind, Provider, Quota, State, Status, Window, reading,
 };
 use super::limit_settings::{self, QuotaHistory};
+use super::motion;
 use super::reset_forecast;
 use super::shared_limits::{Notice, own_key};
 use super::subscriptions::Binding;
@@ -325,6 +326,10 @@ impl Account {
                 balance.typesafe_usage = usage;
             }
         }
+        if self.entry().id == "openrouter" {
+            // The balance stands above the limits of a key.
+            windows.sort_by_key(|window| window.label != "Credits");
+        }
         if let Some(credits) = self.details().and_then(|account| account.credits.clone()) {
             windows.push(Window::named(
                 "Credits".into(),
@@ -388,6 +393,7 @@ pub(super) fn ordered_accounts(
                 identify(state.account, key.and_then(|account| account.key.as_ref()));
             let origin = key.and_then(|account| account.origin.as_ref());
             let name = name.or_else(|| origin?.name.clone());
+            let name = name.or_else(|| key?.name.clone());
             let account = Account {
                 provider: state.provider,
                 status: state.status,
@@ -533,6 +539,7 @@ fn workbuddy_total(own: &[Account]) -> Option<Account> {
             window.detail = Some(format!("{used} of {limit} credits used · {left} remaining"));
             if windows.len() == 1 {
                 window.label = "Total credits".into();
+                window.shown = None;
             }
             window.credits = Some(sum);
             Some(window)
@@ -662,7 +669,7 @@ pub(super) fn status_text(status: Status) -> &'static str {
         Status::SignedOut | Status::Rejected => "Sign in again",
         Status::ClineSignedOut => "Open Cline",
         Status::AppSessionEncrypted => "Encrypted by app",
-        Status::RateLimited => "Limited",
+        Status::RateLimited => "Usage API limited",
         Status::Unavailable => "Unavailable",
         Status::Locked => "Keyring locked",
     }
@@ -1149,7 +1156,13 @@ fn window_title(
 /// The meters, two on a line. A balance and the odd one at the end take the whole width.
 fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     let colors = [limit_color(ui, account.provider), name_color(ui, account)];
-    let windows = account.windows();
+    let mut windows = account.windows();
+    // What was spent has a row of its own at the end.
+    let spends = windows.iter().filter_map(|window| window.spend.as_ref());
+    let notes: Vec<_> = spends
+        .filter_map(|spend| spend.note(language(ui)))
+        .collect();
+    windows.extend(notes);
     let top = ui.cursor().min;
     let area = Rect::from_min_size(top, vec2(ui.available_width(), 0.0));
     let info = if account.provider.id() == "antigravity" {
@@ -1174,7 +1187,7 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
                     gap,
                     colors,
                     true,
-                    true,
+                    |_| false,
                     None,
                 ));
             }
@@ -1186,13 +1199,15 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
                 gap,
                 colors,
                 false,
-                false,
+                |_| true,
                 None,
             )
         }
     } else {
         let codex = (account.provider == Provider::CODEX).then_some(windows.as_slice());
-        window_rows(ui, &windows, gap, colors, false, true, codex)
+        let id = account.entry().id;
+        let alone = |window: &Window| takes_a_line(id, window);
+        window_rows(ui, &windows, gap, colors, false, alone, codex)
     };
     let area = area.with_max_y(ui.min_rect().bottom());
     history::attach(ui, area, account, &windows, colors[0]);
@@ -1200,6 +1215,26 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     for (rect, window, details) in info {
         detail_button(ui, rect, window, details);
     }
+}
+
+/// Whether a window has a line of its own, as in Token Monitor. The others stand two on a line.
+fn takes_a_line(provider: &str, window: &Window) -> bool {
+    const LINES: [&str; 10] = [
+        "copilot",
+        "cursor",
+        "grok",
+        "kiro",
+        "mimo",
+        "openrouter",
+        "qoder",
+        "thirdparty",
+        "workbuddy",
+        "zed",
+    ];
+    let pairs = ["hark", "hermes", "manus", "notion", "volcengine"];
+    LINES.contains(&provider)
+        || window.note_only
+        || window.kind == Kind::Billing && !pairs.contains(&provider)
 }
 
 type DetailTarget<'a> = (Rect, &'a Window, &'a [limit_readings::LocalDetail]);
@@ -1210,27 +1245,35 @@ fn window_rows<'a>(
     gap: f32,
     colors: [Color32; 2],
     grouped: bool,
-    pair_rows: bool,
+    alone: impl Fn(&Window) -> bool,
     codex: Option<&[Window]>,
 ) -> Vec<DetailTarget<'a>> {
     let mut windows = windows.into_iter().peekable();
-    let mut first = true;
+    let mut space = 0.0;
     let mut info = Vec::new();
     while let Some(window) = windows.next() {
         let fits = |window: &Window| {
-            (grouped || window.used.is_some()) && !(codex.is_some() && window.extra)
+            (grouped || window.used.is_some())
+                && !(codex.is_some() && window.extra)
+                && !alone(window)
         };
-        let next = if pair_rows && fits(window) {
+        let next = if fits(window) {
             windows.next_if(|next| fits(next))
         } else {
             None
         };
         let row = std::iter::once(window).chain(next);
-        if !std::mem::take(&mut first) {
-            ui.add_space(10.0);
-        }
+        ui.add_space(space);
         let resets = window.reset.is_some() || next.is_some_and(|next| next.reset.is_some());
-        let rect = line(ui, if resets { 41.0 } else { 25.0 });
+        let height = match resets {
+            true => 41.0,
+            // A row without a bar.
+            false if !window.shows_meter() => 14.0,
+            false => 25.0,
+        };
+        // A line of text brings some space of its own.
+        space = if height == 25.0 { 9.0 } else { 7.0 };
+        let rect = line(ui, height);
         let width = if next.is_some() {
             (rect.width() - gap) / 2.0
         } else {
@@ -1253,8 +1296,7 @@ fn window_rows<'a>(
             let card = limit_settings::history_card(ui.ctx()) == QuotaHistory::Hover;
             let detail = window.detail.as_ref();
             let detail = detail.filter(|_| !(card && window.used.is_some()));
-            let spend = window.spend.as_ref().and_then(Spend::text);
-            if detail.is_some() || spend.is_some() {
+            if let Some(detail) = detail {
                 let id = ui.scope_id().with(("window", &window.label, window.owner));
                 let hit = if window.local_details.is_some() {
                     rect.with_max_x(rect.right() - 16.0)
@@ -1263,9 +1305,7 @@ fn window_rows<'a>(
                 };
                 let response = ui.interact(hit, id, Sense::hover());
                 response.on_hover_ui(|ui| {
-                    for text in spend.iter().chain(detail) {
-                        ui.label(language(ui).refill(&DETAILS, text));
-                    }
+                    ui.label(language(ui).refill(&DETAILS, detail));
                 });
             }
         }
@@ -1308,9 +1348,13 @@ fn meter(
         let share = if ended {
             0.0
         } else {
-            window.meter_share(show_used)
+            // An amount that is left stands beside a bar of what is left.
+            window.meter_share(show_used && lead(ui.ctx(), window).is_none())
         };
-        let strong = window.kind == Kind::Session || window.used.is_none();
+        let key = ("limit", &window.label, window.owner);
+        let share = motion::bar(ui, key, share, motion::watched(ui));
+        let amount = lead(ui.ctx(), window).is_some();
+        let strong = window.kind == Kind::Session || window.used.is_none() || amount;
         if share > 0.0 {
             let fill = Rect::from_min_size(bar.min, vec2(bar.width() * share, 6.0));
             painter.rect_filled(fill, 3, look.tint(color, if strong { 0.95 } else { 0.68 }));
@@ -1322,12 +1366,16 @@ fn meter(
         let text = window.reset.map_or_else(String::new, |reset| {
             reset_text(language(ui), window.end, reset, now)
         });
+        let compact = crate::windows::detail_tokens::compact(ui.ctx());
+        let amount = window.foot.as_ref().filter(|_| !ended);
+        let amount = amount.map(|amount| amount.text(show_used, |count| compact.count(count)));
+        let amount = amount.unwrap_or_default();
         let font = font(ui, 9.0);
         ends(
             ui,
             foot,
             0.0,
-            [(&text, &font, look.muted), ("", &font, look.muted)],
+            [(&text, &font, look.muted), (&amount, &font, look.muted)],
         );
     }
     top
@@ -1346,7 +1394,7 @@ fn detail_button(ui: &mut Ui, row: Rect, window: &Window, details: &[limit_readi
     let color = if response.hovered() || response.has_focus() {
         look.accent
     } else {
-        look.muted
+        look.muted.gamma_multiply(0.6)
     };
     let icon = Rect::from_center_size(rect.center(), vec2(11.0, 11.0));
     icons::paint(ui.painter(), icons::INFO, icon, color);
@@ -1385,7 +1433,31 @@ fn displayed_value(
         }
         return month;
     }
+    if window.reset.is_none_or(|reset| reset > now)
+        && let Some(lead) = lead(ctx, window)
+    {
+        return lead;
+    }
     value_now(language, window, show_used, now)
+}
+
+/// The amount of a window that counts credits or spend, which says more than its percentage.
+fn lead(ctx: &egui::Context, window: &Window) -> Option<String> {
+    if let Some(Foot::Lead(text)) = &window.foot {
+        return Some(text.clone());
+    }
+    if let Some(credits) = window.credits.filter(|_| window.used.is_some()) {
+        let left = credits.left.max(0.0);
+        return Some(if left < 100_000.0 {
+            format!("{left:.2}")
+        } else {
+            super::detail_tokens::compact(ctx).count(left as u128)
+        });
+    }
+    let (currency, amount) = window.money.as_ref()?;
+    let spent = window.spent && window.label != "Month spent";
+    let amount = super::currency::written(currency, amount);
+    spent.then(|| language_of(ctx).fill("{amount} spent", &[("amount", &amount)]))
 }
 
 /// What a window had left before its reset says nothing about it now.
@@ -1398,7 +1470,7 @@ fn value_now(language: Language, window: &Window, show_used: bool, now: DateTime
 
 /// What a reading says beside its percentage. The first one that fits counts, so the longer
 /// ones come first.
-const DETAILS: [&str; 20] = [
+const DETAILS: [&str; 15] = [
     "{used} of {total} credits used",
     "{count} credits used",
     "{used} of {total} requests used",
@@ -1409,11 +1481,6 @@ const DETAILS: [&str; 20] = [
     "{amount} remaining of {total}",
     "{amount} remaining",
     "{share}% of {total}",
-    "{amount} spent today",
-    "{amount} spent in 7 days",
-    "{amount} spent this month",
-    "{amount} spent in total",
-    "{amount} spent since {date}",
     "{used} of {total} used",
     "{amount} used",
     "Key expires {time}",
@@ -1458,11 +1525,14 @@ fn ghost(ui: &mut Ui) {
     }
 }
 
-/// Accounts with the least left first. One without a percentage counts as full.
+/// Accounts with the least left first. An empty balance has nothing left, and any other reading
+/// without a percentage counts as full.
 fn by_remaining(a: &Account, b: &Account) -> Ordering {
     let left = |account: &Account| {
         let windows = account.quota.iter().flat_map(|quota| &quota.windows);
-        windows.filter_map(Window::left).fold(100.0, f64::min)
+        windows
+            .filter_map(Window::left_or_empty)
+            .fold(100.0, f64::min)
     };
     left(a).total_cmp(&left(b))
 }

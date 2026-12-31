@@ -224,6 +224,13 @@ impl AllDevices {
         self.feed.as_ref()
     }
 
+    /// What another device is called and what it is.
+    pub(super) fn name(&self, id: &str) -> Option<(String, crate::device_kind::Kind)> {
+        let mut peers = self.feed.iter().flat_map(DeviceFeed::peers);
+        let peer = peers.find(|peer| peer.id == id)?;
+        Some((peer.name.clone(), peer.kind))
+    }
+
     /// Whether this computer uses a Hub.
     pub(super) fn hub(&self) -> bool {
         self.hub

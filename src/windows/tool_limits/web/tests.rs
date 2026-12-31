@@ -1,6 +1,5 @@
 use super::*;
 use crate::windows::currency::written;
-use crate::windows::limit_readings::Spend;
 use crate::windows::tool_limits::readings::{self, Amount, Reading, parse};
 
 fn fixtures() -> Value {
@@ -1632,8 +1631,7 @@ fn mimo_console_shows_the_plan_and_balance_of_one_session() {
         ]
     );
     let result = result.unwrap();
-    let spent = result.rows[1].spend.as_ref().and_then(Spend::text);
-    assert_eq!(spent.as_deref(), Some("¥3.50 spent this month"));
+    assert_eq!(result.rows[1].spend.as_ref().unwrap().month, Some(3.5));
     assert_eq!(result.plan.as_deref(), Some("Max Monthly"));
     let end = Some("2099-01-01T08:00:00Z".parse().unwrap());
     assert_eq!(result.rows[0].resets_at, end);

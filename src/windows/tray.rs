@@ -156,8 +156,10 @@ impl Default for Layout {
 }
 
 impl Layout {
-    /// The app icon without readouts, which a new profile starts with.
+    /// The app icon without readouts.
     const ICON: Self = Self::combined(Period::Today, false, false);
+    /// What a new profile starts with: the app icon, and today's tokens beside it in a menu bar.
+    const NEW: Self = Self::combined(Period::Today, cfg!(target_os = "macos"), false);
 
     const fn combined(period: Period, tokens: bool, cost: bool) -> Self {
         Self {
@@ -352,7 +354,7 @@ impl Settings {
         let (saved, message) = match read_layout(&path) {
             Ok(_) if new_profile && !path.exists() => {
                 let saved = Saved {
-                    layout: Layout::ICON,
+                    layout: Layout::NEW,
                     items: None,
                 };
                 // The next start finds a used profile, so it needs the file.
@@ -442,7 +444,7 @@ impl Settings {
         let (mut next, mut items) = previous.clone();
         let mut chosen = false;
         let preset = |layout: Layout| layout.display_preset().unwrap_or(DISPLAY_PRESETS.len());
-        let (mut index, first) = (preset(self.saved), preset(Layout::default()));
+        let (mut index, first) = (preset(self.saved), preset(Layout::NEW));
         let name = |index: usize| DISPLAY_LABELS[index];
         let all = 0..DISPLAY_LABELS.len();
         if rows::undo_menu(ui, "Tray text", &mut index, all, name, first) {
@@ -1300,13 +1302,17 @@ impl Surface {
         }
         let facts = facts();
         self.preview = None;
+        let reader = Reader {
+            facts: &facts,
+            currency,
+            show_used: style.show_used,
+            now: Utc::now(),
+        };
+        let usage_mark = layout.shows_usage().then(|| {
+            let by_cost = layout.cost && !layout.tokens;
+            reader.usage_mark(layout.period, by_cost)
+        });
         let resolved = layout.drawn.map(|drawn| {
-            let reader = Reader {
-                facts: &facts,
-                currency,
-                show_used: style.show_used,
-                now: Utc::now(),
-            };
             let items = self.settings.items();
             let live = reader.resolve(drawn, &items, false);
             if preview && shown {
@@ -1329,10 +1335,13 @@ impl Surface {
             }
         }
         let mut rows = layout.readouts(language, usage, currency, quota, style.show_used);
-        let (parts, next) = resolved.map_or((Vec::new(), None), |resolved| {
-            rows.extend(resolved.rows);
-            (resolved.parts, resolved.next)
-        });
+        let (parts, next) = resolved.map_or(
+            (usage_mark.flatten().into_iter().collect(), None),
+            |resolved| {
+                rows.extend(resolved.rows);
+                (resolved.parts, resolved.next)
+            },
+        );
         self.expiry = [self.expiry, next].into_iter().flatten().min();
         self.parts = parts;
         if shown
@@ -1982,7 +1991,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_new_profile_starts_with_the_app_icon() {
+    fn only_a_new_profile_starts_without_readouts_or_with_tokens_on_a_mac() {
         let root = tempfile::tempdir().unwrap();
         // An earlier version left the file out until the tray was changed.
         let earlier = Settings::open(root.path(), false);
@@ -1990,10 +1999,12 @@ mod tests {
         assert!(!earlier.path.exists());
 
         let settings = Settings::open(root.path(), true);
-        assert_eq!(settings.label(), "Icon only");
+        let mac = cfg!(target_os = "macos");
+        let first = if mac { "Tokens Today" } else { "Icon only" };
+        assert_eq!(settings.label(), first);
         assert_eq!(settings.message, None);
         // The next start keeps it, although the profile is no longer new.
-        assert_eq!(Settings::open(root.path(), false).saved, Layout::ICON);
+        assert_eq!(Settings::open(root.path(), false).saved, Layout::NEW);
 
         // A choice that came with an imported profile stays.
         let month = Layout::combined(Period::Month, false, true);

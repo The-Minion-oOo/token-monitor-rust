@@ -106,6 +106,8 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         let mut settings = desktop_locale::Settings::open(profile.path(), &ctx, true);
         for language in Language::CHOICES {
+            let words = ROWS.iter().map(|row| row[language.column()]);
+            desktop_locale::assert_bundled(language, words);
             assert!(settings.choose(language, &ctx));
             desktop_look::install_sans(&ctx);
             let mut output = ctx.run_ui(Default::default(), |ui| {

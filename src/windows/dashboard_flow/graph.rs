@@ -114,6 +114,10 @@ pub(super) struct Node {
     pub(super) usage: Usage,
     pub(super) accent: Option<Tool>,
     pub(super) active_count: usize,
+    /// Its device stopped reporting.
+    pub(super) stale: bool,
+    /// The project a device works on.
+    pub(super) place: Option<String>,
     pub(super) sources: Vec<Source>,
     pub(super) details: Details,
 }
@@ -187,6 +191,8 @@ impl Graph {
                 usage,
                 accent: None,
                 active_count,
+                stale: false,
+                place: None,
                 sources: Vec::new(),
                 details: Details::Device,
             },
@@ -285,7 +291,7 @@ impl Graph {
                             (
                                 tokens.unwrap_or_default().into(),
                                 None,
-                                current && owner.is_none() && hub.active_count > 0,
+                                current && device.work.projects.contains(&hub.label),
                             )
                         }
                         Key::Tool(tool) => (tools[tool.index()], Some(*tool), live_tool),
@@ -312,11 +318,9 @@ impl Graph {
                         unpriced: price.map_or(0, |(_, _, unpriced)| unpriced),
                     },
                     accent: None,
-                    active_count: if owner.is_none() {
-                        self.device.active_count
-                    } else {
-                        0
-                    },
+                    active_count: device.work.active,
+                    stale: device.stale,
+                    place: device.work.latest.clone(),
                     sources: largest(
                         Tool::ALL
                             .into_iter()
@@ -460,6 +464,8 @@ impl Graph {
                 usage: Usage::from_session(tokens, &project.cost),
                 accent,
                 active_count,
+                stale: false,
+                place: None,
                 sources: largest(
                     tools
                         .iter()
@@ -539,6 +545,8 @@ impl Graph {
                 usage: Usage::from_session(report.tokens(entry), &report.usage(entry).local_cost),
                 accent: Some(first.tool),
                 active_count: usize::from(row.state != State::Idle),
+                stale: false,
+                place: None,
                 sources: Vec::new(),
                 details: Details::Session {
                     entry: row.entry,
@@ -592,6 +600,8 @@ impl Graph {
                 usage: Usage::from_attribution(row),
                 accent: Some(tool),
                 active_count: usize::from(live_rate),
+                stale: false,
+                place: None,
                 sources: largest(models.into_iter().flatten().map(|value| Source {
                     label: value.label.clone(),
                     key: match &value.key {
@@ -647,6 +657,8 @@ impl Graph {
                 usage: Usage::from_attribution(row),
                 accent: row.tool,
                 active_count: 0,
+                stale: false,
+                place: None,
                 sources: largest(sources),
                 details: Details::Attribution,
             });
@@ -689,6 +701,8 @@ impl Graph {
                     },
                     accent: None,
                     active_count: 0,
+                    stale: false,
+                    place: None,
                     sources: largest(unknown),
                     details: Details::Attribution,
                 });
@@ -726,6 +740,8 @@ pub(super) mod fixture {
             usage: Usage::default(),
             accent: None,
             active_count,
+            stale: false,
+            place: None,
             sources: Vec::new(),
             details,
         };
@@ -813,6 +829,7 @@ mod tests {
                 Some(crate::usage::core_counts(codex, claude)),
             ),
             rate: None,
+            work: Default::default(),
         };
         let counts = crate::usage::core_counts(10, 20);
         let attribution =

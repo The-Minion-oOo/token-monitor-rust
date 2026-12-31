@@ -1927,9 +1927,14 @@ enum TrendBreakdown {
     Model,
 }
 
+type DeviceWorks = Arc<Vec<Arc<crate::hub_client::work::DeviceWork>>>;
+
 #[derive(Default)]
 struct ProjectView {
     range: ProjectRange,
+    /// What this computer used, and that together with the other devices.
+    own: Option<Arc<ProjectReport>>,
+    joined: Option<(Arc<ProjectReport>, DeviceWorks)>,
     report: Option<Arc<ProjectReport>>,
     search: SearchField,
     reset_scroll: bool,
@@ -2025,13 +2030,42 @@ impl ProjectView {
         self.loading = false;
         self.error = result
             .map(|report| {
-                let mut names = BTreeSet::new();
-                let repeated = report.rows.iter().filter(|row| !names.insert(&row.name));
-                self.shared_names = repeated.map(|row| row.name.clone()).collect();
-                self.report = Some(Arc::from(report));
-                self.dirty = true;
+                self.own = Some(Arc::from(report));
+                self.joined = None;
+                self.show(self.own.clone());
             })
             .err();
+    }
+
+    fn show(&mut self, report: Option<Arc<ProjectReport>>) {
+        let mut names = BTreeSet::new();
+        let rows = report.iter().flat_map(|report| &report.rows);
+        let repeated = rows.filter(|row| !names.insert(row.name.clone()));
+        self.shared_names = repeated.map(|row| row.name.clone()).collect();
+        self.report = report;
+        self.dirty = true;
+    }
+
+    /// Adds what the other devices share, or takes it out again.
+    fn join(&mut self, works: Option<DeviceWorks>) {
+        let own = self.own.as_ref();
+        let own = own.filter(|own| own.range == self.range);
+        let next = own.cloned().zip(works);
+        let same = |held: &(Arc<ProjectReport>, DeviceWorks)| {
+            let next = next.as_ref();
+            next.is_some_and(|(own, works)| {
+                Arc::ptr_eq(&held.0, own) && Arc::ptr_eq(&held.1, works)
+            })
+        };
+        if self.joined.as_ref().map_or(next.is_none(), same) {
+            return;
+        }
+        let shown = match &next {
+            Some((own, works)) => Some(crate::usage::joined_projects(own, works)),
+            None => self.own.clone(),
+        };
+        self.joined = next;
+        self.show(shown);
     }
 
     fn selected_index(&self, report: &ProjectReport) -> Option<usize> {
@@ -2055,18 +2089,8 @@ impl ProjectView {
         currency: currency::Display,
         language: Language,
     ) -> String {
-        let tokens = project.tokens.total();
-        let unpriced = project.cost.unpriced;
-        let mut text = currency.localized_cost(
-            language,
-            project.cost.usd,
-            u128::from(tokens),
-            u128::from(unpriced),
-        );
-        if unpriced > 0 && unpriced < tokens {
-            let _ = write!(text, " {}", language.phrase("(partial)"));
-        }
-        text
+        let cost = (project.cost.usd, u128::from(project.cost.unpriced));
+        usage_rows::price(currency, language, Some(cost))
     }
 
     fn results_ui(
@@ -2358,6 +2382,14 @@ type LiveRows = (Arc<[HomeSession]>, BTreeMap<usize, usize>);
 #[derive(Default)]
 struct SessionView {
     index: Option<SessionIndex>,
+    /// What the other devices share for the range, and their sessions as Home shows them.
+    joined: Option<(
+        Arc<crate::usage::WorkReport>,
+        SessionRange,
+        Arc<[HomeSession]>,
+    )>,
+    /// The live sessions of this computer and of the others together.
+    together: Option<[Arc<[HomeSession]>; 3]>,
     search: SearchField,
     tool: Option<Tool>,
     range: SessionRange,
@@ -2400,13 +2432,28 @@ impl SessionView {
     fn update(&mut self, result: Result<SessionIndex, &'static str>) {
         self.loading = false;
         self.error = result
-            .map(|index| {
-                self.selected = self.selected.and_then(|position| {
-                    let session = &self.index.as_ref()?.rows.get(position)?.session;
-                    index.rows.iter().position(|row| {
-                        row.session.tool == session.tool && row.session.id == session.id
-                    })
-                });
+            .map(|mut index| {
+                if let Some(earlier) = self.index.as_mut().filter(|_| self.joined.is_some()) {
+                    let selected = self.selected.and_then(|position| {
+                        let row = earlier.rows.get(position)?;
+                        Some((row.session.tool, row.session.id.clone()))
+                    });
+                    index.keep_devices(earlier);
+                    self.selected = None;
+                    if let Some((tool, id)) = selected {
+                        self.selected = index
+                            .rows
+                            .iter()
+                            .position(|row| row.session.tool == tool && row.session.id == id);
+                    }
+                } else {
+                    self.selected = self.selected.and_then(|position| {
+                        let session = &self.index.as_ref()?.rows.get(position)?.session;
+                        index.rows.iter().position(|row| {
+                            row.session.tool == session.tool && row.session.id == session.id
+                        })
+                    });
+                }
                 if let Some((tool, id)) = self.home_target.take() {
                     self.selected = index
                         .rows
@@ -2584,6 +2631,8 @@ struct TrayApp {
     recap_invite: recap::Invite,
     recap_desk: recap::Desk,
     device_desk: device_work::Desk,
+    main_desk: device_work::Desk,
+    home_desk: device_work::Desk,
     appearance: appearance::Settings,
     display: display_options::Settings,
     last_view: display_options::Last,
@@ -2904,6 +2953,8 @@ impl TrayApp {
             recap_invite: recap::Invite::open(&state_root),
             recap_desk: recap::Desk::default(),
             device_desk: device_work::Desk::default(),
+            main_desk: device_work::Desk::default(),
+            home_desk: device_work::Desk::default(),
             session_settings,
             appearance,
             display,
@@ -3829,7 +3880,6 @@ impl TrayApp {
     }
 
     fn session_history_ui(&mut self, ui: &mut Ui) {
-        self.hub_receiver.session_source(ui);
         self.sync_detail_visibility(ui.ctx());
         if self.hub_receiver.remote_sessions() {
             self.session_view.watch_turns(&self.collector, false);
@@ -4011,6 +4061,7 @@ impl TrayApp {
                     observed_at: None,
                     usage: local,
                     rate: local_rate,
+                    work: Default::default(),
                 });
                 let peers = scope.peers().map(|peer| device_work::Device {
                     name: Some((peer.id.clone(), peer.name.clone())),
@@ -4020,6 +4071,7 @@ impl TrayApp {
                     observed_at: peer.observed_at.or(peer.received_at),
                     usage: read(&scope.alone(&peer.id), Default::default()),
                     rate: rates.peers.get(&peer.id).copied(),
+                    work: Default::default(),
                 });
                 let devices = own.into_iter().chain(peers).collect();
                 let work = self.device_work_frame(&scope, period, devices, ctx);
@@ -4229,8 +4281,19 @@ impl TrayApp {
         scope: &dashboard_window::DeviceState,
         range: crate::projects::ProjectRange,
         ctx: &Context,
-    ) -> Option<Result<Arc<Vec<Arc<crate::hub_client::work::DeviceWork>>>, &'static str>> {
-        let (hub, receiver) = (&self.hub, &self.hub_receiver);
+    ) -> Option<Result<DeviceWorks, &'static str>> {
+        let hubs = (&self.hub, &self.hub_receiver);
+        Self::works_of(&mut self.device_desk, hubs, scope, range, ctx)
+    }
+
+    /// The Dashboard and the main window can show different devices and days.
+    fn works_of(
+        desk: &mut device_work::Desk,
+        (hub, receiver): (&Option<Hub>, &hub_receiver::Receiver),
+        scope: &dashboard_window::DeviceState,
+        range: crate::projects::ProjectRange,
+        ctx: &Context,
+    ) -> Option<Result<DeviceWorks, &'static str>> {
         let endpoint = || {
             if scope.uses_hosted_hub() {
                 hub.as_ref()?.endpoint()
@@ -4239,14 +4302,86 @@ impl TrayApp {
             }
         };
         let today = Local::now().date_naive();
-        self.device_desk.works(scope, range, today, endpoint, ctx)
+        desk.works(scope, range, today, endpoint, ctx)
+    }
+
+    /// The devices that the main window adds to this computer.
+    fn other_devices(&self) -> Option<dashboard_window::DeviceState> {
+        let feed = self.all_devices.feed().filter(|_| self.all_devices.any())?;
+        let mut scope = dashboard_window::DeviceState::default();
+        scope.sync(Some(feed.clone()));
+        Some(scope)
+    }
+
+    /// What they share for a list of the main window.
+    fn main_works(
+        &mut self,
+        range: crate::projects::ProjectRange,
+        ctx: &Context,
+    ) -> Option<DeviceWorks> {
+        let scope = self.other_devices()?;
+        let hubs = (&self.hub, &self.hub_receiver);
+        Self::works_of(&mut self.main_desk, hubs, &scope, range, ctx)?.ok()
+    }
+
+    /// Puts the other devices into the list that the main window shows.
+    fn join_devices(&mut self, ctx: &Context) {
+        match self.page {
+            Page::Projects => {
+                let works = self.main_works(self.project_view.range, ctx);
+                self.project_view.join(works);
+            }
+            Page::Sessions => {
+                let range = self.session_view.range;
+                let today = Local::now().date_naive();
+                let work = self.main_works(range.into(), ctx).map(|works| {
+                    let desk = &mut self.main_desk;
+                    Arc::clone(&desk.together(&works, None, range.into(), today).report)
+                });
+                let titles = !self.session_settings.titles_hidden();
+                let devices = &self.all_devices;
+                self.session_view.join(work, titles, |id| devices.name(id));
+            }
+            _ => {}
+        }
+    }
+
+    /// The sessions that the other devices worked on this month, the latest ones.
+    fn other_home_sessions(&mut self, ctx: &Context) -> Vec<HomeSession> {
+        const MOST: usize = 60;
+        let range = crate::projects::ProjectRange::Month;
+        let today = Local::now().date_naive();
+        // The list on Home and the dock stay on this month, whatever a page shows.
+        let Some(scope) = self.other_devices() else {
+            return Vec::new();
+        };
+        let hubs = (&self.hub, &self.hub_receiver);
+        let works = Self::works_of(&mut self.home_desk, hubs, &scope, range, ctx);
+        let Some(Ok(works)) = works else {
+            return Vec::new();
+        };
+        let work = self.home_desk.together(&works, None, range, today);
+        let mut rows = work.report.home_sessions(MOST);
+        for row in &mut rows {
+            let name = row
+                .device
+                .as_deref()
+                .and_then(|id| self.all_devices.name(id));
+            row.device_name = name.map(|(name, _)| name);
+        }
+        if self.session_settings.titles_hidden() {
+            for row in &mut rows {
+                row.title = None;
+            }
+        }
+        rows
     }
 
     fn device_work_frame(
         &mut self,
         scope: &dashboard_window::DeviceState,
         period: Period,
-        devices: Vec<device_work::Device>,
+        mut devices: Vec<device_work::Device>,
         ctx: &Context,
     ) -> device_work::Frame {
         let today = Local::now().date_naive();
@@ -4262,6 +4397,33 @@ impl TrayApp {
         let work = work.map(|works| {
             self.device_desk
                 .together(&works, local.as_ref(), range, today)
+        });
+        let now = Utc::now();
+        let others = work
+            .as_ref()
+            .map(|work| work.report.home_sessions(usize::MAX));
+        for device in &mut devices {
+            device.work = match (&device.name, &others) {
+                (None, _) => {
+                    let mut own = self.home_sessions.to_vec();
+                    if let Some(work) = &work {
+                        work.report.name_projects(&mut own);
+                    }
+                    device_work::Work::of(&own, now)
+                }
+                (Some((id, _)), Some(others)) => {
+                    let own = |session: &&HomeSession| session.device.as_deref() == Some(id);
+                    device_work::Work::of(others.iter().filter(own), now)
+                }
+                _ => Default::default(),
+            };
+        }
+        // The ones that work come first.
+        devices.sort_by_key(|device| {
+            let live = device
+                .live_rate(Instant::now())
+                .is_some_and(|rate| rate > 0.0);
+            std::cmp::Reverse((device.work.active, live, device.usage.tokens))
         });
         device_work::Frame {
             work,
@@ -4716,6 +4878,9 @@ impl TrayApp {
         if self.home_settings.shows(home::Section::Devices) {
             self.read_devices(ui.ctx());
         }
+        let shows_sessions = self.home_settings.shows(home::Section::Sessions);
+        let others = shows_sessions.then(|| self.other_home_sessions(ui.ctx()));
+        let others = others.unwrap_or_default();
         // Without a record, the section takes no room.
         let mut billing = self
             .home_settings
@@ -4747,6 +4912,12 @@ impl TrayApp {
             &self.home_sessions
         } else {
             &saved_sessions
+        };
+        let home_sessions = home_sessions.to_vec();
+        let home_sessions = if others.is_empty() {
+            home_sessions
+        } else {
+            crate::usage::with_other_devices(&home_sessions, &others)
         };
         let (home_limits, limit_options) = self.home_limits(ui.ctx());
         let active_days_range = self.home_settings.active_days_range();
@@ -4822,11 +4993,12 @@ impl TrayApp {
                         home::Section::Sessions => {
                             sessions_destination = home::session_rows::show(
                                 ui,
-                                home_sessions,
+                                &home_sessions,
                                 &self.session_view.claude_processes,
                                 &self.model_settings.aliases,
                                 session_limit,
                                 self.home_settings.detailed_sessions(),
+                                |id| self.all_devices.name(id),
                             );
                         }
                         home::Section::Tools => {
@@ -5313,6 +5485,10 @@ impl eframe::App for TrayApp {
             self.last_view.follow(ctx, self.page, self.period);
         }
         self.follow_week_start(ctx);
+        let dock_sessions = (self.edge_dock.wants_sessions())
+            .then(|| self.other_home_sessions(ctx))
+            .filter(|others| !others.is_empty())
+            .map(|others| crate::usage::with_other_devices(&self.home_sessions, &others));
         if let Some(window) = frame_window(frame) {
             self.follow_placement(ctx, window);
         }
@@ -6219,6 +6395,7 @@ impl eframe::App for TrayApp {
         );
         self.apply_model_settings_change(settings);
         self.sync_all_devices(ctx);
+        self.join_devices(ctx);
         let tick = Instant::now();
         let local = self.live_rate.reading(tick);
         let feed = self
@@ -6438,7 +6615,7 @@ impl eframe::App for TrayApp {
             local_rate: self.live_rate.reading(tick),
             compact: *compact,
             details: surface_facts::Details {
-                sessions: &self.home_sessions,
+                sessions: dock_sessions.as_deref().unwrap_or(&self.home_sessions),
                 started: &self.session_view.claude_processes,
                 titles: !self.session_settings.titles_hidden(),
                 aliases: &self.model_settings.aliases,
@@ -6632,28 +6809,25 @@ type CostMetric<'a> = (&'a str, f64, u128, currency::Display);
 fn show_cost_metric(ui: &mut Ui, (label, usd, unpriced, currency): CostMetric<'_>) {
     let language = desktop_locale::language(ui);
     let color = Look::of(ui).readable();
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
         let source = currency.source_label(language);
-        let price = ui.label(RichText::new(label).size(cost_size(ui)).color(color));
+        let none = label == language.text(Text::NoPricing);
+        let shown = if none { "—" } else { label };
+        let price = ui.label(RichText::new(shown).size(cost_size(ui)).color(color));
         let mut name = language.text(Text::EstimatedCost).to_owned();
         if let Some(amount) = currency.hidden_amount(language, usd) {
             name = format!("{name} · {amount}");
             price.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
         }
-        // Without any price the count says the same as the total above it.
-        let none = label == language.text(Text::NoPricing);
-        let missing = format!(
-            "{} {}",
-            language.count(unpriced),
-            language.text(Text::UnpricedTokens)
-        );
         price.on_hover_text(if none {
-            missing.clone()
+            language.text(Text::NoPricing).to_owned()
         } else {
             format!("{name} · {source}")
         });
-        if unpriced > 0 && !none {
-            ui.small(format!("+ {missing}"));
+        if unpriced > 0 {
+            let (area, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+            usage_rows::excluded_mark(ui, area, &usage_rows::excluded(language, unpriced));
         }
     });
 }

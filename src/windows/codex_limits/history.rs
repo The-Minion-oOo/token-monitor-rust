@@ -165,20 +165,34 @@ pub(in crate::windows) fn spend_key(window: &limit_readings::Window) -> Option<S
     Some(format!("{} {}", window.label, spend.currency))
 }
 
-pub(in crate::windows) fn spend_readings(
+/// The balance of a window with its name in the history. A counter of the spend that gets
+/// smaller is the same number, so it has only one entry.
+pub(in crate::windows) fn balance(window: &limit_readings::Window) -> Option<(String, f64)> {
+    let spend = window.spend.as_ref();
+    if let Some(Counter::Left(left)) = spend.and_then(|spend| spend.counter) {
+        return Some((spend_key(window)?, left));
+    }
+    let (currency, amount) = match (&window.money, window.credit_balance) {
+        _ if window.spent || window.used.is_some() => return None,
+        (Some((currency, total)), _) => (currency.as_str(), total.parse().ok()?),
+        (None, credits) => ("Credits", credits?),
+    };
+    Some((format!("{} {currency} left", window.label), amount))
+}
+
+/// When each sample read this balance, and how much was left.
+pub(in crate::windows) fn balances(
     samples: &[Sample],
     window: &limit_readings::Window,
-) -> Vec<(DateTime<Utc>, f64, DateTime<Utc>)> {
-    let Some(key) = spend_key(window) else {
+) -> Vec<(DateTime<Utc>, f64)> {
+    let Some((key, _)) = balance(window) else {
         return Vec::new();
     };
-    samples
-        .iter()
-        .filter_map(|sample| {
-            let amount = sample.amounts.iter().find(|amount| amount.bucket == key)?;
-            Some((sample.checked, amount.spent, amount.since))
-        })
-        .collect()
+    let found = samples.iter().filter_map(|sample| {
+        let own = sample.amounts.iter().find(|own| own.bucket == key)?;
+        Some((sample.checked, own.amount))
+    });
+    found.collect()
 }
 
 /// When each sample read this window, how much was used and when it resets.
@@ -465,6 +479,26 @@ pub(in crate::windows) mod tests {
         }
     }
 
+    /// A sample with what was left of the balance.
+    pub(in crate::windows) fn left(
+        checked: DateTime<Utc>,
+        window: &limit_readings::Window,
+        amount: f64,
+    ) -> Sample {
+        let (bucket, _) = balance(window).unwrap();
+        let amounts = vec![Amount {
+            bucket,
+            amount,
+            spent: 0.0,
+            since: checked,
+        }];
+        Sample {
+            checked,
+            windows: Vec::new(),
+            amounts,
+        }
+    }
+
     #[test]
     fn two_weeks_of_readings_stay_small_and_keep_what_each_day_used() {
         use crate::windows::limit_history::Chart;
@@ -510,65 +544,6 @@ pub(in crate::windows) mod tests {
             recent
         };
         assert_eq!(recent(samples), recent(&readings));
-    }
-
-    #[test]
-    fn spending_chart_keeps_cross_day_spend_unallocated_and_does_not_mix_currencies() {
-        use crate::windows::limit_history::{DAYS, spend_days};
-        use crate::windows::limit_readings::{
-            Counter, Provider, Window as CurrentWindow, tests::quota,
-        };
-        use chrono::TimeZone;
-        let at = |day, h, m| {
-            Local
-                .with_ymd_and_hms(2026, 12, day, h, m, 0)
-                .single()
-                .unwrap()
-                .with_timezone(&Utc)
-        };
-        let now = at(28, 12, 5);
-        let since = at(27, 23, 59);
-        let mut window = CurrentWindow::timed(0, 0.0, None);
-        window.label = "Fixture spend".into();
-        window.spend = Some(Spend {
-            currency: "USD".into(),
-            counter: Some(Counter::Spent(13.0)),
-            ..Spend::default()
-        });
-        let key = spend_key(&window).unwrap();
-        let sample = |checked, spent| Sample {
-            checked,
-            windows: Vec::new(),
-            amounts: vec![
-                Amount {
-                    bucket: key.clone(),
-                    amount: spent,
-                    spent,
-                    since,
-                },
-                Amount {
-                    bucket: "Fixture spend EUR".into(),
-                    amount: 900.0,
-                    spent: 900.0,
-                    since,
-                },
-            ],
-        };
-        let mut quota = quota(Provider::CODEX, vec![window.clone()]);
-        quota.checked = now;
-        quota.history = [
-            sample(at(27, 23, 59), 10.0),
-            sample(at(28, 0, 1), 12.0),
-            sample(at(28, 0, 5), 13.0),
-            sample(now, 13.0),
-        ]
-        .into_iter()
-        .collect::<Vec<_>>()
-        .into();
-        let chart = spend_days(&quota, &window, now);
-        assert_eq!(chart.days[DAYS - 1], Some(1.0));
-        assert_eq!(chart.days[DAYS - 2], None);
-        assert_eq!(chart.unallocated, 2.0);
     }
 
     #[test]

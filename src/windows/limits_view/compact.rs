@@ -178,7 +178,7 @@ impl Row {
             name,
             reset,
             reading: window.value(language(ui), show_used),
-            left: window.left(),
+            left: window.left_or_empty(),
             share: window.meter_share(show_used),
             show_meter: window.shows_meter(),
             pace,
@@ -680,7 +680,7 @@ mod tests {
     fn compact_balance_keeps_the_amount_and_shows_the_remaining_share() {
         let mut window = Window::named("Balance".into(), None, None, Some("$4.00".into()), None);
         window.money = Some(("USD".into(), "4".into()));
-        window.spend = Some(super::super::Spend {
+        window.spend = Some(crate::windows::limit_readings::Spend {
             currency: "USD".into(),
             month: Some(6.0),
             ..Default::default()

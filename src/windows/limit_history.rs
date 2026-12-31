@@ -1,7 +1,7 @@
 //! What the history of one limits window shows: how much was left over time and how much
 //! each day used.
 
-use super::codex_limits::history::{readings, spend_readings};
+use super::codex_limits::history::{balance, balances, readings};
 use super::limit_readings::{Quota, Window};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 
@@ -17,10 +17,17 @@ pub(super) struct Chart {
     pub(super) cycle: bool,
     /// Its first and its last moment.
     pub(super) span: (DateTime<Utc>, DateTime<Utc>),
-    /// The percentage used between two readings of different days, which belongs to neither.
+    /// What was used between two readings of different days, which belongs to neither.
     pub(super) skipped: f64,
-    /// The percentage each day used, today last. `None` without two readings to compare.
+    /// What each day used in percent or in its currency, today last. `None` without two readings to compare.
     pub(super) days: [Option<f64>; DAYS],
+    /// The currency of a balance and the amount at the top of its axis.
+    pub(super) money: Option<(String, f64)>,
+}
+
+/// Two decimals at most.
+pub(super) fn short(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
 }
 
 pub(super) type Point = (DateTime<Utc>, f64, Option<DateTime<Utc>>);
@@ -36,10 +43,18 @@ pub(super) fn same_cycle(a: &Point, b: &Point) -> bool {
 }
 
 impl Chart {
-    /// `None` for a balance, which has no percentage to follow.
+    /// `None` without a percentage or a balance to follow.
     pub(super) fn new(quota: &Quota, window: &Window, now: DateTime<Utc>) -> Option<Self> {
-        let current = (quota.checked, window.used?, window.reset);
-        let mut points = readings(&quota.history, window);
+        // What is gone from a balance is used, so its amounts count down from zero.
+        let left = window.used.is_none().then(|| balance(window)).flatten();
+        let used = window.used.or(left.as_ref().map(|(_, left)| -left))?;
+        let current = (quota.checked, used, window.reset);
+        let mut points = if left.is_some() {
+            let known = balances(&quota.history, window).into_iter();
+            known.map(|(at, left)| (at, -left, window.reset)).collect()
+        } else {
+            readings(&quota.history, window)
+        };
         points.retain(|point| point.0 < current.0);
         points.sort_by_key(|point| point.0);
         points.push(current);
@@ -47,6 +62,18 @@ impl Chart {
         let cycle = cycle.and_then(|(at, length)| Some((at.checked_sub_signed(length)?, at)));
         let (start, end) = cycle.unwrap_or((now - TimeDelta::days(DAYS as i64), now));
         let span = (end - start).num_seconds().max(1) as f32;
+        let money = left.map(|_| {
+            let shown = points
+                .iter()
+                .filter(|point| (start..=end).contains(&point.0));
+            let most = shown.fold(1.0, |most, point| f64::max(most, -point.1));
+            let currency = match (&window.money, &window.spend) {
+                (Some((currency, _)), _) => currency.clone(),
+                (None, Some(spend)) => spend.currency.clone(),
+                _ => "Credits".into(),
+            };
+            (currency, most * 1.08)
+        });
         let mut lines: Vec<Vec<[f32; 2]>> = Vec::new();
         let mut days = [None; DAYS];
         let mut skipped = 0.0;
@@ -67,7 +94,11 @@ impl Chart {
             }
             if (start..=end).contains(&point.0) {
                 let at = (point.0 - start).num_seconds() as f32 / span;
-                let place = [at, 1.0 - point.1 as f32 / 100.0];
+                let left = match &money {
+                    Some((_, top)) => -point.1.min(0.0) / top,
+                    None => 1.0 - point.1 / 100.0,
+                };
+                let place = [at, left as f32];
                 match lines.last_mut() {
                     Some(line) if joined.is_some() => line.push(place),
                     _ => lines.push(vec![place]),
@@ -81,6 +112,7 @@ impl Chart {
             span: (start, end),
             skipped,
             days,
+            money,
         })
     }
 
@@ -91,10 +123,11 @@ impl Chart {
             .iter()
             .flatten()
             .fold(1.0, |peak, day| day.max(peak));
-        let ceiling = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0];
+        let step = 10_f64.powf(peak.log10().floor());
+        let ceiling = [1.0, 2.0, 5.0].map(|times| times * step);
         let ceiling = ceiling.into_iter().find(|step| *step >= peak);
-        self.days
-            .map(|day| Some((day? / ceiling.unwrap_or(peak)) as f32))
+        let ceiling = ceiling.unwrap_or(10.0 * step);
+        self.days.map(|day| Some((day? / ceiling) as f32))
     }
 
     /// Whether there is no reading to show.
@@ -102,39 +135,17 @@ impl Chart {
         self.lines.iter().all(Vec::is_empty) && self.days.iter().all(Option::is_none)
     }
 
-    /// What today used, such as `12%`.
-    pub(super) fn today(&self) -> Option<String> {
-        self.days[DAYS - 1].map(|used| format!("{used:.0}%"))
-    }
-}
-
-pub(super) struct SpendDays {
-    pub(super) days: [Option<f64>; DAYS],
-    pub(super) unallocated: f64,
-}
-
-pub(super) fn spend_days(quota: &Quota, window: &Window, now: DateTime<Utc>) -> SpendDays {
-    let mut samples = spend_readings(&quota.history, window);
-    samples.retain(|(time, spent, _)| *time <= now && spent.is_finite() && *spent >= 0.0);
-    samples.sort_unstable_by_key(|sample| sample.0);
-    let day = |at: DateTime<Utc>| at.with_timezone(&Local).date_naive();
-    let today = day(now);
-    let mut shown = SpendDays {
-        days: [None; DAYS],
-        unallocated: 0.0,
-    };
-    for [(before, old, first), (time, value, since)] in samples.array_windows::<2>() {
-        let days_ago = (today - day(*time)).num_days();
-        if (0..DAYS as i64).contains(&days_ago) && before < time && first == since && old <= value {
-            let spent = value - old;
-            if day(*before) == day(*time) {
-                *shown.days[DAYS - 1 - days_ago as usize].get_or_insert(0.0) += spent;
-            } else {
-                shown.unallocated += spent;
-            }
+    /// A used amount, such as `12%` or `3.5 USD`.
+    pub(super) fn amount(&self, used: f64) -> String {
+        match &self.money {
+            Some((currency, _)) => format!("{} {currency}", short(used)),
+            None => format!("{used:.0}%"),
         }
     }
-    shown
+
+    pub(super) fn today(&self) -> Option<String> {
+        self.days[DAYS - 1].map(|used| self.amount(used))
+    }
 }
 
 #[cfg(test)]
@@ -215,5 +226,41 @@ pub(super) mod tests {
         assert_eq!(chart.today(), None);
         // One reading is a start, so nothing asks for the first.
         assert!(!chart.is_empty());
+    }
+
+    #[test]
+    fn a_balance_has_a_trend_in_its_currency() {
+        use super::super::codex_limits::history::tests::left;
+        use crate::windows::limit_readings::{Counter, Provider, Spend, tests::quota};
+
+        let noon = Local::now().date_naive().and_hms_opt(12, 0, 0).unwrap();
+        let now = noon.and_local_timezone(Local).unwrap().to_utc();
+        let ago = |hours| now - TimeDelta::hours(hours);
+        let mut window = Window::named("Balance".into(), None, None, None, None);
+        window.money = Some(("USD".into(), "18.00".into()));
+        let spend = Spend {
+            currency: "USD".into(),
+            counter: Some(Counter::Left(18.0)),
+            ..Spend::default()
+        };
+        for spend in [None, Some(spend)] {
+            window.spend = spend;
+            let mut quota = quota(Provider::CODEX, vec![window.clone()]);
+            quota.checked = now;
+            // A top-up of ten this morning starts another line and isn't spend.
+            let amounts = [(30, 14.0), (28, 12.0), (3, 10.0), (2, 20.0), (1, 18.5)];
+            let history = amounts.map(|(hours, amount)| left(ago(hours), &window, amount));
+            quota.history = history.to_vec().into();
+            let chart = Chart::new(&quota, &window, now).unwrap();
+            assert_eq!(chart.lines.iter().map(Vec::len).collect::<Vec<_>>(), [3, 3]);
+            assert_eq!(chart.money, Some(("USD".into(), 20.0 * 1.08)));
+            assert_eq!(chart.today().as_deref(), Some("2 USD"));
+            assert_eq!((chart.days[DAYS - 2], chart.skipped), (Some(2.0), 2.0));
+            assert!((chart.lines[1][0][1] - 1.0 / 1.08).abs() < 1e-6);
+        }
+        window.spent = true;
+        window.spend = None;
+        let other = quota(Provider::CODEX, vec![window.clone()]);
+        assert!(Chart::new(&other, &window, now).is_none());
     }
 }

@@ -271,7 +271,7 @@ struct Layout {
     limit_accounts: u8,
     #[serde(default, deserialize_with = "profile_json::read_known")]
     highlight_low_limits: bool,
-    #[serde(default = "yes", deserialize_with = "read_yes")]
+    #[serde(default, deserialize_with = "profile_json::read_known")]
     limit_provider_names: bool,
     #[serde(default, deserialize_with = "profile_json::read_known")]
     show_exact_trend_tokens: bool,
@@ -504,7 +504,7 @@ impl Default for Layout {
             limit_display: LimitDisplay::default(),
             limit_accounts: default_limit_accounts(),
             highlight_low_limits: false,
-            limit_provider_names: true,
+            limit_provider_names: false,
             show_exact_trend_tokens: false,
             active_days_range: ActiveDaysRange::default(),
             heatmap_metric: Metric::default(),
@@ -1091,7 +1091,15 @@ impl Settings {
                 undo_switch(ui, label, highlight, first.highlight_low_limits);
                 let names = &mut draft.limit_provider_names;
                 let label = "Show provider names for multiple accounts";
-                undo_switch(ui, label, names, first.limit_provider_names);
+                if super::display_options::Options::of(ui.ctx()).tool_icons {
+                    undo_switch(ui, label, names, first.limit_provider_names);
+                } else {
+                    ui.add_enabled_ui(false, |ui| undo_switch(ui, label, &mut true, true));
+                    crate::desktop_look::rows::note(
+                        ui,
+                        "Provider names stay visible when tool icons are hidden.",
+                    );
+                }
                 let count = &mut draft.limit_accounts;
                 let most = 1..=MOST_LIMITS;
                 undo_number(ui, "Accounts shown", count, most, first.limit_accounts);

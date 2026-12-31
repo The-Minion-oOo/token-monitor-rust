@@ -7,6 +7,7 @@ use crate::usage::{ByTool, Session, Tool, empty_tool_counts, month_start};
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SessionRange {
@@ -54,6 +55,15 @@ impl SessionRange {
 /// A session's time as its row and its details show it.
 const SEARCH_TIME: &str = "%Y-%m-%d %m/%d %H:%M";
 
+/// Another device that ran a session. It tells the usage of one range at a time.
+#[derive(Debug)]
+pub(crate) struct Owner {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) kind: crate::device_kind::Kind,
+    pub(crate) range: SessionRange,
+}
+
 pub struct IndexedSession {
     pub session: Session,
     pub title: String,
@@ -65,6 +75,7 @@ pub struct IndexedSession {
     pub review: bool,
     pub activity: String,
     pub transcript: Option<Transcript>,
+    pub(crate) owner: Option<Arc<Owner>>,
     day: Option<NaiveDate>,
     haystack: String,
     retained: Vec<(NaiveDate, u64)>,
@@ -122,6 +133,7 @@ impl IndexedSession {
             review: source.review,
             activity,
             transcript: source.transcript,
+            owner: None,
             day,
             haystack: metadata.to_lowercase(),
             retained: Vec::new(),
@@ -140,6 +152,9 @@ impl IndexedSession {
     /// The session's usage in the range and the range it covers, which is every
     /// date for sources the scanner does not read.
     pub fn usage(&self, range: SessionRange) -> (&Session, SessionRange) {
+        if self.owner.is_some() {
+            return (&self.session, range);
+        }
         self.in_range(range)
             .flatten()
             .map_or((&self.session, SessionRange::AllDates), |usage| {
@@ -156,6 +171,9 @@ impl IndexedSession {
         range: SessionRange,
         today: NaiveDate,
     ) -> Option<(Option<NaiveDate>, u64)> {
+        if let Some(owner) = &self.owner {
+            return (owner.range == range).then(|| (self.day, self.session.total()));
+        }
         if let Some(usage) = self.in_range(range) {
             return usage.map(|usage| (local_day(usage), usage.total()));
         }
@@ -434,6 +452,29 @@ impl SessionIndex {
         index
     }
 
+    /// Keeps the sessions of other devices from the index before this one.
+    pub(crate) fn keep_devices(&mut self, earlier: &mut Self) {
+        let others = earlier.rows.extract_if(.., |row| row.owner.is_some());
+        self.rows.extend(others);
+        self.parents = find_parents(self.rows.iter().map(|row| &row.session));
+    }
+
+    /// Puts these sessions of other devices in place of the earlier ones. The own rows keep
+    /// their positions.
+    pub(crate) fn set_devices(
+        &mut self,
+        rows: impl IntoIterator<Item = (Session, SessionSource, Arc<Owner>)>,
+    ) {
+        self.rows.retain(|row| row.owner.is_none());
+        for (session, source, owner) in rows {
+            let mut row = IndexedSession::new(session, source);
+            let _ = writeln!(row.haystack, "{}", owner.name.to_lowercase());
+            row.owner = Some(owner);
+            self.rows.push(row);
+        }
+        self.parents = find_parents(self.rows.iter().map(|row| &row.session));
+    }
+
     /// The day the ranges count back from. After midnight it stays on the scanned day until the
     /// next scan, so no range shows usage from other dates.
     pub fn today(&self, now: NaiveDate) -> NaiveDate {
@@ -579,6 +620,7 @@ impl SessionIndex {
                 review: false,
                 activity: day.to_string(),
                 transcript: None,
+                owner: None,
                 day: Some(day),
                 haystack,
                 retained: samples,
@@ -668,6 +710,62 @@ impl SessionIndex {
 mod tests {
     use super::*;
     use crate::usage::{SessionMetadata, Tokens};
+
+    #[test]
+    fn sessions_of_other_devices_count_in_the_range_they_were_read_for() {
+        let today = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        let session = |id: &str, tokens| Session {
+            tool: Tool::Codex,
+            id: id.into(),
+            last_active_ms: today
+                .and_hms_opt(12, 0, 0)
+                .and_then(|time| Local.from_local_datetime(&time).single())
+                .map(|time| time.timestamp_millis()),
+            tokens: Tokens {
+                input: tokens,
+                ..Default::default()
+            },
+            models: Default::default(),
+            projects: ["Orchard".into()].into(),
+            local_cost: Default::default(),
+            native_total: None,
+            recorded_calls: None,
+            metadata: Default::default(),
+        };
+        let owner = |range| {
+            Arc::new(Owner {
+                id: "laptop".into(),
+                name: "My laptop".into(),
+                kind: Default::default(),
+                range,
+            })
+        };
+        let mut index = SessionIndex::new(vec![session("own", 5)], Sources::default());
+        let shared = |range| {
+            [(
+                session("6:laptop/a", 70),
+                SessionSource::default(),
+                owner(range),
+            )]
+        };
+        index.set_devices(shared(SessionRange::Yesterday));
+        let total = |index: &SessionIndex, range| index.period(range, today).total.tokens;
+        // It was used today too, but what is known are the tokens of yesterday.
+        assert_eq!(total(&index, SessionRange::Yesterday), 70);
+        assert_eq!(total(&index, SessionRange::Today), 5);
+        index.set_devices(shared(SessionRange::Today));
+        assert_eq!(total(&index, SessionRange::Today), 75);
+        let found = |index: &SessionIndex, query| {
+            index.search(query, None, SessionRange::Today, today, &BTreeMap::new())
+        };
+        assert_eq!(found(&index, "my laptop"), [1]);
+        // A new reading of this computer keeps them.
+        let mut next = SessionIndex::new(vec![session("own", 6)], Sources::default());
+        next.keep_devices(&mut index);
+        assert_eq!(total(&next, SessionRange::Today), 76);
+        next.set_devices([]);
+        assert_eq!(total(&next, SessionRange::Today), 6);
+    }
 
     #[test]
     fn combines_search_terms_with_tool_and_local_activity_filters() {

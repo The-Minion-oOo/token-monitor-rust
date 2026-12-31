@@ -11,11 +11,12 @@ pub(super) use cursor::Cursor;
 pub(super) use deepseek::deepseek;
 pub(super) use kimi::kimi;
 pub(super) use mimo::{mimo_body, mimo_console};
-pub(super) use ollama_html::ollama;
+pub(super) use ollama_html::{ollama, ollama_name, ollama_plan};
 pub(super) use openai::openai_credits;
 pub(super) use opencode::{opencode_balance, opencode_go};
 pub(super) use workbuddy::{workbuddy, workbuddy_enterprise};
 
+use crate::windows::limit_readings::Foot;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 use uuid::Uuid;
@@ -23,8 +24,8 @@ use uuid::Uuid;
 use super::{Error, workspace_id};
 use crate::windows::limit_readings::Credits;
 use crate::windows::tool_limits::readings::{
-    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, plan_name, shown, spent,
-    usd,
+    Amount, Reading, epoch_seconds_or_millis, field, meter, money, number, person, plan_name,
+    shown, spent, usd,
 };
 
 fn time(value: &Value) -> Option<DateTime<Utc>> {
@@ -58,6 +59,15 @@ fn notion_expiry(row: &Value) -> Result<Option<DateTime<Utc>>, Error> {
         .transpose()
 }
 
+fn dollars(used: f64, limit: f64) -> Foot {
+    let currency = "USD".to_owned();
+    Foot::Money {
+        used,
+        limit,
+        currency,
+    }
+}
+
 fn quota(
     label: impl Into<String>,
     used: f64,
@@ -73,6 +83,12 @@ fn quota(
         Amount::Used((used / limit * 100.0).min(100.0)),
         reset,
     );
+    row.foot = Some(match units {
+        "USD" => dollars(used, limit),
+        "cents" => dollars(used / 100.0, limit / 100.0),
+        "tokens" => Foot::Tokens { used, limit },
+        _ => Foot::Count { used, limit },
+    });
     let (used, limit) = (shown(used), shown(limit));
     row.detail = Some(format!("{used} of {limit} {units} used"));
     row.spend_detail = matches!(units, "USD" | "cents");
@@ -412,6 +428,57 @@ pub(super) fn qoder_credits(body: &Value, team: bool) -> Result<Vec<Reading>, Er
     Ok(vec![row])
 }
 
+pub(super) fn zed_plan(body: &Value) -> Option<String> {
+    let name = body["plan"].as_str()?.trim();
+    plan_name(name.strip_prefix("token_based_").unwrap_or(name))
+}
+
+pub(super) fn hark_plan(body: &Value) -> Option<String> {
+    let plan = &body["plan"];
+    let name = match plan["id"].as_str() {
+        Some("free") => "Hark Pro",
+        Some("pro") => "Hark Pro 2",
+        Some("scale") => "Hark Pro 3",
+        Some("pro4") => "Hark Pro 4",
+        _ => plan["name"].as_str()?,
+    };
+    plan_name(name)
+}
+
+/// The plan, and what it gives a month when its other limits are the known ones.
+pub(super) fn command_code_plan(body: &Value, rows: &mut [Reading]) -> Option<String> {
+    let data = &body["data"];
+    let end = time(field(data, &["currentPeriodEnd", "current_period_end"]));
+    let month = rows.iter().position(|row| row.label == "Monthly credits");
+    if let Some(month) = month {
+        rows[month].resets_at = end;
+    }
+    let id = field(data, &["planId", "plan_id"]).as_str()?;
+    let (name, allowance, caps) = match id.trim().to_ascii_lowercase().as_str() {
+        "individual-go" => ("Go", 10.0, [3.0, 6.0]),
+        "individual-goat" => ("GOAT", 70.0, [14.0, 35.0]),
+        "individual-pro" => ("Pro", 80.0, [16.0, 40.0]),
+        "individual-max" => ("Max 10x", 150.0, [45.0, 90.0]),
+        "individual-ultra" => ("Max 20x", 300.0, [90.0, 180.0]),
+        _ => return None,
+    };
+    let limits = rows.iter().filter_map(|row| match row.foot {
+        Some(Foot::Money { limit, .. }) => Some(limit),
+        _ => None,
+    });
+    let known = limits.eq(caps);
+    if let Some(row) = month.map(|month| &mut rows[month])
+        && let Amount::Balance { total, .. } = &row.amount
+        && let Some(left) = total.parse::<f64>().ok().filter(|left| *left <= allowance)
+        && known
+    {
+        let used = allowance - left.max(0.0);
+        row.amount = Amount::Used(used / allowance * 100.0);
+        row.foot = Some(dollars(used, allowance));
+    }
+    Some(name.into())
+}
+
 pub(super) fn zed(body: &Value) -> Result<Vec<Reading>, Error> {
     let current = &body["current_usage"];
     if !current.is_object() {
@@ -474,7 +541,9 @@ pub(super) fn command_code(body: &Value) -> Result<Vec<Reading>, Error> {
     if let Some(purchased) = number(field(credits, &["purchasedCredits", "purchased_credits"]))
         .filter(|purchased| *purchased > 0.0)
     {
-        rows.push(usd("Purchased credits", purchased));
+        let mut row = usd("Purchased credits", purchased);
+        row.note_only = true;
+        rows.push(row);
     }
     Ok(rows)
 }
@@ -810,7 +879,12 @@ pub(super) fn opendesign(body: &Value, id: &str) -> Result<Vec<Reading>, Error> 
     Ok(rows)
 }
 
-pub(super) fn notion_workspace(body: &Value, expected: Uuid) -> Result<Uuid, Error> {
+/// The person, and the plan of the workspace.
+pub(super) fn notion_workspace(
+    body: &Value,
+    expected: Uuid,
+) -> Result<(Uuid, Option<String>), Error> {
+    let mut plan = None;
     let map = body
         .as_object()
         .filter(|map| map.len() == 1)
@@ -834,8 +908,11 @@ pub(super) fn notion_workspace(body: &Value, expected: Uuid) -> Result<Uuid, Err
         if value["id"].as_str().and_then(workspace_id) != Some(id) {
             return Err(Error::Forbidden);
         }
+        let tier = value["subscription_tier"].as_str().unwrap_or_default();
+        let tier = tier.to_ascii_lowercase();
+        plan = plan_name(&tier).filter(|_| matches!(tier.as_str(), "business" | "enterprise"));
     }
-    Ok(user)
+    Ok((user, plan))
 }
 
 pub(super) fn notion(body: &Value, now: DateTime<Utc>) -> Result<Vec<Reading>, Error> {
@@ -910,4 +987,61 @@ pub(super) fn notion(body: &Value, now: DateTime<Utc>) -> Result<Vec<Reading>, E
         )?);
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_answer_about_the_limits_names_the_plan() {
+        let named = |plan: Option<String>| plan.unwrap_or_default();
+        let hark = |plan: Value| named(hark_plan(&json!({ "plan": plan })));
+        assert_eq!(hark(json!({"id": "scale", "name": "Scale"})), "Hark Pro 3");
+        assert_eq!(hark(json!({"id": "new", "name": "Hark Max"})), "Hark Max");
+        let zed = |plan: &str| named(zed_plan(&json!({ "plan": plan })));
+        assert_eq!(zed("token_based_zed_pro"), "Zed Pro");
+        assert_eq!(zed("someone@example.com"), "");
+        let code = |id: &str, cap: f64| {
+            let window = |cap: f64| json!({"used": 1, "cap": cap});
+            let (hour, week) = (window(45.0), window(cap));
+            let credits = json!({
+                "monthlyCredits": 120,
+                "windowLimits": {"fiveHour": hour, "weekly": week},
+            });
+            let mut rows = command_code(&json!({ "credits": credits })).unwrap();
+            let end = "2030-01-01T00:00:00Z";
+            let data = json!({"data": {"planId": id, "currentPeriodEnd": end}});
+            let plan = named(command_code_plan(&data, &mut rows));
+            assert_eq!(rows[2].resets_at, Some(end.parse().unwrap()));
+            (plan, rows.remove(2).amount == Amount::Used(20.0))
+        };
+        assert_eq!(code("individual-max", 90.0), ("Max 10x".into(), true));
+        // Another cap than the published one means that the plan changed.
+        assert_eq!(code("individual-max", 95.0), ("Max 10x".into(), false));
+        assert_eq!(code("something-new", 90.0), ("".into(), false));
+        let head = "<p id=\"header-email\" class=\"x\"> Ada@Example.com </p>";
+        assert_eq!(named(ollama_name(head)), "ada@example.com");
+        let page = |html: &str| named(ollama_plan(html));
+        let badge = "<span>Included usage</span >\n <span class=\"badge\">pro</span>";
+        assert_eq!(page(badge), "Pro");
+        assert_eq!(page("<h2>Usage credits <span>max</span></h2>"), "Max");
+        assert_eq!(page("<p>Included usage resets soon</p>"), "");
+    }
+
+    #[test]
+    fn a_workspace_of_notion_names_its_plan() {
+        let id = |last: u8| format!("00000000-0000-4000-8000-0000000000{last:02}");
+        let (user, space) = (id(1), id(2));
+        let plan = |tier: &str| {
+            let body = json!({&user: {
+                "notion_user": {&user: {"value": {"id": user}}},
+                "space": {&space: {"value": {"id": space, "subscription_tier": tier}}},
+            }});
+            notion_workspace(&body, space.parse().unwrap()).unwrap().1
+        };
+        assert_eq!(plan("Business").as_deref(), Some("Business"));
+        assert_eq!(plan("free"), None);
+    }
 }

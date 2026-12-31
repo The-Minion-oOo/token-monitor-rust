@@ -4,7 +4,7 @@ use super::{LAYOUT_CHANGED, Popup, fullscreen, popup_message, seen};
 use crate::windows::native::NO_WINDOW;
 use crate::windows::surface::shared::{Message, Rect};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ptr::null_mut;
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -38,17 +38,18 @@ impl<S: Handler> Popup<S> {
         capture: bool,
         state: S,
     ) -> Option<Self> {
-        static KNOWN: Mutex<BTreeSet<&str>> = Mutex::new(BTreeSet::new());
-        let known = !KNOWN.lock().ok()?.insert(class);
-        let registered = OnceLock::new();
-        if known {
-            let _ = registered.set(true);
-        }
+        // A second window of this class waits until the first one has registered it.
+        static KNOWN: Mutex<BTreeMap<&str, &OnceLock<bool>>> = Mutex::new(BTreeMap::new());
+        let registered = *KNOWN
+            .lock()
+            .ok()?
+            .entry(class)
+            .or_insert_with(|| Box::leak(Box::default()));
         let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
         let (name, title) = (wide(class), wide(title));
         let procedure = Some(window_proc::<S> as _);
         let popup = Self::open(
-            &registered,
+            registered,
             name.as_ptr(),
             title.as_ptr(),
             procedure,

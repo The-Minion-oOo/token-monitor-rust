@@ -1,3 +1,5 @@
+use super::dashboard_work::Row;
+use super::device_work::Activity;
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -118,6 +120,9 @@ pub(crate) struct HomeSession {
     lease: Option<claude_activity::Lease>,
     /// Only its last use says whether it runs.
     by_use: bool,
+    /// The other device that ran it.
+    pub(crate) device: Option<Arc<str>>,
+    pub(crate) device_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -183,6 +188,8 @@ impl HomeSession {
             live: Live::default(),
             lease: None,
             by_use: !session.tool.records_activity() && !cloud(session),
+            device: None,
+            device_name: None,
         }
     }
 
@@ -200,6 +207,24 @@ impl HomeSession {
         Self {
             by_use: !cloud(session),
             ..Self::new(session)
+        }
+    }
+
+    /// A session that another device shares, with what it says about its state.
+    pub(super) fn shared(row: &Row, setup: &Setup, activity: Option<&Activity>) -> Self {
+        let title = Some(row.recorded_title()).filter(|title| !title.is_empty());
+        Self {
+            title: title.map(str::to_owned),
+            project: row.session.projects.first().cloned(),
+            setup: setup.clone(),
+            live: Live {
+                state: activity.map_or(State::Idle, |activity| activity.state),
+                finished: activity.is_some_and(|activity| activity.finished),
+                ..Live::default()
+            },
+            by_use: activity.is_none() && !cloud(&row.session),
+            device: row.owner.clone(),
+            ..Self::new(&row.session)
         }
     }
 
@@ -445,6 +470,13 @@ pub(crate) fn with_subagents(rows: &[HomeSession], now: DateTime<Utc>) -> Cow<'_
         .collect();
     grouped.sort_by(|a, b| a.order().cmp(&b.order()));
     Cow::Owned(grouped)
+}
+
+/// These sessions and the ones of other devices, in the order of the list.
+pub(crate) fn with_other_devices(own: &[HomeSession], others: &[HomeSession]) -> Vec<HomeSession> {
+    let mut rows: Vec<_> = own.iter().chain(others).cloned().collect();
+    rows.sort_by(|a, b| a.order().cmp(&b.order()));
+    rows
 }
 
 /// Take the same groups from restored usage before live session metadata is ready.
@@ -1140,6 +1172,8 @@ mod tests {
             },
             lease: None,
             by_use: false,
+            device: None,
+            device_name: None,
         };
         assert_eq!(row.state(now), State::Waiting);
         assert_eq!(row.expires_after(now), Some(Duration::from_millis(1)));
@@ -1170,6 +1204,8 @@ mod tests {
             },
             lease: None,
             by_use: false,
+            device: None,
+            device_name: None,
         };
         let rows = [
             row("grandchild", Some("child"), 1, State::Running),
@@ -1348,6 +1384,8 @@ mod tests {
             },
             lease: None,
             by_use: false,
+            device: None,
+            device_name: None,
         };
         assert_eq!((row.state(now), row.finished(now)), (State::Running, false));
         // Claude itself is idle then, or waits for an answer.
@@ -1381,6 +1419,8 @@ mod tests {
                 now.timestamp_millis(),
             )),
             by_use: false,
+            device: None,
+            device_name: None,
         };
         assert_eq!(row.state(now), State::Idle);
         assert_eq!(row.expires_after(now), Some(Duration::from_secs(30)));
@@ -1419,6 +1459,8 @@ mod tests {
             },
             lease: None,
             by_use: false,
+            device: None,
+            device_name: None,
         };
         assert!(row.finished(now));
         assert_eq!(row.context(now), Some(context));

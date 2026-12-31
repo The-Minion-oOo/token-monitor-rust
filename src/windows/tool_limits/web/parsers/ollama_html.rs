@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use quick_xml::{Reader, events::Event};
 
-use super::{Amount, Error, Reading, meter, quota};
+use super::{Amount, Error, Reading, meter, person, plan_name, quota};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Label {
@@ -141,6 +141,35 @@ impl Block {
         };
         row.into_iter().collect()
     }
+}
+
+/// The address in the head of the page.
+pub(in crate::windows::tool_limits::web) fn ollama_name(html: &str) -> Option<String> {
+    let html = remove_raw_text(html);
+    let (_, rest) = html.split_once("id=\"header-email\"")?;
+    let (_, rest) = rest.split_once('>')?;
+    let (address, _) = rest.split_once('<')?;
+    let address = address.trim().to_lowercase();
+    person(&address.into()).filter(|address| address.contains('@'))
+}
+
+/// The plan stands in a badge beside the heading of the usage.
+pub(in crate::windows::tool_limits::web) fn ollama_plan(html: &str) -> Option<String> {
+    let badge = |rest: &str| {
+        let rest = rest.trim_start();
+        let rest = match rest.strip_prefix("</span") {
+            Some(rest) => rest.split_once('>')?.1.trim_start(),
+            None => rest,
+        };
+        let (_, rest) = rest.strip_prefix("<span")?.split_once('>')?;
+        plan_name(rest.split_once("</span")?.0.trim())
+    };
+    let html = remove_raw_text(html);
+    let headings = ["Included usage", "Cloud Usage", "Usage credits"];
+    let mut found = headings
+        .iter()
+        .flat_map(|heading| html.split(heading).skip(1));
+    found.find_map(badge)
 }
 
 pub(in crate::windows::tool_limits::web) fn ollama(html: &str) -> Result<Vec<Reading>, Error> {

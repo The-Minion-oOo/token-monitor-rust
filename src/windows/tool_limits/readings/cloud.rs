@@ -1,3 +1,4 @@
+use crate::windows::limit_readings::{Foot, Spend};
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 use serde_json::Value;
 
@@ -49,6 +50,7 @@ pub(super) fn alibaba(body: &Value, coding: bool) -> Result<Vec<Reading>, Error>
                 nonnegative(&body[key]["usedQuota"]),
                 nonnegative(&body[key]["totalQuota"]),
             ) {
+                row.foot = Some(Foot::Tokens { used, limit: total });
                 let (used, total) = (shown(used), shown(total));
                 row.detail = Some(format!("{used} of {total} quota units used"));
             }
@@ -127,6 +129,8 @@ pub(super) fn openrouter_key(body: &Value, observed: DateTime<Utc>) -> Result<Ve
         {
             let mut row = usage_meter(label, used, total, next);
             row.spending_detail(format!("${} used of ${}", money(used), money(total)));
+            let left = (total - used).max(0.0);
+            row.foot = Some(crate::windows::shared_limits::key_limit(left, total));
             rows.push(row);
         }
     } else if data.get("limit") == Some(&Value::Null) {
@@ -151,17 +155,18 @@ pub(super) fn openrouter_key(body: &Value, observed: DateTime<Utc>) -> Result<Ve
         ));
         rows.push(row);
     }
-    for (field, label, reset) in [
-        ("usage_daily", "Key spend today", daily),
-        ("usage_weekly", "Key spend this week", weekly),
-        ("usage_monthly", "Key spend this month", monthly),
-        ("usage", "Key spend all time", None),
-    ] {
-        if let Some(amount) = nonnegative(&data[field]) {
-            let mut row = spent(label, amount);
-            row.resets_at = reset;
-            rows.push(row);
-        }
+    let spend = Spend {
+        currency: "USD".into(),
+        today: nonnegative(&data["usage_daily"]),
+        week: nonnegative(&data["usage_weekly"]),
+        month: nonnegative(&data["usage_monthly"]),
+        total: nonnegative(&data["usage"]),
+        ..Spend::default()
+    };
+    match (rows.last_mut(), spend.total) {
+        (Some(row), _) => row.spend = Some(spend),
+        (None, Some(total)) => rows.push(spent("Spend", total)),
+        _ => (),
     }
     Ok(rows)
 }
@@ -190,16 +195,17 @@ pub(super) fn ollama(body: &Value, notices: &mut Vec<&'static str>) -> Result<Ve
             notices.push("The provider returned an unreadable monthly reset time.");
             None
         });
-        let mut remaining = usd("Monthly included balance", balance);
-        remaining.resets_at = end;
-        rows.push(remaining);
-        if let Some(allowance) =
-            nonnegative(&included["allowance_usd"]).filter(|&amount| amount > 0.0)
-        {
+        let allowance = nonnegative(&included["allowance_usd"]).filter(|&amount| amount > 0.0);
+        if let Some(allowance) = allowance {
             let used = (allowance - balance).max(0.0);
             let mut row = usage_meter("Monthly included usage", used, allowance, end);
             row.spending_detail(format!("${} used of ${}", money(used), money(allowance)));
+            row.foot = Some(Foot::Lead(format!("${balance:.2}")));
             rows.push(row);
+        } else {
+            let mut remaining = usd("Monthly included balance", balance);
+            remaining.resets_at = end;
+            rows.push(remaining);
         }
     } else {
         for (key, label) in [("session", "5-hour"), ("weekly", "Weekly")] {

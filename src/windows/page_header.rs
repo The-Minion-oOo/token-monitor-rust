@@ -351,8 +351,12 @@ impl TrayApp {
     }
 
     fn headline(&self, view: Page) -> Headline {
-        let own = lists_own_work(view);
+        let own = self.lists_own_work(view);
         let usage = || self.period_headline(self.usage_for_headline(view), self.view_period(view));
+        if !own && lists_own_work(view) {
+            // The list has every device, like the total of the other views.
+            return usage();
+        }
         let mut headline = headline(
             view,
             Local::now().date_naive(),
@@ -366,8 +370,18 @@ impl TrayApp {
         headline
     }
 
+    /// Whether the list of a view leaves out the other devices.
+    fn lists_own_work(&self, view: Page) -> bool {
+        let joined = match view {
+            Page::Sessions => self.session_view.joined.is_some(),
+            Page::Projects => self.project_view.joined.is_some(),
+            _ => false,
+        };
+        lists_own_work(view) && !joined
+    }
+
     pub(super) fn usage_for_headline(&self, view: Page) -> UsageView<'_> {
-        if lists_own_work(view) {
+        if self.lists_own_work(view) {
             self.current_usage()
         } else {
             self.all_usage()

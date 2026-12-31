@@ -138,10 +138,14 @@ impl TrayApp {
         if self.benchmark {
             report_tools(ui, period, &usage, &tools, &self.model_settings.aliases);
         }
+        let rest = usage
+            .tokens()
+            .unwrap_or(0)
+            .saturating_sub(totals.iter().sum());
         self.tools_view.show(
             ui,
             &tools,
-            totals,
+            (totals, rest),
             joined.as_ref().or(usage.pricing),
             self.currency.display(),
             &self.model_settings.aliases,
@@ -170,12 +174,13 @@ impl View {
         &mut self,
         ui: &mut Ui,
         tools: &[Tool],
-        totals: ByTool<u128>,
+        (totals, rest): (ByTool<u128>, u128),
         report: Option<&ModelReport>,
         currency: currency::Display,
         aliases: &model_settings::Aliases,
     ) {
-        let Some(peak) = tools.iter().map(|tool| totals[tool.index()]).max() else {
+        let most = tools.iter().map(|tool| totals[tool.index()]).max();
+        let Some(peak) = most.max((rest > 0).then_some(rest)) else {
             let reason = "No tool usage in this period";
             usage_rows::ghosts(ui, Some(reason), false);
             return;
@@ -212,6 +217,19 @@ impl View {
                 motion::reorder(ui, row.key, place, |ui| {
                     usage_rows::show(ui, &row, currency, &mut self.open, detail);
                 });
+            }
+            if rest > 0 {
+                let row = Row {
+                    key: "",
+                    style: &|| (Mark::Vendor(None), palette.secondary),
+                    name: desktop_locale::text(ui, Text::RibbonUnclassified),
+                    hint: None,
+                    tokens: rest,
+                    cost: None,
+                    length: usage_rows::length(rest as f64, peak as f64),
+                };
+                let detail = None::<fn(&mut Ui)>;
+                usage_rows::show(ui, &row, currency, &mut self.open, detail);
             }
         });
     }
@@ -346,7 +364,7 @@ mod tests {
         let mut draw = |events| {
             let tools = [Tool::Codex, Tool::Claude];
             let content = |ui: &mut Ui| {
-                view.show(ui, &tools, totals, Some(&report), currency, &aliases);
+                view.show(ui, &tools, (totals, 0), Some(&report), currency, &aliases);
                 if view.switch {
                     view.switch(ui);
                 }
@@ -429,7 +447,7 @@ mod tests {
                 let mut draw = || {
                     let content = |ui: &mut Ui| {
                         let tools = [Tool::Claude];
-                        view.show(ui, &tools, totals, Some(&report), currency, &aliases);
+                        view.show(ui, &tools, (totals, 0), Some(&report), currency, &aliases);
                         view.switch(ui);
                     };
                     galleys(&ctx, RawInput::default(), content).0

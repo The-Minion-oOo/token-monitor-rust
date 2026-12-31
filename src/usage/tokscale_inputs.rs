@@ -83,7 +83,7 @@ struct PriceFile {
 }
 
 pub(crate) fn supports_folders(tool: Tool) -> bool {
-    !matches!(tool, Tool::Kilo | Tool::Goose)
+    tool != Tool::Goose
 }
 
 fn read_bytes(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
@@ -263,7 +263,11 @@ impl Inputs {
         let settings = cache.join(SETTINGS);
         let paths: BTreeMap<_, _> = extras
             .iter()
-            .map(|(tool, paths)| (tool.scanner_id(), paths))
+            .map(|(&tool, paths)| {
+                // Kilo's command line has one database, and its extension takes more folders.
+                let own = tool.scanner_id();
+                (if tool == Tool::Kilo { "kilocode" } else { own }, paths)
+            })
             .collect();
         if !paths.is_empty() || settings.is_file() {
             let mut value = read::<Value>(&settings, SETTINGS_BYTES)?.unwrap_or_else(|| json!({}));

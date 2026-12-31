@@ -1,12 +1,14 @@
 use super::{fading_line, section_open, text_column, tool_mark, usage_lines};
 use crate::desktop_locale::{Language, Text, fill, language, phrase, text};
 use crate::desktop_look::icons;
+use crate::device_kind::Kind;
 use crate::session_activity::State;
 use crate::transcripts::{is_conversation_uuid, process_tool, transcript_id};
 use crate::usage::{ClaudeProcessSession, HomeSession, Tool, with_subagents};
 use crate::windows::{
     appearance::Palette,
-    detail_tokens,
+    dashboard_drawer::Mark,
+    detail_tokens, device_icons,
     model_settings::{Aliases, label as model_label},
     sessions::{RowLive, activity_name, paint_status},
     surface::{client_animations_enabled, uncovered},
@@ -109,6 +111,8 @@ pub(in crate::windows) fn show(
     limit: usize,
     // Every session keeps its details, in the order of their last activity.
     detailed: bool,
+    // The name and the kind of another device.
+    device: impl Fn(&str) -> Option<(String, Kind)>,
 ) -> Option<Open> {
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
@@ -150,7 +154,10 @@ pub(in crate::windows) fn show(
     }
     for (row, state) in &active {
         let target = match row {
-            PreviewRow::Recorded(row) => session_row(ui, row, now, aliases, palette, detailed),
+            PreviewRow::Recorded(row) => {
+                let device = row.device.as_deref().and_then(&device);
+                session_row(ui, (row, device), now, aliases, palette, detailed)
+            }
             PreviewRow::BeforeUsage(id, process) => {
                 unmeasured_row(ui, id, process, *state, palette)
             }
@@ -177,10 +184,11 @@ pub(in crate::windows) fn show(
         );
     }
     for (row, _) in recent {
-        if let PreviewRow::Recorded(row) = row
-            && let Some(target) = session_row(ui, row, now, aliases, palette, false)
-        {
-            open = Some(target);
+        if let PreviewRow::Recorded(row) = row {
+            let device = row.device.as_deref().and_then(&device);
+            if let Some(target) = session_row(ui, (row, device), now, aliases, palette, false) {
+                open = Some(target);
+            }
         }
     }
     open
@@ -308,7 +316,7 @@ pub(in crate::windows) fn session_name(row: &HomeSession) -> String {
 
 fn session_row(
     ui: &mut Ui,
-    row: &HomeSession,
+    (row, device): (&HomeSession, Option<(String, Kind)>),
     now: DateTime<Utc>,
     aliases: &Aliases,
     palette: Palette,
@@ -356,16 +364,39 @@ fn session_row(
     let right = bounds.right();
     let count_left = right - font.size * 4.7;
     let count = detail_tokens::compact(ui.ctx()).count(row.tokens);
+    let painter = ui.painter().clone();
     let wide = |text: &str, font: &egui::FontId| {
         let text = text.to_owned();
-        let galley = ui.painter().layout_no_wrap(text, font.clone(), color);
+        let galley = painter.layout_no_wrap(text, font.clone(), color);
         galley.size().x
     };
-    // The title goes on up to the number, or to the age before it.
+    let device_mark = |ui: &mut Ui, left: f32, line: egui::Rect, room: f32| {
+        let (name, kind) = device.as_ref()?;
+        let center = egui::pos2(left + 4.5, line.center().y);
+        Mark::Peer(device_icons::peer(
+            ui.ctx(),
+            row.device.as_deref().unwrap_or_default(),
+            *kind,
+        ))
+        .paint(ui, center, small.size, false);
+        let start = left + 13.0;
+        let end = start + wide(name, &small).min(room - 13.0).max(0.0);
+        let color = palette.secondary;
+        text_column(ui, line, start..end, name, &small, color, egui::Align::Min);
+        Some(end)
+    };
+    // The title goes on up to the number, or to the device and the age before it.
+    let age_left = count_left - 7.0 - wide(&age, &small);
     let title_right = if active {
         right - wide(&count, &font) - 6.0
+    } else if let Some((name, _)) = &device {
+        // Both have to be read, so the title gives up at most a third of its room.
+        let own = (wide(name, &small) + 13.0).min((age_left - bounds.left() - 32.0) / 3.0);
+        let left = age_left - 6.0 - own;
+        device_mark(ui, left, top, own);
+        left - 6.0
     } else {
-        count_left - 7.0 - wide(&age, &small) - 6.0
+        age_left - 6.0
     };
     text_column(
         ui,
@@ -397,10 +428,17 @@ fn session_row(
         };
         let status_top = egui::pos2(right, lower.center().y - small.size * 0.6);
         let status = paint_status(ui, status_top, &small, RowLive::of(row, now), palette);
+        let end = status.map_or(right, |status| status.left() - 6.0);
+        let left = bounds.left() + 17.0;
+        let named = device_mark(ui, left, lower, (end - left) / 2.0);
+        let details = match named {
+            Some(_) if !details.is_empty() => format!(" · {details}"),
+            _ => details,
+        };
         text_column(
             ui,
             lower,
-            bounds.left() + 17.0..status.map_or(right, |status| status.left() - 6.0),
+            named.unwrap_or(left)..end,
             &details,
             &small,
             palette.secondary,
@@ -410,15 +448,23 @@ fn session_row(
         text_column(
             ui,
             top,
-            title_right + 6.0..count_left - 7.0,
+            age_left - 6.0..count_left - 7.0,
             &age,
             &small,
             palette.secondary,
             egui::Align::Max,
         );
     }
-    section_open(ui, bounds, ("home-session", tool.index(), id), &title)
-        .then(|| Open::Session(*tool, id.clone()))
+    let key = ("home-session", tool.index(), id, row.device.as_deref());
+    let label = match &device {
+        Some((name, _)) => format!("{title} · {name}"),
+        None => title,
+    };
+    section_open(ui, bounds, key, &label).then(|| match row.device {
+        // Only the device that ran it has the log.
+        Some(_) => Open::List,
+        None => Open::Session(*tool, id.clone()),
+    })
 }
 
 /// An open ring that turns while it can be seen, also beside the window in use. Each step draws
@@ -625,21 +671,23 @@ mod tests {
         ];
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let draw = |detailed| {
+        let draw_rows = |rows: &[HomeSession], detailed| {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.set_width(320.0);
                 show(
                     ui,
-                    &rows,
+                    rows,
                     &BTreeMap::new(),
                     &Aliases::default(),
                     5,
                     detailed,
+                    |id| (id == "laptop").then(|| ("My laptop".to_owned(), Kind::Laptop)),
                 );
             });
             output.textures_delta.clear();
             output
         };
+        let draw = |detailed| draw_rows(&rows, detailed);
         let output = draw(false);
         let tree = output.platform_output.accesskit_update.unwrap();
         let mut marks: Vec<_> = tree
@@ -675,6 +723,16 @@ mod tests {
             "{detailed:?}"
         );
         assert_eq!(just_now(&detailed), 3, "{detailed:?}");
+
+        // One that ran elsewhere names its device, at rest and at work.
+        let mut remote = rows.clone();
+        for row in &mut remote {
+            row.device = Some("laptop".into());
+        }
+        let shown = texts(draw_rows(&remote, false).shapes);
+        let named = shown.iter().filter(|text| *text == "My laptop").count();
+        assert_eq!(named, 3, "{shown:?}");
+        assert!(has(&shown, " · model-b +1 · high"), "{shown:?}");
 
         // The gauge can count what is left instead.
         session_settings::set(&ctx, true, true);

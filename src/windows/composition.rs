@@ -338,6 +338,16 @@ pub(super) struct Item {
 }
 
 impl Item {
+    /// What the editor adds: it shows what is left and counts every device, until changed.
+    fn added(style: Style) -> Self {
+        let mut item = Self::new(style);
+        for row in &mut item.rows {
+            row.value = Value::Remaining;
+            row.rate_all_devices = true;
+        }
+        item
+    }
+
     fn new(style: Style) -> Self {
         let mut rows = [Row::default(), Row::default()];
         match style {
@@ -688,7 +698,7 @@ pub(super) fn editor(
             let hint = "Choose an appearance first. You can set its data after it is added.";
             note(ui, hint);
             let groups = Style::GROUPS.map(|(group, styles)| (group, styles.to_vec()));
-            ordered_rows::additions(ui, 2, &groups).map(Item::new)
+            ordered_rows::additions(ui, 2, &groups).map(Item::added)
         },
     );
     (next != items).then_some(next)
@@ -1080,8 +1090,14 @@ impl Reader<'_> {
     }
 
     /// The tool with the most usage in a period.
-    fn busiest(&self, period: TokenPeriod, by_cost: bool) -> Option<Tool> {
-        let usage = self.facts.range(period.usage_period());
+    /// The logo beside a usage readout: the tool with the most tokens, or the highest cost.
+    pub(super) fn usage_mark(&self, period: super::Period, by_cost: bool) -> Option<Part> {
+        let tool = self.busiest(period, by_cost)?;
+        Some(Part::Icon(Mark::of(tool)))
+    }
+
+    fn busiest(&self, period: super::Period, by_cost: bool) -> Option<Tool> {
+        let usage = self.facts.range(period);
         let costs = usage.pricing.filter(|_| by_cost).map(|report| {
             let costs = report.tools.iter().map(|(tool, row)| (*tool, row.cost_usd));
             costs.filter(|(_, cost)| *cost > 0.0)
@@ -1146,9 +1162,9 @@ impl Reader<'_> {
                 let tool = match (row.provider, item.rule) {
                     (Some(provider), _) => Some(Mark::Tool(provider)),
                     (_, Rule::Recent) => self.facts.recent_tool().map(Mark::of),
-                    (_, rule @ (Rule::Tokens | Rule::Cost)) => {
-                        self.busiest(row.period, rule == Rule::Cost).map(Mark::of)
-                    }
+                    (_, rule @ (Rule::Tokens | Rule::Cost)) => self
+                        .busiest(row.period.usage_period(), rule == Rule::Cost)
+                        .map(Mark::of),
                     (_, Rule::LowestLimit) => {
                         reading(row).map(|(quota, _)| Mark::Tool(quota.provider))
                     }

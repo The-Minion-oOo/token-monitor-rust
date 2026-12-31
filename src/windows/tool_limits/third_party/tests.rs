@@ -225,7 +225,12 @@ fn the_server_says_what_was_spent() {
     assert_eq!((own.month, own.total), (None, None));
     let (own, _) = spend(Mode::Sub2Api, true, Value::Null);
     assert_eq!((own.month, own.total), (Some(1.25), None));
-    assert_eq!(own.text().as_deref(), Some("$1.25 spent this month"));
+    let row = own.note(crate::desktop_locale::Language::English).unwrap();
+    assert_eq!(
+        row.value(crate::desktop_locale::Language::English, false),
+        "Month $1.25"
+    );
+    assert!(row.local_details.is_none());
 }
 
 #[test]

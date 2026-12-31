@@ -593,11 +593,11 @@ mod tests {
         assert_eq!(reports.today.pricing_totals(), (1.0, 20));
 
         // Two unrecognized identifiers land in the same row.
-        let rows = [("custom/a", usage(50, 0.5, 0))];
+        let rows = [("/custom/a", usage(50, 0.5, 0))];
         let mut reports = recent(models(&rows), models(&rows));
         let live = models(&[
-            ("custom/a", usage(50, 0.5, 0)),
-            ("custom/b", usage(20, 8.0, 0)),
+            ("/custom/a", usage(50, 0.5, 0)),
+            ("/custom/b", usage(20, 8.0, 0)),
         ]);
         assert_eq!(reports.follow(&live), Some(true));
         assert_eq!(reports.today.pricing_totals(), (0.5, 20));

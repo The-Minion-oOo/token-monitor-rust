@@ -1,6 +1,8 @@
 //! The plan of the Nous Portal account that Hermes Agent signs in to.
 
-use super::readings::{Amount, Reading, Snapshot, identify, label, meter, money, plan_name, usd};
+use super::readings::{
+    Amount, Reading, Snapshot, identify, label, meter, money, person, plan_name, usd,
+};
 use super::{Error, http, sign_in};
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -39,6 +41,7 @@ fn check_with(
         plan: body["subscription"]["plan"].as_str().and_then(plan_name),
         notices: Vec::new(),
         accounts: Vec::new(),
+        name: person(&body["user"]["email"]),
     })
 }
 

@@ -1,3 +1,4 @@
+use crate::windows::limit_readings::Foot;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
@@ -40,6 +41,10 @@ fn spent(label: &'static str, pool: &Value, reset: Option<DateTime<Utc>>) -> Opt
     }
     let mut row = super::spent(label, used / 100.0);
     row.resets_at = reset;
+    row.foot = limit.map(|limit| {
+        let [used, limit] = [used, limit].map(|cents| format!("${:.2}", cents / 100.0));
+        Foot::Lead(format!("{used} / {limit}"))
+    });
     row.detail = limit.map(|limit| {
         let left = pool["remaining"].as_f64().unwrap_or(limit - used).max(0.0);
         format!(

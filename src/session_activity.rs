@@ -497,7 +497,12 @@ pub(crate) fn read_live(
         }
         crate::usage::Tool::Claude => {
             let (bytes, partial) = read_tail(file, stamp.1)?;
-            claude_live(complete_lines(&bytes, partial))
+            let mut live = claude_live(complete_lines(&bytes, partial));
+            // A long tool result can fill the whole tail here too.
+            if partial && live.state == State::Idle && !live.finished {
+                live.state = State::Running;
+            }
+            live
         }
         tool if tool.is_buddy() => {
             let (bytes, partial) = read_tail(file, stamp.1)?;
@@ -725,6 +730,25 @@ mod tests {
     use serde_json::json;
     use std::fs;
     use std::io::Write;
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_tool_result_as_long_as_the_tail_keeps_claude_running() {
+        let folder = tempfile::tempdir().unwrap();
+        let read = |last: &str| {
+            let long = "x".repeat(TAIL_BYTES as usize);
+            let path = folder.path().join("session.jsonl");
+            fs::write(&path, format!("{{\"text\":\"{long}\"}}\n{last}\n")).unwrap();
+            let file = File::open(&path).unwrap();
+            read_live(file, crate::usage::Tool::Claude, Utc::now(), None)
+                .unwrap()
+                .live
+                .state
+        };
+        assert_eq!(read(r#"{"type":"custom-title"}"#), State::Running);
+        let stopped = r#"{"type":"user","message":{"content":"[Request interrupted by user]"}}"#;
+        assert_eq!(read(stopped), State::Idle);
+    }
 
     #[cfg(desktop)]
     #[test]

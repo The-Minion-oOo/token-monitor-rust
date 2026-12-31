@@ -223,6 +223,10 @@ impl Chrome {
                     self.keep_above_error = Some("Could not save the taskbar setting.");
                 }
             }
+            note(
+                ui,
+                "Re-asserts the widget above the Windows taskbar while they overlap. It may briefly flicker during some app switches.",
+            );
             if let Some(error) = self.keep_above_error {
                 ui.small(phrase(ui, error));
             }

@@ -461,7 +461,13 @@ impl View {
         let summary = if ghosts {
             language.text(empty).to_owned()
         } else if self.mode == Mode::Devices {
-            language.count(rows as u128)
+            match data.devices {
+                Some(devices) => {
+                    let online = devices.iter().filter(|device| !device.stale).count();
+                    format!("{online}/{}", devices.len())
+                }
+                None => language.count(rows as u128),
+            }
         } else if self.mode == Mode::Workspaces {
             language.count(rows.min(ROW_LIMIT) as u128)
         } else {
@@ -495,7 +501,7 @@ impl View {
         ui.add_space(9.0);
         if self.mode == Mode::Devices {
             if let Some(devices) = data.devices {
-                return device_work::device_rows(ui, devices, data.display);
+                return device_work::device_rows(ui, devices);
             }
             return self.device_row(ui, data);
         }

@@ -489,7 +489,11 @@ impl Scene<'_> {
     fn item(&self, node: &graph::Node) -> Option<Item> {
         Some(match &node.key {
             Key::Device => Item::Device,
-            Key::ScopedDevice(owner) => Item::ScopedDevice(owner.clone()),
+            // A click chooses the device, and another one all of them again.
+            Key::ScopedDevice(owner) if self.graph.devices().len() > 1 => {
+                Item::OnlyDevice(owner.clone())
+            }
+            Key::ScopedDevice(_) => Item::EveryDevice,
             Key::Workspace(key) => Item::Workspace(key.clone()),
             Key::Tool(tool) => Item::Tool(*tool),
             Key::Model(model) => Item::Model(model.clone()),
@@ -518,8 +522,14 @@ impl Scene<'_> {
                 narrow,
                 branches,
             };
-            let place = graph.device_workspace.as_deref();
-            let card = cards::draw(ui, node, shape, limit.unwrap_or(1), place, data);
+            let place = node.place.as_deref().or(graph.device_workspace.as_deref());
+            let card = ui.scope(|ui| {
+                if node.stale {
+                    ui.multiply_opacity(0.56);
+                }
+                cards::draw(ui, node, shape, limit.unwrap_or(1), place, data)
+            });
+            let card = card.inner;
             if data.settings.hover_details {
                 let tooltip = |ui: &mut Ui| cards::details(ui, graph, node, data);
                 if card.has_focus() && !card.hovered() {

@@ -20,10 +20,10 @@ const VIEWS: [View; 14] = [
     View::shown(Page::Devices, Text::DashboardDevices, icons::DEVICES),
     View::shown(Page::Trends, Text::Trends, icons::TRENDS),
     View::shown(Page::Dashboard, Text::Overview, icons::OVERVIEW),
+    View::shown(Page::Subscriptions, Text::Subscriptions, icons::SUBSCRIPTIONS),
     View::hidden(Page::Leaderboard, Text::Leaderboard, icons::LEADERBOARD),
     View::hidden(Page::ProviderStatus, Text::Status, icons::STATUS),
     View::shown(Page::Plugins, Text::Plugins, icons::PLUGINS),
-    View::shown(Page::Subscriptions, Text::Subscriptions, icons::SUBSCRIPTIONS),
     View::shown(Page::TopUps, Text::TopUps, icons::SUBSCRIPTIONS),
 ];
 
@@ -582,10 +582,10 @@ mod tests {
             Page::Limits,
             Page::Devices,
             Page::Trends,
+            Page::Subscriptions,
             Page::Leaderboard,
             Page::ProviderStatus,
             Page::Plugins,
-            Page::Subscriptions,
             Page::TopUps,
         ];
         assert_eq!(earlier.saved.order, order);

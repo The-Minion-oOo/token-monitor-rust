@@ -192,6 +192,7 @@ impl rpc::Snapshot {
             }),
             reset_credits: self.reset_credits.map(NonZeroU64::get),
             reset_ends: self.reset_ends.clone(),
+            name: None,
             origin: None,
         }];
         quota

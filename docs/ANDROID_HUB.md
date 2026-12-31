@@ -61,7 +61,7 @@ For this setup on a separate device, pass `--hub-bind` with an explicit private 
 - The Hub shares aggregate token counts without raw logs. Sessions, their details and project names of the computer that runs it are only there after you turn them on.
 - Limits of the providers that are turned on in the app: the plan, what is left, when it resets, and when it was read. Saved keys, sign-ins, email addresses and the names I give my accounts stay on the computer. The key that stands for an account can be checked against a known email address, and a Hub passes on the addresses that the original desktop app sends. [How the Hub combines them](WINDOWS_HUB_DEVICES.md#limits-of-every-device)
 - Subscriptions are the list that the Hub’s devices share. [How they share it](WINDOWS_SUBSCRIPTIONS.md#one-list-on-every-device)
-- Paired clients receive model identifiers, including custom model aliases, in the model breakdowns. Labels that fall outside the supported model identifier format and rows beyond each tool’s limit are combined under **Other models**.
+- Paired clients receive model identifiers, including custom model aliases, in the model breakdowns. Labels that don’t look like a model identifier, such as a path or a file name, and rows beyond each tool’s limit are combined under **Other models**.
 
 I fed the same two made-up devices to this Hub and to the one of Token Monitor v0.117.0, and compared every answer that the Android app asks for. The totals, costs, tools, models, days, limits and subscriptions are the same. `/api/stats` leaves out `ageMs`, because `receivedAt` says the same.
 
