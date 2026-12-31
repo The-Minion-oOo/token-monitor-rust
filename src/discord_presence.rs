@@ -118,6 +118,17 @@ struct Saved {
     include_app: bool,
 }
 
+impl Saved {
+    fn new() -> Self {
+        Self {
+            include_tool: true,
+            include_estimate: true,
+            include_app: true,
+            ..Self::default()
+        }
+    }
+}
+
 fn application_id(value: &str) -> Option<u64> {
     let value = value.trim();
     if value.len() > 20 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -156,7 +167,10 @@ impl Presence {
         let path = profile.join(file);
         let read = profile_json::read(&path);
         let preferences_error = read.is_err();
+        // A saved choice stays. A first one shows what sharing means, and can leave parts out.
+        let new = !path.exists();
         let saved: Saved = read.unwrap_or_default();
+        let saved = if new { Saved::new() } else { saved };
         Self {
             endpoint: Endpoint::for_mode(benchmark),
             path,

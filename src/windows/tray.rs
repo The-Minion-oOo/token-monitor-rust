@@ -156,8 +156,10 @@ impl Default for Layout {
 }
 
 impl Layout {
-    /// The app icon without readouts, which a new profile starts with.
+    /// The app icon without readouts.
     const ICON: Self = Self::combined(Period::Today, false, false);
+    /// What a new profile starts with: the app icon, and today's tokens beside it in a menu bar.
+    const NEW: Self = Self::combined(Period::Today, cfg!(target_os = "macos"), false);
 
     const fn combined(period: Period, tokens: bool, cost: bool) -> Self {
         Self {
@@ -352,7 +354,7 @@ impl Settings {
         let (saved, message) = match read_layout(&path) {
             Ok(_) if new_profile && !path.exists() => {
                 let saved = Saved {
-                    layout: Layout::ICON,
+                    layout: Layout::NEW,
                     items: None,
                 };
                 // The next start finds a used profile, so it needs the file.
@@ -442,7 +444,7 @@ impl Settings {
         let (mut next, mut items) = previous.clone();
         let mut chosen = false;
         let preset = |layout: Layout| layout.display_preset().unwrap_or(DISPLAY_PRESETS.len());
-        let (mut index, first) = (preset(self.saved), preset(Layout::default()));
+        let (mut index, first) = (preset(self.saved), preset(Layout::NEW));
         let name = |index: usize| DISPLAY_LABELS[index];
         let all = 0..DISPLAY_LABELS.len();
         if rows::undo_menu(ui, "Tray text", &mut index, all, name, first) {

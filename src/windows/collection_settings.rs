@@ -803,14 +803,16 @@ impl Settings {
                 self.antigravity.ui(ui, &self.base);
             });
         }
-        card(ui, "WSL", |ui| {
-            switch_row(ui, "Scan tools inside WSL", &mut next.scan_wsl);
-            note(
-                ui,
-                "Scans only running WSL distributions and may increase WSL memory use. Leave off if a WSL headless agent already collects these tools to avoid double-counting.",
-            );
-            self.wsl.ui(ui);
-        });
+        if cfg!(windows) {
+            card(ui, "WSL", |ui| {
+                switch_row(ui, "Scan tools inside WSL", &mut next.scan_wsl);
+                note(
+                    ui,
+                    "Scans only running WSL distributions and may increase WSL memory use. Leave off if a WSL headless agent already collects these tools to avoid double-counting.",
+                );
+                self.wsl.ui(ui);
+            });
+        }
         card(ui, "Data retention", |ui| {
             switch_row(
                 ui,
