@@ -942,10 +942,6 @@ impl Receiver {
         self.sessions.remote()
     }
 
-    pub(super) fn session_source(&mut self, ui: &mut Ui) {
-        self.sessions.select_ui(ui, &self.state);
-    }
-
     pub(super) fn sessions_ui(&mut self, ui: &mut Ui) {
         self.sessions.ui(ui, &self.state);
     }

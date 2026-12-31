@@ -116,6 +116,19 @@ impl WorkReport {
         }
     }
 
+    /// Projects without the sessions behind them.
+    pub(super) fn of_projects(projects: Arc<ProjectReport>) -> Self {
+        Self {
+            projects,
+            sessions: Vec::new(),
+            remote_activity: Default::default(),
+            setups: Vec::new(),
+            entries: Vec::new(),
+            conversations: empty_tool_counts(),
+            more_titles: false,
+        }
+    }
+
     pub(crate) fn usage<'a>(&'a self, entry: &'a Entry) -> &'a Session {
         let first = &self.sessions[entry.members[0]].session;
         entry.usage.as_ref().unwrap_or(first)

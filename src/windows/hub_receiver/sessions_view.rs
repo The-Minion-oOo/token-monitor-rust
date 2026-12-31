@@ -81,44 +81,6 @@ impl SessionsView {
         self.report = None;
     }
 
-    pub(super) fn select_ui(&mut self, ui: &mut Ui, state: &State) {
-        let devices = state
-            .snapshot
-            .as_ref()
-            .filter(|_| state.status == Status::Connected)
-            .map(|snapshot| snapshot.devices.as_ref())
-            .unwrap_or_default();
-        if devices.is_empty() && !self.remote() {
-            return;
-        }
-        let previous = self.source.clone();
-        let label = match &self.source {
-            Source::Local => phrase(ui, "This computer"),
-            Source::Hub(None) => phrase(ui, "Choose a device"),
-            Source::Hub(Some(id)) => devices.iter().find(|device| device.id == *id).map_or_else(
-                || phrase(ui, "Hub device unavailable"),
-                |device| device.name.as_str(),
-            ),
-        };
-        ComboBox::from_label(phrase(ui, "Session source"))
-            .selected_text(label)
-            .show_ui(ui, |ui| {
-                let here = phrase(ui, "This computer");
-                ui.selectable_value(&mut self.source, Source::Local, here);
-                for device in devices {
-                    ui.selectable_value(
-                        &mut self.source,
-                        Source::Hub(Some(device.id.clone())),
-                        &device.name,
-                    );
-                }
-            });
-        if self.source != previous {
-            self.titles = None;
-            self.refresh();
-        }
-    }
-
     pub(super) fn ui(&mut self, ui: &mut Ui, state: &State) {
         let before = (self.range, self.titles);
         let generation = self.current_title_generation();
@@ -363,7 +325,6 @@ mod tests {
         crate::desktop_locale::Settings::open(profile.path(), &ctx, true).choose(language, &ctx);
         let texts = |view: &mut SessionsView, state: &State| {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                view.select_ui(ui, state);
                 view.ui(ui, state);
             });
             output.textures_delta.clear();
@@ -422,12 +383,7 @@ mod tests {
                 ..SessionsView::default()
             };
             let shown = texts(&mut view, state);
-            let controls = [
-                "Elige un dispositivo",
-                "Origen de las sesiones",
-                "Periodo de las sesiones",
-                "Mostrar títulos compartidos",
-            ];
+            let controls = ["Periodo de las sesiones", "Mostrar títulos compartidos"];
             for text in controls.into_iter().chain(wanted) {
                 assert!(shown.iter().any(|shown| shown == text), "{text}: {shown:?}");
             }

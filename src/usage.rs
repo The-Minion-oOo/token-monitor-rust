@@ -26,7 +26,7 @@ pub use dashboard_work::WorkReport;
 #[cfg(test)]
 pub(crate) use dashboard_work::fixture as dashboard_work_fixture;
 pub(crate) use dashboard_work::{Entry as WorkEntry, Row as WorkSessionRow};
-pub(crate) use device_work::DevicesWork;
+pub(crate) use device_work::{DevicesWork, joined_projects};
 pub(crate) use live_totals::follow_lifetime;
 pub(crate) mod opencode_claims;
 mod prices;

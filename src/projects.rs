@@ -16,6 +16,20 @@ pub enum ProjectRange {
     AllTime,
 }
 
+impl From<SessionRange> for ProjectRange {
+    fn from(range: SessionRange) -> Self {
+        match range {
+            SessionRange::Today => Self::Today,
+            SessionRange::Yesterday => Self::Yesterday,
+            SessionRange::ThisWeek => Self::Week,
+            SessionRange::Last7Days => Self::Last7,
+            SessionRange::ThisMonth => Self::Month,
+            SessionRange::Last30Days => Self::Last30,
+            SessionRange::AllDates => Self::AllTime,
+        }
+    }
+}
+
 impl ProjectRange {
     pub(crate) fn bounds(self, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
         self.sessions().bounds(today)

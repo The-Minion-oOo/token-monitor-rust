@@ -1463,6 +1463,17 @@ impl Window {
         }
     }
 
+    /// Shows only this device, or only this computer.
+    pub(super) fn show_device(&mut self, ctx: &Context, id: Option<&str>) {
+        let index = {
+            let content = self.content.lock().expect("Dashboard content");
+            content.devices.place(id)
+        };
+        if let Some(index) = index {
+            self.select_device(ctx, index);
+        }
+    }
+
     pub(super) fn device_scope(&self) -> Option<devices::State> {
         let content = self.content.lock().expect("Dashboard content");
         content.devices.scoped().then(|| content.devices.clone())
