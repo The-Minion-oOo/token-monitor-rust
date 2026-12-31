@@ -8,7 +8,7 @@ The Windows app can share its usage totals and limits with the existing Token Mo
 
 1. Open **Settings** from the Windows tray, expand **Multi-device Sync**, and set **Sync method** to **Host hub on this device**. In Preview 5, select an address and choose **Start sharing** instead. In Preview 4 the tab is named **Android Sync**. The Hub starts on an address that only this PC can reach.
 2. Under **Pair phone**, choose **Allow my phone to connect**. The Hub then opens on the home network and on Tailscale together, on port 17324. Devices there still need the shared secret. Windows may ask to allow incoming connections the first time. In previews up to 7, select the Tailscale or private network address under **Address** instead.
-3. In the Android app, open **Settings → Connection → Add Hub**. Enter what **Manual entry** shows on the computer, or scan the code with a version that can. For the Wi-Fi route, turn on **Use Wi-Fi as the main Hub address**.
+3. In the Android app, open **Settings → Connection → Add Hub**. Enter what **Manual entry** shows on the computer, or scan the code with a version that can. The fields have the same names in both apps. Without Tailscale, enter the home Wi-Fi address in the first field and turn on **Use Wi-Fi as the main Hub address**.
 
 **QR code** and **Manual entry** are two ways to the same Hub. The code is made on this computer and stays hidden until I choose **Show code**. It hides again after two minutes, and when the window loses the focus or the secret is regenerated. Keep it private, because anyone who photographs it can read the usage until the secret changes. The button beside the two looks for networks again and draws the code again. It never changes the secret.
 

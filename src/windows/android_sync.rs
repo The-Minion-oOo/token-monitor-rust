@@ -981,16 +981,19 @@ impl AndroidSync {
 
     /// What a phone needs, to type it in.
     fn manual_ui(&mut self, ui: &mut Ui, reach: &Reach, hub: Option<&Hub>, gap: f32) {
-        let main = if reach.home.is_some() {
-            "Main address (Tailscale)"
-        } else {
+        // The names of the fields in the Android app.
+        let main = if reach.lan {
+            "Home Wi-Fi address"
+        } else if pair_phone::is_public(&reach.main) {
             "Hub address"
+        } else {
+            "Tailscale address"
         };
         note(ui, main);
         address_row(ui, &reach.main);
         ui.add_space(gap);
         if let Some(home) = &reach.home {
-            note(ui, "Home address");
+            note(ui, "Home Wi-Fi address");
             address_row(ui, home);
             ui.add_space(gap);
         }
@@ -1143,7 +1146,7 @@ impl AndroidSync {
         let Some(saved) = &self.saved else {
             return;
         };
-        note(ui, "Shared Secret");
+        note(ui, "Hub secret");
         ui.horizontal(|ui| {
             let secret = self.revealed_secret.as_ref();
             let secret = secret.map_or("••••••••", |secret| secret.as_str());

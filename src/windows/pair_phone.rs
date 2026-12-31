@@ -24,8 +24,7 @@ const SHOWN: Duration = Duration::from_secs(120);
 /// from the screen.
 const ACROSS: f32 = 57.0;
 const SQUARE: f32 = 3.0;
-pub(super) const LAN: &str =
-    "In Android, allow a private Wi-Fi address as the main Hub to use this address.";
+pub(super) const LAN: &str = "On your phone, put this address in the first field and turn on “Use Wi-Fi as the main Hub address”.";
 
 /// Names that only mean something inside a network. Android takes none of them for the internet.
 const INSIDE: [&str; 14] = [
