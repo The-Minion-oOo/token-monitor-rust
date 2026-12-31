@@ -1,5 +1,5 @@
 use super::cards::{InCodex, Kind, Line, Meter};
-use super::geometry::{Edge, Geometry, Place};
+use super::geometry::{Edge, Geometry, Grab, Place};
 use super::glass::Glass;
 use super::hover::{Change, Handle, Hover, Pointer, View};
 use super::items::{Cell, Item};
@@ -69,8 +69,7 @@ pub(super) struct Window {
 /// A press on the rail that is or can become a drag.
 struct Drag {
     start: POINT,
-    /// How far from the corner of the rail it holds, without the scale of the display.
-    grab: (i32, i32),
+    grab: Grab,
     /// Where the dock is now, once it moves: the display by its name, and the place there.
     at: Option<(String, Place)>,
 }
@@ -298,7 +297,7 @@ impl State {
             return;
         };
         // The window can still be on another display, so its own DPI doesn't count.
-        let (work, primary) = (display.work, display.primary);
+        let (work, bounds, primary) = (display.work, display.bounds, display.primary);
         self.dpi = display.dpi;
         let card = self.hover.view.card();
         let cell = card.and_then(|card| self.cell(card));
@@ -317,12 +316,14 @@ impl State {
         let mut geometry = Geometry::new(
             work,
             place,
-            self.layout.scales(self.dpi, work),
+            self.layout.scales(self.dpi, work, place.edge),
             self.hover.view == View::Peek,
             &self.layout.rings(),
             card.map(|_| most),
         );
-        geometry = geometry.grown(work, self.handle.value(Instant::now()));
+        geometry = geometry
+            .beside_bar(work, bounds)
+            .grown(work, self.handle.value(Instant::now()));
         let first = self
             .first
             .min(self.items.len().saturating_sub(geometry.rows));
@@ -676,7 +677,7 @@ impl State {
         let (x, y) = (at.x - geometry.window.x, at.y - geometry.window.y);
         let pointer = if geometry.card.is_some_and(|card| card.contains(x, y)) {
             Pointer::Card
-        } else if geometry.beside_card(y) || geometry.rail.contains(x, y) {
+        } else if geometry.beside_card(x, y) || geometry.rail.contains(x, y) {
             Pointer::Rail
         } else {
             Pointer::Away
@@ -872,12 +873,10 @@ impl State {
             && let Some(geometry) = self.geometry
             && let Some(start) = cursor()
         {
-            let below = start.y - geometry.window.y - geometry.rail.y;
-            let beside = start.x - geometry.window.x - geometry.rail.x;
-            let held = |points| points * 96 / geometry.scales.rail as i32;
+            let (x, y) = (start.x - geometry.window.x, start.y - geometry.window.y);
             self.drag = Some(Drag {
                 start,
-                grab: (held(beside), held(below)),
+                grab: Grab::new(geometry, x, y),
                 at: None,
             });
             capture_pointer(window);
@@ -902,18 +901,20 @@ impl State {
             return true;
         };
         let work = display.work;
-        let scales = self.layout.scales(display.dpi, work);
-        let rail = Geometry::new(work, Edge::Left, scales, false, &self.layout.rings(), None);
-        let (beside, below) = drag.grab;
-        let grab = (px(beside, scales.rail), px(below, scales.rail));
-        let place = rail.dropped(work, (at.x, at.y), grab);
+        let rails = [Edge::Left, Edge::Top].map(|edge| {
+            let scales = self.layout.scales(display.dpi, work, edge);
+            Geometry::new(work, edge, scales, false, &self.layout.rings(), None)
+        });
+        let mut grab = drag.grab;
+        let place = grab.carry(work, rails, (at.x, at.y));
         let next = Some((display.preferred_id().to_owned(), place));
-        if drag.at != next {
-            let from = drag.at.as_ref().map(|(name, _)| name);
-            let crossed = from.is_none_or(|name| !display.matches(name));
-            if let Some(drag) = &mut self.drag {
-                drag.at = next;
-            }
+        let moved = drag.at != next;
+        let from = drag.at.as_ref().map(|(name, _)| name);
+        let crossed = from.is_none_or(|name| !display.matches(name));
+        if let Some(drag) = &mut self.drag {
+            (drag.at, drag.grab) = (next, grab);
+        }
+        if moved {
             self.pressed = None;
             self.history = None;
             self.hover.hold();
@@ -1458,10 +1459,10 @@ fn paint_history(
     picture.paint(dc, area.left, area.top + line, palette.panel);
 }
 
-/// The logos of the tools at work in the middle of the rail, then how many more there are.
+/// The logos of the tools at work in the middle of a cell, then how many more there are.
 fn paint_working(
     dc: HDC,
-    (rail, middle): (Rect, i32),
+    (area, middle): (Rect, i32),
     tools: &[Tool],
     font: &Font,
     size: i32,
@@ -1475,7 +1476,7 @@ fn paint_working(
     let room = rest
         .as_ref()
         .map_or(0, |rest| gap + font.measure_width(rest).unwrap_or_default());
-    let mut left = rail.x + (rail.width - (size + gap) * shown as i32 + gap - room) / 2;
+    let mut left = area.x + (area.width - (size + gap) * shown as i32 + gap - room) / 2;
     for &tool in &tools[..shown] {
         let logo = logo(Mark::Tool(tool), size, palette);
         logo.paint(dc, left, middle - size / 2, palette.panel);
@@ -1485,7 +1486,7 @@ fn paint_working(
         let bounds = RECT {
             left,
             top: middle - size,
-            right: rail.x + rail.width,
+            right: area.x + area.width,
             bottom: middle + size,
         };
         text(dc, font, bounds, &rest, palette.secondary, false);
@@ -1519,11 +1520,8 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     };
     fill(dc, rect(whole), palette.panel);
     // The height of each line and the text in it. Letters may reach past their line.
-    let lines = |row,
-                 bounds: std::ops::Range<i32>,
-                 gap,
-                 lines: &[(i32, &Font, &str, Color32, Option<usize>)]| {
-        let mut top = bounds.start;
+    let lines = |row, bounds: Rect, gap, lines: &[(i32, &Font, &str, Color32, Option<usize>)]| {
+        let mut top = bounds.y;
         for &(height, font, content, color, field) in lines {
             // The value stands a little lower in its line, and the detail higher.
             let down = match field {
@@ -1532,9 +1530,9 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 None => 0,
             };
             let line = RECT {
-                left: rail.x + scale(4),
+                left: bounds.x,
                 top: top + down - height / 2,
-                right: rail.x + rail.width - scale(4),
+                right: bounds.x + bounds.width,
                 bottom: top + down + height + height / 2,
             };
             if let Some(field) = field {
@@ -1554,7 +1552,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     };
     let shown = data.cells.iter().enumerate().skip(state.first);
     for (row_index, (index, cell)) in shown.take(geometry.rows).enumerate() {
-        let row = geometry.rail_row(row_index);
+        let area = geometry.cell(row_index);
         let idle = cell.working.as_ref().is_some_and(Vec::is_empty);
         let known = !idle && !matches!(cell.value.as_str(), "—" | "--");
         let focused = state.hover.view.card() == Some(index);
@@ -1574,7 +1572,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 (_, true) => 34,
             });
             let gap = scale(if compact { 2 } else { 7 });
-            let top = (row.start + row.end - side - gap - value.0) / 2 + scale(1);
+            let top = area.y + (area.height - side - gap - value.0) / 2 + scale(1);
             // A waiting ring keeps its full strength without animations.
             let moves = if cell.waiting {
                 state.turning
@@ -1586,8 +1584,9 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 (Some(provider), _) => ring(side, cell.left, cell.waiting, turn, provider, palette),
                 (None, system) => system_mark(side, system.unwrap_or_default(), palette),
             };
-            picture.paint(dc, rail.x + (rail.width - side) / 2, top, palette.panel);
-            lines(row_index, top + side + gap..row.end, 0, &[reading]);
+            picture.paint(dc, area.x + (area.width - side) / 2, top, palette.panel);
+            let y = top + side + gap;
+            lines(row_index, Rect { y, ..area }, 0, &[reading]);
         } else {
             if cell.button {
                 let size = scale(if compact { 14 } else { 16 });
@@ -1597,8 +1596,9 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                     palette.text
                 };
                 let arrow = refresh(size, ink, palette);
-                let left = rail.x + (rail.width - size) / 2;
-                arrow.paint(dc, left, (row.start + row.end - size) / 2, palette.panel);
+                let left = area.x + (area.width - size) / 2;
+                let top = area.y + (area.height - size) / 2;
+                arrow.paint(dc, left, top, palette.panel);
                 continue;
             }
             let mut texts = vec![
@@ -1612,12 +1612,12 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             let below = working.map_or(0, |_| scale(if compact { 11 } else { 13 }) + gap);
             let height: i32 = texts.iter().map(|line| line.0 + gap).sum();
             let top =
-                (row.start + row.end - height - below + gap) / 2 - working.map_or(0, |_| scale(1));
-            lines(row_index, top..row.end, gap, &texts);
+                area.y + (area.height - height - below + gap) / 2 - working.map_or(0, |_| scale(1));
+            lines(row_index, Rect { y: top, ..area }, gap, &texts);
             if let Some(tools) = working {
                 let middle = top + height + (below - gap) / 2;
                 let size = scale(if compact { 9 } else { 11 });
-                paint_working(dc, (rail, middle), tools, &more, size, scale(3), palette);
+                paint_working(dc, (area, middle), tools, &more, size, scale(3), palette);
             }
         }
     }
@@ -1634,9 +1634,15 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             geometry.rail_row(geometry.rows - 1).end + scale(2),
         ),
     ];
-    for (_, top) in more.into_iter().filter(|(more, _)| *more) {
+    let turned = geometry.edge.horizontal();
+    for (_, along) in more.into_iter().filter(|(more, _)| *more) {
         for step in -1..=1 {
-            let left = rail.x + rail.width / 2 + scale(5) * step - scale(1);
+            let across = |start: i32, size: i32| start + size / 2 + scale(5) * step - scale(1);
+            let (left, top) = if turned {
+                (along, across(rail.y, rail.height))
+            } else {
+                (across(rail.x, rail.width), along)
+            };
             let dot = RECT {
                 left,
                 top,
@@ -2397,9 +2403,10 @@ mod tests {
                 x: first.x + 30,
                 y: first.y + 40,
             };
+            let grab = Grab::new(state.geometry.unwrap(), 30, 40);
             let hold = || Drag {
                 start,
-                grab: (30, 40),
+                grab,
                 at: None,
             };
             state.drag = Some(hold());
@@ -2437,7 +2444,7 @@ mod tests {
             state.drag = Some(hold());
             let middle = POINT {
                 x: last.x - 600,
-                y: far.y,
+                y: work.y + work.height / 2,
             };
             state.follow(window, middle);
             assert!(state.floats() && !state.folds());
@@ -2465,9 +2472,11 @@ mod tests {
             let mut state = dock.popup.state.borrow_mut();
             state.displays = two_displays();
             let start = POINT { x: 0, y: 0 };
+            let work = state.displays[0].work;
+            let dock = Geometry::new(work, Edge::Right, 96, false, &[true], None);
             state.drag = Some(Drag {
                 start,
-                grab: (0, 0),
+                grab: Grab::new(dock, 0, 0),
                 at: None,
             });
             capture_pointer(window);
@@ -3114,7 +3123,7 @@ mod tests {
         let geometry = Geometry::new(
             work,
             layout.edge,
-            layout.scales(dpi, work),
+            layout.scales(dpi, work, layout.edge),
             false,
             &layout.rings(),
             Some(tall(first_history.filter(|_| opened.is_some()))),

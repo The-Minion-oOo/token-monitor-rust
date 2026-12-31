@@ -775,6 +775,8 @@ impl MenuCommands {
             ),
             (true, "Left", Shortcut::Side(Edge::Left)),
             (false, "Right", Shortcut::Side(Edge::Right)),
+            (false, "Top", Shortcut::Side(Edge::Top)),
+            (false, "Bottom", Shortcut::Side(Edge::Bottom)),
         ] {
             if separator {
                 commands.dock.append(&PredefinedMenuItem::separator())?;
@@ -1939,7 +1941,7 @@ mod tests {
         let state = |menu: &Menu| {
             let submenu = unsafe { GetSubMenu(menu.hpopupmenu() as _, 6) };
             assert!(!submenu.is_null());
-            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 8);
+            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 10);
             [0, 2, 3, 4, 6, 7].map(|index| {
                 let id = unsafe { GetMenuItemID(submenu, index) };
                 let state = unsafe { GetMenuState(submenu, index as u32, MF_BYPOSITION) };
@@ -1968,6 +1970,8 @@ mod tests {
                     | (3, Shortcut::Mode(Visibility::AlwaysExceptFullScreen))
                     | (4, Shortcut::Side(Edge::Left))
                     | (5, Shortcut::Side(Edge::Right))
+                    | (6, Shortcut::Side(Edge::Top))
+                    | (7, Shortcut::Side(Edge::Bottom))
             ));
         }
         assert_eq!(dock.apply_shortcut(Shortcut::Toggle), Ok(true));

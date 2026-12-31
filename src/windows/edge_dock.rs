@@ -326,10 +326,15 @@ impl Layout {
     }
 
     /// An enlarged rail stops growing when it reaches the work area.
-    fn scales(&self, dpi: u32, work: Rect) -> Scales {
+    fn scales(&self, dpi: u32, work: Rect, edge: Edge) -> Scales {
         let scale = |percent| (dpi * percent + 50) / 100;
-        let length = rail_length(&self.rings()) as u32;
-        let fitting = work.height.max(0) as u32 * 96 / (length + 16);
+        let length = rail_length(&self.rings(), edge) as u32;
+        let room = if edge.horizontal() {
+            work.width
+        } else {
+            work.height
+        };
+        let fitting = room.max(0) as u32 * 96 / (length + 16);
         let rail = scale(self.size.percent(self.custom_scale));
         let rail = rail.min(fitting.max(dpi));
         let detail = self
@@ -646,7 +651,7 @@ impl Dock {
         hero(
             ui,
             title,
-            "A slim rail at the screen edge for limits and usage. Push the pointer to the edge to reveal it. Drag to move or switch sides.",
+            "A slim rail at the screen edge for limits and usage. Push the pointer to the edge to reveal it. Drag to move or switch edges.",
             &if next.floats() {
                 [Visibility::Always.label(), "Floating"]
             } else {
@@ -676,7 +681,7 @@ impl Dock {
                     ui,
                     "Each display remembers where you drag its Dock. Screen edge sets the default.",
                 );
-                let edges = [Edge::Left, Edge::Right].map(|edge| (Some(edge), edge.label()));
+                let edges = Edge::ALL.map(|edge| (Some(edge), edge.label()));
                 let before = (!next.floats()).then(|| next.edge());
                 let mut edge = before;
                 let right = Some(first.edge());
@@ -1278,7 +1283,7 @@ mod tests {
             ..Layout::default()
         };
         let sizes = |layout: &Layout, dpi, work| {
-            let scales = layout.scales(dpi, work);
+            let scales = layout.scales(dpi, work, Edge::Right);
             (scales.dpi, scales.rail, scales.card)
         };
         assert_eq!(sizes(&Layout::default(), 144, work), (144, 144, 144));
@@ -1310,7 +1315,7 @@ mod tests {
         let layout: Layout = serde_json::from_value(json!({
             "enabled": true,
             "autoHide": false,
-            "edge": "top",
+            "edge": "corner",
             "mode": "sometimes",
             "triggerRange": "corner",
             "size": "huge",
