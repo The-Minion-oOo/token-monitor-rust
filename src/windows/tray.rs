@@ -1302,13 +1302,17 @@ impl Surface {
         }
         let facts = facts();
         self.preview = None;
+        let reader = Reader {
+            facts: &facts,
+            currency,
+            show_used: style.show_used,
+            now: Utc::now(),
+        };
+        let usage_mark = layout.shows_usage().then(|| {
+            let by_cost = layout.cost && !layout.tokens;
+            reader.usage_mark(layout.period, by_cost)
+        });
         let resolved = layout.drawn.map(|drawn| {
-            let reader = Reader {
-                facts: &facts,
-                currency,
-                show_used: style.show_used,
-                now: Utc::now(),
-            };
             let items = self.settings.items();
             let live = reader.resolve(drawn, &items, false);
             if preview && shown {
@@ -1331,10 +1335,13 @@ impl Surface {
             }
         }
         let mut rows = layout.readouts(language, usage, currency, quota, style.show_used);
-        let (parts, next) = resolved.map_or((Vec::new(), None), |resolved| {
-            rows.extend(resolved.rows);
-            (resolved.parts, resolved.next)
-        });
+        let (parts, next) = resolved.map_or(
+            (usage_mark.flatten().into_iter().collect(), None),
+            |resolved| {
+                rows.extend(resolved.rows);
+                (resolved.parts, resolved.next)
+            },
+        );
         self.expiry = [self.expiry, next].into_iter().flatten().min();
         self.parts = parts;
         if shown
