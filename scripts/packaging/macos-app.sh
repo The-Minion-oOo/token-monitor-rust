@@ -51,9 +51,7 @@ curl --fail --location --silent --show-error --retry 5 --retry-all-errors --max-
 (cd "$resource" && printf '%s  tokscale\n' "$pin" > TOKSCALE.sha256 && shasum -a 256 --check TOKSCALE.sha256)
 chmod 0755 "$resource/tokscale"
 test "$(lipo -archs "$resource/tokscale")" = "$arch"
-curl --fail --location --silent --show-error --retry 5 --retry-all-errors --max-time 150 \
-  "https://codeload.github.com/Javis603/tokscale/zip/$pin_commit" --output "$work/tokscale-source.zip"
-unzip -q "$work/tokscale-source.zip" -d "$work"
+bash scripts/packaging/scanner-source.sh "$pin_commit" "$work/tokscale-$pin_commit"
 cp LICENSE "$resource/"
 cp scripts/packaging/token-monitor-rust.icns "$resource/"
 python3 scripts/windows_notices.py --target "$target" --output "$resource/THIRD-PARTY-NOTICES.txt" \

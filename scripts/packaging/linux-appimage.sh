@@ -35,9 +35,7 @@ fetch https://github.com/Javis603/tokscale/releases/download/token-monitor-cd029
   "$bin/tokscale" "$scanner_sha"
 printf '%s  tokscale\n' "$scanner_sha" > "$docs/TOKSCALE.sha256"
 chmod 0755 "$bin/tokscale"
-curl --fail --location --silent --show-error --retry 5 --retry-all-errors --max-time 90 \
-  "https://codeload.github.com/Javis603/tokscale/tar.gz/$scanner_commit" --output "$work/tokscale-source.tar.gz"
-tar -xzf "$work/tokscale-source.tar.gz" -C "$work"
+bash scripts/packaging/scanner-source.sh "$scanner_commit" "$work/tokscale-$scanner_commit"
 cp LICENSE "$docs/"
 python3 scripts/windows_notices.py --target "$target" --output "$docs/THIRD-PARTY-NOTICES.txt" \
   --scanner-source "$work/tokscale-$scanner_commit"

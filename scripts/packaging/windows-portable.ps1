@@ -66,10 +66,13 @@ try {
     $scanner = Join-Path $stage 'tokscale.exe'
     Invoke-WebRequest "https://github.com/Javis603/tokscale/releases/download/$scannerTag/tokscale-win32-x64.exe" -OutFile $scanner
     if ((Get-FileHash -LiteralPath $scanner).Hash -ne $scannerHash) { throw 'Tokscale SHA-256 mismatch.' }
-    $sourceZip = Join-Path $work 'tokscale-source.zip'
-    Invoke-WebRequest "https://codeload.github.com/Javis603/tokscale/zip/$scannerCommit" -OutFile $sourceZip
-    Expand-Archive -LiteralPath $sourceZip -DestinationPath $work
+    # Git checks every file against the commit. The scripts for macOS and Linux do the same.
     $source = Join-Path $work "tokscale-$scannerCommit"
+    $git = @('-c', 'core.autocrlf=false', '-c', 'core.longpaths=true', '-C', $source)
+    git init --quiet $source
+    git @git fetch --quiet --depth 1 https://github.com/Javis603/tokscale $scannerCommit
+    git @git checkout --quiet $scannerCommit
+    if ($LASTEXITCODE -ne 0) { throw 'The Tokscale source could not be fetched.' }
     Copy-Item -LiteralPath (Join-Path $source 'LICENSE') -Destination (Join-Path $licenses 'Tokscale-LICENSE.txt')
     $notices = Join-Path $stage 'THIRD-PARTY-NOTICES.txt'
     python scripts/windows_notices.py --output $notices --scanner-source $source
