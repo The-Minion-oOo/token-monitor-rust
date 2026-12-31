@@ -17,7 +17,7 @@ use crate::hub_client::{Connection, State, Status, UploadStatus};
 use crate::hub_endpoint::is_short_secret;
 use chrono::{DateTime, Local, Utc};
 use eframe::egui::{
-    Align, Button, Color32, Layout, RichText, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
+    Align, Button, Color32, Label, Layout, RichText, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
 };
 use std::cmp::Reverse;
 use std::fmt::Display;
@@ -915,8 +915,22 @@ fn device_row(
             );
             ui.horizontal(|ui| {
                 let color = if device.stale { look.muted } else { look.text };
-                ui.label(RichText::new(&device.name).color(color))
-                    .on_hover_text(format!("{}\n{today}", device.id));
+                // A long name makes room for what follows it.
+                let pill = if local {
+                    let words = phrase(ui, "This device").to_owned();
+                    let small = crate::desktop_look::font(ui, 9.0);
+                    let words = ui.painter().layout_no_wrap(words, small, color);
+                    words.size().x + 38.0
+                } else {
+                    0.0
+                };
+                let room = (ui.available_width() - pill - 34.0).max(24.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    let name = RichText::new(&device.name).color(color);
+                    ui.add(Label::new(name).truncate())
+                        .on_hover_text(format!("{}\n{today}", device.id));
+                });
                 if local {
                     rows::pill(ui, phrase(ui, "This device"), look.accent, look.accent);
                 }
@@ -1127,8 +1141,9 @@ mod tests {
         wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
 
         connect(&mut receiver, &address, "another-secret", &ctx);
+        // The status comes a moment before the connection ends.
         wait(&mut receiver, &ctx, |r| {
-            r.state.status == Status::Unauthorized
+            r.state.status == Status::Unauthorized && r.connection.is_none()
         });
         let labels = drawn(|ui| receiver.connection_ui(ui));
         for label in ["Can't reach the hub", "Wrong or missing secret", "Connect"] {
