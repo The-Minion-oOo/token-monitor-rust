@@ -4,7 +4,7 @@ Turn on a provider under **Settings → AI Tool Limits**. OpenRouter and Ollama 
 
 | Connection | Reports |
 | --- | --- |
-| OpenRouter key usage | The selected key’s daily, weekly, monthly and total spend. Any effective budget appears separately from the key’s own cap. |
+| OpenRouter key usage | The limit of the selected key, with its spend of today, the week, the month and all time in one row. Any effective budget appears separately from the key’s own cap. |
 | OpenRouter account credits | The remaining credits for the account or organization that the Management key can read. |
 | Ollama Cloud | Legacy session and weekly limits or the current monthly included allowance, plus the separate purchased credit wallet. |
 | Volcengine Ark | Personal Coding Plan and Agent Plan quota windows for the active CLI profile. |
