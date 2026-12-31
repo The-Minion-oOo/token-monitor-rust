@@ -3,7 +3,6 @@ use crate::desktop_locale::Language;
 use crate::desktop_look::rows::drawn;
 use crate::desktop_ui::{Compact, Units};
 use crate::live_rate::Reading;
-use crate::windows::BTreeSet;
 use crate::windows::{
     appearance::Palette,
     limit_providers::CATALOG,
@@ -11,6 +10,7 @@ use crate::windows::{
     surface_facts::tests::{with_facts, with_partial_facts},
 };
 use egui::Color32;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// Draws a picture on a plain background. Set `TOKEN_MONITOR_PICTURES` to a folder to keep it.

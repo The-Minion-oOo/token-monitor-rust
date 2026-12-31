@@ -51,7 +51,7 @@ mod date_control;
 mod detail_tokens;
 mod device_icons;
 mod device_work;
-mod devices;
+pub(crate) mod devices;
 mod display_options;
 mod edge_dock;
 mod export;
@@ -182,7 +182,7 @@ use model_settings::{Aliases, label as model_label};
 pub(crate) use native::HWND;
 use raw_window_handle::HasWindowHandle;
 use search_field::SearchField;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
@@ -1939,8 +1939,6 @@ struct ProjectView {
     search: SearchField,
     reset_scroll: bool,
     matches: Vec<usize>,
-    /// The names more than one project has.
-    shared_names: BTreeSet<String>,
     selected: Option<(ProjectRange, Option<String>)>,
     selected_row: Option<usize>,
     pending_project_focus: Option<Option<String>>,
@@ -2038,10 +2036,6 @@ impl ProjectView {
     }
 
     fn show(&mut self, report: Option<Arc<ProjectReport>>) {
-        let mut names = BTreeSet::new();
-        let rows = report.iter().flat_map(|report| &report.rows);
-        let repeated = rows.filter(|row| !names.insert(row.name.clone()));
-        self.shared_names = repeated.map(|row| row.name.clone()).collect();
         self.report = report;
         self.dirty = true;
     }
@@ -2230,17 +2224,6 @@ impl ProjectView {
                         .as_ref()
                         .is_some_and(|(open, _, _)| *open == position);
                     let path = project.key.as_deref().filter(|key| *key != project.name);
-                    // The folder around it tells two projects with one name apart.
-                    let parent = path
-                        .filter(|_| self.shared_names.contains(&project.name))
-                        .map(std::path::Path::new)
-                        .and_then(std::path::Path::parent)
-                        .and_then(std::path::Path::file_name)
-                        .map(|name| name.to_string_lossy());
-                    let title = parent.map_or_else(
-                        || std::borrow::Cow::Borrowed(project.name.as_str()),
-                        |parent| std::borrow::Cow::Owned(format!("{} · {parent}", project.name)),
-                    );
                     let estimate = Self::cost_text(project, currency, language);
                     let generated;
                     let shares = if let Some((open, _, shares)) = &expanded
@@ -2258,15 +2241,8 @@ impl ProjectView {
                             .max_rect(rect),
                     );
                     row_ui.set_clip_rect(ui.clip_rect().intersect(rect));
-                    let row = project_rows::show(
-                        &mut row_ui,
-                        project,
-                        &title,
-                        &estimate,
-                        selected,
-                        peak,
-                        shares,
-                    );
+                    let row =
+                        project_rows::show(&mut row_ui, project, &estimate, selected, peak, shares);
                     if row.clicked() {
                         row.request_focus();
                         self.selected = (!selected).then(|| (self.range, project.key.clone()));
@@ -2771,7 +2747,11 @@ impl TrayApp {
         let bubble = bubble::Bubble::open(&state_root, sender.clone(), options.benchmark);
         let shortcuts =
             shortcuts::Settings::open(&state_root, sender.clone(), ctx.clone(), options.benchmark);
-        let startup = startup::Settings::new(options.benchmark, options.isolated_profile);
+        let mut startup = startup::Settings::new(options.benchmark, options.isolated_profile);
+        // An entry of an earlier version is brought up to date.
+        if !cfg!(test) {
+            startup.refresh();
+        }
         if !cfg!(test)
             && let Some(captures) = captures::Captures::new(options.benchmark)
         {
@@ -7412,37 +7392,6 @@ mod tests {
             rests(&mut app, false, &rarely).is_some(),
             "the hidden window"
         );
-    }
-
-    #[test]
-    fn only_projects_with_the_same_name_show_the_folder_around_them() {
-        let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let currency = currency::Settings::open(root.path()).display();
-        let ctx = Context::default();
-        let mut view = ProjectView::default();
-        let projects = ["C:/work/api", "C:/spare/api", "C:/work/site"].map(|path| {
-            let name = path.rsplit('/').next().unwrap();
-            let mut project = crate::projects::Project::new(Some(path.into()), name.into());
-            project.tokens.input = 10;
-            project
-        });
-        view.update(Ok(Box::new(ProjectReport::new(
-            today,
-            ProjectRange::Month,
-            projects.into(),
-            crate::usage::core_counts(30, 0),
-        ))));
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            view.results_ui(ui, today, &Aliases::default(), currency);
-        });
-        output.textures_delta.clear();
-        let shown = |name: &str| {
-            output.shapes.iter().any(
-                |draw| matches!(&draw.shape, egui::Shape::Text(text) if text.galley.text() == name),
-            )
-        };
-        assert!(shown("api · work") && shown("api · spare") && shown("site"));
     }
 
     #[test]

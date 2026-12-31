@@ -501,8 +501,8 @@ fn value(ui: &mut Ui, line: Rect, mode: detail_tokens::Mode, count: RichText, to
         .left()
 }
 
-/// The name this computer has on the network. It stays on this screen.
-pub(super) fn computer_name() -> &'static str {
+/// The name this computer has on the network, also for the devices of its Hub.
+pub(crate) fn computer_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
         if cfg!(test) {

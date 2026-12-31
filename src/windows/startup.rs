@@ -37,7 +37,6 @@ fn command(exe: &Path) -> io::Result<Vec<u16>> {
     let mut command = vec![quote];
     command.extend(path);
     command.push(quote);
-    command.extend(" --start-in-tray".encode_utf16());
     if command.len() > MAX_COMMAND {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -46,6 +45,13 @@ fn command(exe: &Path) -> io::Result<Vec<u16>> {
     }
     command.push(0);
     Ok(command)
+}
+
+/// What versions before this one registered. It kept the window closed.
+fn quiet(command: &[u16]) -> Vec<u16> {
+    let command = command.strip_suffix(&[0]).unwrap_or(command);
+    let flag = " --start-in-tray\0".encode_utf16();
+    command.iter().copied().chain(flag).collect()
 }
 
 fn read(key: PCWSTR) -> io::Result<Option<Vec<u16>>> {
@@ -141,6 +147,15 @@ impl Entry {
         }
     }
 
+    /// Lets this copy open its window at sign-in, where an earlier version of it kept it closed.
+    fn renew(&mut self, key: PCWSTR) {
+        if self.registered == Some(quiet(&self.executable))
+            && matches!(self.update(key, true), Ok(true))
+        {
+            self.registered = Some(self.executable.clone());
+        }
+    }
+
     fn update(&self, key: PCWSTR, enable: bool) -> io::Result<bool> {
         if read(key)? != self.registered {
             return Ok(false);
@@ -176,10 +191,14 @@ impl Settings {
             .and_then(|exe| command(&exe))
             .ok()
             .and_then(|executable| match read(RUN) {
-                Ok(registered) => Some(Entry {
-                    executable,
-                    registered,
-                }),
+                Ok(registered) => {
+                    let mut entry = Entry {
+                        executable,
+                        registered,
+                    };
+                    entry.renew(RUN);
+                    Some(entry)
+                }
                 Err(_) => {
                     self.message = Some("Could not read the Windows sign-in entry.");
                     None
@@ -222,10 +241,6 @@ impl Settings {
         let status = entry.status();
         let mut enabled = status == Status::On;
         let toggled = switch_row(ui, label, &mut enabled);
-        note(
-            ui,
-            "Starts in the tray when enabled in Windows Startup apps.",
-        );
         let mut remove_old = false;
         if status == Status::AnotherCopy {
             note(
@@ -261,7 +276,7 @@ mod tests {
         let path = Path::new(r"C:\Program Files\Token Monitor\token-monitor-rust.exe");
         let cmd = command(path).unwrap();
         let decoded = String::from_utf16(&cmd[..cmd.len() - 1]).unwrap();
-        assert_eq!(decoded, format!("\"{}\" --start-in-tray", path.display()));
+        assert_eq!(decoded, format!("\"{}\"", path.display()));
         assert_eq!(cmd.last(), Some(&0));
         assert!(command(Path::new("token-monitor-rust.exe")).is_err());
         assert!(
@@ -308,6 +323,18 @@ mod tests {
         entry.executable = second;
         assert!(entry.status() == Status::On);
         assert!(entry.update(key_path, false).unwrap());
+        write(key_path, None).unwrap();
+        // An earlier version of this copy kept the window closed. Another copy stays as it is.
+        for (before, status) in [
+            (quiet(&entry.executable), Status::On),
+            (quiet(&first), Status::AnotherCopy),
+        ] {
+            write(key_path, Some(&before)).unwrap();
+            entry.registered = read(key_path).unwrap();
+            entry.renew(key_path);
+            assert!(entry.status() == status);
+            assert_eq!(read(key_path).unwrap(), entry.registered);
+        }
         write(key_path, None).unwrap();
         assert!(read(key_path).unwrap().is_none());
     }

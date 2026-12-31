@@ -648,7 +648,7 @@ impl Receiver {
         self.device_id = (text != saved).then_some(text);
         note(
             ui,
-            "Names this computer on every Hub, where other devices can read it. Leave it empty for a random one.",
+            "Names this computer on every Hub, where other devices can read it. Leave it empty to show the name of the computer.",
         );
         let mut save = false;
         if changed {

@@ -1678,12 +1678,20 @@ fn read_projects(
             tool,
             row.session_id.as_deref(),
         );
-        let project = projects
-            .entry(folder.map(|folder| &folder.path))
-            .or_insert_with(|| {
-                let name = folder.map_or("Unassigned", |folder| &folder.label);
-                Project::new(folder.map(|folder| folder.path.clone()), name.to_owned())
-            });
+        // Folders with one name are one project, as in the lists of several devices.
+        let name = folder.map(|folder| crate::hub::projects::shared_key(&folder.label));
+        let project = projects.entry(name.clone()).or_insert_with(|| {
+            let name = folder.map_or("Unassigned", |folder| &folder.label);
+            Project::new(folder.map(|folder| folder.path.clone()), name.to_owned())
+        });
+        if let Some(folder) = folder
+            && project.key.as_ref() != Some(&folder.path)
+        {
+            project.key = name;
+            if folder.label < project.name {
+                project.name.clone_from(&folder.label);
+            }
+        }
         project.add(
             tool,
             tool.local_model(row.model.clone()),
@@ -7298,45 +7306,40 @@ exec cat "${0%/*}/$kind.json""#;
     }
 
     #[test]
-    fn projects_keep_workspace_identity_and_count_only_each_workspace_share() {
+    fn folders_with_one_name_are_one_project_beside_the_usage_without_a_folder() {
         let day = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
         let data = br#"{
           "groupBy":"client,workspace,session,model",
           "entries":[
             {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/one/work","workspaceLabel":"work","input":20,"output":1,"cacheRead":0,"cacheWrite":0,"cost":0.21},
             {"client":"codex","sessionId":"same","model":"b","workspaceKey":"C:/one/work","workspaceLabel":"work","input":9,"output":0,"cacheRead":0,"cacheWrite":0},
-            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/two/work","workspaceLabel":"work","input":40,"output":2,"cacheRead":0,"cacheWrite":0,"cost":0.42},
+            {"client":"codex","sessionId":"same","model":"a","workspaceKey":"C:/two/Work","workspaceLabel":"Work","input":40,"output":2,"cacheRead":0,"cacheWrite":0,"cost":0.42},
             {"client":"claude","sessionId":"same","model":"c","workspaceKey":"C:/one/work","workspaceLabel":"work","input":50,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0.50},
             {"client":"claude","model":"b","workspaceKey":null,"workspaceLabel":"Unknown workspace","input":70,"output":3,"cacheRead":0,"cacheWrite":0,"cost":0}
           ],
-          "workspaces":[{"workspaceKey":"C:/one/work","path":"C:/one/work"},{"workspaceKey":"C:/two/work","path":"C:/two/work"}]
+          "workspaces":[{"workspaceKey":"C:/one/work","path":"C:/one/work"},{"workspaceKey":"C:/two/Work","path":"C:/two/Work"}]
         }"#;
         let report = serde_json::from_slice(data).unwrap();
         let report =
             read_projects(&report, &report_folders(&report), day, ProjectRange::Last7).unwrap();
-        assert_eq!(report.rows.len(), 3);
+        assert_eq!(report.rows.len(), 2);
         assert_eq!(report.totals, crate::usage::core_counts(72, 123));
         assert_eq!(report.headline.tokens, 195);
         assert!((report.headline.cost_usd.unwrap() - 1.13).abs() < 1e-12);
         assert_eq!(report.headline.unpriced_tokens, 82);
         let first = &report.rows[0];
-        assert_eq!(first.key.as_deref(), Some("C:/one/work"));
-        assert_eq!(first.tokens.total(), 80);
-        assert!((first.cost.usd - 0.71).abs() < f64::EPSILON);
+        assert_eq!((first.key.as_deref(), &*first.name), (Some("work"), "Work"));
+        assert_eq!(first.tokens.total(), 122);
+        assert!((first.cost.usd - 1.13).abs() < 1e-12);
         assert_eq!(first.cost.unpriced, 9);
-        assert_eq!(first.models[&Tool::Codex]["a"].total(), 21);
+        assert_eq!(first.models[&Tool::Codex]["a"].total(), 63);
         assert_eq!(first.session_count(), 2);
-        assert!(first.matches("one work"));
         let unassigned = &report.rows[1];
         assert_eq!(unassigned.name, "Unassigned");
         assert_eq!(unassigned.tokens.total(), 73);
         assert_eq!(unassigned.cost.usd, 0.0);
         assert_eq!(unassigned.cost.unpriced, 73);
         assert_eq!(unassigned.session_count(), 0);
-        assert_eq!(report.rows[2].name, first.name);
-        assert_eq!(report.rows[2].tokens.total(), 42);
-        assert_eq!(report.rows[2].cost.usd, 0.42);
-        assert_eq!(report.rows[2].cost.unpriced, 0);
         assert_eq!(
             ProjectRange::Month.bounds(day).unwrap().0.to_string(),
             "2027-01-01"
@@ -7372,6 +7375,13 @@ exec cat "${0%/*}/$kind.json""#;
         let report =
             read_projects(&report, &report_folders(&report), day, ProjectRange::Today).unwrap();
 
+        // A folder that shares its name with no other one keeps its path.
+        assert!(
+            report
+                .rows
+                .iter()
+                .any(|row| row.key.as_deref() == Some("C:/fixture"))
+        );
         assert_eq!(report.headline.tokens, 48);
         assert_eq!(report.headline.unpriced_tokens, 24);
         assert_eq!(report.headline.cost_usd, Some(0.13));

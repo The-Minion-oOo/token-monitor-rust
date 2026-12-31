@@ -108,7 +108,7 @@ def verify_launch_entry(entry, exe):
     key_file = GLib.KeyFile()
     key_file.load_from_file(str(entry), GLib.KeyFileFlags.NONE)
     ok, argv = GLib.shell_parse_argv(key_file.get_string('Desktop Entry', 'Exec'))
-    assert ok and [value.replace('%%', '%') for value in argv] == [str(exe), '--start-in-tray']
+    assert ok and [value.replace('%%', '%') for value in argv] == [str(exe)]
 
 
 def check_launch(command, wait, entry, exe):

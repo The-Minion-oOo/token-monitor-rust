@@ -2,7 +2,7 @@
 
 Open **Settings → Multi-device Sync**. **Devices** lists the devices on the Hub this PC hosts or connects to, with the number online. This device comes first, then online devices by their last sync, then offline ones. Each row shows the name, system, app version and last sync. Point at the name to see its ID and Today usage. Device IDs keep two machines with the same name separate.
 
-**Device ID** below the list names this computer on every Hub. It starts as a random ID, and other devices then see the name **Token Monitor Rust**. The name of the computer is never sent. An ID you choose is also shown as the name, so pick one that everybody with the Hub’s secret may read. If a device on the connected Hub or on this app’s own Hub already has the ID, the app refuses it.
+**Device ID** below the list names this computer on every Hub. It starts as a random ID, and other devices then see the name of the computer, as in Javis’s app. An ID you choose is shown instead, so set one if the devices with the Hub’s secret shouldn’t see the computer’s name. If a device on the connected Hub or on this app’s own Hub already has the ID, the app refuses it.
 
 After a change, each Hub that gets this computer’s usage removes the device with the old ID, so nothing counts twice. If a Hub can’t be reached, the app tries again, and Settings says so until it is done. **Stop trying** ends that, and you can still remove the old device from the list. Your sharing choices stay. Session titles are sent again only to the connected Hub. For other saved Hubs, turn them on again. The terminal agent uses the same ID from its next start.
 

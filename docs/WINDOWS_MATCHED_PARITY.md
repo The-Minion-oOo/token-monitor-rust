@@ -163,7 +163,7 @@ I selected the previous day on Rust Home. The Activity calendar opened on Decemb
 
 ### Local project cost
 
-Projects shows an estimated cost beside each token total. A partial estimate marks the subtotal when some tokens have no price. Details group matching model aliases under the same tool. Workspaces with the same name keep their own usage and cost.
+Projects shows an estimated cost beside each token total. A partial estimate marks the subtotal when some tokens have no price. Details group matching model aliases under the same tool. In that version, workspaces with the same name kept their own usage and cost.
 
 ```mermaid
 flowchart LR
