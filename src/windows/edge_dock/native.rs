@@ -57,6 +57,8 @@ const OPEN_POLL_MS: u32 = 40;
 const MOTION_MS: u32 = 16;
 /// The wait before a dock that could not be drawn is tried again.
 const RETRY_MS: u32 = 2_000;
+/// How long the glass stays away after it failed.
+const GLASS_PAUSE: std::time::Duration = std::time::Duration::from_secs(10);
 /// How far the pointer moves before a press becomes a drag.
 const DRAG_START: i32 = 4;
 
@@ -86,6 +88,8 @@ struct State {
     data: Option<Readouts>,
     geometry: Option<Geometry>,
     glass: Option<Glass>,
+    /// When the glass last failed, and how often. It gets three more tries.
+    glass_lost: Option<(Instant, u8)>,
     /// Whether the last picture was to have glass behind it.
     blurs: bool,
     displays: Vec<Display>,
@@ -240,6 +244,7 @@ impl State {
             data: None,
             geometry: None,
             glass: None,
+            glass_lost: None,
             blurs: false,
             displays: Vec::new(),
             hover: Hover::new(true),
@@ -397,6 +402,14 @@ impl State {
             self.blurs = blur;
             // Windows 10 has none, and trying once is enough.
             self.glass = blur.then(Glass::open).flatten();
+            self.glass_lost = None;
+        } else if let Some((at, times)) = self.glass_lost
+            && self.glass.is_none()
+            && times <= 3
+            && at.elapsed() > GLASS_PAUSE
+        {
+            self.glass = Glass::open();
+            self.glass_lost = Some((Instant::now(), times + 1));
         }
         let Some(data) = &self.data else {
             return true;
@@ -415,6 +428,8 @@ impl State {
             } else if !glass.place(window, geometry.window, outlines) {
                 // Without it the background has to carry the text.
                 self.glass = None;
+                let times = self.glass_lost.map_or(1, |(_, times)| times);
+                self.glass_lost = Some((Instant::now(), times));
                 return self.draw(window, geometry);
             }
         }
