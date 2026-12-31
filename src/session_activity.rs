@@ -460,6 +460,14 @@ pub(crate) fn complete_lines(bytes: &[u8], partial: bool) -> impl Iterator<Item 
 }
 
 #[cfg(desktop)]
+impl Reading {
+    /// When the log was written last, in milliseconds.
+    pub(crate) fn written_ms(&self) -> Option<i64> {
+        Some(DateTime::<Utc>::from(self.stamp.0?).timestamp_millis())
+    }
+}
+
+#[cfg(desktop)]
 pub(crate) fn read_live(
     file: File,
     tool: crate::usage::Tool,

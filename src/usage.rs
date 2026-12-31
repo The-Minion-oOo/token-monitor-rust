@@ -83,6 +83,9 @@ const fn wait_millis(millis: u64) -> Duration {
 
 const DEBOUNCE: Duration = wait_millis(1500);
 const MAX_DEBOUNCE: Duration = wait_millis(5000);
+/// How soon the list of sessions looks at the logs after a tool wrote, and how often at most.
+const HOME_SOON: Duration = wait_millis(400);
+const HOME_SPACING: Duration = wait_millis(1000);
 const CLOCK_CHECK: Duration = Duration::from_secs(30);
 const RETRY: Duration = wait_millis(10_000);
 const HISTORY_QUIET: Duration = wait_millis(3000);
@@ -1394,12 +1397,25 @@ impl AgentArchive {
     }
 }
 
+#[cfg(test)]
 fn scan_today(
     config: &Config,
     calendar: &Calendar,
     stopping: &AtomicBool,
     live_rate: bool,
     cold_start: bool,
+) -> Result<TodayScan, &'static str> {
+    scan_today_while(config, calendar, stopping, live_rate, cold_start, || ())
+}
+
+/// `meanwhile` is called again and again while the scanner works.
+fn scan_today_while(
+    config: &Config,
+    calendar: &Calendar,
+    stopping: &AtomicBool,
+    live_rate: bool,
+    cold_start: bool,
+    meanwhile: impl Fn(),
 ) -> Result<TodayScan, &'static str> {
     let date = calendar.day.to_string();
     let arguments = ["--since", &date, "--until", &date];
@@ -1408,10 +1424,80 @@ fn scan_today(
     limit_threads(&mut command, processors, cold_start, |name| {
         std::env::var_os(name)
     });
-    let stopped = || stopping.load(Ordering::Relaxed);
+    let stopped = || {
+        meanwhile();
+        stopping.load(Ordering::Relaxed)
+    };
     let report = read_with_sources(config, command, REPORT_LIMIT, read_json, stopped)?
         .map_err(|_| "The scanner returned an unreadable report.")?;
     read_today(report, calendar.day, live_rate)
+}
+
+/// When the list of sessions looks at their logs. Whether a session works is written there long
+/// before a scan has counted its usage.
+#[derive(Default)]
+struct HomePace {
+    /// How many changes it knows.
+    seen: u64,
+    due: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl HomePace {
+    /// Takes note of the changes so far. Returns when to look, if there is something new.
+    fn note(&mut self, changes: u64, now: Instant) -> Option<Instant> {
+        if std::mem::replace(&mut self.seen, changes) != changes {
+            let rested = self.last.map_or(now, |last| last + HOME_SPACING);
+            self.due.get_or_insert(rested.max(now + HOME_SOON));
+        }
+        self.due
+    }
+
+    fn is_due(&mut self, changes: u64, now: Instant) -> bool {
+        self.note(changes, now).is_some_and(|due| now >= due)
+    }
+
+    fn looked(&mut self, now: Instant) {
+        (self.due, self.last) = (None, Some(now));
+    }
+}
+
+/// What the list of sessions on Home needs for a look at their logs.
+struct HomeLook<'a> {
+    config: &'a Config,
+    agents: &'a agent_sources::AgentRoots,
+    home: &'a mut HomeSessions,
+    titles: &'a mut TitleCache,
+    project_roots: &'a mut ProjectRoots,
+}
+
+impl HomeLook<'_> {
+    fn rows(&mut self, limit: u8, cancelled: impl Fn() -> bool) -> Option<SessionPreviews> {
+        let running = wsl::RunningDistributions::default();
+        let projects = |sessions, deadline| {
+            let cancelled = || cancelled() || Instant::now() >= deadline;
+            Projects::of_sessions(
+                sessions,
+                self.config,
+                self.agents,
+                self.titles,
+                self.project_roots,
+                &running,
+                &cancelled,
+            )
+        };
+        let limit = usize::from(limit);
+        let rows = (self.home).update(
+            self.config,
+            Utc::now(),
+            limit,
+            &running,
+            projects,
+            &cancelled,
+        )?;
+        self.home.published(&rows);
+        Some(rows)
+    }
 }
 
 fn scan_tool_today(
@@ -3434,6 +3520,7 @@ impl Collector {
                 let mut project_roots = ProjectRoots::new(&config);
                 let mut home = HomeSessions::default();
                 let mut next_home = None;
+                let mut home_pace = HomePace::default();
                 let mut refresh_prices = false;
                 let mut scheduled_prices = false;
                 let mut next_prices = None;
@@ -3655,8 +3742,47 @@ impl Collector {
                         };
                         let pricing = today_retry::Pricing::read(&config, prices);
                         let cold_start = std::mem::take(&mut uncached_start);
-                        let update =
-                            scan_today(&config, calendar, &stop_worker, enabled, cold_start);
+                        let look = std::cell::RefCell::new((
+                            &mut home_pace,
+                            HomeLook {
+                                config: &config,
+                                agents: &agents,
+                                home: &mut home,
+                                titles: &mut titles,
+                                project_roots: &mut project_roots,
+                            },
+                        ));
+                        // A scan can take seconds. The list doesn't wait for it.
+                        let meanwhile = || {
+                            let rows = show_home.load(Ordering::Relaxed);
+                            let changes = source_revision.load(Ordering::Relaxed);
+                            let Ok(mut look) = look.try_borrow_mut() else {
+                                return;
+                            };
+                            let (pace, look) = &mut *look;
+                            if first_today || rows == 0 || !pace.is_due(changes, Instant::now()) {
+                                return;
+                            }
+                            let cancelled = || {
+                                stop_worker.load(Ordering::Relaxed)
+                                    || refresh_worker.load(Ordering::Relaxed)
+                                    || show_home.load(Ordering::Relaxed) != rows
+                            };
+                            if let Some(rows) = look.rows(rows, cancelled)
+                                && Calendar::read().as_ref().ok() == Some(calendar)
+                            {
+                                send(Update::HomeSessions(calendar.day, rows));
+                            }
+                            pace.looked(Instant::now());
+                        };
+                        let update = scan_today_while(
+                            &config,
+                            calendar,
+                            &stop_worker,
+                            enabled,
+                            cold_start,
+                            meanwhile,
+                        );
                         let (update, isolated) = match update {
                             Err(SCAN_TIMED_OUT) if read_pricing() == pricing => {
                                 let update = today_retry.scan(
@@ -3818,39 +3944,31 @@ impl Collector {
                     };
                     let background_interrupted = || background_cancelled(false);
                     let home_rows = show_home.load(Ordering::Relaxed);
+                    let written = home_pace.is_due(source_revision.load(Ordering::Relaxed), now);
+                    let quiet = event_limit.is_none() && !background_interrupted();
                     if !first_today
-                        && event_limit.is_none()
                         && home_rows > 0
-                        && next_home.is_some_and(|due| now >= due)
-                        && !background_interrupted()
+                        && (written || quiet && next_home.is_some_and(|due| now >= due))
                     {
+                        // A look for something new goes on while even more is written.
                         let cancelled = || {
-                            background_interrupted()
+                            background_cancelled(written)
                                 || show_home.load(Ordering::Relaxed) != home_rows
                         };
-                        let running = wsl::RunningDistributions::default();
-                        let projects = |sessions, deadline| {
-                            let cancelled = || cancelled() || Instant::now() >= deadline;
-                            Projects::of_sessions(
-                                sessions,
-                                &config,
-                                &agents,
-                                &mut titles,
-                                &mut project_roots,
-                                &running,
-                                &cancelled,
-                            )
+                        let mut look = HomeLook {
+                            config: &config,
+                            agents: &agents,
+                            home: &mut home,
+                            titles: &mut titles,
+                            project_roots: &mut project_roots,
                         };
-                        let limit = usize::from(home_rows);
-                        let preview =
-                            home.update(&config, Utc::now(), limit, &running, projects, cancelled);
                         // A finished preview is shown even if newer usage is waiting by now.
-                        if let Some(rows) = preview
+                        if let Some(rows) = look.rows(home_rows, cancelled)
                             && Calendar::read().as_ref().ok() == Some(&*calendar)
                         {
-                            home.published(&rows);
                             send(Update::HomeSessions(calendar.day, rows));
                         }
+                        home_pace.looked(Instant::now());
                         next_home = home.retry_at();
                     }
                     if next_shared_titles.is_some_and(|due| now >= due) {
@@ -4439,8 +4557,12 @@ impl Collector {
                         .flatten()
                         .fold(next_today, Instant::min)
                     };
+                    let home_due = home_pace
+                        .note(source_revision.load(Ordering::Relaxed), Instant::now())
+                        .filter(|_| !first_today && show_home.load(Ordering::Relaxed) > 0);
                     let wake_at = [
                         retry_watch,
+                        home_due,
                         (reset.load(Ordering::Relaxed) || native_error.load(Ordering::Relaxed))
                             .then_some(watch_cooldown),
                     ]
@@ -5877,6 +5999,80 @@ exec cat "${0%/*}/$kind.json""#;
                 });
             },
         );
+    }
+
+    #[test]
+    fn a_session_shows_up_while_usage_is_written_all_the_time() {
+        isolated(
+            "a_session_shows_up_while_usage_is_written_all_the_time",
+            |root, config| {
+                write_report(root, "today", SESSION_GROUP);
+                let now = Utc::now();
+                let day = now.with_timezone(&Local).format("%Y/%m/%d").to_string();
+                let logs = config.codex_home.join("sessions").join(day);
+                std::fs::create_dir_all(&logs).unwrap();
+                let collector = Collector::start(config, false, || ());
+                collector.watch_home_sessions(5, false);
+                let writing = AtomicBool::new(true);
+                let shown = |id: &str| {
+                    let end = Instant::now() + Duration::from_secs(60);
+                    loop {
+                        let wait = end.saturating_duration_since(Instant::now());
+                        let update = collector.updates.recv_timeout(wait).expect("the session");
+                        if let Update::HomeSessions(_, rows) = update
+                            && rows.claude.keys().any(|key| key.contains(id))
+                        {
+                            return;
+                        }
+                    }
+                };
+                thread::scope(|scope| {
+                    scope.spawn(|| {
+                        let mut line = 0_u32;
+                        while writing.load(Ordering::Relaxed) {
+                            line += 1;
+                            let _ = std::fs::write(logs.join("other.jsonl"), line.to_string());
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                    });
+                    let updated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        for number in 1..=3 {
+                            let id = format!("00000000-0000-4000-8000-00000000000{number}");
+                            let line = |kind: &str, payload| {
+                                serde_json::json!({"timestamp": now, "type": kind, "payload": payload})
+                                    .to_string()
+                            };
+                            let text = [
+                                line("turn_context", serde_json::json!({"model": "gpt-5.4"})),
+                                line("event_msg", serde_json::json!({"type": "task_started"})),
+                            ];
+                            let name = format!("rollout-2026-12-14T00-00-00-{id}.jsonl");
+                            std::fs::write(logs.join(name), text.join("\n") + "\n").unwrap();
+                            shown(&id);
+                        }
+                    }));
+                    writing.store(false, Ordering::Relaxed);
+                    assert!(updated.is_ok());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn the_sessions_are_looked_at_soon_and_not_too_often() {
+        let start = Instant::now();
+        let after = |part: Duration| start + part;
+        let mut pace = HomePace::default();
+        assert!(!pace.is_due(0, start));
+        // A change waits a moment for the rest of the line, and more of them don't put it off.
+        assert_eq!(pace.note(1, start), Some(after(HOME_SOON)));
+        assert_eq!(pace.note(2, after(HOME_SOON / 2)), Some(after(HOME_SOON)));
+        assert!(pace.is_due(3, after(HOME_SOON)));
+        pace.looked(after(HOME_SOON));
+        assert!(!pace.is_due(3, after(HOME_SPACING * 9)));
+        let mut pace = HomePace::default();
+        pace.looked(start);
+        assert_eq!(pace.note(1, start), Some(after(HOME_SPACING)));
     }
 
     #[test]
