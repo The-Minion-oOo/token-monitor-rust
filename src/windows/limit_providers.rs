@@ -10,7 +10,7 @@ use super::limits_view::{Account, list::Change};
 use super::profile_json::{self, Stored};
 use super::tool_limits;
 use crate::desktop_locale::Language;
-use crate::usage::{Config, Tool};
+use crate::usage::{Config, Tool, tool_sources};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -853,24 +853,27 @@ fn accounts<'a>(
     checks.flat_map(|check| credentials.accounts(check))
 }
 
-/// The tools with usage here whose limits need no pasted credential. This looks at
-/// folders and files and starts nothing.
+/// The providers a new profile begins with: those of the tools with usage here, and those whose
+/// program is installed. This looks at folders and files and starts nothing.
 pub(super) fn found(config: &Config) -> Vec<&'static str> {
-    let roots = config.default_roots();
-    let used = |tool| {
-        roots
-            .iter()
-            .any(|(root, path)| *root == tool && path.is_dir())
-    };
-    CATALOG
-        .iter()
-        .map(|entry| entry.id)
-        .filter(|&id| match id {
-            CLAUDE => used(Tool::Claude),
-            CODEX => used(Tool::Codex),
-            _ => tool_limits::installed(id),
-        })
+    let sources = tool_sources(config).into_iter();
+    let used = sources.filter(|(_, own)| own.iter().any(|source| source.exists));
+    let used: BTreeSet<_> = used.map(|(tool, _)| provider_of(tool)).collect();
+    let ids = CATALOG.iter().map(|entry| entry.id);
+    ids.filter(|id| used.contains(id) || tool_limits::installed(id))
         .collect()
+}
+
+/// Most providers are called like their tool.
+fn provider_of(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Droid => "factory",
+        Tool::Zcode => "zai",
+        Tool::QoderCn => "qoder",
+        Tool::Dsh => "deepseek",
+        Tool::Mcode => "minimax",
+        tool => tool.id(),
+    }
 }
 
 #[cfg(test)]
@@ -1303,7 +1306,7 @@ mod tests {
     }
 
     #[test]
-    fn local_folders_decide_whether_codex_and_claude_were_found() {
+    fn a_new_profile_begins_with_the_providers_of_the_tools_here() {
         let root = tempfile::tempdir().unwrap();
         let config = Config::fixture(root.path());
         let local = |config: &Config| {
@@ -1316,5 +1319,13 @@ mod tests {
         assert_eq!(local(&config), ["claude"]);
         std::fs::create_dir_all(config.codex_home.join("sessions")).unwrap();
         assert_eq!(local(&config), ["claude", "codex"]);
+        // Other tools bring their providers too, also those with another name.
+        let ids = CATALOG.map(|entry| entry.id);
+        let folder = root.path().join("home/.zcode/projects/one");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("session.jsonl"), "{}").unwrap();
+        assert!(found(&config).contains(&"zai"));
+        let known = Tool::ALL.into_iter().map(provider_of);
+        assert!(known.filter(|id| ids.contains(id)).count() > 20);
     }
 }

@@ -90,6 +90,12 @@ pub(super) fn price_digits(code: &str) -> Option<u32> {
 /// An amount the provider wrote in this currency, such as `$12.50`.
 pub(super) fn written(code: &str, amount: &str) -> String {
     let known = CURRENCIES.iter().find(|currency| currency.code == code);
+    // A service can send more digits than anyone reads.
+    let short = amount.parse::<f64>().map(|amount| {
+        let hundredths = (amount * 100.0).round() + 0.0;
+        format!("{:.2}", hundredths / 100.0)
+    });
+    let amount = short.as_deref().unwrap_or(amount);
     match (known, amount.strip_prefix('-')) {
         (Some(currency), Some(below)) => format!("-{}{below}", currency.symbol),
         (Some(currency), None) => format!("{}{amount}", currency.symbol),

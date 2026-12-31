@@ -21,6 +21,7 @@ use super::limit_readings::{
     self, Credits, End, Kind, Provider, Quota, SPEND, State, Status, Window, reading,
 };
 use super::limit_settings::{self, QuotaHistory};
+use super::motion;
 use super::reset_forecast;
 use super::shared_limits::{Notice, own_key};
 use super::subscriptions::Binding;
@@ -663,7 +664,7 @@ pub(super) fn status_text(status: Status) -> &'static str {
         Status::SignedOut | Status::Rejected => "Sign in again",
         Status::ClineSignedOut => "Open Cline",
         Status::AppSessionEncrypted => "Encrypted by app",
-        Status::RateLimited => "Limited",
+        Status::RateLimited => "Usage API limited",
         Status::Unavailable => "Unavailable",
         Status::Locked => "Keyring locked",
     }
@@ -1320,6 +1321,8 @@ fn meter(
         } else {
             window.meter_share(show_used)
         };
+        let key = ("limit", &window.label, window.owner);
+        let share = motion::bar(ui, key, share, motion::watched(ui));
         let strong = window.kind == Kind::Session || window.used.is_none();
         if share > 0.0 {
             let fill = Rect::from_min_size(bar.min, vec2(bar.width() * share, 6.0));
