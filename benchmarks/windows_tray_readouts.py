@@ -116,8 +116,8 @@ def check_rust(root, env, command, prior, yesterday, codex, scanner):
     assert json.loads(config.read_text(encoding='utf-8')) == layout
     this_month_includes_yesterday = yesterday.month == datetime.now().month
     config.write_text(json.dumps({'period': 'month'}), encoding='utf-8')
-    month = reopen(['This Month · 920 tokens · $0.01' if this_month_includes_yesterday
-                    else 'This Month · 660 tokens · $0.00'])
+    month = reopen(['This month · 920 tokens · $0.01' if this_month_includes_yesterday
+                    else 'This month · 660 tokens · $0.00'])
     config.write_text(json.dumps({'period': 'allTime', 'tokens': False}), encoding='utf-8')
     lifetime = reopen(['All time · $0.01'])
 
