@@ -59,7 +59,7 @@ const fn cli(id: &'static str, label: &'static str, adapters: &'static [&'static
     }
 }
 
-pub(super) const CATALOG: [Entry; 38] = [
+pub(super) const CATALOG: [Entry; 39] = [
     entry(CLAUDE, "Claude", &["claude-web"]),
     entry(CODEX, "Codex", &[]),
     entry(
@@ -139,6 +139,7 @@ pub(super) const CATALOG: [Entry; 38] = [
     entry("manus", "Manus", &["manus"]),
     entry("hark", "Hark", &["hark"]),
     entry("opendesign", "OpenDesign", &["opendesign"]),
+    entry("vercel", "Vercel", &["vercel"]),
     entry(
         "thirdparty",
         "Third-party APIs",
@@ -1064,7 +1065,7 @@ mod tests {
             "claude codex opencode hermes cursor antigravity cline factory kimi grok copilot zed \
              commandcode mimo muse zai zaiteam kiro workbuddy qoder deepseek devin minimax \
              mistral gemini typesafe openrouter volcengine ollama trae alibaba stepfun notion manus \
-             hark opendesign thirdparty openai"
+             hark opendesign vercel thirdparty openai"
         );
         let labels: Vec<_> = ["claude", "zai", "factory", "minimax"]
             .into_iter()

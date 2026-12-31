@@ -72,7 +72,7 @@ Kiro, Cursor and MiniMax Code have the switch **Use its sign-in on this computer
 | Cursor | The session of the Cursor app in its `state.vscdb`, while Cursor keeps it as plain text |
 | MiniMax Code | The access token in `auth.json` in the folder of MiniMax Code or of one of its profiles, for MiniMax Global and China. It shows the credits and the windows of the plan. **Open MiniMax Code** appears when MiniMax Code has to renew it |
 | WorkBuddy | The session file of the CN or International desktop app while its token is not sealed |
-| DeepSeek, Kimi Code, OpenRouter, Ollama, Z.ai / GLM, GLM Team, MiniMax, GitHub Copilot | The API key variables Javis’s app reads |
+| DeepSeek, Kimi Code, OpenRouter, Ollama, Vercel, Z.ai / GLM, GLM Team, MiniMax, GitHub Copilot | The API key variables Javis’s app reads |
 
 These files are only read, and only from a drive of this computer without a link on the way. The app never renews or changes another app’s token. A Z.ai or MiniMax key goes to one region: Global unless its region variable says China.
 

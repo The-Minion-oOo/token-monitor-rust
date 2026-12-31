@@ -36,6 +36,12 @@ fn cloud_keys_use_their_own_scope_and_ark_uses_only_the_local_runner() {
             "ollama.com",
             "/api/balance",
         ),
+        (
+            Source::Vercel,
+            "vercel",
+            "ai-gateway.vercel.sh",
+            "/v1/credits",
+        ),
     ] {
         let actual = check_with(
             source,
@@ -233,4 +239,39 @@ fn ark_accepts_alternate_viewers_and_does_not_treat_missing_sso_identity_as_sign
             .iter()
             .all(|row| row.account.is_none())
     );
+}
+
+#[test]
+fn a_vercel_key_has_a_pass_with_a_cap_and_a_balance_of_its_own() {
+    let read = |body: Value| parse(Source::Vercel, &body);
+    let labels =
+        |rows: &[super::Reading]| rows.iter().map(|row| row.label.clone()).collect::<Vec<_>>();
+    let body = fixture()["vercel"].clone();
+    let snapshot = read(body.clone()).unwrap();
+    // Without what the month has, it is five times the cap.
+    assert_eq!(used(&snapshot), [37.5, 25.0]);
+    let rows = snapshot.rows;
+    assert_eq!(labels(&rows), ["Token Pass", "5-hour", "Gateway Credits"]);
+    let foot = rows[0].foot.as_ref().unwrap();
+    assert_eq!(foot.text(false, |_| String::new()), "$12.50 / $20.00");
+    assert!(rows[0].resets_at.is_some() && rows[2].note_only);
+    assert_eq!(balance(&rows[2].amount), ("USD", "-1.25"));
+
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut body = body.clone();
+        change(&mut body);
+        read(body)
+    };
+    // More than there was can't be a share of it.
+    let odd = with(&|body| body["token_pass"]["granted"] = 10.into()).unwrap();
+    assert_eq!(balance(&odd.rows[0].amount), ("USD", "12.50"));
+    let ended = with(&|body| body["token_pass"] = Value::Null).unwrap();
+    assert_eq!(labels(&ended.rows), ["Gateway Credits"]);
+    for broken in [
+        with(&|body| _ = body.as_object_mut().unwrap().remove("token_pass")),
+        with(&|body| body["token_pass"]["remaining"] = "none".into()),
+        with(&|body| *body = json!({"error": "Payment required"})),
+    ] {
+        assert_eq!(broken, Err(Error::Invalid));
+    }
 }

@@ -160,7 +160,7 @@ pub(super) fn send(call: &Call<'_>, access: WINHTTP_ACCESS_TYPE) -> Result<Vec<u
                 return Err(Error::Status(status));
             }
         }
-        if status != 200 {
+        if !super::readable(call.host, status) {
             let after = header(WINHTTP_QUERY_RETRY_AFTER, null());
             return Err(Error::status(status, Some(&after)));
         }

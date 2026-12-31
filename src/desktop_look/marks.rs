@@ -53,7 +53,7 @@ logos! {
     "nvidia" "ollama" "omp" "openclaw" "opencode" "opencodereview" "opendesign" "openrouter" "os-apple" "os-linux" "pi"
     "prime-agent" "proma" "qoder" "qwen" "raven" "reasonix" "stepfun" "sub2api" "system-cpu"
     "system-disk" "system-fleet" "system-gpu" "system-memory" "system-network" "system-storage"
-    "thinkingmachines" "thirdparty" "tray-claude" "tray-codex" "trae" "typesafe" "unsloth"
+    "thinkingmachines" "thirdparty" "tray-claude" "tray-codex" "trae" "typesafe" "unsloth" "vercel"
     "volcengine" "workbuddy" "xai" "xiaomi" "zai" "zed"
 }
 

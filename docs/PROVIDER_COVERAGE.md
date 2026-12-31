@@ -73,6 +73,7 @@ Web and desktop account fixtures cover explicit sessions for Hark, Manus, Trae C
 | OpenRouter | API key usage and authorized credits balance | — | `openrouter` | — | 11.12 | [Limits](WINDOWS_CLOUD_QUOTAS.md) |
 | Volcengine | Local `arkcli` profile or explicit Ark API key or AK/SK for Coding Plan and Agent Plan quotas | — | `volcengine` | — | 11.12 | [Limits](WINDOWS_CLOUD_QUOTAS.md) |
 | Ollama | Cloud API key or web session for included usage and credits | — | `ollama` | — | 11.12, 11.13 | [Limits (cloud)](WINDOWS_CLOUD_QUOTAS.md) · [Limits (web)](WINDOWS_WEB_QUOTAS.md) |
+| Vercel | AI Gateway API key for Token Pass and credits | — | `vercel` | — | 11.12 | [Limits](WINDOWS_CLOUD_QUOTAS.md) |
 | Trae CN | Trae CN dashboard cookie or legacy IDE access token | — | `trae` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | Alibaba Cloud | Bailian CLI or console cookie for Model Studio Personal or Team plan | — | `alibaba` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |
 | StepFun | Browser Oasis-Token cookie for Coding Plan or Token Plan | — | `stepfun` | — | 11.13 | [Limits](WINDOWS_WEB_QUOTAS.md) |

@@ -47,6 +47,7 @@ const PORTABLE: &[&str] = &[
     "manus",
     "hark",
     "opendesign",
+    "vercel",
     "thirdparty",
 ];
 /// A credential for these is saved in one app, so another on the same device can't revoke it.

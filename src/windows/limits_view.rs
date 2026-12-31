@@ -1231,7 +1231,7 @@ fn takes_a_line(provider: &str, window: &Window) -> bool {
         "workbuddy",
         "zed",
     ];
-    let pairs = ["hark", "hermes", "manus", "notion", "volcengine"];
+    let pairs = ["hark", "hermes", "manus", "notion", "vercel", "volcengine"];
     LINES.contains(&provider)
         || window.note_only
         || window.kind == Kind::Billing && !pairs.contains(&provider)

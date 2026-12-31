@@ -229,6 +229,49 @@ pub(super) fn ollama(body: &Value, notices: &mut Vec<&'static str>) -> Result<Ve
     Ok(rows)
 }
 
+/// The Token Pass and the ordinary balance of a gateway key, which run out on their own.
+pub(super) fn vercel(body: &Value) -> Result<Vec<Reading>, Error> {
+    let pass = body.get("token_pass").ok_or(Error::Invalid)?;
+    let mut rows = Vec::new();
+    if !pass.is_null() {
+        let left = nonnegative(&pass["remaining"]).ok_or(Error::Invalid)?;
+        let reset = |own: &Value| iso(&own["resets_at"]).ok().flatten();
+        let window = &pass["window"];
+        let cap = nonnegative(&window["limit"]).filter(|&cap| cap > 0.0);
+        let granted = &pass["granted"];
+        let granted = if granted.is_null() || granted == "" {
+            // The cap of the standard pass is a fifth of what the month has.
+            cap.map(|cap| cap * 5.0)
+        } else {
+            nonnegative(granted)
+        };
+        let mut row = match granted.filter(|&all| all > 0.0 && left <= all) {
+            Some(all) => {
+                let used = all - left;
+                let mut row = usage_meter("Token Pass", used, all, None);
+                row.foot = Some(Foot::Money {
+                    used,
+                    limit: all,
+                    currency: "USD".into(),
+                });
+                row
+            }
+            None => usd("Token Pass", left),
+        };
+        row.resets_at = reset(pass);
+        rows.push(row);
+        if let (Some(used), Some(cap)) = (nonnegative(&window["used"]), cap) {
+            rows.push(usage_meter("5-hour", used, cap, reset(window)));
+        }
+    }
+    if let Some(balance) = number(&body["balance"]) {
+        let mut row = usd("Gateway Credits", balance);
+        row.note_only = true;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 pub(super) fn ark(body: &Value, notices: &mut Vec<&'static str>) -> Result<Vec<Reading>, Error> {
     let viewer = &body["viewer"];
     match viewer["auth_method"].as_str() {

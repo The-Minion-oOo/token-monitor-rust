@@ -304,6 +304,13 @@ fn write(states: &[State], computer: &str, interval: Duration) -> Value {
 /// Accounts of WorkBuddy in China and elsewhere are told apart by their region.
 const WORKBUDDY: [(&str, &str); 2] = [("workbuddy", "cn"), ("workbuddy-international", "ai")];
 
+/// What the desktop app calls the two balances and the cap of a Vercel key.
+const VERCEL: [(&str, &str); 3] = [
+    ("Token Pass", "vercel-token-pass"),
+    ("5-hour", "vercel-token-pass-5h"),
+    ("Gateway Credits", "vercel-gateway-balance"),
+];
+
 pub(super) fn own_key(parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
@@ -336,7 +343,7 @@ fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
         .flat_map(|quota| &quota.windows)
         // That a plan ran out stays on this computer.
         .filter(|window| window.amount.as_deref() != Some(ENDED) && window.typesafe_usage.is_none())
-        .map(|window| window_wire(window, entry != "trae"))
+        .map(|window| window_wire(window, entry))
         .collect();
     if let Some(credits) = account.and_then(|account| account.credits.as_deref()) {
         let mut window = json!({
@@ -403,10 +410,10 @@ fn amount(window: &mut Value, text: &str) {
 
 #[cfg(test)]
 fn write_window(window: &Window) -> Value {
-    window_wire(window, true)
+    window_wire(window, "")
 }
 
-fn window_wire(window: &Window, share_credit_totals: bool) -> Value {
+fn window_wire(window: &Window, provider: &str) -> Value {
     let kind = match window.kind {
         Kind::Session => "session",
         Kind::Daily => "daily",
@@ -462,7 +469,7 @@ fn window_wire(window: &Window, share_credit_totals: bool) -> Value {
     if window.note_only {
         row["showMeter"] = false.into();
     }
-    if let Some(credits) = window.credits.filter(|_| share_credit_totals) {
+    if let Some(credits) = window.credits.filter(|_| provider != "trae") {
         row["metric"] = "credits".into();
         row["currency"] = "CREDITS".into();
         row["used"] = json!(credits.used);
@@ -483,6 +490,24 @@ fn window_wire(window: &Window, share_credit_totals: bool) -> Value {
         }
     } else if let Some(text) = &window.amount {
         amount(&mut row, text);
+    }
+    let own = VERCEL.iter().find(|(name, _)| *name == window.label);
+    if let Some((_, id)) = own.filter(|_| provider == "vercel") {
+        row["limitId"] = (*id).into();
+        if let Some(Foot::Money {
+            used,
+            limit,
+            currency,
+        }) = &window.foot
+        {
+            row["metric"] = "credits".into();
+            row["currency"] = currency.as_str().into();
+            row["used"] = json!(used);
+            row["limit"] = json!(limit);
+            row["remaining"] = json!((limit - used).max(0.0));
+        } else if window.money.is_some() {
+            row["showMeter"] = false.into();
+        }
     }
     row
 }
@@ -804,7 +829,7 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
         .iter()
         .any(|own| window["metric"] == *own);
     read.note_only = cline && label == "Usage credits" && read.spent
-        || money_row && window["showMeter"] == false;
+        || money_row && window["showMeter"] == false && label != "Token Pass";
     read.end = End::from_name(window["boundaryKind"].as_str());
     let whole = (window["currency"] == "CREDITS" && used.is_some()).then_some([
         spent,
@@ -862,6 +887,7 @@ fn read_foot(provider: &str, window: &Value, kind: Kind, label: &str) -> Option<
             Some(Foot::Lead(money(window, left?)))
         }
         "openrouter" => Some(key_limit(left?, limit)),
+        "vercel" if window["metric"] == "credits" => Some(money_of),
         "commandcode" | "mistral" if billing => Some(money_of),
         "zed" if billing && !predictions => Some(money_of),
         "kiro" | "qoder" | "zed" if billing => Some(count),
@@ -1210,6 +1236,56 @@ mod tests {
             [(Some("$3.50".into()), true), (Some("$3.50".into()), false)]
         );
         assert!(windows.iter().all(|own| own.money.is_some()));
+    }
+
+    #[test]
+    fn a_vercel_key_is_the_same_on_another_computer() {
+        let mut pass = Window::named("Token Pass".into(), None, Some(37.5), None, None);
+        pass.kind = Kind::Billing;
+        pass.foot = Some(Foot::Money {
+            used: 7.5,
+            limit: 20.0,
+            currency: "USD".into(),
+        });
+        let mut wallet = Window::named(
+            "Gateway Credits".into(),
+            None,
+            None,
+            Some("$-1.25".into()),
+            None,
+        );
+        wallet.money = Some(("USD".into(), "-1.25".into()));
+        wallet.note_only = true;
+        let row = window_wire(&pass, "vercel");
+        assert_eq!(row["limitId"], "vercel-token-pass");
+        assert_eq!(
+            (&row["metric"], &row["remaining"]),
+            (&json!("credits"), &json!(12.5))
+        );
+        assert!(window_wire(&pass, "").get("limitId").is_none());
+        let sent = window_wire(&wallet, "vercel");
+        assert_eq!(sent["limitId"], "vercel-gateway-balance");
+        assert_eq!(
+            (&sent["showMeter"], &sent["remaining"]),
+            (&json!(false), &json!(-1.25))
+        );
+
+        let there = received(
+            &[state(
+                "vercel",
+                Status::Ready,
+                vec![pass.clone(), wallet],
+                1,
+            )],
+            false,
+        );
+        let windows = &there[0].quota.as_ref().unwrap().windows;
+        assert_eq!(
+            (windows[0].used, &windows[0].foot),
+            (Some(37.5), &pass.foot)
+        );
+        assert!(!windows[0].note_only && windows[1].note_only);
+        assert_eq!(windows[1].money, Some(("USD".into(), "-1.25".into())));
     }
 
     #[test]

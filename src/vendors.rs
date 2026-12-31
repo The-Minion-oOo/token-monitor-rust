@@ -1,6 +1,6 @@
 //! The tools and model makers, with the colour of each.
 
-pub(crate) const VENDOR_COUNT: usize = 74;
+pub(crate) const VENDOR_COUNT: usize = 75;
 
 /// Id, label and brand colour in picker order. The last row colours every other tool. Moonshot
 /// is left out until Rust shows its limits. Its models use the Kimi row.
@@ -77,6 +77,7 @@ pub(crate) const VENDORS: [(&str, &str, u32); VENDOR_COUNT] = [
     ("manus", "Manus", 0xffffff),
     ("hark", "Hark", 0x1c1c1c),
     ("opendesign", "OpenDesign", 0xffffff),
+    ("vercel", "Vercel", 0xffffff),
     ("thirdparty", "Third-party APIs", 0x8090a6),
     ("default", "", 0x6ab4f0),
 ];

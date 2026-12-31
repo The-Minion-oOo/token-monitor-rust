@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 pub(super) const CUSTOM: &str = "custom";
 
 /// Id and name of every service with account limits, in the order Settings lists them.
-pub(super) const SERVICES: [(&str, &str); 37] = [
+pub(super) const SERVICES: [(&str, &str); 38] = [
     ("claude", "Claude"),
     ("codex", "Codex"),
     ("opencode", "OpenCode"),
@@ -52,6 +52,7 @@ pub(super) const SERVICES: [(&str, &str); 37] = [
     ("manus", "Manus"),
     ("hark", "Hark"),
     ("opendesign", "OpenDesign"),
+    ("vercel", "Vercel"),
     ("thirdparty", "Third-party APIs"),
 ];
 

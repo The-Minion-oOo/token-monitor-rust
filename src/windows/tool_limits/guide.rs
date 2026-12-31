@@ -234,6 +234,12 @@ const GUIDES: &[Guide] = &[
         steps: None,
     },
     Guide {
+        check: "vercel",
+        page: "https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys",
+        name: "Vercel",
+        steps: None,
+    },
+    Guide {
         check: "opencode",
         page: "https://opencode.ai/auth",
         name: "OpenCode",
@@ -274,6 +280,10 @@ pub(super) fn ui(ui: &mut Ui, check: &str) {
         ui.ctx().open_url(egui::OpenUrl::new_tab(guide.page));
     }
     let Some((find, copy)) = &guide.steps else {
+        if check == "vercel" {
+            let note = "Use a standard AI Gateway API key, not a Token Pass-only key.";
+            ui.small(phrase(ui, note));
+        }
         return;
     };
     let open = "Open {page} in your browser (button above) and sign in.";

@@ -51,6 +51,7 @@ enum Source {
     OpenRouterKey,
     OpenRouterCredits,
     Ollama,
+    Vercel,
     Ark,
     AlibabaToken(BailianSite),
     AlibabaCoding,
@@ -429,6 +430,7 @@ const PROVIDERS: &[Provider] = &[
         "Custom balance API",
         Source::ThirdParty(third_party::Mode::Custom),
     ),
+    Provider::new("vercel", "Vercel AI Gateway", Source::Vercel),
     Provider::new("volcengine", "Volcengine Ark", Source::Ark),
     Provider::new(
         "workbuddy",
@@ -657,6 +659,7 @@ impl Source {
                 "OpenRouter Management key",
             ),
             Self::Ollama => ("ollama.com", "/api/balance", "Ollama Cloud API key"),
+            Self::Vercel => (http::VERCEL, "/v1/credits", "AI Gateway API key"),
             _ => return None,
         })
     }
