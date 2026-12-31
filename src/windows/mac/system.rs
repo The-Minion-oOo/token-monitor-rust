@@ -141,6 +141,12 @@ pub(super) fn addresses() -> io::Result<Vec<Ipv4Addr>> {
     Ok(found)
 }
 
+/// This version doesn't look for the router on a Mac, so a Hub there stays with the address that
+/// was chosen.
+pub(super) fn routers() -> io::Result<Vec<(Ipv4Addr, [u8; 6])>> {
+    Ok(Vec::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

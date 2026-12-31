@@ -7,14 +7,24 @@ The Windows app can share its usage totals and limits with the existing Token Mo
 ## Pair from Windows Settings
 
 1. Open **Settings** from the Windows tray, expand **Multi-device Sync**, and set **Sync method** to **Host hub on this device**. In Preview 5, select an address and choose **Start sharing** instead. In Preview 4 the tab is named **Android Sync**. The Hub starts on an address that only this PC can reach.
-2. Under **Address**, select the Tailscale IPv4 address if the PC and phone are on the same tailnet. For trusted home Wi-Fi, select the PC’s private network address. The choice applies at once, and the list keeps up with your networks. Leave the port at 17324 unless it’s already in use. **Save** appears after a change of the port.
-3. In the Android app, open **Settings → Connection → Add Hub**. Enter the Hub address shown on Windows. On Windows, choose **Show** or **Copy secret** and enter that value in Android. For the Wi-Fi route, turn on **Use Wi-Fi as the main Hub address**.
+2. Under **Pair phone**, choose **Allow my phone to connect**. The Hub then opens on the home network and on Tailscale together, on port 17324. Devices there still need the shared secret. Windows may ask to allow incoming connections the first time. In previews up to 7, select the Tailscale or private network address under **Address** instead.
+3. In the Android app, open **Settings → Connection → Add Hub**. Enter what **Manual entry** shows on the computer, or scan the code with a version that can. For the Wi-Fi route, turn on **Use Wi-Fi as the main Hub address**.
 
-The button with the small squares beside the address opens **Pair phone**, a QR code with the address and the secret. It is made on this computer and closes when the window loses the focus, the address changes or the secret is regenerated. Keep it private, because anyone who photographs it can read the usage until the secret changes. It appears for a private or Tailscale address and for a public HTTPS address, not for one that only this PC can reach. The code has the format of [my proposal for Token Monitor](https://github.com/Javis603/token-monitor/pull/1596). The released Android app can’t scan it yet. [Scanning in the Android app](https://github.com/The-Minion-oOo/token-monitor-android/issues/207)
+**QR code** and **Manual entry** are two ways to the same Hub. The code is made on this computer and stays hidden until I choose **Show code**. It hides again after two minutes, and when the window loses the focus or the secret is regenerated. Keep it private, because anyone who photographs it can read the usage until the secret changes. The button beside the two looks for networks again and draws the code again. It never changes the secret.
 
-While hosting is on, restarting the app opens the Hub on the saved address again. If that address isn’t available yet, the Hub waits and starts once it is. If a new port or address can’t be opened, the panel says why and the running Hub stays on its current one.
+The code is JSON with `type`, `version`, `url` and `secret`, as in [my proposal for Token Monitor](https://github.com/Javis603/token-monitor/pull/1596). When the Hub is open on both networks, `url` has the Tailscale address and `homeUrl` the one at home. An app that doesn't know `homeUrl` uses only `url`, so the phone then needs Tailscale at home too. [Scanning in the Android app](https://github.com/The-Minion-oOo/token-monitor-android/issues/207)
 
-Choosing another sync method stops the Hub and disconnects clients. Choosing **Host hub on this device** again keeps the port and secret but always starts on 127.0.0.1. Select the Tailscale or network address to share it again.
+### Home network and Tailscale together
+
+The Hub listens on this PC, on the address in the home network and on the Tailscale address, and on no other. The page shows for each network whether the Hub is open there. If one is missing, the other goes on, and the missing one opens once it is back. The app looks every 10 seconds while one is missing and every 30 seconds otherwise.
+
+When the router gives this computer another address, the Hub follows on Windows and Linux. It recognizes the home network by the hardware address of its router, of which it saves a hash. In any other network, such as a café, it stays closed until I choose **Use this network**. If the system didn't know the router when I allowed the phone, and always on macOS, the Hub stays with the address it had and doesn't follow.
+
+A Hub that was set up in an earlier version keeps its one address. **Use home network and Tailscale** opens it on both. Under **Advanced → Address** I can also choose one address or only this PC. An earlier version of the app opens such a Hub only on the home address.
+
+While hosting is on, restarting the app opens the Hub again. If a single saved address isn’t available yet, the Hub waits and starts once it is. If a new port or address can’t be opened, the panel says why and the running Hub stays on its current one.
+
+Choosing another sync method stops the Hub and disconnects clients. Choosing **Host hub on this device** again keeps the port and secret but always starts on 127.0.0.1. Choose **Allow my phone to connect** to share it again.
 
 Windows Data Protection protects the secret under the current user account. **Copy secret** keeps it out of the Windows clipboard history and cloud clipboard. On macOS and Linux it asks clipboard managers not to keep it, and macOS may still pass it to your other Apple devices. **Regenerate** revokes the existing secret, so pair again with the replacement. If the saved settings are damaged, hosting sets up a new secret and keeps the old file beside it. If they’re only locked by another program, the secret stays and you can choose the method again. [Windows preview setup](WINDOWS_PORTABLE.md)
 
@@ -24,18 +34,18 @@ Under it, **Spend from balances** adds what this computer’s balances spent to 
 
 ### Behind an HTTPS reverse proxy
 
-**HTTPS reverse proxy** in the same panel is off until I enter an address. It is for a proxy that already runs on this PC, with its own certificate.
+**HTTPS reverse proxy** under **Advanced** is off until I enter an address. It is for a proxy that already runs on this PC, with its own certificate.
 
 1. Forward the proxy to `http://127.0.0.1:17324`, or the port in the panel, and let it pass `/api/stats/stream` on without buffering.
 2. Enter the proxy's address, such as `https://hub.example.com`, and choose **Save**.
 
 The Hub then listens only on this PC, and the panel shows only the HTTPS address for pairing. Devices still need the shared secret. Only the proxy's HTTPS port has to be reachable. Don't open the Hub's own port to the internet, because it is plain HTTP.
 
-The address takes a host name and an optional port. If the saved one is damaged, the Hub doesn't start until I correct it. After I clear the field, the Hub stays on this PC until I choose another address and save. [Javis configuration](https://github.com/Javis603/token-monitor/blob/v0.113.0/docs/configuration.md)
+The address takes a host name and an optional port. If the saved one is damaged, the Hub doesn't start until I correct it. After I clear the field and save, the Hub stays on this PC until I open it on a network again. [Javis configuration](https://github.com/Javis603/token-monitor/blob/v0.113.0/docs/configuration.md)
 
 I tested this with generated settings on this PC, not yet through a real proxy.
 
-For an Android emulator on this PC, choose the loopback address and enter `http://10.0.2.2:17324` on Android, with your own port if you changed it.
+For an Android emulator on this PC, choose the loopback address under **Advanced** and enter `http://10.0.2.2:17324` on Android, with your own port if you changed it.
 
 [Pairing comparison and preview 4 benchmark](WINDOWS_PREVIEW_4.md)
 

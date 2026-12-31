@@ -84,6 +84,37 @@ mod tests {
         }
     }
 
+    #[cfg(all(desktop, not(target_os = "macos")))]
+    #[test]
+    fn each_address_of_a_hub_has_its_own_proof() {
+        let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
+        let mut hub = super::super::Hub::start(settings).unwrap();
+        let second = (std::net::Ipv4Addr::new(127, 0, 0, 2), hub.address.port()).into();
+        hub.open_address(second).unwrap();
+        let ask = |address: SocketAddr| {
+            let mut socket = std::net::TcpStream::connect(address)?;
+            write!(
+                socket,
+                "GET /api/health?challenge={CHALLENGE} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+            )?;
+            let mut answer = String::new();
+            socket.read_to_string(&mut answer)?;
+            std::io::Result::Ok(answer)
+        };
+        let query = format!("?challenge={CHALLENGE}");
+        for address in [hub.address, second] {
+            let own = proof(SECRET, &query, &address.to_string()).unwrap();
+            assert!(ask(address).unwrap().contains(&own), "{address}");
+        }
+        hub.close_address(second);
+        assert!(hub.more_addresses().is_empty());
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::net::TcpStream::connect(second).is_ok() {
+            assert!(std::time::Instant::now() < end);
+        }
+        assert!(ask(hub.address).is_ok());
+    }
+
     #[tokio::test]
     async fn health_proves_the_hub_for_the_address_that_was_called() {
         let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();

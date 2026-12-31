@@ -365,7 +365,8 @@ impl Sources<'_> {
         let client = status != HubStatus::Disconnected;
         let hosted = self
             .hosted_hub
-            .map(|hub| [network(hub.address.ip()), "http"]);
+            .map(|hub| hub.more_addresses().first().unwrap_or(&hub.address))
+            .map(|address| [network(address.ip()), "http"]);
         let [target, transport] = if client {
             self.route
         } else {

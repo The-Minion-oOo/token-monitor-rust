@@ -170,6 +170,7 @@ impl TrayApp {
 
     pub(super) fn benchmark_sync(&mut self, method: Method, port: Option<u16>, ctx: &Context) {
         if let (Some(sync), Some(port)) = (&mut self.android_sync, port) {
+            sync.benchmark_networks();
             sync.benchmark_host(port, &mut self.hub);
         }
         self.set_sync_method(method, ctx);

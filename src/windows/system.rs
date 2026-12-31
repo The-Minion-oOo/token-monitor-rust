@@ -9,9 +9,13 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::{mem, slice};
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, FILETIME, HWND};
+use windows_sys::Win32::Foundation::{
+    ERROR_BUFFER_OVERFLOW, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_DATA, ERROR_SUCCESS, FILETIME, HWND,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetIpAddrTable, MIB_IPADDR_DELETED, MIB_IPADDR_DISCONNECTED, MIB_IPADDRROW_XP, MIB_IPADDRTABLE,
+    GetAdaptersInfo, GetIpAddrTable, GetIpNetTable, IP_ADAPTER_INFO, IP_ADDR_STRING,
+    MIB_IPADDR_DELETED, MIB_IPADDR_DISCONNECTED, MIB_IPADDRROW_XP, MIB_IPADDRTABLE,
+    MIB_IPNETROW_LH, MIB_IPNETTABLE,
 };
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -236,6 +240,79 @@ pub(super) fn addresses() -> io::Result<Vec<Ipv4Addr>> {
         return Ok(connected.collect());
     }
     Err(io::Error::from_raw_os_error(result as i32))
+}
+
+/// Asks for a table that says how large it is. An empty one has no bytes.
+fn table(ask: impl Fn(*mut u64, &mut u32) -> u32) -> io::Result<Vec<u64>> {
+    let mut size = 0;
+    let mut bytes: Vec<u64> = Vec::new();
+    for _ in 0..4 {
+        let result = ask(bytes.as_mut_ptr(), &mut size);
+        match result {
+            ERROR_SUCCESS => return Ok(bytes),
+            ERROR_NO_DATA => return Ok(Vec::new()),
+            ERROR_INSUFFICIENT_BUFFER | ERROR_BUFFER_OVERFLOW => {
+                // Room for an adapter that joins between the two calls.
+                size += 1024;
+                bytes = vec![0; (size as usize).div_ceil(mem::size_of::<u64>())];
+            }
+            _ => return Err(io::Error::from_raw_os_error(result as i32)),
+        }
+    }
+    Err(io::ErrorKind::ResourceBusy.into())
+}
+
+/// The addresses of this computer, each with the hardware address of the router in its network.
+/// Windows remembers these routers. Nothing is sent to find them.
+pub(super) fn routers() -> io::Result<Vec<(Ipv4Addr, [u8; 6])>> {
+    let adapters = table(|bytes, size| unsafe { GetAdaptersInfo(bytes.cast(), size) })?;
+    let neighbors = table(|bytes, size| unsafe { GetIpNetTable(bytes.cast(), size, 0) })?;
+    let offset = mem::offset_of!(MIB_IPNETTABLE, table);
+    let room = mem::size_of_val(neighbors.as_slice()).saturating_sub(offset);
+    let rows = if room == 0 {
+        &[]
+    } else {
+        // The table starts with its number of rows, which follow.
+        unsafe {
+            let count = neighbors.as_ptr().cast::<u32>().read() as usize;
+            let count = count.min(room / mem::size_of::<MIB_IPNETROW_LH>());
+            let first = neighbors.as_ptr().cast::<u8>().add(offset);
+            slice::from_raw_parts(first.cast::<MIB_IPNETROW_LH>(), count)
+        }
+    };
+    let mut found = Vec::new();
+    let mut next = adapters.as_ptr().cast::<IP_ADAPTER_INFO>();
+    if adapters.is_empty() {
+        next = null();
+    }
+    // The entries point at each other inside `adapters`.
+    while let Some(adapter) = unsafe { next.as_ref() } {
+        next = adapter.Next;
+        let router = addresses_in(&adapter.GatewayList).find_map(|gateway| {
+            let row = rows.iter().find(|row| {
+                row.dwIndex == adapter.Index
+                    && Ipv4Addr::from(row.dwAddr.to_ne_bytes()) == gateway
+                    && row.dwPhysAddrLen == 6
+            })?;
+            let hardware: [u8; 6] = row.bPhysAddr[..6].try_into().ok()?;
+            (hardware != [0; 6]).then_some(hardware)
+        });
+        if let Some(router) = router {
+            found.extend(addresses_in(&adapter.IpAddressList).map(|address| (address, router)));
+        }
+    }
+    Ok(found)
+}
+
+/// The addresses of a list in an adapter, without the 0.0.0.0 that stands for none.
+fn addresses_in(list: &IP_ADDR_STRING) -> impl Iterator<Item = Ipv4Addr> {
+    let after = |entry: &&IP_ADDR_STRING| unsafe { entry.Next.as_ref() };
+    std::iter::successors(Some(list), after).filter_map(|entry| {
+        let text = entry.IpAddress.String.map(|letter| letter as u8);
+        let text = std::str::from_utf8(text.split(|letter| *letter == 0).next()?).ok()?;
+        let address = text.parse::<Ipv4Addr>().ok()?;
+        (!address.is_unspecified()).then_some(address)
+    })
 }
 
 pub(super) fn wsl_installed() -> bool {

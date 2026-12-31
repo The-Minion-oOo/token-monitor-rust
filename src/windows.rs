@@ -65,6 +65,7 @@ mod ghosts;
 mod glass;
 mod home;
 mod http;
+mod hub_networks;
 mod hub_receiver;
 pub(crate) mod imported;
 mod installed_tools;
@@ -220,6 +221,7 @@ enum Action {
     SettingsColors(bool),
     CollectionChange(collection_settings::Change),
     SyncMethod(sync_settings::Method, Option<u16>),
+    Pairing(Option<bool>),
     SupportReport,
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
@@ -675,6 +677,9 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 "settings-sync" => Action::SettingsSection(settings::Section::Sync),
                 "sync-local" => Action::SyncMethod(sync_settings::Method::Local, None),
                 "sync-client" => Action::SyncMethod(sync_settings::Method::Client, None),
+                "sync-networks" => Action::Pairing(None),
+                "sync-pair-code" => Action::Pairing(Some(false)),
+                "sync-pair-manual" => Action::Pairing(Some(true)),
                 // Hosts on this PC only, so a test can't open a network port.
                 line if line.starts_with("sync-host ") => {
                     let Ok(port) = line["sync-host ".len()..].parse() else {
@@ -5920,6 +5925,11 @@ impl eframe::App for TrayApp {
                     self.set_visible(ctx, true);
                 }
                 Action::SyncMethod(method, port) => self.benchmark_sync(method, port, ctx),
+                Action::Pairing(manual) => {
+                    if let Some(sync) = &mut self.android_sync {
+                        sync.benchmark_pairing(manual, &mut self.hub);
+                    }
+                }
                 Action::TrayDisplay(layout) => {
                     if self.tray.apply_display(layout) {
                         self.sync_quota_sources();

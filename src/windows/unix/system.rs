@@ -123,6 +123,44 @@ pub(super) fn addresses() -> io::Result<Vec<Ipv4Addr>> {
     Ok(local_addresses(&fs::read_to_string("/proc/net/fib_trie")?))
 }
 
+/// The addresses of this computer, each with the hardware address of the router in its network.
+/// The kernel remembers these routers. Nothing is sent to find them.
+pub(super) fn routers() -> io::Result<Vec<(Ipv4Addr, [u8; 6])>> {
+    let routes = fs::read_to_string("/proc/net/route")?;
+    let neighbors = fs::read_to_string("/proc/net/arp")?;
+    let with_router = |address| Some((address, router(&routes, &neighbors, address)?));
+    Ok(addresses()?.into_iter().filter_map(with_router).collect())
+}
+
+fn router(routes: &str, neighbors: &str, address: Ipv4Addr) -> Option<[u8; 6]> {
+    // Interface, destination, gateway and, further on, the mask. Numbers have the byte order of
+    // this computer.
+    let routes = || {
+        routes.lines().skip(1).filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let number = |at: usize| u32::from_str_radix(fields.get(at)?, 16).ok();
+            Some((fields[0], number(1)?, number(2)?, number(7)?))
+        })
+    };
+    let own = u32::from_ne_bytes(address.octets());
+    let (interface, ..) = routes().find(|(_, network, gateway, mask)| {
+        *gateway == 0 && *mask != 0 && own & mask == *network
+    })?;
+    let (_, _, gateway, _) = routes()
+        .find(|(name, network, gateway, _)| *name == interface && *network == 0 && *gateway != 0)?;
+    let gateway = Ipv4Addr::from(gateway.to_ne_bytes()).to_string();
+    let line = neighbors.lines().skip(1).find(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some(&gateway) && fields.next_back() == Some(interface)
+    })?;
+    let mut hardware = [0; 6];
+    let mut parts = line.split_whitespace().nth(3)?.split(':');
+    for byte in &mut hardware {
+        *byte = u8::from_str_radix(parts.next()?, 16).ok()?;
+    }
+    (hardware != [0; 6]).then_some(hardware)
+}
+
 /// The kernel writes an address on a line of its own, and what it is on the next ones.
 fn local_addresses(table: &str) -> Vec<Ipv4Addr> {
     let mut last = None;
@@ -152,6 +190,27 @@ mod tests {
                      /32 link BROADCAST\nLocal:\n        |-- 192.168.1.20\n           /32 host LOCAL\n";
         assert_eq!(local_addresses(table), [Ipv4Addr::new(192, 168, 1, 20)]);
         assert!(local_addresses("").is_empty());
+    }
+
+    #[test]
+    #[cfg(target_endian = "little")]
+    fn the_router_belongs_to_the_network_of_the_address() {
+        let routes = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n\
+                      wlan0 00000000 0101A8C0 0003 0 0 600 00000000 0 0 0\n\
+                      wlan0 0001A8C0 00000000 0001 0 0 600 00FFFFFF 0 0 0\n\
+                      docker0 000011AC 00000000 0001 0 0 0 0000FFFF 0 0 0\n";
+        let neighbors = "IP address HW type Flags HW address Mask Device\n\
+                         192.168.1.1 0x1 0x2 00:11:22:33:44:55 * eth9\n\
+                         192.168.1.1 0x1 0x2 0a:1b:2c:3d:4e:5f * wlan0\n";
+        let home = Ipv4Addr::new(192, 168, 1, 20);
+        let known = Some([0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f]);
+        assert_eq!(router(routes, neighbors, home), known);
+        assert_eq!(router(routes, "", home), None);
+        assert_eq!(
+            router(routes, neighbors, Ipv4Addr::new(172, 17, 0, 1)),
+            None
+        );
+        assert_eq!(router("", "", home), None);
     }
 
     #[test]

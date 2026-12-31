@@ -527,6 +527,8 @@ impl Watch {
 
 pub(crate) struct Server {
     listener: listener::Bounded,
+    #[cfg(desktop)]
+    addresses: mpsc::UnboundedSender<listener::Change>,
     state: ServerState,
 }
 
@@ -537,7 +539,8 @@ impl Server {
 
     fn on(listener: TcpListener, settings: HubSettings, standalone: bool) -> io::Result<Self> {
         listener.set_nonblocking(true)?;
-        let listener = listener::Bounded::new(tokio::net::TcpListener::from_std(listener)?);
+        let (listener, _addresses) =
+            listener::Bounded::new(tokio::net::TcpListener::from_std(listener)?);
         let mut initial = LatestSnapshot {
             standalone,
             secret: settings.secret.into(),
@@ -573,7 +576,12 @@ impl Server {
             upload_slots: uploads::slots(),
             systems: system::Readings::default(),
         };
-        Ok(Self { listener, state })
+        Ok(Self {
+            listener,
+            #[cfg(desktop)]
+            addresses: _addresses,
+            state,
+        })
     }
 
     pub(crate) fn address(&self) -> io::Result<SocketAddr> {
@@ -667,6 +675,9 @@ async fn apply_changes(state: ServerState, mut changes: mpsc::UnboundedReceiver<
 #[cfg(desktop)]
 pub struct Hub {
     pub address: SocketAddr,
+    /// The addresses it is open on besides that one.
+    more: Vec<SocketAddr>,
+    addresses: mpsc::UnboundedSender<listener::Change>,
     changes: mpsc::UnboundedSender<Change>,
     latest: watch::Sender<LatestSnapshot>,
     #[cfg(test)]
@@ -693,6 +704,7 @@ impl Hub {
             Server::on(listener, settings, false)?
         };
         let address = server.address()?;
+        let addresses = server.addresses.clone();
         let latest = server.state.latest.clone();
         #[cfg(test)]
         let uploads = Arc::clone(&server.state.uploads);
@@ -714,6 +726,8 @@ impl Hub {
             })?;
         Ok(Self {
             address,
+            more: Vec::new(),
+            addresses,
             changes,
             latest,
             #[cfg(test)]
@@ -723,6 +737,25 @@ impl Hub {
             max_age_ms: STALE_AFTER_MS,
             limits_at: None,
         })
+    }
+
+    /// The addresses this Hub is open on besides [`Self::address`].
+    pub(crate) fn more_addresses(&self) -> &[SocketAddr] {
+        &self.more
+    }
+
+    /// Serves the same on another address too, until it is closed or the Hub stops.
+    pub(crate) fn open_address(&mut self, address: SocketAddr) -> io::Result<()> {
+        let listener = TcpListener::bind(address)?;
+        self.more.push(listener.local_addr()?);
+        let _ = self.addresses.send(listener::Change::Open(listener));
+        Ok(())
+    }
+
+    /// Takes no new connections there. Those that are open go on until they end.
+    pub(crate) fn close_address(&mut self, address: SocketAddr) {
+        self.more.retain(|open| *open != address);
+        let _ = self.addresses.send(listener::Change::Close(address));
     }
 
     pub fn set_collection_interval(&mut self, interval: Duration) {
