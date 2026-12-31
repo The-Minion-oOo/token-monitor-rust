@@ -97,14 +97,14 @@ impl SessionView {
         let recent = match others.filter(|others| !others.is_empty()) {
             None => Arc::clone(recent),
             Some(others) => {
-                let known = |held: &(Arc<_>, Arc<_>, _)| {
-                    Arc::ptr_eq(&held.0, recent) && Arc::ptr_eq(&held.1, others)
+                let known = |[own, away, _]: &&[Arc<_>; 3]| {
+                    Arc::ptr_eq(own, recent) && Arc::ptr_eq(away, others)
                 };
-                match self.together.as_ref().filter(|held| known(held)) {
-                    Some((.., all)) => Arc::clone(all),
+                match self.together.as_ref().filter(known) {
+                    Some([.., all]) => Arc::clone(all),
                     None => {
                         let all: Arc<_> = recent.iter().chain(others.iter()).cloned().collect();
-                        let held = (Arc::clone(recent), Arc::clone(others), Arc::clone(&all));
+                        let held = [recent, others, &all].map(Arc::clone);
                         self.together = Some(held);
                         all
                     }

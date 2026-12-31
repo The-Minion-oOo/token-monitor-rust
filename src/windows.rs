@@ -2389,7 +2389,7 @@ struct SessionView {
         Arc<[HomeSession]>,
     )>,
     /// The live sessions of this computer and of the others together.
-    together: Option<(Arc<[HomeSession]>, Arc<[HomeSession]>, Arc<[HomeSession]>)>,
+    together: Option<[Arc<[HomeSession]>; 3]>,
     search: SearchField,
     tool: Option<Tool>,
     range: SessionRange,
