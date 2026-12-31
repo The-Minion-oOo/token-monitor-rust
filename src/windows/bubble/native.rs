@@ -483,11 +483,23 @@ impl Handler for State {
 }
 
 fn drawing(data: &Readout, dpi: u32) -> Option<composition::Picture> {
-    composition::picture(
-        &data.parts,
-        px(DRAWING_HEIGHT, dpi),
-        composition::Look::on_bubble(data.palette),
-    )
+    drawing_of(data, px(DRAWING_HEIGHT, dpi))
+}
+
+fn drawing_of(data: &Readout, height: i32) -> Option<composition::Picture> {
+    let look = composition::Look::on_bubble(data.palette);
+    composition::picture(&data.parts, height, look)
+}
+
+/// The drawing, smaller when the display has no room for all of it.
+fn fitted(data: &Readout, dpi: u32, width: i32) -> Option<composition::Picture> {
+    let picture = drawing(data, dpi)?;
+    let room = width - px(DRAWING_PADDING, dpi);
+    if picture.width <= room {
+        return Some(picture);
+    }
+    let height = i64::from(px(DRAWING_HEIGHT, dpi)) * i64::from(room);
+    drawing_of(data, (height / i64::from(picture.width)).max(1) as i32)
 }
 
 fn draw(dc: HDC, width: i32, height: i32, dpi: u32, content: Content, label: &str, data: &Readout) {
@@ -500,7 +512,7 @@ fn draw(dc: HDC, width: i32, height: i32, dpi: u32, content: Content, label: &st
         height,
     };
     fill(dc, rect(bounds), palette.card);
-    if let Some(picture) = drawing(data, dpi) {
+    if let Some(picture) = fitted(data, dpi, width) {
         let x = ((width - picture.width) / 2).max(0);
         picture.paint(dc, x, (height - picture.height) / 2, palette.card);
         return;
