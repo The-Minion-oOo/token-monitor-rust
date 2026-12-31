@@ -112,7 +112,7 @@ impl Line<'_> {
         let left = rect.left() + 17.0;
         let tokens = self.tokens.map_or_else(
             || "—".to_owned(),
-            |tokens| detail_tokens::compact(ui.ctx()).count(tokens),
+            |tokens| detail_tokens::compact(ui.ctx()).steady_count(tokens),
         );
         let number = ui
             .painter()

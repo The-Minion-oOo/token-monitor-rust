@@ -15,7 +15,7 @@ use crate::secrets;
 use eframe::egui::{self, Color32, RichText, Ui};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::path::{Path, PathBuf};
@@ -86,7 +86,7 @@ impl SavedPairing {
         file.flush()?;
         file.sync_all()?;
         drop(file);
-        fs::rename(staging, path)
+        crate::replace_file::replace(&staging, path)
     }
 
     /// The details and the names of projects belong to the sessions.
@@ -949,6 +949,7 @@ fn address_ui(ui: &mut Ui, hub: &Hub, https: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::net::SocketAddr;
 
     struct Profile(PathBuf);

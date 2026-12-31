@@ -286,9 +286,10 @@ impl HomeSession {
         self.live.finished
             && !self.live.subagent
             && self.recently_active(now)
-            && self
-                .lease
-                .is_none_or(|lease| lease.expires_after(now_ms).is_none())
+            // An open app is idle after each turn, which takes nothing back.
+            && self.lease.is_none_or(|lease| {
+                lease.state == State::Idle || lease.expires_after(now_ms).is_none()
+            })
     }
 
     /// The context window's use, until the session goes quiet.
@@ -1490,6 +1491,8 @@ mod tests {
 
         row.lease = Some(claude_activity::Lease::new(State::Running, now_ms));
         assert!(!row.finished(now), "a running process is not finished");
+        row.lease = Some(claude_activity::Lease::new(State::Idle, now_ms));
+        assert!(row.finished(now), "an idle one leaves the turn finished");
     }
 
     #[test]

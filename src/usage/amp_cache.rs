@@ -90,7 +90,7 @@ fn replace_thread(mut source: File, destination: &Path, stamp: FileStamp) -> io:
         output.set_times(FileTimes::new().set_modified(stamp.modified))
     })();
     drop(output);
-    let result = result.and_then(|()| fs::rename(&temporary, destination));
+    let result = result.and_then(|()| crate::replace_file::replace(&temporary, destination));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }

@@ -1180,7 +1180,7 @@ impl Store {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(staging, path)
+        crate::replace_file::replace(&staging, path)
     }
 
     pub fn load_today(&self, day: NaiveDate, scanner_key: &str) -> Option<Snapshot> {
