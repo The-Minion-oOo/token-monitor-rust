@@ -1353,7 +1353,8 @@ fn meter(
         };
         let key = ("limit", &window.label, window.owner);
         let share = motion::bar(ui, key, share, motion::watched(ui));
-        let strong = window.kind == Kind::Session || window.used.is_none();
+        let amount = lead(ui.ctx(), window).is_some();
+        let strong = window.kind == Kind::Session || window.used.is_none() || amount;
         if share > 0.0 {
             let fill = Rect::from_min_size(bar.min, vec2(bar.width() * share, 6.0));
             painter.rect_filled(fill, 3, look.tint(color, if strong { 0.95 } else { 0.68 }));

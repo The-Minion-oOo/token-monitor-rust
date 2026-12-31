@@ -10,36 +10,49 @@ const SAMPLES: usize = 60;
 
 type Sample = (Rate, Instant);
 
-#[derive(Clone, Copy)]
+type Models = BTreeMap<String, Counters>;
+
+#[derive(Clone)]
 struct Report {
     day: NaiveDate,
     observed: DateTime<Utc>,
     received: DateTime<Utc>,
     totals: Counters,
+    models: Models,
 }
 
 #[derive(Default)]
 struct Peer {
     previous: Option<Report>,
     current: Option<Sample>,
+    /// What each model did since the report before.
+    models: Vec<(String, Counters)>,
     history: VecDeque<(Instant, Rate)>,
 }
 
 impl Peer {
     fn observe(&mut self, report: Report, wall: DateTime<Utc>, now: Instant) {
-        let Some(previous) = self.previous else {
+        let Some(previous) = self.previous.take() else {
             self.previous = Some(report);
             return;
         };
         if report.observed <= previous.observed && report.day == previous.day {
+            self.previous = Some(previous);
             return;
         }
-        self.previous = Some(report);
         let elapsed = report.observed - previous.observed;
         let counters = (report.day == previous.day && elapsed <= MAX_GAP)
             .then(|| report.totals.delta(previous.totals))
             .flatten()
             .filter(|delta| delta.timed_output_tokens <= delta.timed_tokens);
+        let models = report.models.iter().filter_map(|(name, now)| {
+            let before = previous.models.get(name).copied().unwrap_or_default();
+            let delta = now.delta(before)?;
+            (delta.timed_tokens > 0 && delta.total_duration_ms > 0).then(|| (name.clone(), delta))
+        });
+        // Without an earlier list every model would look new.
+        let models: Vec<_> = models.filter(|_| !previous.models.is_empty()).collect();
+        let (received, _) = (report.received, self.previous.insert(report));
         let Some(counters) = counters else {
             self.current = None;
             self.history.clear();
@@ -48,10 +61,11 @@ impl Peer {
         if counters.timed_tokens == 0 || counters.total_duration_ms == 0 {
             return;
         }
-        let age = (wall - report.received).to_std().unwrap_or_default();
+        let age = (wall - received).to_std().unwrap_or_default();
         let at = now.checked_sub(age).unwrap_or(now);
         let rate = Rate::from(counters);
         self.current = Some((rate, at + ACTIVE_FOR));
+        self.models = models;
         remember(&mut self.history, at, rate);
     }
 
@@ -86,6 +100,18 @@ pub(in crate::windows) struct View {
 }
 
 impl Rates {
+    /// The models that other devices use now, with the ID of each device.
+    pub(in crate::windows) fn models(
+        &self,
+        now: Instant,
+    ) -> impl Iterator<Item = (&str, &[(String, Counters)])> {
+        let active = self
+            .peers
+            .iter()
+            .filter(move |(_, peer)| peer.active(now).is_some() && !peer.models.is_empty());
+        active.map(|(id, peer)| (id.as_str(), peer.models.as_slice()))
+    }
+
     pub(super) fn sync_source(&mut self, source: Option<DeviceSource>) {
         if self.source != source {
             *self = Self {
@@ -114,6 +140,7 @@ impl Rates {
                 observed: device.observed_at.unwrap_or(received),
                 received,
                 totals: device.report("today")?.timing?,
+                models: device.report("today")?.model_timing.clone(),
             };
             Some((device.id.as_str(), report))
         });
@@ -272,10 +299,11 @@ mod tests {
                 timed_output_tokens: output,
                 total_duration_ms: duration,
             },
+            models: Models::new(),
         };
         let mut peer = Peer::default();
         let first = sample(0, 400, 200, 2000);
-        peer.observe(first, wall, now);
+        peer.observe(first.clone(), wall, now);
         assert!(peer.active(now).is_none());
         peer.observe(sample(1, 460, 220, 3000), wall + TimeDelta::seconds(1), now);
         let (rate, expires) = peer.active(now).unwrap();
@@ -299,6 +327,38 @@ mod tests {
         next.day = next.day.succ_opt().unwrap();
         peer.observe(next, wall + TimeDelta::seconds(4), now);
         assert!(peer.history.is_empty());
+    }
+
+    #[test]
+    fn a_device_names_the_models_that_moved() {
+        let wall: DateTime<Utc> = "2026-12-16T12:00:00Z".parse().unwrap();
+        let now = Instant::now();
+        let counters = |tokens: u128| Counters {
+            timed_tokens: tokens,
+            timed_output_tokens: tokens / 2,
+            total_duration_ms: tokens * 10,
+        };
+        let report = |second, models: &[(&str, u128)]| Report {
+            day: wall.date_naive(),
+            observed: wall + TimeDelta::seconds(second),
+            received: wall + TimeDelta::seconds(second),
+            totals: counters(models.iter().map(|(_, tokens)| tokens).sum()),
+            models: models
+                .iter()
+                .map(|(name, tokens)| ((*name).into(), counters(*tokens)))
+                .collect(),
+        };
+        let mut rates = Rates::default();
+        let peer = rates.peers.entry("laptop".into()).or_default();
+        peer.observe(report(0, &[("opus", 100), ("sol", 40)]), wall, now);
+        assert_eq!(rates.models(now).count(), 0);
+        let peer = rates.peers.get_mut("laptop").unwrap();
+        let wall = wall + TimeDelta::seconds(5);
+        peer.observe(report(5, &[("opus", 160), ("sol", 40)]), wall, now);
+        let shown: Vec<_> = rates.models(now).collect();
+        let moved = [("opus".to_owned(), counters(60))];
+        assert_eq!(shown, [("laptop", &moved[..])]);
+        assert_eq!(rates.models(now + ACTIVE_FOR).count(), 0);
     }
 
     #[test]

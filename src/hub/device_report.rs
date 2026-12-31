@@ -17,6 +17,8 @@ pub(crate) struct DeviceReport {
     pub models: BTreeMap<Tool, Models>,
     pub unsorted: Unsorted,
     pub timing: Option<Counters>,
+    /// The same for each model. Older devices don't send it.
+    pub model_timing: BTreeMap<String, Counters>,
     pub price: (f64, u128),
     pub components: Tokens,
 }
@@ -152,6 +154,20 @@ impl DeviceReport {
         });
         let mut report = Self::new(total, tools);
         report.timing = timing(period, total.tokens);
+        for (name, row) in entries(&period["modelThroughput"]) {
+            let part = |key: &str| count(&row[key]).map(u128::from);
+            let counters = || {
+                Some(Counters {
+                    timed_tokens: part("timedTokens")?,
+                    timed_output_tokens: part("timedOutputTokens")?,
+                    total_duration_ms: part("timedDurationMs")?,
+                })
+            };
+            if let (Some(name), Some(counters)) = (clean(name, 96), counters()) {
+                let name = canonical_model_label(&name).into_owned();
+                report.model_timing.insert(name, counters);
+            }
+        }
         // The kinds of tokens are known for each model, but not for each tool that used it.
         let mut kinds: BTreeMap<&str, Tokens> = entries(&period["models"])
             .filter_map(|(name, tokens)| {
@@ -366,6 +382,7 @@ impl DeviceReport {
             models: own.models.clone(),
             unsorted: own.unsorted.clone(),
             timing: own.timing,
+            model_timing: BTreeMap::new(),
             price: own.pricing_totals(),
             components,
         });
