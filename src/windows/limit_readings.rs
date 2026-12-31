@@ -311,12 +311,13 @@ fn shown_name(provider: &str, window: &Window) -> Option<String> {
 /// Whether the amount of a limit stands below its bar. Token Monitor leaves it out where the
 /// percentage says enough.
 fn shows_amount(provider: &str, window: &Window) -> bool {
+    let own = [
+        "hark", "kimi", "kiro", "minimax", "mistral", "notion", "qoder",
+    ];
     match provider {
-        "commandcode" => window.label == "Monthly credits",
-        "hark" | "kimi" | "kiro" | "minimax" | "notion" | "qoder" | "zai" | "zaiteam" | "zed" => {
-            true
-        }
-        _ => matches!(window.foot, Some(Foot::Lead(_))),
+        "commandcode" => matches!(window.label.as_str(), "Monthly credits" | "Monthly"),
+        "zai" | "zaiteam" | "zed" => true,
+        _ => own.contains(&provider) || matches!(window.foot, Some(Foot::Lead(_))),
     }
 }
 
@@ -375,12 +376,7 @@ impl Foot {
                 limit,
                 currency,
             } => {
-                let money = |value: f64| match currency.as_str() {
-                    "USD" => format!("${value:.2}"),
-                    "CNY" => format!("¥{value:.2}"),
-                    "EUR" => format!("€{value:.2}"),
-                    other => format!("{value:.2} {other}"),
-                };
+                let money = |value: f64| written(currency, &format!("{value:.2}"));
                 format!("{} / {}", money(shown(*used, *limit)), money(*limit))
             }
             Self::Text(text) => text.clone(),
@@ -1797,7 +1793,7 @@ mod foot_tests {
             currency: currency.into(),
         };
         assert_eq!(both(money("USD")), ["$80.00 / $70.00", "$0.00 / $70.00"]);
-        assert_eq!(both(money("SEK"))[1], "0.00 SEK / 70.00 SEK");
+        assert_eq!(both(money("SEK"))[1], "SEK 0.00 / SEK 70.00");
     }
 
     #[test]
