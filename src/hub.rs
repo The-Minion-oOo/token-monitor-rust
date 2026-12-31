@@ -1569,12 +1569,13 @@ mod tests {
         assert_eq!(hub.latest.borrow().local.as_ref().unwrap().1.at, observed);
         hub.publish_and_wait(&snapshot, Utc::now(), false);
         assert!(response(&hub, "GET", "/api/stats", &auth).contains("\"stale\":false"));
-        hub.latest.send_modify(|latest| {
+        change(&hub.latest, &hub.uploads, |latest, _| {
             assert!(latest.refresh(
                 snapshot.day.succ_opt().unwrap(),
                 Utc::now(),
                 &uploads::Uploads::default()
             ));
+            true
         });
         assert!(response(&hub, "GET", "/api/stats", &auth).starts_with("HTTP/1.1 503"));
         assert!(response(&hub, "GET", "/api/stats/stream", &auth).starts_with("HTTP/1.1 503"));
@@ -1594,8 +1595,10 @@ mod tests {
             latest.frame.as_ref().unwrap().published.stats["devices"][0]["stale"].clone()
         };
         assert_eq!(stale(&hub.latest.borrow()), false);
-        hub.latest.send_modify(|latest| {
+        // The Hub can check the ages at this moment, and would put back what it had.
+        change(&hub.latest, &hub.uploads, |latest, _| {
             latest.local.as_mut().unwrap().1.at -= TimeDelta::minutes(20);
+            false
         });
         super::standalone_tests::check_ages_until(
             hub.latest.clone(),
@@ -2368,7 +2371,7 @@ mod tests {
         let auth = format!("Authorization: Bearer {SECRET}\r\n");
         let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
         let today = Local::now().date_naive();
-        hub.latest.send_modify(|latest| {
+        change(&hub.latest, &hub.uploads, |latest, _| {
             let published = Arc::new(Published {
                 stats: json!({"devices":[{"deviceId":"gone"}]}),
                 devices: json!({"devices":[{"deviceId":"gone"}]}),
@@ -2381,6 +2384,7 @@ mod tests {
                 update,
             }));
             assert!(latest.refresh(today, Utc::now(), &uploads::Uploads::default()));
+            true
         });
         let mut stream = BufReader::new(request(&hub, "GET", "/api/stats/stream", &auth));
         let first = read_event(&mut stream, "snapshot");
