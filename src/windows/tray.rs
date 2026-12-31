@@ -1991,7 +1991,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_new_profile_starts_with_the_app_icon() {
+    fn only_a_new_profile_starts_without_readouts_or_with_tokens_on_a_mac() {
         let root = tempfile::tempdir().unwrap();
         // An earlier version left the file out until the tray was changed.
         let earlier = Settings::open(root.path(), false);
@@ -1999,10 +1999,12 @@ mod tests {
         assert!(!earlier.path.exists());
 
         let settings = Settings::open(root.path(), true);
-        assert_eq!(settings.label(), "Icon only");
+        let mac = cfg!(target_os = "macos");
+        let first = if mac { "Tokens Today" } else { "Icon only" };
+        assert_eq!(settings.label(), first);
         assert_eq!(settings.message, None);
         // The next start keeps it, although the profile is no longer new.
-        assert_eq!(Settings::open(root.path(), false).saved, Layout::ICON);
+        assert_eq!(Settings::open(root.path(), false).saved, Layout::NEW);
 
         // A choice that came with an imported profile stays.
         let month = Layout::combined(Period::Month, false, true);
