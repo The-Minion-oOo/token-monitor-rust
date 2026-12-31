@@ -1,4 +1,10 @@
-"""Build the desktop label fonts from Noto Sans CJK Sans2.004."""
+"""Build the desktop label fonts from Noto Sans CJK Sans2.004.
+
+Run it with every list of words the app draws:
+
+    subset_desktop_fonts.py <folder with the four OTFs> src/desktop_locale/catalog.rs \\
+        src/desktop_locale/fonts --also src/windows/model_intelligence/words.rs
+"""
 
 import argparse
 from hashlib import file_digest
