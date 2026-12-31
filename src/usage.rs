@@ -6436,7 +6436,7 @@ exec cat "${0%/*}/$kind.json""#;
         .unwrap();
         let pricing = parse_daily_model_prices(&bytes, &graph, &dates, || false).unwrap();
         assert_eq!(pricing[&first].pricing_totals(), (0.25, 0));
-        assert_eq!(pricing[&second].pricing_totals(), (0.0, 11));
+        assert_eq!(pricing[&second].pricing_totals(), (0.75, 0));
         assert!(parse_daily_model_prices(&bytes, &graph, &dates, || true).is_err());
 
         let mut wrong: Value = serde_json::from_slice(&bytes).unwrap();
@@ -6801,8 +6801,8 @@ exec cat "${0%/*}/$kind.json""#;
         let (report, graph) = sample_cost(0.01, json!({"kind":"mixed"}));
         let usage = lifetime(&report, &graph).unwrap().tools[&Tool::Codex];
         assert_eq!(usage.tokens.total(), 11);
-        assert_eq!(usage.unpriced_tokens, 11);
-        assert_eq!(usage.cost_usd, 0.0);
+        assert_eq!(usage.unpriced_tokens, 0);
+        assert_eq!(usage.cost_usd, 0.01);
     }
 
     #[test]

@@ -1292,14 +1292,15 @@ impl Row for GraphRow {
 }
 
 impl GraphRow {
+    /// A mixed cost is partly reported and partly estimated, or lacks the price of a part. What
+    /// it says was spent all the same.
     pub(crate) fn known_cost(&self) -> Option<f64> {
-        matches!(
-            self.cost_provenance
-                .as_ref()
-                .map(|value| value.kind.as_str()),
-            Some("providerReported" | "estimated")
-        )
-        .then_some(self.cost)
+        let kind = self.cost_provenance.as_ref();
+        match kind.map(|value| value.kind.as_str()) {
+            Some("providerReported" | "estimated") => Some(self.cost),
+            Some("mixed") if self.cost > 0.0 => Some(self.cost),
+            _ => None,
+        }
     }
 
     /// The tokens and verified cost of this row.
