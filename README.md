@@ -29,7 +29,7 @@
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/story/looks-dark.webp"><img src="docs/assets/story/looks-light.webp" width="100%" alt="The same Home view in the Dark, Light and Classic themes."></picture>
 
-<p align="center"><sub>These pictures use sample data and show the Windows app. macOS and Linux get the same pages with the next preview.</sub></p>
+<p align="center"><sub>These pictures use sample data and show the Windows app. macOS and Linux have the same pages since Preview 7.</sub></p>
 
 ## Performance
 
@@ -99,7 +99,7 @@ The [Android app](https://github.com/The-Minion-oOo/token-monitor-android) is fr
 <details>
 <summary><b>Pair with Windows in three steps</b></summary>
 
-1. Open **Settings → Multi-device Sync**. In the development build, set **Sync method** to **Host hub on this device**.
+1. Open **Settings → Multi-device Sync** and set **Sync method** to **Host hub on this device**.
 2. Choose your Tailscale or trusted home network address and select **Save**.
 3. On Android, open **Settings → Connection → Add Hub**. Enter the address and secret shown on the PC.
 
@@ -141,7 +141,7 @@ You don’t need an account. The preview packages are unsigned, so Windows or ma
 
 ## Documentation
 
-I’m rebuilding the original features one at a time. The [parity checklist](docs/PARITY_CHECKLIST.md) tracks progress. If something looks wrong, [open an issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues).
+I’m rebuilding the original features one at a time. The [parity checklist](docs/PARITY_CHECKLIST.md) tracks progress. Every feature with its page is in [All features](docs/README.md). If something looks wrong, [open an issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues).
 
 | Desktop | Development | Other setups |
 | --- | --- | --- |
