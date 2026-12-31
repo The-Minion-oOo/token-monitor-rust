@@ -65,7 +65,7 @@ percent-encoding = { version = "2", optional = true }
 qrcodegen = { version = "1.8", optional = true }
 quick-xml = { version = "0.41", features = ["serialize"], optional = true }
 raw-window-handle = { version = "0.6", optional = true }
-resvg = { version = "0.50", optional = true, default-features = false }
+resvg = { version = "0.51", optional = true, default-features = false }
 secret-service = { version = "5.2", optional = true, default-features = false, features = ["rt-tokio-crypto-rust"] }
 sha1 = { version = "0.10", optional = true }
 skrifa = { version = "0.49", optional = true, default-features = false, features = ["std"] }
