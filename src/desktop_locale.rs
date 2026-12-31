@@ -604,6 +604,30 @@ mod tests {
         }
     }
 
+    /// Windows has fonts of its own, which hide a gap in the ones that Linux needs.
+    #[test]
+    fn the_bundled_fonts_have_every_translated_character() {
+        use skrifa::MetadataProvider;
+        for language in Language::CHOICES {
+            let Some(bytes) = language.font() else {
+                continue;
+            };
+            let font = skrifa::FontRef::new(bytes).unwrap();
+            let known = font.charmap();
+            let phrases = catalog::PHRASES.iter().map(|row| row[language.column()]);
+            let labels = catalog::ALL_TEXT.iter().map(|key| language.text(*key));
+            let letters = labels.chain(phrases).flat_map(str::chars);
+            let missing: std::collections::BTreeSet<_> = letters
+                .filter(|&letter| letter >= '\u{2e80}' && known.map(letter).is_none())
+                .collect();
+            let tag = language.tag();
+            assert!(
+                missing.is_empty(),
+                "{tag}: {missing:?}, run scripts/subset_desktop_fonts.py"
+            );
+        }
+    }
+
     #[test]
     fn translated_controls_and_dates_have_glyphs() {
         let profile = tempfile::tempdir().unwrap();
