@@ -14,10 +14,12 @@ use crate::device_kind::Kind;
 use crate::live_rate::{Rate, RateUnit};
 use crate::system_monitor::service::{Monitor, Need, State};
 use crate::system_monitor::{Field, Reading};
+use crate::usage::HomeSession;
 use crate::vendors::model_vendor;
 use crate::windows::dashboard_window::{DeviceMode, DeviceState};
 use crate::windows::{device_icons, motion};
 use charts::{Chart, Line};
+use chrono::{DateTime, Utc};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     Align2, Color32, Context, FontId, Galley, Margin, Mesh, Popup, PopupCloseBehavior, Pos2, Rect,
@@ -346,6 +348,17 @@ impl Frame {
             }
         }));
         Self { scope, machines }
+    }
+
+    /// Counts what runs on the other devices, as far as they share their sessions.
+    pub(super) fn count_sessions(&mut self, sessions: &[HomeSession], now: DateTime<Utc>) {
+        for machine in self.machines.iter_mut().skip(1) {
+            let own = sessions.iter().filter(|session| {
+                session.device.as_deref() == Some(&machine.id)
+                    && session.state(now) != crate::session_activity::State::Idle
+            });
+            machine.sessions = own.count();
+        }
     }
 }
 

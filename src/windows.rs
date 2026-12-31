@@ -155,9 +155,7 @@ mod wsl_panel;
 use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{Look, icons, paint};
-use crate::desktop_plugins::{
-    self, DashboardPage, PageAction as PluginPageAction, Plugin, QuotaKind,
-};
+use crate::desktop_plugins::{self, DashboardPage, Plugin, QuotaKind};
 use crate::desktop_ui::Compact;
 use crate::history::{History, SessionDayError};
 use crate::hub::{self, Hub, HubSettings, history::dashboard::DerivedRange};
@@ -240,8 +238,6 @@ enum Action {
     DisconnectHub,
     SavedHub(hub_receiver::Command),
     RemoveHubDevice(String),
-    HubHistory(NaiveDate, NaiveDate),
-    HubProjects(crate::hub_client::ProjectRange),
     HubSessions(hub_receiver::SessionSelection),
     HubSharedSettings(hub_receiver::SharedCommand),
     HubCodexLabel(String),
@@ -948,9 +944,6 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 #[cfg(not(windows))]
                 "login-off" => Action::StartAtLogin(false),
                 "disconnect-hub" => Action::DisconnectHub,
-                "hub-projects-today" => Action::HubProjects(crate::hub_client::ProjectRange::Today),
-                "hub-projects-month" => Action::HubProjects(crate::hub_client::ProjectRange::Month),
-                "hub-projects-all" => Action::HubProjects(crate::hub_client::ProjectRange::AllTime),
                 "refresh" => Action::Refresh,
                 "quit" => Action::Quit,
                 line if line.starts_with("connect-hub ") => {
@@ -968,19 +961,6 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 }
                 line if line.starts_with("remove-hub-device ") => {
                     Action::RemoveHubDevice(line["remove-hub-device ".len()..].to_owned())
-                }
-                line if line.starts_with("hub-history ") => {
-                    let Some((first, through)) = line["hub-history ".len()..].split_once(' ')
-                    else {
-                        continue;
-                    };
-                    let (Some(first), Some(through)) = (
-                        crate::hub::history::parse_date(first),
-                        crate::hub::history::parse_date(through),
-                    ) else {
-                        continue;
-                    };
-                    Action::HubHistory(first, through)
                 }
                 line if line.starts_with("hub-codex-label ") => {
                     let Ok(label) = serde_json::from_str(&line["hub-codex-label ".len()..]) else {
@@ -1232,15 +1212,6 @@ enum BenchmarkEvent {
         ids: Vec<u64>,
         status: &'static str,
         error: bool,
-    },
-    HubHistory {
-        from: NaiveDate,
-        through: NaiveDate,
-        total: Option<crate::hub::history::RangeTotal>,
-    },
-    HubProjects {
-        range: crate::hub_client::ProjectRange,
-        result: Option<serde_json::Value>,
     },
     HubSessions {
         range: crate::hub_client::NamedRange,
@@ -1904,7 +1875,6 @@ enum Page {
     Limits,
     Leaderboard,
     ProviderStatus,
-    Plugins,
     Subscriptions,
     TopUps,
     Dashboard,
@@ -2536,6 +2506,19 @@ impl SessionView {
 }
 
 /// What the costs in the Subscriptions section were worked out from.
+/// The window is higher than this when it has the footer.
+const FOOTER_FROM: f32 = 280.0;
+
+impl Page {
+    /// The window is higher than this when it shows more of a page than the total.
+    fn shown_from(self) -> f32 {
+        match self {
+            Self::Tools | Self::Models | Self::Projects | Self::Devices | Self::Sessions => 200.0,
+            _ => 240.0,
+        }
+    }
+}
+
 #[derive(PartialEq)]
 struct HomeBillingKey {
     usage: u64,
@@ -3114,7 +3097,7 @@ impl TrayApp {
         );
         let month = fresh
             .covers(Period::Month)
-            .then(|| usage.selected_range(Period::Month).1.pricing)
+            .then(|| self.all_usage().for_period(Period::Month).pricing)
             .flatten();
         let year =
             dashboard::verified_lifetime_overview(usage, fresh, self.lifetime_overview.as_deref())
@@ -3987,12 +3970,18 @@ impl TrayApp {
                 } else {
                     (dashboard_window::DeviceUsage::default(), None)
                 };
+                // The most used model of all devices, counted together.
+                let model = self.dashboard_window.every_device().then(|| {
+                    let models = self.read_model_totals(Period::AllTime, ctx);
+                    usage_query::top_model(&models, &self.model_settings.aliases)
+                });
                 let summary = self.dashboard_window.prepare_scoped_summary(
                     &scope,
                     histories.clone(),
                     lifetime,
                     now,
                     &self.model_settings.aliases,
+                    model.flatten(),
                 );
                 let (own_usage, own_models) = self.dashboard_device_accounting(period, derived);
                 let (local, local_models) = if scope.local_usage() {
@@ -4211,7 +4200,7 @@ impl TrayApp {
                 share,
             }));
         let frame = if self.dashboard_window.showing_system() {
-            self.monitor_frame(device)
+            self.monitor_frame(device, ctx)
         } else {
             system_monitor::Frame::default()
         };
@@ -4228,7 +4217,7 @@ impl TrayApp {
     }
 
     /// The devices with what their sessions do, for the page of the monitor.
-    fn monitor_frame(&mut self, device: String) -> system_monitor::Frame {
+    fn monitor_frame(&mut self, device: String, ctx: &Context) -> system_monitor::Frame {
         let scope = self.dashboard_window.devices();
         let (now, tick) = (Utc::now(), Instant::now());
         let velocity = self.live_rate.velocity(tick, |model| model);
@@ -4256,7 +4245,15 @@ impl TrayApp {
             rate: rate.map(|(rate, _)| rate.value(unit)),
             models,
         };
-        system_monitor::Frame::new(own, &scope, &rates.peers)
+        let mut frame = system_monitor::Frame::new(own, &scope, &rates.peers);
+        let range = crate::projects::ProjectRange::Today;
+        if let Some(Ok(works)) = self.device_works(&scope, range, ctx) {
+            let today = Local::now().date_naive();
+            let work = self.device_desk.together(&works, None, range, today);
+            let sessions = work.report.home_sessions(usize::MAX);
+            frame.count_sessions(&sessions, now);
+        }
+        frame
     }
 
     /// What the other devices share of their sessions and projects.
@@ -4821,17 +4818,6 @@ impl TrayApp {
                 self.provider_status.icons = display_options::Options::of(ui.ctx()).tool_icons;
                 self.provider_status.page(ui);
             }
-            Page::Plugins => match self.plugins.page(ui) {
-                Some(PluginPageAction::Settings) => self.open_plugin_settings(ui.ctx()),
-                Some(PluginPageAction::Choose) => {
-                    if let Some(path) =
-                        desktop_plugins::choose_windows(frame_window(frame).unwrap_or_default())
-                    {
-                        self.plugins.review(path, ui.ctx());
-                    }
-                }
-                None => {}
-            },
             Page::Devices => {
                 self.devices_ui(ui);
             }
@@ -4871,12 +4857,6 @@ impl TrayApp {
             .shows(home::Section::Subscriptions)
             .then(|| self.home_billing_frame())
             .flatten();
-        if let Some(hub) = &self.hub {
-            let address = [("address", &hub.address as &dyn std::fmt::Display)];
-            let text = desktop_locale::fill(ui, "Hub address  {address}", &address);
-            ui.label(RichText::new(text).color(muted(ui)));
-        }
-
         let today = Local::now().date_naive();
         let data = UsageView::current(
             today,
@@ -6042,7 +6022,7 @@ impl eframe::App for TrayApp {
                 }
                 Action::DiscordSharing(enabled) => self.discord.fixture_sharing(enabled),
                 Action::Plugins => {
-                    self.set_page(Page::Plugins, ctx);
+                    self.open_plugin_settings(ctx);
                     self.set_visible(ctx, true);
                     self.report_plugins_after_draw = true;
                 }
@@ -6061,15 +6041,10 @@ impl eframe::App for TrayApp {
                 Action::Language(_) => {}
                 Action::PluginCommand(command)
                     if self.visible
-                        && if command.edits_settings() {
-                            self.page == Page::Settings && self.settings.is_plugins()
-                        } else {
-                            self.page == Page::Plugins
-                        } =>
+                        && self.page == Page::Settings
+                        && self.settings.is_plugins() =>
                 {
-                    if let Some(PluginPageAction::Settings) = self.plugins.command(command, ctx) {
-                        self.open_plugin_settings(ctx);
-                    }
+                    self.plugins.command(command);
                     self.report_plugins_after_draw = true;
                 }
                 Action::PluginCommand(_) => {}
@@ -6123,10 +6098,6 @@ impl eframe::App for TrayApp {
                 Action::DisconnectHub => self.hub_receiver.disconnect(),
                 Action::SavedHub(command) => self.hub_receiver.benchmark_profiles(command, ctx),
                 Action::RemoveHubDevice(device) => self.hub_receiver.remove_remote(device),
-                Action::HubHistory(first, through) => {
-                    self.hub_receiver.benchmark_history(first, through)
-                }
-                Action::HubProjects(range) => self.hub_receiver.benchmark_projects(range),
                 Action::HubSessions(selection) => {
                     self.hub_receiver.benchmark_sessions(selection);
                     self.set_page(Page::Sessions, ctx);
@@ -6368,9 +6339,6 @@ impl eframe::App for TrayApp {
             emit_benchmark(BenchmarkEvent::ProviderStatus {
                 status: self.provider_status.evidence(),
             });
-        }
-        if self.plugins.poll(ctx) {
-            self.report_plugins_after_draw = true;
         }
         let settings = self.hub_receiver.poll_with_models(
             ctx,
@@ -6706,18 +6674,25 @@ impl eframe::App for TrayApp {
                 self.title_bar(ui);
                 let view = self.shown_view();
                 let page = self.page;
-                self.workspace_navigation(ui, view);
+                // A short window keeps the total: the footer goes first, then what is below it.
+                let height = background_rect.height();
+                let settings = page == Page::Settings;
+                if settings || height > FOOTER_FROM {
+                    self.workspace_navigation(ui, view);
+                }
                 if self.page != page {
                     return;
                 }
                 if page == Page::Devices {
                     self.read_devices(ui.ctx());
                 }
-                if page != Page::Settings {
-                    self.invite_to_recap(ui);
+                if !settings {
+                    if height > FOOTER_FROM {
+                        self.invite_to_recap(ui);
+                    }
                     self.headline_ui(ui, view);
                     chrome::Chrome::end_handle(ui);
-                    if self.back_row(ui) {
+                    if height <= page.shown_from() || self.back_row(ui) {
                         return;
                     }
                 }

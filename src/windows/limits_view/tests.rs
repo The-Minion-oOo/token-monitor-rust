@@ -409,7 +409,7 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
     assert!(days.len() == 2 && days[0].ends_with(" · Expires 3d 0h"));
     assert!(days[1].ends_with(" · Expires 12d 0h"), "{days:?}");
     let shown = resets(Language::English, accounts[0].details(), Utc::now()).unwrap();
-    assert_eq!(shown.1, "Expires 3d 0h · 12d 0h");
+    assert_eq!(shown.1, "3d 0h · 12d 0h");
     assert!(asked.is_empty());
     // The countdowns are drawn again within a minute and nothing sooner.
     assert!(

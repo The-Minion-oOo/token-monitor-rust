@@ -220,6 +220,7 @@ impl HomeSession {
             live: Live {
                 state: activity.map_or(State::Idle, |activity| activity.state),
                 finished: activity.is_some_and(|activity| activity.finished),
+                context: activity.and_then(|activity| activity.context),
                 ..Live::default()
             },
             by_use: activity.is_none() && !cloud(&row.session),
@@ -758,10 +759,8 @@ impl HomeSessions {
                         None
                     } else {
                         let mut reading = transcript.live(now, known.as_ref()).ok();
-                        if let Some(reading) = &reading
-                            && reading.live.state != State::Idle
-                        {
-                            let written = reading.written_ms().filter(|at| *at <= now_ms);
+                        if let Some(reading) = &reading {
+                            let written = reading.written_ms.filter(|at| *at <= now_ms);
                             row.last_active_ms = row.last_active_ms.max(written);
                         }
                         if let Some(Reading { live, .. }) = &mut reading {
@@ -1593,8 +1592,8 @@ mod tests {
             let rows = home.update(&config, now, 5, &running, projects, || false);
             let row = &rows.unwrap().recorded[0];
             assert_eq!(row.state(now), expected, "{event} after {minutes} minutes");
-            let known = row.last_active_ms == Some(paused.timestamp_millis());
-            assert_eq!(known, expected == State::Idle);
+            // Its log says when it was active last, whatever it does now.
+            assert!(row.last_active_ms > Some(paused.timestamp_millis()));
         }
     }
 

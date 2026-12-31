@@ -129,8 +129,14 @@ impl Details<'_> {
 
     /// Returns a folder to remove.
     fn sources_ui(&self, ui: &mut Ui, look: Look) -> Option<PathBuf> {
-        let found = self.sources.iter().filter(|source| source.exists).count();
-        let checked = self.sources.len() + usize::from(self.in_wsl);
+        // A place where nothing was ever kept says little, unless it is the only one.
+        let shown = |source: &&ToolSource| source.exists || self.added.contains(&source.path);
+        let mut sources: Vec<_> = self.sources.iter().filter(shown).collect();
+        if sources.is_empty() && !self.in_wsl {
+            sources.extend(self.sources.first());
+        }
+        let found = sources.iter().filter(|source| source.exists).count();
+        let checked = sources.len() + usize::from(self.in_wsl);
         let found = found + usize::from(self.in_wsl);
         let summary = match (found, checked) {
             (0, 0) => phrase(ui, "Unknown").to_owned(),
@@ -143,7 +149,7 @@ impl Details<'_> {
         };
         text(ui, &summary, look.text, 10.0);
         let mut removed = None;
-        for source in self.sources {
+        for source in sources {
             let shown = friendly(&source.path, self.home);
             if !self.added.contains(&source.path) {
                 chip(ui, look, &shown, source.exists);

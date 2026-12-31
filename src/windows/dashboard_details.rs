@@ -6,7 +6,7 @@ use super::dashboard_drawer::{self as drawer, BarRow, DRAWER_COLUMNS, Drawer, He
 use super::dashboard_ribbon::{cache_hit, composition};
 use super::dashboard_work::{Data, Rows, badge, cost_text, entry_title};
 use super::device_work::{Device, device_mark};
-use super::sessions::{RowLive, model_text};
+use super::sessions::model_text;
 use super::{currency, detail_tokens, model_settings, session_settings};
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{self, rows, scaled};
@@ -361,7 +361,7 @@ fn live_facts(
 ) -> [(Text, Option<String>); 2] {
     let language = desktop_locale::language(ui);
     let item = rows.live(data, position);
-    let live = item.map(|item| RowLive::of(item, data.now));
+    let live = rows.row_live(data, position);
     let context = live.and_then(|live| live.context);
     let cache = live.and_then(|live| live.cache_minutes).map(|minutes| {
         let text = language.text(Text::DashboardCacheLeft);

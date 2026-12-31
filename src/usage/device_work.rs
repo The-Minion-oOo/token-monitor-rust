@@ -17,6 +17,7 @@ pub(crate) struct Activity {
     pub(crate) at: DateTime<chrono::Utc>,
     pub(crate) state: crate::session_activity::State,
     pub(crate) finished: bool,
+    pub(crate) context: Option<crate::session_activity::Context>,
 }
 
 fn remote_activity(row: &Value, session: &Session) -> Option<Activity> {
@@ -39,6 +40,10 @@ fn remote_activity(row: &Value, session: &Session) -> Option<Activity> {
         at,
         state,
         finished: ended == Some(true),
+        context: row["contextTokens"]
+            .as_u64()
+            .zip(row["contextWindow"].as_u64())
+            .and_then(|(tokens, window)| crate::session_activity::Context::new(tokens, window)),
     })
 }
 
@@ -332,10 +337,12 @@ mod tests {
         let session = read_session("fixture-device", &row).unwrap();
         assert!(remote_activity(&row, &session).is_none());
         row["turnEnded"] = false.into();
-        assert_eq!(
-            remote_activity(&row, &session).unwrap().state,
-            crate::session_activity::State::Running
-        );
+        row["contextTokens"] = 50.into();
+        assert!(remote_activity(&row, &session).unwrap().context.is_none());
+        row["contextWindow"] = 200.into();
+        let running = remote_activity(&row, &session).unwrap();
+        assert_eq!(running.state, crate::session_activity::State::Running);
+        assert_eq!(running.context.unwrap().percent_left(), 75);
         row["waitingForInput"] = true.into();
         assert_eq!(
             remote_activity(&row, &session).unwrap().state,

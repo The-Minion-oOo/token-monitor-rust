@@ -5,7 +5,7 @@
 //! add up are unavailable instead of estimated.
 
 use super::hub_receiver::AGE_REFRESH;
-use super::{Period, TrayApp};
+use super::{Period, TrayApp, model_settings};
 use crate::desktop_plugins::Plugin;
 use crate::hub::history::dashboard::DeviceHistories;
 use crate::usage::{ModelReport, ModelTotal, Tokens};
@@ -64,6 +64,23 @@ impl Inputs {
     }
 }
 
+/// The model with the most tokens, under the name that the views show.
+pub(super) fn top_model(answer: &Answer, aliases: &model_settings::Aliases) -> Option<String> {
+    let Answer::Ready(models) = answer else {
+        return None;
+    };
+    let mut tokens = BTreeMap::<&str, u64>::new();
+    for model in models.iter().filter(|model| !model.name.is_empty()) {
+        let sum = tokens
+            .entry(model_settings::label(aliases, &model.name))
+            .or_default();
+        *sum = sum.saturating_add(model.tokens);
+    }
+    // The first name wins between equal ones.
+    let top = tokens.into_iter().rev().max_by_key(|&(_, tokens)| tokens)?;
+    Some(top.0.to_owned())
+}
+
 /// The last answer with what it was read from.
 #[derive(Default)]
 pub(super) struct Kept(Option<(Inputs, Answer)>);
@@ -77,7 +94,7 @@ impl TrayApp {
         self.read_model_totals(period, ctx)
     }
 
-    fn read_model_totals(&mut self, period: Period, ctx: &Context) -> Answer {
+    pub(super) fn read_model_totals(&mut self, period: Period, ctx: &Context) -> Answer {
         let scope = self.dashboard_window.device_scope();
         let now = Utc::now();
         let mut until = now + AGE_REFRESH;

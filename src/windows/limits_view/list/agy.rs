@@ -39,7 +39,7 @@ impl List {
                         ui,
                         account_label(ui.ctx(), email),
                     ));
-                    rows::row_end(ui, 120.0, |ui| in_use(ui));
+                    rows::row_end(ui, 120.0, in_use);
                 });
             }
             for (index, own) in saved.iter().enumerate() {

@@ -656,6 +656,14 @@ pub(super) fn codex_plan(name: &str) -> Option<String> {
     })
 }
 
+/// Credits with two decimals. Other texts stay as they are.
+pub(super) fn credits_text(credits: &str) -> String {
+    match credits.parse::<f64>() {
+        Ok(credits) if credits.is_finite() => format!("{credits:.2}"),
+        _ => credits.to_owned(),
+    }
+}
+
 /// A percentage with the word that says which way it counts, or an amount.
 pub(super) fn reading(language: Language, window: &Window, show_used: bool) -> String {
     let value = window.value(language, show_used);

@@ -17,7 +17,7 @@ use super::{
     appearance::{Glass, Palette, TextSize},
     currency, dispatch,
     display_options::Options,
-    limit_readings::{self, Provider, Quota},
+    limit_readings::{Provider, Quota},
     limit_settings::{self, QuotaHistory},
     profile_json, session_settings,
     surface::{Display, Rect, displays},
@@ -777,21 +777,6 @@ impl Dock {
         }
         if self.unavailable {
             ui.label(phrase(ui, "Could not open the Edge Dock window."));
-        }
-        if self.enabled() {
-            card(ui, "Codex quota", |ui| {
-                let quota = limit_readings::find(quotas, Provider::CODEX);
-                let mut windows = quota.into_iter().flat_map(Quota::account).peekable();
-                if windows.peek().is_none() {
-                    ui.label(phrase(ui, "No recent quota reading."));
-                }
-                for window in windows {
-                    ui.label(window.brief(language(ui), limit_settings::show_used(ui.ctx())));
-                }
-                if quota.is_some_and(|quota| quota.stale) {
-                    ui.label(phrase(ui, "Stale"));
-                }
-            });
         }
         self.wants() != wanted
     }

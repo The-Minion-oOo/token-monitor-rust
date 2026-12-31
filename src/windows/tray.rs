@@ -12,7 +12,9 @@ use super::{
 };
 use crate::desktop_locale::{Language, Text, language_of, phrase};
 use crate::desktop_look::marks;
-use crate::desktop_look::rows::{self, card, choices, hero, note, surface, switch_row};
+use crate::desktop_look::rows::{
+    self, card, choices, hero, note, surface, switch_row, undo_switch,
+};
 use crate::edge_geometry::Edge;
 use crate::usage::Tool;
 use chrono::Utc;
@@ -483,7 +485,7 @@ impl Settings {
                 ui,
                 "The tray icon is small, so one to three items work best.",
             );
-            switch_row(ui, BADGE, &mut next.badge);
+            undo_switch(ui, BADGE, &mut next.badge, Layout::NEW.badge);
             rows::rule(ui);
             note(ui, "Tooltip and menu");
             let periods = PERIODS.map(|period| (period, period_name(period)));
@@ -537,7 +539,8 @@ impl Settings {
                 });
             }
             let mut badge = self.saved.badge;
-            if switch_row(ui, BADGE, &mut badge) {
+            undo_switch(ui, BADGE, &mut badge, Layout::NEW.badge);
+            if badge != self.saved.badge {
                 self.save(Layout {
                     badge,
                     ..self.saved

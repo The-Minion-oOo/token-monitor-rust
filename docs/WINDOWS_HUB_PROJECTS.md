@@ -23,7 +23,7 @@ I sent the same project reports to the Rust and Javis v0.108.0 Node Hubs and con
 | The second device disables project sharing | 100 | | Partial |
 | Remove the second device | 100 | | Complete |
 
-I verified that the unpublished page set was unavailable, the old revision was rejected after replacement, and a wrong Hub secret returned `401`. I added a local 350-token fixture and checked that the device response included its usage with no project name or workspace path. The Rust tests also check the digest, the page lease, and the upload baseline after sharing is disabled. [Windows replay script](../benchmarks/windows_hub_projects.py) · [Raw results](../benchmarks/windows_hub_projects_results.json)
+I verified that the unpublished page set was unavailable, the old revision was rejected after replacement, and a wrong Hub secret returned `401`. I added a local 350-token fixture and checked that the device response included its usage with no project name or workspace path. The Rust tests also check the digest, the page lease, and the upload baseline after sharing is disabled. The panel that this replay used is gone, because the Projects views show the same. [Raw results](../benchmarks/windows_hub_projects_results.json)
 
 ## Windows usage regression
 

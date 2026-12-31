@@ -37,8 +37,6 @@ struct Others {
 /// What a total of several devices has beside its tools.
 #[derive(Clone, Copy)]
 pub(super) struct Shared {
-    /// All devices, with this computer.
-    pub(super) devices: usize,
     /// The ones that didn't report this range.
     pub(super) missing: usize,
     /// The tokens of tools that this version doesn't know.
@@ -372,7 +370,6 @@ impl AllDevices {
             totals: Some(totals),
             pricing,
             shared: Some(Shared {
-                devices: self.count(),
                 missing: others.missing,
                 rest: others.usage.unsorted.rest.tokens.total(),
             }),
@@ -562,6 +559,7 @@ impl TrayApp {
         self.all_devices.hub = self.hub.is_some() || self.hub_receiver.in_use();
         let usage = (self.usage_revision, Local::now().date_naive());
         if self.all_devices.sync(feed, days, usage, Utc::now()) {
+            self.home_billing = None;
             self.invalidate_surfaces();
             ctx.request_repaint();
         }

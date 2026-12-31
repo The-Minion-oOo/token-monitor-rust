@@ -244,9 +244,25 @@ fn rows(ui: &Ui, account: &Account, options: Options, now: DateTime<Utc>) -> Vec
         windows.retain(|window| !window.extra);
         windows.truncate(2);
     }
-    let rows = windows.iter();
-    rows.map(|window| Row::new(ui, window, options.dashboard, now))
-        .collect()
+    let rows = windows.iter().map(|window| {
+        let mut row = Row::new(ui, window, options.dashboard, now);
+        let period = match window.kind {
+            Kind::Session => "Session",
+            Kind::Daily => "Daily",
+            Kind::Weekly => "Weekly",
+            _ => return row,
+        };
+        // A model's own window says its period beside the general one, as "Fable Weekly".
+        if window.shown.is_some()
+            && windows.iter().filter(|own| own.kind == window.kind).count() > 1
+        {
+            let name = format!("{} {}", row.name, phrase(ui, period));
+            row.spoken = row.spoken.replacen(&row.name, &name, 1);
+            row.name = name;
+        }
+        row
+    });
+    rows.collect()
 }
 
 /// Readings are bare percentages, so the heading says which way they count.

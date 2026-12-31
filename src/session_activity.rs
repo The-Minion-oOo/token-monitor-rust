@@ -116,6 +116,8 @@ pub(crate) struct Live {
 #[derive(Clone, Debug)]
 pub(crate) struct Reading {
     stamp: (Option<std::time::SystemTime>, u64),
+    /// When the last line that says it was written, in milliseconds.
+    pub(crate) written_ms: Option<i64>,
     recheck_at: Option<DateTime<Utc>>,
     pub(crate) live: Live,
 }
@@ -460,14 +462,6 @@ pub(crate) fn complete_lines(bytes: &[u8], partial: bool) -> impl Iterator<Item 
 }
 
 #[cfg(desktop)]
-impl Reading {
-    /// When the log was written last, in milliseconds.
-    pub(crate) fn written_ms(&self) -> Option<i64> {
-        Some(DateTime::<Utc>::from(self.stamp.0?).timestamp_millis())
-    }
-}
-
-#[cfg(desktop)]
 pub(crate) fn read_live(
     file: File,
     tool: crate::usage::Tool,
@@ -481,6 +475,11 @@ pub(crate) fn read_live(
     }) {
         return Ok(reading.clone());
     }
+    let written_ms = file
+        .try_clone()
+        .ok()
+        .and_then(|file| last_time(file, stamp.1))
+        .or_else(|| Some(DateTime::<Utc>::from(stamp.0?).timestamp_millis()));
     let mut recheck_at = None;
     let live = match tool {
         crate::usage::Tool::Codex => {
@@ -519,6 +518,7 @@ pub(crate) fn read_live(
     };
     Ok(Reading {
         stamp,
+        written_ms,
         recheck_at,
         live,
     })

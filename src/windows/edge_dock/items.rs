@@ -790,11 +790,17 @@ impl Item {
                         let details = quota.accounts.first();
                         let credits = details.and_then(|account| account.credits.clone());
                         rows.extend(credits.map(|credits| Line {
-                            value: credits,
+                            value: limit_readings::credits_text(&credits),
                             ..language.phrase("Credits").to_owned().into()
                         }));
                         let resets = limits_view::resets(language, details, now);
-                        rows.extend(resets.map(|(count, ends)| Line::caption(count, ends)));
+                        rows.extend(resets.map(|(count, ends)| {
+                            let ends = match ends.as_str() {
+                                "" => ends,
+                                ends => language.fill("Expires {value}", &[("value", &ends)]),
+                            };
+                            Line::caption(count, ends)
+                        }));
                         rows
                     };
                     let in_use = |quota: &Quota| {
@@ -824,7 +830,8 @@ impl Item {
                 } else {
                     let mut known = facts.details.accounts.iter();
                     let known = known.find(|account| account.entry().id == provider.entry().id);
-                    let status = known.map_or("", |own| limits_view::status_text(own.status));
+                    let status =
+                        known.map_or("Unavailable", |own| limits_view::status_text(own.status));
                     cell.note = language.phrase(status).into();
                     let empty = if provider == Provider::CODEX {
                         "No recent local quota reading"

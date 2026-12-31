@@ -128,7 +128,11 @@ impl Summary {
                 name.size().x + 14.0
             })
             .fold(92.0, f32::max);
-        let columns = (ui.available_width() / widest).floor().clamp(1.0, 8.0) as usize;
+        // The Dashboard window keeps them in one row, where a long name ends in dots.
+        let columns = match ui.available_width() {
+            width if width >= 640.0 => 8,
+            width => (width / widest).floor().clamp(1.0, 8.0) as usize,
+        };
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 10.0);
         for rows in rows.chunks(columns) {
             ui.columns(columns, |cells| {

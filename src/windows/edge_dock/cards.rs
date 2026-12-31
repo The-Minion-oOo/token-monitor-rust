@@ -664,7 +664,7 @@ pub(super) fn cache(facts: &Facts<'_>, read: Tokens, rate: &str) -> Vec<Line> {
         let text = language.phrase(name).to_owned();
         rows.push(Line {
             kind: Kind::Reading,
-            value: facts.compact.count(count),
+            value: facts.compact.steady_count(count),
             // The dot of the hits has the color of the bar.
             gauge: (name == "Hit").then_some((100, None)),
             ..text.into()

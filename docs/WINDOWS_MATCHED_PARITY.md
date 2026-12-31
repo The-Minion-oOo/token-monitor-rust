@@ -178,7 +178,7 @@ Local project estimates use workspace data from the source logs. Cross-device pr
 
 ### Cross-device project groups
 
-Two generated device reports spelled Café with different case and Unicode forms. The Javis renderer and the Rust receiver grouped them under **Café** with 100 tokens, $0.40 in estimated cost, and 40 unpriced tokens. The Rust receiver returned the same rows from the Rust and Javis Hubs. The local Windows project stayed private in the same replay. [Hub replay](../benchmarks/windows_hub_projects.py)
+Two generated device reports spelled Café with different case and Unicode forms. The Javis renderer and the Rust receiver grouped them under **Café** with 100 tokens, $0.40 in estimated cost, and 40 unpriced tokens. The Rust receiver returned the same rows from the Rust and Javis Hubs. The local Windows project stayed private in the same replay. [Hub replay](WINDOWS_HUB_PROJECTS.md)
 
 ## Large Windows replay
 
@@ -1783,20 +1783,20 @@ Device icons and a Hub build check came after this comparison. Rust checks the b
 
 ## Windows Plugins settings
 
-Open **Settings → Plugins** to install, pause, filter, and configure plugins. I compared the installed list, the empty list, and the Quota alerts panel with the Javis v0.108.0 source.
+Open **Settings → Plugins** to turn plugins on, pause them, and configure them. I compared the list and the Quota alerts panel with the Javis v0.108.0 source.
 
 | Item | Rust | Javis v0.108.0 |
 | --- | --- | --- |
-| Install from file | Shows the icon, author, version, and purpose of any package. Installs the reviewed packages of Quota alerts, Model Intelligence, and OpenAI API Credits | Accepts any valid package after you trust it |
-| Package code | Never runs. Rust has its own version of these three | Runs in the app |
+| Adding a plugin | Quota alerts, Model Intelligence, and OpenAI API Credits are built in, each with a switch that is off at first | Installs a package from its catalog or a file after you trust it |
+| Code of a plugin | Part of the app | Comes with the package and runs in the app |
 | Quota alerts delivery | Windows notifications for every provider, also in the background, off until you turn them on | Desktop notifications, with a background switch |
-| Uninstall | Keeps the preferences and alert history unless you clear **Keep saved plugin data** | Also offers to keep placements |
+| Removing a plugin | The switch keeps its choices and files. **Delete saved data** removes them | Uninstall, with a choice to keep the data and placements |
 
-The Discover catalog, custom sources, automatic updates, folder import, plugin diagnostics, and version rollback are open in Rust. [Plugin compatibility](PLUGIN_COMPATIBILITY.md)
+The Discover catalog, custom sources, automatic updates, folder import, plugin diagnostics, and version rollback are left out in Rust. [Plugin compatibility](PLUGIN_COMPATIBILITY.md)
 
 ### Model Intelligence
 
-I installed the same package, Model Intelligence 0.1.0, in both apps from a file. Javis ran v0.114.0. Its code runs inside the app, so Javis asks whether you trust it. Rust draws the page itself and asks what the page may do: look for newer scores online, and use your totals by model. Both stay off until you agree.
+For this comparison I installed the same package, Model Intelligence 0.1.0, in both apps from a file. The plugin is built into Rust now, with the same page. Javis ran v0.114.0. Its code runs inside the app, so Javis asks whether you trust it. Rust draws the page itself and asks what the page may do: look for newer scores online, and use your totals by model. Both stay off until you agree.
 
 ![Rust and Javis v0.114.0 side by side: the question before Model Intelligence is enabled.](assets/windows-matched/model-intelligence-questions.jpg)
 
@@ -1812,7 +1812,7 @@ These parts are still different:
 
 ## Windows main window header and footer
 
-Every local view now has the same header, with the title mark, the date tabs, the total, and its cost. A test compares the number with the view's own total. Pages without a date range show the total for the range chosen last. **Plugins** and sessions read from a Hub keep the plain title row, because the local total does not describe them.
+Every local view now has the same header, with the title mark, the date tabs, the total, and its cost. A test compares the number with the view's own total. Pages without a date range show the total for the range chosen last. Sessions read from a Hub keep the plain title row, because the local total does not describe them.
 
 I compared both apps in Light and Dark at 480 × 900 with the same generated usage. Javis ran v0.109.0. Both windows had an opaque background.
 
@@ -1980,7 +1980,7 @@ These parts are still different:
 - Main follows the Javis order. Rust has an extra **Overview** and keeps a separate page for top-ups.
 - General has no automatic download of updates.
 - **Import** is a separate section at the end, because Javis has nothing like it. The provider status choices are in **Main → Status**, as in Javis. The window also has a maximize button.
-- Multi-device Sync lists every device without a disclosure. An empty **Device ID** gives a random ID in Rust and the computer name in Javis. **Share local usage with this Hub** and **Address** are only in Rust.
+- Multi-device Sync lists every device without a disclosure. An empty **Device ID** gives a random ID in Rust and the computer name in Javis. **Share local usage with this Hub** and **Address** are only in Rust. The rest of the page follows Javis: the type of the Hub shows by itself, a host has the address first, and rare choices are under **Additional sync**.
 - Plugins has no **Discover** tab or **Build a plugin** guide, and a plugin’s settings open without the tabs above them.
 
 Settings text follows the chosen language. I reused the Javis wording in all seven languages where the text is the same, and wrote the rest. Home, Sessions, the Codex accounts, the Edge Dock, the tray menu and its hover text follow the language too. Tests draw the sections in every language at the largest text size inside a 340-point window. They leave out Tray, shortcuts, exports, and hosting a Hub, so I checked those in Japanese and Spanish captures.

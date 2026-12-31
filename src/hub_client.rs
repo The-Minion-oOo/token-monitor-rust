@@ -1,8 +1,7 @@
 use crate::hub::DeviceSummary;
 pub(crate) use crate::hub::fixed_ranges::read::{NamedRange, SessionReport};
-use crate::hub::history::{RangeHistory, dashboard::DeviceHistories};
+use crate::hub::history::dashboard::DeviceHistories;
 use crate::hub::limits::SharedLimits;
-use crate::hub::projects::ProjectReport;
 use crate::hub::subscriptions::Exchange;
 pub(crate) use crate::hub_endpoint::Endpoint;
 use crate::hub_endpoint::read_json;
@@ -26,14 +25,11 @@ const IDLE_WAIT: Duration = Duration::from_secs(75);
 const RETRY_START: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(15);
 const MAX_FRAME: usize = 32 * 1024 * 1024;
-const MAX_HISTORY: usize = 24 * 1024 * 1024;
-const PROJECT_WAIT: Duration = Duration::from_secs(45);
 
 pub(crate) mod names;
 mod offer;
 pub(crate) use offer::{Offer, PriorDays, SessionSource, Sessions};
 mod projects;
-pub(crate) use projects::ProjectRange;
 mod sender;
 pub(crate) use sender::UploadStatus;
 mod sessions;
@@ -174,7 +170,6 @@ impl Snapshot {
     }
 }
 
-pub(crate) type HistoryReply = (Arc<str>, Result<RangeHistory, &'static str>);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DeviceHistoryKey {
     revision: Arc<str>,
@@ -182,17 +177,12 @@ pub(crate) struct DeviceHistoryKey {
     calendar: u64,
 }
 pub(crate) type DeviceHistoryReply = (DeviceHistoryKey, Result<Arc<DeviceHistories>, &'static str>);
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ProjectRequest(pub u64, pub ProjectRange);
-pub(crate) type ProjectReply = (ProjectRequest, Result<ProjectReport, &'static str>);
 type Worker<Q, R> = (mpsc::Receiver<Q>, results::Sender<R>);
 
 struct ReadWorkers {
     build: Worker<u64, (u64, crate::hub_build::Build)>,
     refresh: Arc<Notify>,
-    history: Worker<Arc<str>, HistoryReply>,
     dashboard_history: Worker<DeviceHistoryKey, DeviceHistoryReply>,
-    projects: Worker<ProjectRequest, ProjectReply>,
     session_requests: watch::Receiver<Option<SessionRequest>>,
     session_replies: results::Sender<SessionReply>,
     subscriptions: mpsc::Receiver<Exchange>,
@@ -210,12 +200,8 @@ pub struct Connection {
     refresh: Arc<Notify>,
     removals: mpsc::Sender<String>,
     results: results::Receiver<Result<(), &'static str>>,
-    history_requests: mpsc::Sender<Arc<str>>,
-    history_replies: results::Receiver<HistoryReply>,
     dashboard_history_requests: mpsc::Sender<DeviceHistoryKey>,
     dashboard_history_replies: results::Receiver<DeviceHistoryReply>,
-    project_requests: mpsc::Sender<ProjectRequest>,
-    project_replies: results::Receiver<ProjectReply>,
     session_requests: watch::Sender<Option<SessionRequest>>,
     session_replies: results::Receiver<SessionReply>,
     settings_requests: mpsc::Sender<SettingsRequest>,
@@ -242,12 +228,8 @@ impl Connection {
         let (build_respond, build_replies) = results::channel();
         let (removals, commands) = mpsc::channel(1);
         let (reply, results) = results::channel();
-        let (history_requests, requested) = mpsc::channel(1);
-        let (respond, history_replies) = results::channel();
         let (dashboard_history_requests, dashboard_history_commands) = mpsc::channel(1);
         let (dashboard_history_respond, dashboard_history_replies) = results::channel();
-        let (project_requests, project_commands) = mpsc::channel(1);
-        let (project_respond, project_replies) = results::channel();
         let (session_requests, session_commands) = watch::channel(None);
         let (session_respond, session_replies) = results::channel();
         let (settings_requests, setting_commands) = mpsc::channel(1);
@@ -269,9 +251,7 @@ impl Connection {
                     let reads = ReadWorkers {
                         build: (build_commands, build_respond),
                         refresh: refreshed,
-                        history: (requested, respond),
                         dashboard_history: (dashboard_history_commands, dashboard_history_respond),
-                        projects: (project_commands, project_respond),
                         session_requests: session_commands,
                         session_replies: session_respond,
                         subscriptions: exchanges,
@@ -289,12 +269,8 @@ impl Connection {
             refresh,
             removals,
             results,
-            history_requests,
-            history_replies,
             dashboard_history_requests,
             dashboard_history_replies,
-            project_requests,
-            project_replies,
             session_requests,
             session_replies,
             settings_requests,
@@ -333,28 +309,12 @@ impl Connection {
         self.results.try_recv().ok()
     }
 
-    pub(crate) fn fetch_history(&self, revision: Arc<str>) -> bool {
-        self.history_requests.try_send(revision).is_ok()
-    }
-
-    pub(crate) fn history_reply(&self) -> Option<HistoryReply> {
-        self.history_replies.try_recv().ok()
-    }
-
     pub(crate) fn fetch_dashboard_history(&self, key: DeviceHistoryKey) -> bool {
         self.dashboard_history_requests.try_send(key).is_ok()
     }
 
     pub(crate) fn dashboard_history_reply(&self) -> Option<DeviceHistoryReply> {
         self.dashboard_history_replies.try_recv().ok()
-    }
-
-    pub(crate) fn fetch_projects(&self, request: ProjectRequest) -> bool {
-        self.project_requests.try_send(request).is_ok()
-    }
-
-    pub(crate) fn project_reply(&self) -> Option<ProjectReply> {
-        self.project_replies.try_recv().ok()
     }
 
     pub(crate) fn request_sessions(&self, request: Option<SessionRequest>) {
@@ -507,18 +467,9 @@ async fn run(
         _ = receive_reports(reads.build, &wake, async |epoch| {
             (epoch, check_build(&client, &settings).await.unwrap_or_else(crate::hub_build::Build::unavailable))
         }) => (),
-        _ = receive_reports(reads.history, &wake, async |revision| {
-            let result = get_json(&client, &settings, settings.resource(&["history"]), MAX_HISTORY).await;
-            (revision, result)
-        }) => (),
         _ = receive_reports(reads.dashboard_history, &wake, async |key: DeviceHistoryKey| {
             let result = dashboard_history(&client, &settings, &key).await;
             (key, result)
-        }) => (),
-        _ = receive_reports(reads.projects, &wake, async |request: ProjectRequest| {
-            let result = tokio::time::timeout(PROJECT_WAIT, projects::load(&client, &settings, request.1))
-                .await.unwrap_or(Err("The Hub project request timed out."));
-            (request, result)
         }) => (),
         _ = sessions::receive(&client, &settings, reads.session_requests, reads.session_replies, &wake) => (),
         _ = subscriptions::run(&client, &settings, reads.subscriptions, &wake) => (),
@@ -1044,7 +995,7 @@ mod tests {
             "data: \"stats\":{\"devices\":[],\"periods\":{}}}\r\n\r\n",
             ": heartbeat\n\n",
             "event: stats\r",
-            "data: {\"type\":\"stats\",\"stats\":{\"devices\":[{\"deviceId\":\"one\",\"hostname\":\"Puṇe\"}],",
+            "data: {\"type\":\"stats\",\"stats\":{\"devices\":[{\"deviceId\":\"Puṇe\"}],",
             "\"periods\":{\"today\":{\"totalTokens\":0}}}}\r\r",
         );
         let mut snapshots = Vec::new();

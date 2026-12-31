@@ -677,7 +677,7 @@ mod tests {
             .iter()
             .map(|device| device.name.as_str())
             .collect();
-        assert_eq!(names, ["Studio", "This one", "Travel laptop"]);
+        assert_eq!(names, ["studio", "This one", "laptop"]);
         let tools = &view.rows[0].tools;
         let shown: Vec<_> = tools.iter().map(|tool| (&*tool.id, tool.tokens)).collect();
         assert_eq!(shown, [("codex", 900), ("newtool", 200), ("", 100)]);
@@ -709,7 +709,7 @@ mod tests {
         // The laptop reported nothing for today, so it has no row.
         let shown = texts(&view, 4);
         let wanted = [
-            "DEVICES", "81%", "Studio", "1.2K", "19%", "This one", "YOU", "290",
+            "DEVICES", "81%", "studio", "1.2K", "19%", "This one", "YOU", "290",
         ];
         assert_eq!(shown.len(), wanted.len(), "{shown:?}");
         for text in wanted {
@@ -724,7 +724,7 @@ mod tests {
         let rows = std::mem::take(&mut view.rows);
         view.set(rows);
         let order: Vec<_> = view.rows.iter().map(|row| row.name.clone()).collect();
-        assert_eq!(order, ["This one", "Studio", "Travel laptop"]);
+        assert_eq!(order, ["This one", "studio", "laptop"]);
         // While the Hub reconnects, its devices stay with a dash, and no share is known.
         let mut waiting = self::view();
         for peer in waiting.rows.iter_mut().filter(|row| !row.local()) {
@@ -736,17 +736,7 @@ mod tests {
         let mut shown = texts(&waiting, 4);
         shown.sort();
         let wanted = [
-            "290",
-            "DEVICES",
-            "Studio",
-            "This one",
-            "Travel laptop",
-            "YOU",
-            "—",
-            "—",
-            "—",
-            "—",
-            "—",
+            "290", "DEVICES", "This one", "YOU", "laptop", "studio", "—", "—", "—", "—", "—",
         ];
         assert_eq!(shown, wanted);
         // A share says nothing about one device.

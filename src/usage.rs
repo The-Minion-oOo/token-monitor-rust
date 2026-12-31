@@ -375,7 +375,7 @@ fn read_usage(
                     projects: BTreeSet::new(),
                     local_cost: SessionCost::default(),
                     native_total: None,
-                    recorded_calls: (projects.is_some() && tool.is_core()).then_some(0),
+                    recorded_calls: projects.is_some().then_some(0),
                     metadata: time.map(SessionTime::metadata).unwrap_or_default(),
                 }
             });

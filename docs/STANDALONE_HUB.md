@@ -12,7 +12,7 @@ Set `TOKEN_MONITOR_RUST_HUB_SECRET` in the environment before starting. Use at l
 
 On Linux, run `./target/release/token-monitor-hub --state-dir ./hub-data`. On Windows, run `target\release\token-monitor-hub.exe --state-dir .\hub-data` from PowerShell. The default listen address is `127.0.0.1:17324`. Use `--bind <IPv4:port>` with a private LAN or Tailscale IPv4 address when another device needs access.
 
-In the Windows app, save the address and secret under **Settings → Multi-device Sync**. The Hub is ready to connect before any device uploads usage. Turn on **Share local usage with this Hub** to send the first observation. [Saved Hubs](WINDOWS_SAVED_HUBS.md)
+In the Windows app, save the address and secret under **Settings → Multi-device Sync**. The Hub is ready to connect before any device uploads usage. **Share local usage with this Hub** in the same form is on, so the first upload follows by itself. [Saved Hubs](WINDOWS_SAVED_HUBS.md)
 
 Use the same state directory and secret after a restart to keep shared settings, subscriptions, title consent, and the device records that accompany completed range pages. Other producer snapshots, incomplete pages, and upload baselines are rebuilt as devices report again. Title sharing starts off and requires `--session-titles` on the Hub and consent on the producer. [Producer uploads](WINDOWS_HUB_UPLOADS.md)
 

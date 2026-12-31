@@ -1,4 +1,4 @@
-"""Replay native plugin placement using public, pinned Javis packages."""
+"""Replay the settings of Quota alerts, and read public, pinned Javis packages."""
 
 import argparse
 import base64
@@ -51,103 +51,46 @@ def manifest_replay(tool, root, reference):
     return {'manifest_packages_verified': verified}
 
 
-def replay(exe, scanner, root, reference):
+def replay(exe, scanner, root):
     directory, env, _, _ = isolated_usage_profile(root)
-    stock = package(reference / FIXTURES['quota-alerts'][0])
-    credits = package(reference / FIXTURES['openai-api-credit'][0])
-    foreign = package(reference / FIXTURES['trusted-fixture'][0])
-    modified = {**stock, 'files': {**stock['files']}}
-    code = base64.b64decode(modified['files']['backend.cjs']) + b'\n'
-    modified['files']['backend.cjs'] = base64.b64encode(code).decode('ascii')
-    selection = directory / 'plugin-review.tmplugin'
     settings = directory / 'plugins-fixture.json'
-
-    def write_package(value):
-        selection.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
 
     def observe(wait, **fields):
         return wait(event='plugins', status=fields)['status']
-
-    def add(command, wait, preferences):
-        write_package(stock)
-        command('plugin-review')
-        observe(wait, package='quota-alerts', pending=False, reviewError=False,
-                supported=True, **FIXTURES['quota-alerts'][1])
-        command('plugin-add')
-        observe(wait, installed=True, settingsMounted=False, preferences=preferences)
-        command('plugin-settings')
-        observe(wait, installed=True, settingsMounted=True, preferences=preferences)
 
     defaults = {'threshold': 10, 'lowQuota': False, 'recovery': False}
     changed = {'threshold': 22, 'lowQuota': True, 'recovery': True}
     with running(exe, None, env, root / 'plugin.log', scanner=scanner) as (command, wait):
         command('plugins')
-        observe(wait, installed=False, settingsMounted=False)
-        add(command, wait, defaults)
+        observe(wait, enabled=False, settingsMounted=True, dashboardPages=[], preferences=defaults)
+        command('plugin-settings')
+        observe(wait, enabled=False, settingsMounted=True)
+        assert not settings.exists()
         command('plugin-threshold 22')
-        observe(wait, settingsMounted=True, preferences={'threshold': 22})
+        observe(wait, enabled=False, preferences={'threshold': 22})
         command('plugin-threshold 100')
-        observe(wait, settingsMounted=True, settingsError=True, preferences={'threshold': 22})
+        observe(wait, settingsError=True, preferences={'threshold': 22})
         command('plugin-low-on')
         observe(wait, settingsError=False, preferences={'threshold': 22, 'lowQuota': True})
         command('plugin-recovery-on')
         observe(wait, settingsError=False, preferences=changed)
-        command('plugins')
-        observe(wait, installed=True, settingsMounted=False)
-        command('plugin-remove')
-        removed = observe(wait, installed=False, settingsMounted=False, preferences=changed)
-        saved = settings.read_bytes()
-        write_package(modified)
-        command('plugin-review')
-        observe(wait, package='quota-alerts', supported=False, pending=False, installed=False)
-        command('plugin-add')
-        observe(wait, supported=False, installed=False, settingsMounted=False, preferences=changed)
+        command('plugin-enable')
+        observe(wait, enabled=True, preferences=changed)
 
-        write_package(credits)
-        command('plugin-review')
-        observe(wait, package='openai-api-credit', packageVersion='0.1.0', supported=True,
-                installed=False, pending=False, **FIXTURES['openai-api-credit'][1])
-        command('plugin-settings')
-        observe(wait, package='openai-api-credit', installed=False, settingsMounted=False,
-                revision=removed['revision'])
-
-        write_package(foreign)
-        command('plugin-review')
-        observe(wait, package='trusted-fixture', supported=False, pending=False,
-                settingsMounted=False, **FIXTURES['trusted-fixture'][1])
-        command('plugin-add')
-        observe(wait, package='trusted-fixture', supported=False, installed=False,
-                settingsMounted=False, revision=removed['revision'])
-        assert settings.read_bytes() == saved
-        selection.write_text('{broken', encoding='utf-8')
-        command('plugin-review')
-        failed = observe(wait, package=None, supported=False, pending=False,
-                         reviewError=True, installed=False)
-        assert failed['contentDigest'] is None and failed['limitsModules'] is None
-        add(command, wait, changed)
-
-    selection.unlink()
     with running(exe, None, env, root / 'restart.log', scanner=scanner) as (command, wait):
         command('plugins')
-        observe(wait, installed=True, settingsMounted=False, preferences=changed)
-        command('plugin-settings')
-        observe(wait, installed=True, settingsMounted=True, preferences=changed)
-        command('plugins')
-        observe(wait, installed=True, settingsMounted=False)
-        write_package(credits)
-        command('plugin-review')
-        observe(wait, package='openai-api-credit', pending=False, supported=True,
-                installed=True, settingsMounted=False, preferences=changed)
-        command('plugin-remove')
-        observe(wait, installed=False, settingsMounted=False, preferences=changed)
+        observe(wait, enabled=True, settingsMounted=True, preferences=changed)
+        command('plugin-disable')
+        observe(wait, enabled=False, preferences=changed)
+        command('plugin-enable')
+        observe(wait, enabled=True, preferences=changed)
+        command('plugin-forget')
+        observe(wait, enabled=False, preferences=defaults)
         stored = json.loads(settings.read_text(encoding='utf-8'))
-        assert stored['quotaAlerts'] is None and stored['preferences'] == changed
-        add(command, wait, changed)
+        assert stored['quotaAlerts'] is None and stored['preferences'] == defaults
 
-    return {'settings_only_verified': True, 'credits_review_only': True,
-            'declared_placements_verified': True, 'review_only_preserved_settings': True,
-            'modified_package_rejected': True, 'failed_review_cleared': True,
-            'save_and_restart_verified': True, 'preferences_retained_after_remove': True}
+    return {'off_at_first': True, 'choices_kept_before_enabling': True,
+            'save_and_restart_verified': True, 'saved_data_deleted': True}
 
 
 def main():
@@ -156,19 +99,20 @@ def main():
     mode.add_argument('--exe', type=Path)
     mode.add_argument('--manifest-tool', type=Path)
     parser.add_argument('--scanner', type=Path)
-    parser.add_argument('--reference', type=Path, required=True)
+    parser.add_argument('--reference', type=Path)
     args = parser.parse_args()
     if not __debug__:
         parser.error('Run with Python assertions enabled')
-    reference = args.reference.resolve(strict=True)
+    if args.manifest_tool and not args.reference:
+        parser.error('The packages need --reference')
     with tempfile.TemporaryDirectory(prefix='token-monitor-plugin-views-') as temp:
         if args.manifest_tool:
             tool = args.manifest_tool.resolve(strict=True)
-            result = manifest_replay(tool, Path(temp), reference)
+            result = manifest_replay(tool, Path(temp), args.reference.resolve(strict=True))
         else:
             exe = args.exe.resolve(strict=True)
             scanner = args.scanner.resolve(strict=True) if args.scanner else None
-            result = replay(exe, scanner, Path(temp), reference)
+            result = replay(exe, scanner, Path(temp))
         print(json.dumps(result))
 
 

@@ -389,7 +389,7 @@ impl Account {
                 "Credits".into(),
                 None,
                 None,
-                Some(credits),
+                Some(limit_readings::credits_text(&credits)),
                 None,
             ));
         }
@@ -995,8 +995,19 @@ fn provider(ui: &mut Ui, own: &[Account], beside: Beside<'_>) -> Option<usize> {
             let rect = line(ui, 12.0);
             let small = font(ui, 9.0);
             let texts = [&count, &expiry].map(|text| (text.as_str(), &small, look.muted));
-            ends(ui, rect, 0.0, texts);
             let dates = reset_dates(language(ui), account.details(), now);
+            let mark = if dates.is_empty() { 0.0 } else { 14.0 };
+            ends(ui, rect.with_max_x(rect.right() - mark), 0.0, texts);
+            if mark > 0.0 {
+                let center = rect.right_center() - vec2(5.0, 0.0);
+                let icon = Rect::from_center_size(center, vec2(10.0, 10.0));
+                icons::paint(
+                    ui.painter(),
+                    icons::INFO,
+                    icon,
+                    look.muted.gamma_multiply(0.6),
+                );
+            }
             let id = ui.scope_id().with(("resets", index));
             let line = ui.interact(rect, id, Sense::hover());
             line.widget_info(|| {
@@ -1024,7 +1035,7 @@ fn provider(ui: &mut Ui, own: &[Account], beside: Beside<'_>) -> Option<usize> {
     again
 }
 
-/// How many resets an account has saved, and when the first of them expire.
+/// How many resets an account has saved, and how long the first of them last.
 pub(super) fn resets(
     language: Language,
     account: Option<&limit_readings::Account>,
@@ -1042,12 +1053,7 @@ pub(super) fn resets(
     let more = ends.len().saturating_sub(3);
     ends.truncate(3);
     ends.extend((more > 0).then(|| format!("+{more}")));
-    let expiry = if ends.is_empty() {
-        String::new()
-    } else {
-        language.fill("Expires {value}", &[("value", &ends.join(" · "))])
-    };
-    Some((language.fill(text, &[("count", &count)]), expiry))
+    Some((language.fill(text, &[("count", &count)]), ends.join(" · ")))
 }
 
 /// The day and time each saved reset expires, one to a line.
@@ -1209,6 +1215,7 @@ fn window_title(
 fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     let colors = [limit_color(ui, account.provider), name_color(ui, account)];
     let mut windows = account.windows();
+    balances_last(account.entry().id, &mut windows);
     // What was spent has a row of its own at the end.
     let spends = windows.iter().filter_map(|window| window.spend.as_ref());
     let notes: Vec<_> = spends
@@ -1267,6 +1274,18 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     for (rect, window, details) in info {
         detail_button(ui, rect, window, details);
     }
+}
+
+/// These say what is left of a balance without a bar, below the windows with one.
+fn balances_last(provider: &str, windows: &mut [Window]) {
+    if !["claude", "codex", "factory", "opencode"].contains(&provider) {
+        return;
+    }
+    for window in windows.iter_mut() {
+        let balance = window.kind == Kind::Billing || window.money.is_some();
+        window.note_only |= window.used.is_none() && (balance || window.label == "Credits");
+    }
+    windows.sort_by_key(|window| window.note_only);
 }
 
 /// Whether a window has a line of its own, as in Token Monitor. The others stand two on a line.

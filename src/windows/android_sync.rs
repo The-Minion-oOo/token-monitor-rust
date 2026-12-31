@@ -27,6 +27,8 @@ const SETTINGS_VERSION: u8 = 1;
 const DEFAULT_PORT: u16 = 17324;
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
 const RETRY_START: Duration = Duration::from_secs(5);
+/// How long a list of addresses counts while the panel is open.
+const LIST_AGAIN: Duration = Duration::from_secs(10);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 const LOCKED: &str =
     "Could not open the saved Hub settings. Choose Host hub on this device to try again.";
@@ -201,9 +203,7 @@ fn address_label(address: Ipv4Addr, language: Language) -> String {
 fn start_error(error: &io::Error) -> &'static str {
     match error.kind() {
         io::ErrorKind::AddrInUse => "Port {port} already in use. Choose another port.",
-        io::ErrorKind::AddrNotAvailable => {
-            "That address is unavailable. Refresh and choose a current address."
-        }
+        io::ErrorKind::AddrNotAvailable => "That address is unavailable. Choose a current address.",
         io::ErrorKind::InvalidInput => {
             "The saved HTTPS address is damaged, so the Hub did not start. Correct it and choose Save."
         }
@@ -224,7 +224,8 @@ pub struct AndroidSync {
     /// Opens the HTTPS section once, after an address was saved in it.
     show_https: bool,
     addresses: Vec<Ipv4Addr>,
-    addresses_unavailable: bool,
+    /// When the addresses were listed.
+    listed: Instant,
     message: Option<(bool, &'static str)>,
     /// The port a message is about.
     tried_port: u16,
@@ -265,7 +266,7 @@ impl AndroidSync {
             https: String::new(),
             show_https: false,
             addresses: Vec::new(),
-            addresses_unavailable: false,
+            listed: Instant::now(),
             message: message.map(|message| (true, message)),
             tried_port: 0,
             retry: None,
@@ -381,9 +382,8 @@ impl AndroidSync {
     }
 
     pub fn refresh_addresses(&mut self) {
-        let addresses = local_addresses();
-        self.addresses_unavailable = addresses.is_err();
-        self.addresses = addresses.unwrap_or_default();
+        self.listed = Instant::now();
+        self.addresses = local_addresses().unwrap_or_default();
         self.addresses.push(Ipv4Addr::LOCALHOST);
     }
 
@@ -710,11 +710,32 @@ impl AndroidSync {
             );
         });
         rule(ui);
+        let language = desktop_locale::language(ui);
+        let label = |address| address_label(address, language);
+        // Behind a proxy the Hub only listens on this PC, so there is nothing to choose.
+        let direct = self.https.trim().is_empty();
+        if direct {
+            // A network that joined since then is there without asking for it.
+            if self.listed.elapsed() > LIST_AGAIN {
+                self.refresh_addresses();
+            }
+            let addresses = self.addresses.iter().copied().map(label);
+            let selected = self.address.map(label).unwrap_or_default();
+            if let Some(index) = menu(ui, "Address", &selected, addresses) {
+                self.address = self.addresses.get(index).copied();
+                self.save(hub);
+                started = hub.is_some();
+            }
+        }
         if let Some(hub) = hub.as_ref() {
             let chosen = address_ui(ui, hub, self.shared_https());
             if let (Some(address), Some(saved)) = (chosen, &self.saved) {
                 match saved.secret() {
-                    Ok(secret) => self.pair.open(address, &secret),
+                    Ok(secret) => {
+                        let ip = hub.address.ip();
+                        let lan = matches!(ip, std::net::IpAddr::V4(ip) if !ip.is_loopback() && !is_tailscale(ip));
+                        self.pair.open(address, &secret, lan);
+                    }
                     Err(_) => self.message = Some((true, UNREADABLE_SECRET)),
                 }
             }
@@ -724,23 +745,6 @@ impl AndroidSync {
         self.pair.keep(address.as_deref());
         self.pair.ui(ui);
         self.secret_ui(ui, hub.as_ref());
-        let language = desktop_locale::language(ui);
-        let label = |address| address_label(address, language);
-        // Behind a proxy the Hub only listens on this PC, so there is nothing to choose.
-        let direct = self.https.trim().is_empty();
-        if direct {
-            let addresses = self.addresses.iter().copied().map(label);
-            let selected = self.address.map(label).unwrap_or_default();
-            if let Some(index) = menu(ui, "Address", &selected, addresses) {
-                self.address = self.addresses.get(index).copied();
-            }
-        }
-        if direct && self.addresses_unavailable {
-            note(
-                ui,
-                "Windows could not list network addresses. Try refreshing.",
-            );
-        }
         rows::row(ui, "Port", None, 84.0, |ui, title| {
             let port = rows::text_edit(&mut self.port)
                 .desired_width(68.0)
@@ -756,19 +760,14 @@ impl AndroidSync {
             );
         }
         ui.add_space(3.0);
-        rows::actions(ui, |ui| {
-            let ready = hub.is_none() || self.changed();
-            if ui
-                .add_enabled(ready, egui::Button::new(phrase(ui, "Save")))
-                .clicked()
-            {
-                self.save(hub);
-                started = hub.is_some();
-            }
-            if direct && ui.button(phrase(ui, "Refresh addresses")).clicked() {
-                self.refresh_addresses();
-            }
-        });
+        if hub.is_none() || self.changed() {
+            rows::actions(ui, |ui| {
+                if ui.button(phrase(ui, "Save")).clicked() {
+                    self.save(hub);
+                    started = hub.is_some();
+                }
+            });
+        }
         started
     }
 
@@ -880,14 +879,13 @@ fn phone_address(hub: &Hub, https: &str) -> Option<String> {
 
 /// Shows the addresses. Returns the one that a phone should be paired with.
 fn address_ui(ui: &mut Ui, hub: &Hub, https: &str) -> Option<String> {
-    let port = hub.address.port();
     let loopback = hub.address.ip().is_loopback();
     if !https.is_empty() {
         note(ui, "Other devices connect with:");
     } else if loopback {
         note(
             ui,
-            "Only apps on this PC can connect. Choose a LAN or Tailscale address below for other devices.",
+            "Only apps on this PC can connect. Choose a LAN or Tailscale address above for other devices.",
         );
     } else {
         note(ui, "Other devices connect with:");
@@ -931,18 +929,6 @@ fn address_ui(ui: &mut Ui, hub: &Hub, https: &str) -> Option<String> {
         return pair;
     }
     row(format!("http://{}", hub.address));
-    if loopback {
-        row(format!("http://10.0.2.2:{port}"));
-        note(
-            ui,
-            "An Android emulator on this PC uses the second address.",
-        );
-    } else if matches!(hub.address.ip(), std::net::IpAddr::V4(ip) if !is_tailscale(ip)) {
-        note(
-            ui,
-            "In Android, allow a private Wi-Fi address as the main Hub to use this address.",
-        );
-    }
     pair
 }
 
@@ -1040,7 +1026,7 @@ mod tests {
             sync.ui(ui, &mut hub);
         });
         assert!(labels.contains_key(&format!("Listening on port {port}")));
-        assert!(!labels["Save"]);
+        assert!(!labels.contains_key("Save"));
         assert!(!labels.contains_key(secret.as_str()));
         sync.turn_off(&mut hub);
         assert!(hub.is_none() && !sync.enabled());
@@ -1214,7 +1200,7 @@ mod tests {
         };
         let lan = format!("http://{wider}:{port}");
         let labels = shown(&mut sync, &mut hub);
-        assert!(labels.contains_key(&lan) && labels.contains_key("Refresh addresses"));
+        assert!(labels.contains_key(&lan) && labels.contains_key("Address"));
 
         // What can't be used is refused and leaves the running Hub as it is.
         sync.https = "https://hub.example.com/hunter2".to_owned();

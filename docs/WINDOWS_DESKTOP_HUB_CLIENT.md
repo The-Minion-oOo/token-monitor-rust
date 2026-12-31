@@ -10,7 +10,7 @@ The receiver reads the authenticated stats stream. Each connection starts with a
 
 ## Hub build
 
-Choose **Check Hub build** while connected to see the Hub type and build status. A Rust Hub reports its package version. Node and Cloudflare Worker builds are compared with the Javis v0.114.0 registry. The check uses the Hub's public health response, without its secret. The result clears when the connection changes.
+The connection shows the type of the Hub by itself. A Rust Hub reports its package version, and another Hub says when its build is older or newer than the app knows. Node and Cloudflare Worker builds are compared with the Javis v0.118.0 registry. The check uses the Hub's public health response, without its secret. The result clears when the connection changes.
 
 ## Shared sessions
 

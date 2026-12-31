@@ -83,6 +83,8 @@ struct Shown {
     address: String,
     /// `None` when the code would be too large to scan.
     code: Option<QrCode>,
+    /// Android asks before it uses such an address.
+    lan: bool,
 }
 
 /// The window with the code. It keeps nothing once it is closed.
@@ -90,12 +92,12 @@ struct Shown {
 pub(super) struct PairPhone(Option<Shown>);
 
 impl PairPhone {
-    pub(super) fn open(&mut self, address: String, secret: &str) {
+    pub(super) fn open(&mut self, address: String, secret: &str, lan: bool) {
         let code = payload(&address, secret).and_then(|text| {
             let parts = [QrSegment::make_bytes(text.as_bytes())];
             QrCode::encode_segments(&parts, QrCodeEcc::Medium).ok()
         });
-        self.0 = Some(Shown { address, code });
+        self.0 = Some(Shown { address, code, lan });
     }
 
     pub(super) fn close(&mut self) {
@@ -136,6 +138,12 @@ impl PairPhone {
                         "Scan this QR code with a compatible client. Keep this code private. It contains your shared secret."
                     };
                     note(ui, words);
+                    if shown.lan {
+                        note(
+                            ui,
+                            "In Android, allow a private Wi-Fi address as the main Hub to use this address.",
+                        );
+                    }
                 } else {
                     note(
                         ui,
@@ -218,10 +226,10 @@ mod tests {
     fn a_code_that_is_too_large_leaves_the_address() {
         let mut pair = PairPhone::default();
         let address = "http://192.168.1.20:17321";
-        pair.open(address.into(), "secret");
+        pair.open(address.into(), "secret", false);
         assert!(pair.0.as_ref().is_some_and(|shown| shown.code.is_some()));
         // Each of these letters takes twelve bytes.
-        pair.open(address.into(), &"😀".repeat(200));
+        pair.open(address.into(), &"😀".repeat(200), false);
         assert!(pair.0.as_ref().is_some_and(|shown| shown.code.is_none()));
         pair.keep(Some(address));
         assert!(pair.0.is_some());

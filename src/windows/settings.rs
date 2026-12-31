@@ -1,13 +1,12 @@
 use super::appearance::Palette;
 use super::{
-    BenchmarkEvent, Page, Period, PluginPageAction, TrayApp, UsageView,
-    collection_settings::Change, emit_benchmark, frame_window, limits_view, tool_details,
+    BenchmarkEvent, Page, Period, TrayApp, UsageView, collection_settings::Change, emit_benchmark,
+    limits_view, tool_details,
 };
 use crate::desktop_locale::phrase;
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::rows::{self, card, fold_card};
 use crate::desktop_look::{Look, bold, bold_font, icons, marks, scaled};
-use crate::desktop_plugins;
 use crate::usage::{ModelReport, Snapshot, Tool, snapshot_totals};
 use chrono::Local;
 use eframe::egui::{self, RichText, Ui};
@@ -329,14 +328,7 @@ impl TrayApp {
             Section::Import => self.import.ui(ui, |profile| {
                 crate::desktop_import::launch(profile, None, self.import_scanner.as_deref())
             }),
-            Section::Plugins => {
-                if let Some(PluginPageAction::Choose) = self.plugins.windows_settings(ui)
-                    && let Some(path) =
-                        desktop_plugins::choose_windows(frame_window(frame).unwrap_or_default())
-                {
-                    self.plugins.review(path, ui.ctx());
-                }
-            }
+            Section::Plugins => self.plugins.windows_settings(ui),
             Section::General => {
                 card(ui, "Preferences", |ui| {
                     if self.language.ui(ui)
@@ -456,7 +448,7 @@ impl TrayApp {
                 self.collection_ui(ui, frame);
                 fold_card(ui, "Models and pricing", "", None, |ui| {
                     let mut automatic = self.collection_settings.auto_prices();
-                    if rows::switch(ui, "Refresh prices automatically", &mut automatic) {
+                    if rows::switch_row(ui, "Refresh prices automatically", &mut automatic) {
                         self.collection_settings.set_auto_prices(automatic);
                         self.collector
                             .schedule_prices(self.collection_settings.auto_prices());
@@ -683,9 +675,14 @@ fn star_button(ui: &mut Ui) -> egui::Response {
     ui.painter()
         .rect_stroke(rect, RADIUS, (1.0, tint(0.5)), inside);
     let font = bold_font(ui, 11.0);
-    let text = ui
-        .painter()
-        .layout_no_wrap(name.to_owned(), font, look.accent);
+    let mut job = egui::text::LayoutJob::simple(
+        name.to_owned(),
+        font,
+        look.accent,
+        (rect.width() - 36.0).max(1.0),
+    );
+    job.wrap.max_rows = 2;
+    let text = ui.painter().layout_job(job);
     let start = rect.center().x - (text.size().x + 20.0) / 2.0;
     let mark = egui::pos2(start + 6.5, rect.center().y);
     marks::paint_named(ui, "github", mark, 13.0, look.accent);
