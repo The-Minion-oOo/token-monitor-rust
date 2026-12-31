@@ -18,7 +18,7 @@ use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_providers::{CODEX, Entry, Place, Providers};
 use super::limit_readings::{
-    self, Credits, End, Foot, Kind, Provider, Quota, SPEND, State, Status, Window, reading,
+    self, Credits, End, Foot, Kind, Provider, Quota, State, Status, Window, reading,
 };
 use super::limit_settings::{self, QuotaHistory};
 use super::motion;
@@ -325,6 +325,10 @@ impl Account {
             }) {
                 balance.typesafe_usage = usage;
             }
+        }
+        if self.entry().id == "openrouter" {
+            // The balance stands above the limits of a key.
+            windows.sort_by_key(|window| window.label != "Credits");
         }
         if let Some(credits) = self.details().and_then(|account| account.credits.clone()) {
             windows.push(Window::named(
@@ -1184,7 +1188,7 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
                     gap,
                     colors,
                     true,
-                    true,
+                    |_| false,
                     None,
                 ));
             }
@@ -1196,13 +1200,15 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
                 gap,
                 colors,
                 false,
-                false,
+                |_| true,
                 None,
             )
         }
     } else {
         let codex = (account.provider == Provider::CODEX).then_some(windows.as_slice());
-        window_rows(ui, &windows, gap, colors, false, true, codex)
+        let id = account.entry().id;
+        let alone = |window: &Window| takes_a_line(id, window);
+        window_rows(ui, &windows, gap, colors, false, alone, codex)
     };
     let area = area.with_max_y(ui.min_rect().bottom());
     history::attach(ui, area, account, &windows, colors[0]);
@@ -1210,6 +1216,26 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     for (rect, window, details) in info {
         detail_button(ui, rect, window, details);
     }
+}
+
+/// Whether a window has a line of its own, as in Token Monitor. The others stand two on a line.
+fn takes_a_line(provider: &str, window: &Window) -> bool {
+    const LINES: [&str; 10] = [
+        "copilot",
+        "cursor",
+        "grok",
+        "kiro",
+        "mimo",
+        "openrouter",
+        "qoder",
+        "thirdparty",
+        "workbuddy",
+        "zed",
+    ];
+    let pairs = ["hark", "hermes", "manus", "notion", "volcengine"];
+    LINES.contains(&provider)
+        || window.note_only
+        || window.kind == Kind::Billing && !pairs.contains(&provider)
 }
 
 type DetailTarget<'a> = (Rect, &'a Window, &'a [limit_readings::LocalDetail]);
@@ -1220,7 +1246,7 @@ fn window_rows<'a>(
     gap: f32,
     colors: [Color32; 2],
     grouped: bool,
-    pair_rows: bool,
+    alone: impl Fn(&Window) -> bool,
     codex: Option<&[Window]>,
 ) -> Vec<DetailTarget<'a>> {
     let mut windows = windows.into_iter().peekable();
@@ -1228,9 +1254,11 @@ fn window_rows<'a>(
     let mut info = Vec::new();
     while let Some(window) = windows.next() {
         let fits = |window: &Window| {
-            (grouped || window.used.is_some()) && !(codex.is_some() && window.extra)
+            (grouped || window.used.is_some())
+                && !(codex.is_some() && window.extra)
+                && !alone(window)
         };
-        let next = if pair_rows && fits(window) {
+        let next = if fits(window) {
             windows.next_if(|next| fits(next))
         } else {
             None
@@ -1241,8 +1269,9 @@ fn window_rows<'a>(
         }
         let resets = window.reset.is_some() || next.is_some_and(|next| next.reset.is_some());
         let height = match resets {
-            _ if window.note_only && window.label == SPEND => 14.0,
             true => 41.0,
+            // A row without a bar.
+            false if !window.shows_meter() => 14.0,
             false => 25.0,
         };
         let rect = line(ui, height);
@@ -1426,7 +1455,7 @@ fn lead(ctx: &egui::Context, window: &Window) -> Option<String> {
         });
     }
     let (currency, amount) = window.money.as_ref()?;
-    let spent = window.spent && !window.note_only;
+    let spent = window.spent && window.label != "Month spent";
     let amount = super::currency::written(currency, amount);
     spent.then(|| language_of(ctx).fill("{amount} spent", &[("amount", &amount)]))
 }

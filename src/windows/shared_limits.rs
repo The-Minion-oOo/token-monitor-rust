@@ -690,6 +690,18 @@ fn antigravity_weekly_blocked(read: &Window, input: &Value, source: &[Value]) ->
         })
 }
 
+/// The providers that call their rolling window so.
+const FIVE_HOURS: [&str; 8] = [
+    "alibaba",
+    "antigravity",
+    "cline",
+    "commandcode",
+    "kimi",
+    "volcengine",
+    "zai",
+    "zaiteam",
+];
+
 fn read_window(provider: Provider, window: &Value) -> Option<Window> {
     let kind = match window["kind"].as_str()? {
         "session" => Kind::Session,
@@ -740,6 +752,7 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
     } else {
         let label = match kind {
             _ if !label.is_empty() => label,
+            Kind::Session if FIVE_HOURS.contains(&provider.entry().id) => "5-hour",
             Kind::Session => "Session",
             Kind::Daily => "Daily",
             Kind::Weekly => "Weekly",
@@ -787,7 +800,11 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
         read
     };
     read.extra |= extra;
-    read.note_only = cline && label == "Usage credits" && read.spent;
+    let money_row = ["credits", "spend"]
+        .iter()
+        .any(|own| window["metric"] == *own);
+    read.note_only = cline && label == "Usage credits" && read.spent
+        || money_row && window["showMeter"] == false;
     read.end = End::from_name(window["boundaryKind"].as_str());
     let whole = (window["currency"] == "CREDITS" && used.is_some()).then_some([
         spent,
@@ -805,6 +822,11 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
         .or_else(|| spend.filter(|_| used.is_some() && limit.is_some()));
     read.foot = read_foot(provider.entry().id, window, kind, label);
     Some(read)
+}
+
+/// What a key of OpenRouter has left.
+pub(super) fn key_limit(left: f64, limit: f64) -> Foot {
+    Foot::Text(format!("${left:.2} left · ${limit:.2} total"))
 }
 
 /// The amount of a limit as its own computer has it.
@@ -836,7 +858,10 @@ fn read_foot(provider: &str, window: &Value, kind: Kind, label: &str) -> Option<
         Foot::Count { used, limit },
     );
     match provider {
-        "ollama" if window["metric"] == "credits" => Some(Foot::Lead(money(window, left?))),
+        "ollama" | "openrouter" if window["metric"] == "credits" => {
+            Some(Foot::Lead(money(window, left?)))
+        }
+        "openrouter" => Some(key_limit(left?, limit)),
         "commandcode" | "mistral" if billing => Some(money_of),
         "zed" if billing && !predictions => Some(money_of),
         "kiro" | "qoder" | "zed" if billing => Some(count),

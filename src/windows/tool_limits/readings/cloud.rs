@@ -129,6 +129,8 @@ pub(super) fn openrouter_key(body: &Value, observed: DateTime<Utc>) -> Result<Ve
         {
             let mut row = usage_meter(label, used, total, next);
             row.spending_detail(format!("${} used of ${}", money(used), money(total)));
+            let left = (total - used).max(0.0);
+            row.foot = Some(crate::windows::shared_limits::key_limit(left, total));
             rows.push(row);
         }
     } else if data.get("limit") == Some(&Value::Null) {

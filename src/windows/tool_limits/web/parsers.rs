@@ -541,7 +541,9 @@ pub(super) fn command_code(body: &Value) -> Result<Vec<Reading>, Error> {
     if let Some(purchased) = number(field(credits, &["purchasedCredits", "purchased_credits"]))
         .filter(|purchased| *purchased > 0.0)
     {
-        rows.push(usd("Purchased credits", purchased));
+        let mut row = usd("Purchased credits", purchased);
+        row.note_only = true;
+        rows.push(row);
     }
     Ok(rows)
 }

@@ -265,7 +265,7 @@ pub(super) struct Origin {
 }
 
 /// The names of Token Monitor for windows that have a longer one here.
-const NAMES: [(&str, &str, &str); 25] = [
+const NAMES: [(&str, &str, &str); 26] = [
     ("commandcode", "Monthly credits", "Monthly"),
     ("commandcode", "Purchased credits", "Top-up"),
     ("copilot", "Premium requests", "Premium"),
@@ -286,6 +286,7 @@ const NAMES: [(&str, &str, &str); 25] = [
     ("ollama", "Monthly included balance", "Included credits"),
     ("opencode", "5-hour", "Session"),
     ("opendesign", "5-hour", "Session"),
+    ("openrouter", "Credits", "Balance"),
     ("openrouter", "Daily key limit", "Daily limit"),
     ("openrouter", "Weekly key limit", "Weekly limit"),
     ("openrouter", "Monthly key limit", "Monthly limit"),
@@ -312,7 +313,14 @@ fn shown_name(provider: &str, window: &Window) -> Option<String> {
 /// percentage says enough.
 fn shows_amount(provider: &str, window: &Window) -> bool {
     let own = [
-        "hark", "kimi", "kiro", "minimax", "mistral", "notion", "qoder",
+        "hark",
+        "kimi",
+        "kiro",
+        "minimax",
+        "mistral",
+        "notion",
+        "qoder",
+        "openrouter",
     ];
     match provider {
         "commandcode" => matches!(window.label.as_str(), "Monthly credits" | "Monthly"),
@@ -810,7 +818,9 @@ impl Window {
     }
 
     pub(super) fn shows_meter(&self) -> bool {
-        !self.note_only && (self.antigravity_lane.is_none() || self.used.is_some())
+        !self.note_only
+            && !(self.spent && self.used.is_none())
+            && (self.antigravity_lane.is_none() || self.used.is_some())
     }
 
     /// A custom readout can select a quota or a monetary balance.
