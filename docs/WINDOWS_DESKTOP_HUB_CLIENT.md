@@ -14,9 +14,7 @@ Choose **Check Hub build** while connected to see the Hub type and build status.
 
 ## Shared sessions
 
-Open **Sessions** and choose a Hub device under **Session source**. Yesterday, This Week, Last 7 Days and Last 30 Days show the selected device’s dates and token total. Choose **This computer** to return to local history.
-
-**Show shared titles** starts off. It displays titles only when the producer and Hub allowed that revision to share them. If the producer changes title consent, choose **Show shared titles** again. The list clears on disconnect, device removal or a revision change. Shared sessions are read-only. [Windows receiver replay](../benchmarks/windows_hub_session_receiver.py)
+**Sessions**, **Projects** and the sessions on **Home** list every device together. A session that ran elsewhere names its device below the title. Its title shows if that device shares titles, and its project otherwise. Only the computer that ran it has the messages. The search also finds the name of a device.
 
 ## Windows replay
 

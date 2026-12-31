@@ -297,7 +297,10 @@ pub(super) fn sessions(facts: &Facts<'_>, now: DateTime<Utc>) -> Vec<Shown> {
                 id: session.key.1.clone(),
                 parent: session.parent.clone(),
                 name: session_name(session),
-                model: model_line(language, session, details.aliases),
+                model: joined(&[
+                    session.device_name.as_deref().unwrap_or_default(),
+                    &model_line(language, session, details.aliases),
+                ]),
                 tokens: Some(session.tokens),
                 at: session.last_active_ms,
                 state,

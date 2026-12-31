@@ -2632,6 +2632,7 @@ struct TrayApp {
     recap_desk: recap::Desk,
     device_desk: device_work::Desk,
     main_desk: device_work::Desk,
+    home_desk: device_work::Desk,
     appearance: appearance::Settings,
     display: display_options::Settings,
     last_view: display_options::Last,
@@ -2953,6 +2954,7 @@ impl TrayApp {
             recap_desk: recap::Desk::default(),
             device_desk: device_work::Desk::default(),
             main_desk: device_work::Desk::default(),
+            home_desk: device_work::Desk::default(),
             session_settings,
             appearance,
             display,
@@ -4303,15 +4305,21 @@ impl TrayApp {
         desk.works(scope, range, today, endpoint, ctx)
     }
 
-    /// What the other devices share for a list of the main window.
+    /// The devices that the main window adds to this computer.
+    fn other_devices(&self) -> Option<dashboard_window::DeviceState> {
+        let feed = self.all_devices.feed().filter(|_| self.all_devices.any())?;
+        let mut scope = dashboard_window::DeviceState::default();
+        scope.sync(Some(feed.clone()));
+        Some(scope)
+    }
+
+    /// What they share for a list of the main window.
     fn main_works(
         &mut self,
         range: crate::projects::ProjectRange,
         ctx: &Context,
     ) -> Option<DeviceWorks> {
-        let feed = self.all_devices.feed().filter(|_| self.all_devices.any())?;
-        let mut scope = dashboard_window::DeviceState::default();
-        scope.sync(Some(feed.clone()));
+        let scope = self.other_devices()?;
         let hubs = (&self.hub, &self.hub_receiver);
         Self::works_of(&mut self.main_desk, hubs, &scope, range, ctx)?.ok()
     }
@@ -4343,11 +4351,24 @@ impl TrayApp {
         const MOST: usize = 60;
         let range = crate::projects::ProjectRange::Month;
         let today = Local::now().date_naive();
-        let Some(works) = self.main_works(range, ctx) else {
+        // The list on Home and the dock stay on this month, whatever a page shows.
+        let Some(scope) = self.other_devices() else {
             return Vec::new();
         };
-        let work = self.main_desk.together(&works, None, range, today);
+        let hubs = (&self.hub, &self.hub_receiver);
+        let works = Self::works_of(&mut self.home_desk, hubs, &scope, range, ctx);
+        let Some(Ok(works)) = works else {
+            return Vec::new();
+        };
+        let work = self.home_desk.together(&works, None, range, today);
         let mut rows = work.report.home_sessions(MOST);
+        for row in &mut rows {
+            let name = row
+                .device
+                .as_deref()
+                .and_then(|id| self.all_devices.name(id));
+            row.device_name = name.map(|(name, _)| name);
+        }
         if self.session_settings.titles_hidden() {
             for row in &mut rows {
                 row.title = None;
@@ -5464,6 +5485,10 @@ impl eframe::App for TrayApp {
             self.last_view.follow(ctx, self.page, self.period);
         }
         self.follow_week_start(ctx);
+        let dock_sessions = (self.edge_dock.wants_sessions())
+            .then(|| self.other_home_sessions(ctx))
+            .filter(|others| !others.is_empty())
+            .map(|others| crate::usage::with_other_devices(&self.home_sessions, &others));
         if let Some(window) = frame_window(frame) {
             self.follow_placement(ctx, window);
         }
@@ -6590,7 +6615,7 @@ impl eframe::App for TrayApp {
             local_rate: self.live_rate.reading(tick),
             compact: *compact,
             details: surface_facts::Details {
-                sessions: &self.home_sessions,
+                sessions: dock_sessions.as_deref().unwrap_or(&self.home_sessions),
                 started: &self.session_view.claude_processes,
                 titles: !self.session_settings.titles_hidden(),
                 aliases: &self.model_settings.aliases,

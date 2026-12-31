@@ -122,6 +122,7 @@ pub(crate) struct HomeSession {
     by_use: bool,
     /// The other device that ran it.
     pub(crate) device: Option<Arc<str>>,
+    pub(crate) device_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -188,6 +189,7 @@ impl HomeSession {
             lease: None,
             by_use: !session.tool.records_activity() && !cloud(session),
             device: None,
+            device_name: None,
         }
     }
 
@@ -1171,6 +1173,7 @@ mod tests {
             lease: None,
             by_use: false,
             device: None,
+            device_name: None,
         };
         assert_eq!(row.state(now), State::Waiting);
         assert_eq!(row.expires_after(now), Some(Duration::from_millis(1)));
@@ -1202,6 +1205,7 @@ mod tests {
             lease: None,
             by_use: false,
             device: None,
+            device_name: None,
         };
         let rows = [
             row("grandchild", Some("child"), 1, State::Running),
@@ -1381,6 +1385,7 @@ mod tests {
             lease: None,
             by_use: false,
             device: None,
+            device_name: None,
         };
         assert_eq!((row.state(now), row.finished(now)), (State::Running, false));
         // Claude itself is idle then, or waits for an answer.
@@ -1415,6 +1420,7 @@ mod tests {
             )),
             by_use: false,
             device: None,
+            device_name: None,
         };
         assert_eq!(row.state(now), State::Idle);
         assert_eq!(row.expires_after(now), Some(Duration::from_secs(30)));
@@ -1454,6 +1460,7 @@ mod tests {
             lease: None,
             by_use: false,
             device: None,
+            device_name: None,
         };
         assert!(row.finished(now));
         assert_eq!(row.context(now), Some(context));
