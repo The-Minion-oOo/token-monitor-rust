@@ -25,6 +25,7 @@ SCANNER_LOCK = "ba1a60c116d28aac549fa1d0d5c9412789a398dd5554eeb3f9d407dc5e382bee
 SUPPLEMENTS = {
     "clipboard-win": "clipboard-win-BSL.txt",
     "number_prefix": "number-prefix-MIT.txt",
+    "qrcodegen": "qrcodegen-MIT.txt",
     "uuid-simd": "simd-MIT.txt",
     "vsimd": "simd-MIT.txt",
 }
