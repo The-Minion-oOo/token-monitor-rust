@@ -249,7 +249,7 @@ impl Provider {
                     ("Referer", "https://commandcode.ai/"),
                 ];
                 let body = get(COMMAND_CODE_CREDITS, http::Method::Get, &headers)?;
-                let rows = parsers::command_code(&json(&body)?)?;
+                let mut rows = parsers::command_code(&json(&body)?)?;
                 let lookup_budget = Duration::from_millis(4 * u64::from(COMMAND_CODE_PHASE_MS));
                 let identity = if !rows.is_empty()
                     && deadline.saturating_duration_since(Instant::now()) >= lookup_budget
@@ -258,7 +258,7 @@ impl Provider {
                         .ok()
                         .and_then(|body| json(&body).ok())
                         .and_then(|body| {
-                            plan = parsers::command_code_plan(&body);
+                            plan = parsers::command_code_plan(&body, &mut rows);
                             command_code_identity(&body, credential.header.as_str())
                         })
                 } else {

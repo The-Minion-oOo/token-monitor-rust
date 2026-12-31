@@ -4,7 +4,7 @@
 use super::codex_limits::Limits;
 use super::limit_checks::{Checks, Origin, Wanted};
 use super::limit_credentials::{Credentials, Record};
-use super::limit_readings::{SPEND, State, Status};
+use super::limit_readings::{SPEND, State, Status, current_name};
 use super::limit_settings;
 use super::limits_view::{Account, list::Change};
 use super::profile_json::{self, Stored};
@@ -305,6 +305,13 @@ impl Providers {
         });
         if saved.message.is_some() {
             saved.value = older;
+        }
+        for name in &mut saved.value.hidden_items {
+            if let Some((id, item)) = name.split_once('/')
+                && let Some(current) = current_name(id, item)
+            {
+                *name = format!("{id}/{current}");
+            }
         }
         Self {
             saved,
@@ -1303,6 +1310,20 @@ mod tests {
         assert_eq!(shown(&providers), ["claude", "codex"]);
         let kept = root.path().join("limit-providers.unreadable-1.json");
         assert_eq!(std::fs::read(kept).unwrap(), b"{");
+    }
+
+    #[test]
+    fn a_hidden_item_stays_hidden_under_its_new_name() {
+        let root = tempfile::tempdir().unwrap();
+        let mut older = Saved::new(&["copilot"], &[]);
+        let hidden = ["copilot/Premium requests", "copilot/Bonus", "kiro/Bonus"];
+        older.hidden_items = hidden.map(Into::into).into();
+        let path = root.path().join("limit-providers.json");
+        std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+        let providers = Providers::open(root.path(), limits(false, false), None);
+        assert!(providers.hides("copilot", "Premium"));
+        assert!(!providers.hides("copilot", "Premium requests"));
+        assert!(providers.hides("copilot", "Bonus") && providers.hides("kiro", "Bonus"));
     }
 
     #[test]

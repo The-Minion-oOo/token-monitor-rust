@@ -445,17 +445,37 @@ pub(super) fn hark_plan(body: &Value) -> Option<String> {
     plan_name(name)
 }
 
-pub(super) fn command_code_plan(body: &Value) -> Option<String> {
+/// The plan, and what it gives a month when its other limits are the known ones.
+pub(super) fn command_code_plan(body: &Value, rows: &mut [Reading]) -> Option<String> {
     let data = &body["data"];
-    let id = data["planId"].as_str().or(data["plan_id"].as_str())?;
-    let name = match id.trim().to_ascii_lowercase().as_str() {
-        "individual-go" => "Go",
-        "individual-goat" => "GOAT",
-        "individual-pro" => "Pro",
-        "individual-max" => "Max 10x",
-        "individual-ultra" => "Max 20x",
+    let end = time(field(data, &["currentPeriodEnd", "current_period_end"]));
+    let month = rows.iter().position(|row| row.label == "Monthly credits");
+    if let Some(month) = month {
+        rows[month].resets_at = end;
+    }
+    let id = field(data, &["planId", "plan_id"]).as_str()?;
+    let (name, allowance, caps) = match id.trim().to_ascii_lowercase().as_str() {
+        "individual-go" => ("Go", 10.0, [3.0, 6.0]),
+        "individual-goat" => ("GOAT", 70.0, [14.0, 35.0]),
+        "individual-pro" => ("Pro", 80.0, [16.0, 40.0]),
+        "individual-max" => ("Max 10x", 150.0, [45.0, 90.0]),
+        "individual-ultra" => ("Max 20x", 300.0, [90.0, 180.0]),
         _ => return None,
     };
+    let limits = rows.iter().filter_map(|row| match row.foot {
+        Some(Foot::Money { limit, .. }) => Some(limit),
+        _ => None,
+    });
+    let known = limits.eq(caps);
+    if let Some(row) = month.map(|month| &mut rows[month])
+        && let Amount::Balance { total, .. } = &row.amount
+        && let Some(left) = total.parse::<f64>().ok().filter(|left| *left <= allowance)
+        && known
+    {
+        let used = allowance - left.max(0.0);
+        row.amount = Amount::Used(used / allowance * 100.0);
+        row.foot = Some(dollars(used, allowance));
+    }
     Some(name.into())
 }
 
@@ -981,9 +1001,24 @@ mod plan_tests {
         let zed = |plan: &str| named(zed_plan(&json!({ "plan": plan })));
         assert_eq!(zed("token_based_zed_pro"), "Zed Pro");
         assert_eq!(zed("someone@example.com"), "");
-        let code = |id: &str| named(command_code_plan(&json!({"data": {"planId": id}})));
-        assert_eq!(code("individual-max"), "Max 10x");
-        assert_eq!(code("something-new"), "");
+        let code = |id: &str, cap: f64| {
+            let window = |cap: f64| json!({"used": 1, "cap": cap});
+            let (hour, week) = (window(45.0), window(cap));
+            let credits = json!({
+                "monthlyCredits": 120,
+                "windowLimits": {"fiveHour": hour, "weekly": week},
+            });
+            let mut rows = command_code(&json!({ "credits": credits })).unwrap();
+            let end = "2030-01-01T00:00:00Z";
+            let data = json!({"data": {"planId": id, "currentPeriodEnd": end}});
+            let plan = named(command_code_plan(&data, &mut rows));
+            assert_eq!(rows[2].resets_at, Some(end.parse().unwrap()));
+            (plan, rows.remove(2).amount == Amount::Used(20.0))
+        };
+        assert_eq!(code("individual-max", 90.0), ("Max 10x".into(), true));
+        // Another cap than the published one means that the plan changed.
+        assert_eq!(code("individual-max", 95.0), ("Max 10x".into(), false));
+        assert_eq!(code("something-new", 90.0), ("".into(), false));
         let head = "<p id=\"header-email\" class=\"x\"> Ada@Example.com </p>";
         assert_eq!(named(ollama_name(head)), "ada@example.com");
         let page = |html: &str| named(ollama_plan(html));

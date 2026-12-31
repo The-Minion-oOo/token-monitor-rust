@@ -2,6 +2,7 @@ use crate::hub::shared_settings::has_address;
 use crate::windows::limit_readings::Foot;
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::Value;
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use super::{Error, Source};
@@ -582,8 +583,17 @@ fn deepseek(body: &Value) -> Result<Vec<Reading>, Error> {
     if balances.len() > 16 {
         return Err(Error::Invalid);
     }
-    balances
+    // Only the currency with the most money in it, as in Token Monitor.
+    let rank = |row: &&Value| {
+        let total = number(&row["total_balance"]).unwrap_or(0.0).max(0.0);
+        (total, row["currency"] == "USD")
+    };
+    let funded = balances
         .iter()
+        .rev()
+        .max_by(|a, b| rank(a).partial_cmp(&rank(b)).unwrap_or(Ordering::Equal));
+    funded
+        .into_iter()
         .map(|row| {
             let total = &row["total_balance"];
             let mut balance = balance_row("Available balance", &row["currency"], total)?;

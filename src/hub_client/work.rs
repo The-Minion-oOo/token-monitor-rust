@@ -407,7 +407,8 @@ pub(crate) mod tests {
 
     #[track_caller]
     fn until<T>(mut poll: impl FnMut() -> Option<T>) -> T {
-        let limit = Instant::now() + Duration::from_secs(20);
+        // Longer than one upload that got no answer and the wait before the next.
+        let limit = Instant::now() + Duration::from_secs(40);
         loop {
             if let Some(value) = poll() {
                 return value;

@@ -1674,7 +1674,7 @@ fn workbuddy_has_a_total_only_when_every_account_fits() {
     assert_eq!(with_workbuddy_total(&screen.ctx, both.clone()), both);
     limit_settings::tests::total_workbuddy(&screen.ctx);
     screen.frame(vec![], |ui| _ = page(ui, &both, Beside::default()));
-    for text in ["Total credits", "60% left", "90% left", "50% left"] {
+    for text in ["Total credits", "240.00", "90.00", "150.00"] {
         assert!(screen.text.lines().any(|line| line == text), "{text}");
     }
     assert_eq!(with_workbuddy_total(&screen.ctx, both), [total]);

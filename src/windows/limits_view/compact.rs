@@ -178,7 +178,7 @@ impl Row {
             name,
             reset,
             reading: window.value(language(ui), show_used),
-            left: window.left(),
+            left: window.left_or_empty(),
             share: window.meter_share(show_used),
             show_meter: window.shows_meter(),
             pace,

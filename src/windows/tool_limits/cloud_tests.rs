@@ -2,6 +2,7 @@ use super::{
     super::{Error, Source},
     balance, parse, used,
 };
+use crate::windows::limit_readings::Foot;
 use crate::windows::tool_limits::{check_with, http};
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
@@ -86,15 +87,14 @@ fn openrouter_uses_the_authoritative_remaining_and_correct_utc_period() {
         result.rows[0].resets_at.unwrap().to_rfc3339(),
         "2027-02-01T00:00:00+00:00"
     );
-    assert_eq!(
-        result.rows[1].resets_at,
-        Some("2027-01-02T00:00:00Z".parse().unwrap())
-    );
-    assert_eq!(
-        result.rows[2].resets_at,
-        Some("2027-01-04T00:00:00Z".parse().unwrap())
-    );
-    assert!(result.rows[4].resets_at.is_none());
+    // What was spent stands in one row below the limit.
+    assert_eq!(result.rows.len(), 1);
+    let spend = result.rows[0].spend.as_ref().unwrap();
+    let field = |name: &str| key["data"][name].as_f64();
+    assert_eq!(spend.today, field("usage_daily"));
+    assert_eq!(spend.month, field("usage_monthly"));
+    assert_eq!(spend.total, field("usage"));
+    assert!(spend.total.is_some());
     key["data"]["limit_remaining"] = Value::Null;
     let used_without_remaining = parse(Source::OpenRouterKey, &key).unwrap();
     assert_eq!(used(&used_without_remaining), [32.0]);
@@ -148,13 +148,13 @@ fn ollama_purchased_credits_survive_invalid_and_absent_included_usage() {
     let current_meter = used(&current);
     assert_eq!(current_meter.len(), 1);
     assert!((current_meter[0] - 27.5).abs() < 1e-10);
-    assert_eq!(balance(&current.rows[0].amount), ("USD", "72.50"));
-    assert_eq!(balance(&current.rows[2].amount), ("USD", "25.00"));
+    assert_eq!(current.rows[0].foot, Some(Foot::Lead("$72.50".into())));
+    assert_eq!(balance(&current.rows[1].amount), ("USD", "25.00"));
     assert_eq!(
         current.rows[0].resets_at.unwrap().to_rfc3339(),
         "2027-02-01T00:00:00+00:00"
     );
-    assert!(current.rows[2].resets_at.is_none());
+    assert!(current.rows[1].resets_at.is_none());
     let mut legacy = fixture["ollama_legacy"].clone();
     let legacy_result = parse(Source::Ollama, &legacy).unwrap();
     assert_eq!(used(&legacy_result), [25.0, 60.0]);

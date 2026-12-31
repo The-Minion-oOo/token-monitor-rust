@@ -18,7 +18,7 @@ use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_providers::{CODEX, Entry, Place, Providers};
 use super::limit_readings::{
-    self, Credits, End, Kind, Provider, Quota, SPEND, State, Status, Window, reading,
+    self, Credits, End, Foot, Kind, Provider, Quota, SPEND, State, Status, Window, reading,
 };
 use super::limit_settings::{self, QuotaHistory};
 use super::motion;
@@ -535,6 +535,7 @@ fn workbuddy_total(own: &[Account]) -> Option<Account> {
             window.detail = Some(format!("{used} of {limit} credits used · {left} remaining"));
             if windows.len() == 1 {
                 window.label = "Total credits".into();
+                window.shown = None;
             }
             window.credits = Some(sum);
             Some(window)
@@ -1319,7 +1320,8 @@ fn meter(
         let share = if ended {
             0.0
         } else {
-            window.meter_share(show_used)
+            // An amount that is left stands beside a bar of what is left.
+            window.meter_share(show_used && lead(ui.ctx(), window).is_none())
         };
         let key = ("limit", &window.label, window.owner);
         let share = motion::bar(ui, key, share, motion::watched(ui));
@@ -1402,7 +1404,31 @@ fn displayed_value(
         }
         return month;
     }
+    if window.reset.is_none_or(|reset| reset > now)
+        && let Some(lead) = lead(ctx, window)
+    {
+        return lead;
+    }
     value_now(language, window, show_used, now)
+}
+
+/// The amount of a window that counts credits or spend, which says more than its percentage.
+fn lead(ctx: &egui::Context, window: &Window) -> Option<String> {
+    if let Some(Foot::Lead(text)) = &window.foot {
+        return Some(text.clone());
+    }
+    if let Some(credits) = window.credits.filter(|_| window.used.is_some()) {
+        let left = credits.left.max(0.0);
+        return Some(if left < 100_000.0 {
+            format!("{left:.2}")
+        } else {
+            super::detail_tokens::compact(ctx).count(left as u128)
+        });
+    }
+    let (currency, amount) = window.money.as_ref()?;
+    let spent = window.spent && !window.note_only;
+    let amount = super::currency::written(currency, amount);
+    spent.then(|| language_of(ctx).fill("{amount} spent", &[("amount", &amount)]))
 }
 
 /// What a window had left before its reset says nothing about it now.
