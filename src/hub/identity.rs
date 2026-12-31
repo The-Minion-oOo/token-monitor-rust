@@ -1,0 +1,124 @@
+//! Lets a paired phone recognize this Hub at a new address before it sends the secret there.
+
+use axum::http::Uri;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::hmac;
+use serde_json::{Value, json};
+use std::net::SocketAddr;
+
+/// As long as the secrets this app makes. Anyone may ask for a proof and try secrets against it at
+/// home, which is only hopeless with a long one.
+const STRONG: usize = 26;
+/// 32 bytes in base64url without padding.
+const CHALLENGE: usize = 43;
+
+/// Answers the challenge in the address of a health request, or nothing without a proper one.
+///
+/// `called` is the address of this Hub that the phone called. Another device that passes the
+/// challenge on to this Hub gets a proof for this Hub's address and not for its own.
+pub(super) fn prove(secret: &[u8], uri: &Uri, called: Option<SocketAddr>) -> Option<Value> {
+    let mut fields = uri.query()?.split('&');
+    let challenge = fields.find_map(|field| field.strip_prefix("challenge="))?;
+    let proper = challenge.len() == CHALLENGE
+        && challenge
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    if !proper || secret.len() < STRONG {
+        return None;
+    }
+    let called = called?;
+    let address = SocketAddr::new(called.ip().to_canonical(), called.port());
+    let text = format!("token-monitor-hub-identity-v1\n{challenge}\n{address}");
+    let proof = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, secret), text.as_bytes());
+    Some(json!({"version": 1, "proof": URL_SAFE_NO_PAD.encode(proof)}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{HubSettings, Server};
+    use super::*;
+    use std::io::{Read, Write};
+
+    const SECRET: &str = "synthetic-hub-secret-for-tests-0001";
+    const CHALLENGE: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+
+    fn proof(secret: &str, query: &str, address: &str) -> Option<String> {
+        let uri = format!("/api/health{query}").parse().unwrap();
+        let identity = prove(secret.as_bytes(), &uri, Some(address.parse().unwrap()))?;
+        assert_eq!(identity["version"], 1);
+        Some(identity["proof"].as_str().unwrap().into())
+    }
+
+    #[test]
+    fn a_proof_holds_for_one_secret_challenge_and_address() {
+        let query = format!("?challenge={CHALLENGE}");
+        let at = "192.168.1.23:17321";
+        let known = proof(SECRET, &query, at).unwrap();
+        // The Android app checks the same example.
+        assert_eq!(known, "jED9tYfpwN5DzUTYcmZ7yrmp367b6TyfYljSPO_Sy5o");
+        assert_eq!(
+            proof(SECRET, &query, "[::ffff:192.168.1.23]:17321").unwrap(),
+            known
+        );
+        for other in [
+            proof("synthetic-hub-secret-for-tests-0002", &query, at),
+            proof(SECRET, &query.replace("Hh8", "Hh9"), at),
+            proof(SECRET, &query, "192.168.1.24:17321"),
+            proof(SECRET, &query, "192.168.1.23:17322"),
+        ] {
+            assert_ne!(other.unwrap(), known);
+        }
+        assert!(proof(&SECRET[..26], &query, at).is_some());
+        assert!(proof(&SECRET[..25], &query, at).is_none());
+        for bad in [
+            String::new(),
+            "?challenge".into(),
+            "?challenge=".into(),
+            format!("?challenge={}", &CHALLENGE[1..]),
+            format!("?challenge={CHALLENGE}A"),
+            format!("?challenge={}=", &CHALLENGE[1..]),
+            format!("?challenge=%41{}", &CHALLENGE[3..]),
+            format!("?other={CHALLENGE}"),
+        ] {
+            assert_eq!(proof(SECRET, &bad, at), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn health_proves_the_hub_for_the_address_that_was_called() {
+        let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
+        let server = Server::open(settings, true).unwrap();
+        let address = server.address().unwrap();
+        tokio::spawn(server.serve(std::future::pending()));
+        let ask = async |query: String| {
+            tokio::task::spawn_blocking(move || {
+                let mut socket = std::net::TcpStream::connect(address).unwrap();
+                write!(
+                    socket,
+                    "GET /api/health{query} HTTP/1.1\r\nHost: 192.168.1.23:17321\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                let mut answer = String::new();
+                socket.read_to_string(&mut answer).unwrap();
+                assert!(answer.starts_with("HTTP/1.1 200") && !answer.contains(SECRET), "{answer}");
+                let mut body: Value =
+                    serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap();
+                body["now"] = Value::Null;
+                body
+            })
+            .await
+            .unwrap()
+        };
+        let plain = ask(String::new()).await;
+        assert!(plain.get("identity").is_none());
+        assert_eq!(ask("?challenge=short".into()).await, plain);
+        assert_eq!(ask("?challenge=a&challenge=b&&%zz".into()).await, plain);
+        let query = format!("?challenge={CHALLENGE}");
+        let mut answer = ask(query.clone()).await;
+        let identity = answer.as_object_mut().unwrap().remove("identity").unwrap();
+        assert_eq!(answer, plain);
+        // Not the address in the Host header.
+        let expected = proof(SECRET, &query, &address.to_string()).unwrap();
+        assert_eq!(identity["proof"], expected);
+    }
+}

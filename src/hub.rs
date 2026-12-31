@@ -5,7 +5,7 @@ use crate::hub_stream::StreamUpdate;
 use crate::hub_wire;
 #[cfg(desktop)]
 use crate::usage::{ModelReport, RecentModelReports, Snapshot, YearDays};
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -37,6 +37,7 @@ mod device_report;
 mod devices;
 pub(crate) mod fixed_ranges;
 pub(crate) mod history;
+mod identity;
 pub(crate) mod limits;
 mod listener;
 pub(crate) mod project_pages;
@@ -589,7 +590,10 @@ impl Server {
     ) -> io::Result<()> {
         let aging = self.state.clone();
         tokio::select! {
-            result = axum::serve(self.listener, routes(self.state)) => result,
+            result = axum::serve(
+                self.listener,
+                routes(self.state).into_make_service_with_connect_info::<listener::LocalAddress>(),
+            ) => result,
             result = stopping => result,
             _ = update_staleness(aging) => Ok(()),
         }
@@ -1060,28 +1064,33 @@ fn unavailable() -> Response {
     )
 }
 
-async fn health(State(state): State<ServerState>) -> Response {
+async fn health(
+    State(state): State<ServerState>,
+    ConnectInfo(called): ConnectInfo<listener::LocalAddress>,
+    uri: Uri,
+) -> Response {
     let latest = state.latest.borrow();
     let device_count = latest
         .current()
         .and_then(|frame| frame.published.stats["devices"].as_array())
         .map_or(0, Vec::len);
-    reply(
-        StatusCode::OK,
-        json!({
-            "ok": true,
-            "role": "hub",
-            "runtime": "rust-hub",
-            "hubBuild": crate::hub_build::identity(),
-            "deployment": if latest.standalone { "standalone" } else { "desktop" },
-            "version": 1,
-            "license": env!("CARGO_PKG_LICENSE"),
-            "source": env!("CARGO_PKG_REPOSITORY"),
-            "secretRequired": true,
-            "deviceCount": device_count,
-            "now": Utc::now(),
-        }),
-    )
+    let mut body = json!({
+        "ok": true,
+        "role": "hub",
+        "runtime": "rust-hub",
+        "hubBuild": crate::hub_build::identity(),
+        "deployment": if latest.standalone { "standalone" } else { "desktop" },
+        "version": 1,
+        "license": env!("CARGO_PKG_LICENSE"),
+        "source": env!("CARGO_PKG_REPOSITORY"),
+        "secretRequired": true,
+        "deviceCount": device_count,
+        "now": Utc::now(),
+    });
+    if let Some(identity) = identity::prove(&latest.secret, &uri, called.0) {
+        body["identity"] = identity;
+    }
+    reply(StatusCode::OK, body)
 }
 
 async fn snapshot(State(state): State<ServerState>, headers: HeaderMap, uri: Uri) -> Response {
@@ -1385,7 +1394,8 @@ mod tests {
         for (standalone, deployment) in [(false, "desktop"), (true, "standalone")] {
             let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
             let server = Server::open(settings, standalone).unwrap();
-            let reply = health(State(server.state)).await;
+            let called = ConnectInfo(listener::LocalAddress(None));
+            let reply = health(State(server.state), called, Uri::from_static("/api/health")).await;
             assert_eq!(reply.status(), StatusCode::OK);
             let body = axum::body::to_bytes(reply.into_body(), 8192).await.unwrap();
             let body: Value = serde_json::from_slice(&body).unwrap();
