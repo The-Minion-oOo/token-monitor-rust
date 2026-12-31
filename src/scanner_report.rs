@@ -440,6 +440,7 @@ pub(crate) trait Row {
 }
 
 /// The rows of one list. One that can't be read or can't be right is left out alone.
+#[cfg_attr(desktop, derive(Clone))]
 pub(crate) struct Rows<T> {
     rows: Vec<T>,
     /// The tools of the rows that were left out, or `None` for a row that doesn't name one.
@@ -479,6 +480,13 @@ impl<T> Rows<T> {
     #[cfg(desktop)]
     pub(crate) fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
         self.rows.retain(keep);
+    }
+
+    /// Puts these rows in place of the ones that aren't kept.
+    #[cfg(desktop)]
+    pub(crate) fn replace(&mut self, fresh: Self, keep: impl FnMut(&T) -> bool) {
+        self.rows.retain(keep);
+        self.rows.extend(fresh.rows);
     }
 
     pub(crate) fn left_out(&self) -> &BTreeSet<Option<Tool>> {
@@ -1051,7 +1059,7 @@ pub(crate) struct ScannerModelReport {
 
 /// The usage of one model, session or workspace, as the report groups it.
 #[derive(Deserialize)]
-#[cfg_attr(desktop, derive(Serialize))]
+#[cfg_attr(desktop, derive(Clone, Serialize))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScannerRow {
     pub(crate) client: ScannerClient,
@@ -1130,7 +1138,7 @@ impl Row for ScannerRow {
 
 /// When a session was used, and what its log says about it.
 #[derive(Deserialize)]
-#[cfg_attr(desktop, derive(Serialize))]
+#[cfg_attr(desktop, derive(Clone, Serialize))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionTime {
     pub(crate) client: ScannerClient,

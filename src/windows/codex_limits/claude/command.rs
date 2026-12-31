@@ -69,7 +69,7 @@ impl Command {
     /// The installed Claude Code in its own empty folder, ready for its arguments.
     pub(super) fn process(&self, home: &Path) -> Result<std::process::Command, Error> {
         let exe = self.program().ok_or(Error::Missing)?;
-        prepare(&self.folder).map_err(|_| Error::Start)?;
+        own_folder(&self.folder).map_err(|_| Error::Start)?;
         self.with(&exe, home).map_err(|_| Error::Start)
     }
 
@@ -91,7 +91,7 @@ impl Command {
 
     pub(super) fn read(&self, home: &Path, cancel: &AtomicBool) -> Result<Usage, Error> {
         let exe = self.program().ok_or(Error::Missing)?;
-        prepare(&self.folder).map_err(|_| Error::Start)?;
+        own_folder(&self.folder).map_err(|_| Error::Start)?;
         let (text, signed_in_plan) = ask(|args, seconds| {
             let mut command = self.with(&exe, home)?;
             command.args(args);
@@ -145,7 +145,7 @@ fn ask(
 }
 
 /// Makes the folder for this user only. A link could lead to a project of the user.
-fn prepare(folder: &Path) -> io::Result<()> {
+pub(in crate::windows) fn own_folder(folder: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

@@ -184,6 +184,16 @@ pub(super) fn watch_roots(config: &Config) -> Vec<PathBuf> {
     tracked(config, fixed_watch_roots(config)).collect()
 }
 
+/// The same folders and the ones that can change, each with its tool.
+pub(super) fn tool_watch_roots(config: &Config) -> Vec<(Tool, PathBuf)> {
+    fixed_watch_roots(config)
+        .chain(extra_cli_tool_roots(&config.scanner_home))
+        .chain(owned(Tool::Kimi, kimi_work_root()))
+        .filter(|(tool, _)| config.tracks(*tool))
+        .filter_map(|(tool, path)| Some((tool, absolute(path).ok()?)))
+        .collect()
+}
+
 fn fixed_watch_roots(config: &Config) -> impl Iterator<Item = (Tool, PathBuf)> + use<> {
     let antigravity = config
         .antigravity_cache_ready

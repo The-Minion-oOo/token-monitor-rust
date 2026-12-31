@@ -12,6 +12,7 @@ use crate::scanner_report::{
 };
 mod agent_sources;
 mod amp_cache;
+mod changed;
 mod claude_activity;
 pub(crate) mod codex_work;
 mod dashboard_work;
@@ -239,7 +240,7 @@ pub struct Snapshot {
     pub sessions: Vec<Session>,
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Report {
     group_by: String,
@@ -252,7 +253,7 @@ struct Report {
     error: Option<IgnoredAny>,
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Workspace {
     workspace_key: String,
@@ -1406,6 +1407,7 @@ fn scan_today(
     cold_start: bool,
 ) -> Result<TodayScan, &'static str> {
     scan_today_while(config, calendar, stopping, live_rate, cold_start, || ())
+        .map(|(today, _)| today)
 }
 
 /// `meanwhile` is called again and again while the scanner works.
@@ -1416,7 +1418,7 @@ fn scan_today_while(
     live_rate: bool,
     cold_start: bool,
     meanwhile: impl Fn(),
-) -> Result<TodayScan, &'static str> {
+) -> Result<(TodayScan, Report), &'static str> {
     let date = calendar.day.to_string();
     let arguments = ["--since", &date, "--until", &date];
     let mut command = report_command(config, &calendar.zone, SESSION_GROUP, arguments);
@@ -1428,9 +1430,10 @@ fn scan_today_while(
         meanwhile();
         stopping.load(Ordering::Relaxed)
     };
-    let report = read_with_sources(config, command, REPORT_LIMIT, read_json, stopped)?
+    let report: Report = read_with_sources(config, command, REPORT_LIMIT, read_json, stopped)?
         .map_err(|_| "The scanner returned an unreadable report.")?;
-    read_today(report, calendar.day, live_rate)
+    let today = read_today(report.clone(), calendar.day, live_rate)?;
+    Ok((today, report))
 }
 
 /// When the list of sessions looks at their logs. Whether a session works is written there long
@@ -3372,6 +3375,9 @@ impl Collector {
                 let codex_home = config.codex_home.clone();
                 let title_pending = Arc::new(AtomicBool::new(false));
                 let title_event = Arc::clone(&title_pending);
+                let changed_tools = Arc::new(Mutex::new(changed::Changed::default()));
+                let changed_event = Arc::clone(&changed_tools);
+                let tool_sources = changed::Sources::new(&config);
                 let source_changed = Arc::new(move |paths: &[PathBuf], usage: bool| {
                     quota_events.note_changes(&quota_root, paths);
                     if (cfg!(desktop) && paths.is_empty())
@@ -3388,6 +3394,9 @@ impl Collector {
                         }
                     }
                     if usage {
+                        let mut changed = changed_event.lock().expect("the changed tools lock");
+                        changed.note(&tool_sources, paths);
+                        drop(changed);
                         source_events.fetch_add(1, Ordering::Relaxed);
                         if smart {
                             activity_event.store(true, Ordering::Relaxed);
@@ -3526,6 +3535,9 @@ impl Collector {
                 let mut next_prices = None;
                 let mut first_today = true;
                 let mut force_today = true;
+                // The last report with every tool, and when the next one is due.
+                let mut last_report: Option<changed::Last> = None;
+                let mut whole_due = next_today;
                 let mut event_limit = None;
                 let mut show_quota = false;
                 let mut read_quota = false;
@@ -3729,7 +3741,7 @@ impl Collector {
                             next_today = now + interval;
                             continue;
                         }
-                        force_today = false;
+                        let forced = std::mem::take(&mut force_today);
                         let key = scanner_key(&config);
                         let revision = rate_requested.load(Ordering::Relaxed);
                         let enabled = revision % 2 == 1;
@@ -3775,14 +3787,46 @@ impl Collector {
                             }
                             pace.looked(Instant::now());
                         };
-                        let update = scan_today_while(
-                            &config,
-                            calendar,
-                            &stop_worker,
-                            enabled,
-                            cold_start,
-                            meanwhile,
-                        );
+                        let tools = std::mem::take(
+                            &mut *changed_tools.lock().expect("the changed tools lock"),
+                        )
+                        .tools();
+                        let mut waiting = BTreeSet::new();
+                        let quick = tools
+                            .filter(|_| !forced && !first_today && now < whole_due)
+                            .zip(last_report.as_mut())
+                            .filter(|(_, last)| last.fits(key.as_deref(), pricing, calendar.day))
+                            .and_then(|(mut tools, last)| {
+                                let tool = last.next(&tools)?;
+                                tools.remove(&tool);
+                                waiting = tools;
+                                let stopped = || {
+                                    meanwhile();
+                                    stop_worker.load(Ordering::Relaxed)
+                                };
+                                last.scan(&config, calendar, tool, enabled, stopped).ok()
+                            });
+                        let whole = quick.is_none();
+                        let update = match quick {
+                            Some(today) => Ok(today),
+                            None => scan_today_while(
+                                &config,
+                                calendar,
+                                &stop_worker,
+                                enabled,
+                                cold_start,
+                                meanwhile,
+                            )
+                            .map(|(today, report)| {
+                                last_report = (read_pricing() == pricing)
+                                    .then(|| {
+                                        let key = key.as_deref();
+                                        changed::Last::new(key, pricing, calendar.day, report)
+                                    })
+                                    .flatten();
+                                today
+                            }),
+                        };
                         let (update, isolated) = match update {
                             Err(SCAN_TIMED_OUT) if read_pricing() == pricing => {
                                 let update = today_retry.scan(
@@ -3863,17 +3907,24 @@ impl Collector {
                                     ));
                                 }
                                 let finished = Instant::now();
-                                next_today = finished
-                                    + if retry_today {
-                                        // Source notifications may have stopped along with the tool.
-                                        force_today = true;
-                                        if let Some(outcome) = full_scan.fail() {
-                                            send(Update::FullScan(outcome));
-                                        }
-                                        retry_after(RETRY, today_failures).min(interval)
-                                    } else {
-                                        interval
-                                    };
+                                if whole {
+                                    whole_due = finished + interval;
+                                }
+                                next_today = if retry_today {
+                                    // Source notifications may have stopped along with the tool.
+                                    force_today = true;
+                                    if let Some(outcome) = full_scan.fail() {
+                                        send(Update::FullScan(outcome));
+                                    }
+                                    finished + retry_after(RETRY, today_failures).min(interval)
+                                } else if whole || waiting.is_empty() {
+                                    whole_due
+                                } else {
+                                    let mut changed =
+                                        changed_tools.lock().expect("the changed tools lock");
+                                    changed.keep(waiting);
+                                    finished
+                                };
                                 if save_failed {
                                     let retry = finished + HISTORY_RETRY;
                                     next_history =
@@ -4704,7 +4755,10 @@ impl Collector {
                             pending.store(false, Ordering::Relaxed);
                             let now = Instant::now();
                             let limit = *event_limit.get_or_insert(now + MAX_DEBOUNCE);
-                            next_today = (now + DEBOUNCE).min(limit);
+                            // A log that was last written during a scan has been quiet since.
+                            let written =
+                                changed_tools.lock().expect("the changed tools lock").last;
+                            next_today = (written.unwrap_or(now) + DEBOUNCE).min(limit);
                             for detail in &mut details {
                                 detail.changed(next_today + HISTORY_QUIET, now);
                             }

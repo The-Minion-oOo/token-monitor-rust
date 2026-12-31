@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::{BailianSite, Error, Source};
 use crate::platform::{HOME_VARIABLE, child_job, in_background, waiting};
+use crate::windows::codex_limits::claude::command::own_folder;
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 use crate::windows::proxy;
 
@@ -378,6 +379,18 @@ pub(in crate::windows) enum Run {
     Whole,
 }
 
+/// Where a CLI runs that needs no project. It can read settings from this folder and the ones
+/// above, so on macOS and Linux it isn't the temporary folder, where every user can write.
+fn resting_folder() -> io::Result<PathBuf> {
+    if cfg!(windows) {
+        return Ok(env::temp_dir());
+    }
+    let folder = crate::this_computer::folder().ok_or(io::ErrorKind::NotFound)?;
+    let folder = folder.join("commands");
+    own_folder(&folder)?;
+    Ok(folder)
+}
+
 pub(in crate::windows) fn run_with(
     mut command: Command,
     timeout: Duration,
@@ -393,7 +406,7 @@ pub(in crate::windows) fn run_with(
         .transpose();
     let errors = errors.map_err(|_| Error::Unavailable)?;
     if command.get_current_dir().is_none() {
-        command.current_dir(env::temp_dir());
+        command.current_dir(resting_folder().map_err(|_| Error::Unavailable)?);
     }
     let mut child = in_background(&mut command)
         .env_remove(crate::hub::SECRET_ENV)

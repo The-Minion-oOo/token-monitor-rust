@@ -1,0 +1,22 @@
+name: Upstream releases
+
+# Dependabot can't watch the app I follow or the scanner build it uses.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    if: github.repository == 'The-Minion-oOo/token-monitor-rust'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open an issue for each new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/upstream_releases.sh

@@ -594,14 +594,15 @@ mod tests {
                 let mut remote = state.remote();
                 remote.next().map(|(id, row)| (id.to_owned(), row.clone()))
             });
-            if let Some(seen) = seen.unwrap() {
+            // The first reading of a computer has nothing to compare the processor with.
+            if let Some(seen) = seen.unwrap().filter(|(_, row)| row.cpu.is_some()) {
                 break seen;
             }
             assert!(start.elapsed() < Duration::from_secs(60));
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(seen.0, "tower");
-        assert!(seen.1.ram > 0.0 && seen.1.cpu.is_some());
+        assert!(seen.1.ram > 0.0);
         // Nobody else hears about the one that shares nothing.
         assert!(tower.0.lock().remote.is_empty());
     }
@@ -637,13 +638,13 @@ mod tests {
         let start = Instant::now();
         let first = loop {
             let (local, processes, generation) = look(need).unwrap();
-            if let Some(local) = local.filter(|_| processes > 0) {
+            if let Some(local) = local.filter(|local| processes > 0 && local.cpu.is_some()) {
                 break (local, generation);
             }
             assert!(start.elapsed() < Duration::from_secs(60));
             std::thread::sleep(Duration::from_millis(20));
         };
-        assert!(first.0.cpu.is_some() && first.0.read.is_none());
+        assert!(first.0.read.is_none());
         assert!(woken.load(Ordering::Relaxed) > 0);
         // Another device starts over.
         monitor.bind(Some(binding("renamed")));

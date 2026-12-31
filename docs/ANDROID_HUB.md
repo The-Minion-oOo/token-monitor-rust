@@ -16,7 +16,7 @@ While hosting is on, restarting the app opens the Hub on the saved address again
 
 Choosing another sync method stops the Hub and disconnects clients. Choosing **Host hub on this device** again keeps the port and secret but always starts on 127.0.0.1. Select the Tailscale or network address and choose **Save** to share it again.
 
-Windows Data Protection protects the secret under the current user account. **Copy secret** keeps it out of the Windows clipboard history and cloud clipboard. **Regenerate** revokes the existing secret, so pair again with the replacement. If the saved settings are damaged, hosting sets up a new secret and keeps the old file beside it. If they’re only locked by another program, the secret stays and you can choose the method again. [Windows preview setup](WINDOWS_PORTABLE.md)
+Windows Data Protection protects the secret under the current user account. **Copy secret** keeps it out of the Windows clipboard history and cloud clipboard. On macOS and Linux it asks clipboard managers not to keep it, and macOS may still pass it to your other Apple devices. **Regenerate** revokes the existing secret, so pair again with the replacement. If the saved settings are damaged, hosting sets up a new secret and keeps the old file beside it. If they’re only locked by another program, the secret stays and you can choose the method again. [Windows preview setup](WINDOWS_PORTABLE.md)
 
 **Additional sync → Allow devices to sync session titles** is off by default. Turning it off again removes the titles this Hub holds.
 
@@ -74,3 +74,18 @@ Android opens a fresh stream with a complete snapshot. After that, clients that 
 Reopening a connection loads the latest complete snapshot, including changes recorded while the phone was disconnected. If a subscriber falls behind, its next complete stats frame restores its baseline. At calendar rollover the old stream ends, and a new connection waits for verified usage from the new day. [Live sync issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/7)
 
 The Windows benchmark compares the two Hubs using the same synthetic logs and one stream subscriber. [Benchmark results and replay](WINDOWS_HUB_BENCHMARK.md)
+
+## When the computer gets a new address
+
+A router can give this computer another address, and the old one to another device. So that a phone can recognize its Hub before it sends the secret, the public health answer can carry a proof. The phone asks for one with a challenge:
+
+`GET /api/health?challenge=<43 characters>` adds `"identity": {"version": 1, "proof": "<43 characters>"}` to the usual answer.
+
+- **challenge** is 32 new random bytes for each request, in base64url without padding.
+- **proof** is HMAC-SHA256 with the secret as the key, over `token-monitor-hub-identity-v1`, the challenge and the address the phone called, such as `192.168.1.23:17324`. A line feed stands between the three, and none at the end. The proof is in base64url without padding too.
+
+The phone computes the same and compares. Only a Hub with the secret can answer, and only for its own address, so another device can't pass on an answer of the real Hub. The secret itself is never part of an answer.
+
+Without a proper challenge, the answer is the same as before. It also has no proof if the secret is shorter than the 26 characters that the app makes, because a short one could be guessed from it. The Hub of Token Monitor v0.117.0 doesn't know the challenge and gives its normal answer. Behind a proxy or a forwarded port, the Hub sees another address than the phone, and the proof doesn't match. In all these cases the phone has to ask before it uses a new address.
+
+The proof doesn't encrypt anything. Usage and the secret still travel over plain HTTP on a private network, as before. The released Android app doesn't ask for the proof yet. [Recovery in the Android app](https://github.com/The-Minion-oOo/token-monitor-android/issues/210)

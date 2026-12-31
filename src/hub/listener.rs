@@ -1,7 +1,8 @@
 //! Closes Hub connections that stop making progress and caps how many are open.
 //! `axum::serve` has no header, idle or write timeout of its own.
 
-use axum::serve::Listener;
+use axum::extract::connect_info::Connected;
+use axum::serve::{IncomingStream, Listener};
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -61,6 +62,16 @@ impl Listener for Bounded {
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
         self.inner.local_addr()
+    }
+}
+
+/// The address of this Hub that a client called.
+#[derive(Clone)]
+pub(super) struct LocalAddress(pub(super) Option<SocketAddr>);
+
+impl Connected<IncomingStream<'_, Bounded>> for LocalAddress {
+    fn connect_info(stream: IncomingStream<'_, Bounded>) -> Self {
+        Self(stream.io().socket.local_addr().ok())
     }
 }
 

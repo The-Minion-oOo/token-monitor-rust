@@ -1,11 +1,11 @@
-use super::wsl::RunningDistributions;
+use super::wsl::{RunningDistributions, distribution_name};
 use super::{Config, Tool};
 use crate::transcripts::ordinary;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 const CONFIG_NAMES: [&str; 2] = ["omo.jsonc", "omo.json"];
 
@@ -110,7 +110,8 @@ pub(super) fn roots(config: &Config) -> AgentRoots {
     let mut children = BTreeSet::new();
     for project in projects {
         let directory = match task_state(&project) {
-            Some(dir) => dir,
+            // The user wrote the one at home. Any other can come with a cloned project.
+            Some(dir) => dir.filter(|dir| project == *home || nearby(&running, &project, dir)),
             None => inherited.clone(),
         }
         .unwrap_or_else(|| project.join(".omo/senpi-task"));
@@ -126,6 +127,22 @@ pub(super) fn roots(config: &Config) -> AgentRoots {
     let children = children.into_iter().map(|root| (Tool::Senpi, root));
     found.transcripts.extend(children);
     found
+}
+
+/// Whether a folder that a project names is on a drive of this PC or on the share of the project.
+/// Opening any other share would tell its server who the user is.
+fn nearby(running: &RunningDistributions, project: &Path, folder: &Path) -> bool {
+    match folder.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
+            _ if distribution_name(folder).is_some() => running.reaches(folder),
+            Prefix::UNC(..) | Prefix::VerbatimUNC(..) => {
+                project.components().next() == Some(Component::Prefix(prefix))
+            }
+            _ => false,
+        },
+        _ => true,
+    }
 }
 
 // OmO lets a project replace the whole task block, including with an empty
@@ -230,8 +247,37 @@ pub(crate) fn pi_header(path: &Path, max_bytes: u64, max_lines: usize) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::read_jsonc;
+    use super::{RunningDistributions, nearby, read_jsonc};
     use serde_json::json;
+    use std::path::Path;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_project_cannot_name_a_share_of_somebody_else() {
+        let running = RunningDistributions::fixture(&["Ubuntu"]);
+        let near =
+            |project: &str, folder: &str| nearby(&running, Path::new(project), Path::new(folder));
+        for folder in [
+            r"D:\state",
+            r"\\?\D:\state",
+            r"\\wsl.localhost\Ubuntu\home\me",
+        ] {
+            assert!(near(r"C:\code\app", folder), "{folder}");
+        }
+        for folder in [
+            r"\\server\share\state",
+            "//server/share/state",
+            r"\\?\UNC\server\share\state",
+            r"\\.\pipe\state",
+            r"\\?\GLOBALROOT\Device\Mup\server\share",
+            r"\\wsl.localhost\Debian\home\me",
+        ] {
+            assert!(!near(r"C:\code\app", folder), "{folder}");
+        }
+        let project = r"\\nas\code\app";
+        assert!(near(project, r"\\nas\code\state"));
+        assert!(!near(project, r"\\nas\other\state"));
+    }
 
     #[test]
     fn reads_omo_comments_and_trailing_commas_without_changing_strings() {
