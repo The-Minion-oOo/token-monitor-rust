@@ -2055,18 +2055,8 @@ impl ProjectView {
         currency: currency::Display,
         language: Language,
     ) -> String {
-        let tokens = project.tokens.total();
-        let unpriced = project.cost.unpriced;
-        let mut text = currency.localized_cost(
-            language,
-            project.cost.usd,
-            u128::from(tokens),
-            u128::from(unpriced),
-        );
-        if unpriced > 0 && unpriced < tokens {
-            let _ = write!(text, " {}", language.phrase("(partial)"));
-        }
-        text
+        let cost = (project.cost.usd, u128::from(project.cost.unpriced));
+        usage_rows::price(currency, language, Some(cost))
     }
 
     fn results_ui(
@@ -6632,28 +6622,25 @@ type CostMetric<'a> = (&'a str, f64, u128, currency::Display);
 fn show_cost_metric(ui: &mut Ui, (label, usd, unpriced, currency): CostMetric<'_>) {
     let language = desktop_locale::language(ui);
     let color = Look::of(ui).readable();
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
         let source = currency.source_label(language);
-        let price = ui.label(RichText::new(label).size(cost_size(ui)).color(color));
+        let none = label == language.text(Text::NoPricing);
+        let shown = if none { "—" } else { label };
+        let price = ui.label(RichText::new(shown).size(cost_size(ui)).color(color));
         let mut name = language.text(Text::EstimatedCost).to_owned();
         if let Some(amount) = currency.hidden_amount(language, usd) {
             name = format!("{name} · {amount}");
             price.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
         }
-        // Without any price the count says the same as the total above it.
-        let none = label == language.text(Text::NoPricing);
-        let missing = format!(
-            "{} {}",
-            language.count(unpriced),
-            language.text(Text::UnpricedTokens)
-        );
         price.on_hover_text(if none {
-            missing.clone()
+            language.text(Text::NoPricing).to_owned()
         } else {
             format!("{name} · {source}")
         });
-        if unpriced > 0 && !none {
-            ui.small(format!("+ {missing}"));
+        if unpriced > 0 {
+            let (area, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+            usage_rows::excluded_mark(ui, area, &usage_rows::excluded(language, unpriced));
         }
     });
 }

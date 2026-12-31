@@ -1,7 +1,7 @@
 mod data;
 mod worker;
 
-use crate::desktop_locale::{self, fill, phrase};
+use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold, icons, outlined, rows};
 use chrono::Utc;
@@ -426,10 +426,11 @@ impl Status {
         };
         let now = Utc::now();
         let seconds = (now - report.checked).num_seconds().max(0);
-        let age = if seconds < 60 {
-            fill(ui, "{seconds}s ago", &[("seconds", &seconds)])
-        } else {
-            desktop_locale::language(ui).age(report.checked, now)
+        // Whole minutes and hours that have passed, however many.
+        let age = match (seconds, seconds / 60, seconds / 3600) {
+            (..60, ..) => fill(ui, "{seconds}s ago", &[("seconds", &seconds)]),
+            (_, minutes, 0) => fill(ui, "{minutes}m ago", &[("minutes", &minutes)]),
+            (_, _, hours) => fill(ui, "{hours}h ago", &[("hours", &hours)]),
         };
         let Some(reading) = reading else {
             return Row {
@@ -613,6 +614,7 @@ fn until_next(refresh: Refresh, previous: Option<Instant>, now: Instant) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_locale;
     use std::sync::mpsc;
     use tokio::sync::watch;
 
