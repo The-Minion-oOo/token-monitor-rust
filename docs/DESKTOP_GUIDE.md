@@ -76,7 +76,7 @@ These parts depend on the desktop:
 - **Window background.** It is transparent or solid, because Linux desktops have no common blur.
 - **Tray.** The icon needs a panel with StatusNotifier support. Without one the window can’t be hidden, so it never gets lost.
 - **X11 and Wayland.** The app uses X11 where the desktop has it, also inside a Wayland session. The Edge Dock, the floating bubble, the saved window position, **Hide taskbar icon** and the global shortcut need it. In a session with only Wayland, these are missing, and the window is minimized instead of hidden to the tray.
-- **Launch at login.** It adds an entry for your desktop. If you move the AppImage, open it from its new location, then turn it off and back on. Starting from that entry requires FUSE. [XDG autostart](https://specifications.freedesktop.org/autostart/latest/)
+- **Launch at login.** It adds an entry for your desktop. If you move the AppImage, open it once from its new place, and the entry follows. Starting from that entry requires FUSE. [XDG autostart](https://specifications.freedesktop.org/autostart/latest/)
 - **Saved keys.** They need a keyring with the Secret Service, such as GNOME Keyring or KWallet.
 
 ## License
