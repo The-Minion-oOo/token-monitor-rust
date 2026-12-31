@@ -1,7 +1,7 @@
 //! Takes readings on a thread of its own while someone looks at them, and exchanges them with a
 //! Hub. The thread ends some time after the last look, unless this device shares its readings.
 
-use super::{Process, Reading, Sampler};
+use super::{Process, Reading, Sampler, storage};
 use crate::hub_endpoint::{Endpoint, read_json};
 use reqwest::{Client, Method, header};
 use serde_json::Value;
@@ -35,6 +35,18 @@ pub(crate) struct Need {
     pub processes: bool,
     /// The readings of the other devices.
     pub fleet: bool,
+    /// Only how full the disk is, which changes slowly.
+    pub storage_only: bool,
+}
+
+impl Need {
+    fn each(self) -> Duration {
+        if self.storage_only {
+            storage::EACH
+        } else {
+            EACH
+        }
+    }
 }
 
 /// This device, and the Hub it uses.
@@ -113,6 +125,7 @@ impl State {
             io: a.io || b.io,
             processes: a.processes || b.processes,
             fleet: a.fleet || b.fleet,
+            storage_only: a.storage_only && b.storage_only,
         })
     }
 
@@ -208,7 +221,8 @@ impl Monitor {
     ) -> Option<T> {
         let mut state = self.0.lock();
         state.binding.as_ref()?;
-        let until = Instant::now() + WATCHED;
+        // It looks again with the next reading.
+        let until = Instant::now() + WATCHED + need.each() - EACH;
         let before = state.need(Instant::now());
         match state.watchers.get_mut(&key) {
             Some(watcher) => (watcher.need, watcher.until) = (need, until),
@@ -259,6 +273,8 @@ struct Last {
     asked: Option<Instant>,
     shared: Option<Instant>,
     seen: Option<Instant>,
+    /// Whether the last reading could know how full the disk is.
+    disk: bool,
 }
 
 fn due(last: Option<Instant>, each: Duration, now: Instant) -> bool {
@@ -308,7 +324,10 @@ async fn run(shared: Arc<Shared>) {
             SHARE_EACH
         };
         let publishes = binding.share && hub.is_some() && due(last.shared, share_each, now);
-        let samples = need.is_some() && due(last.sample, EACH, now);
+        // Until the disk answered, the next reading comes soon.
+        let slow = last.disk && need.is_some_and(|need| need.storage_only);
+        let each = if slow { storage::EACH } else { EACH };
+        let samples = need.is_some() && due(last.sample, each, now);
         if samples || publishes {
             let sampler = sampler.get_or_insert_with(Sampler::new);
             let io = publishes || need.is_some_and(|need| need.io);
@@ -317,6 +336,7 @@ async fn run(shared: Arc<Shared>) {
                 sampler.sample(io);
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
+            last.disk = sampler.knows_storage();
             let reading = sampler.sample(io);
             last.sample = Some(now);
             if publishes {
@@ -365,6 +385,7 @@ async fn run(shared: Arc<Shared>) {
         }
         // Without anyone who looks, only the next share is worth waking up for.
         let next = match (need, last.sample, last.shared) {
+            (Some(need), Some(sample), _) if last.disk => sample + need.each(),
             (Some(_), Some(sample), _) => sample + EACH,
             (None, _, Some(shared)) if binding.share => shared + share_each,
             _ => Instant::now() + EACH,

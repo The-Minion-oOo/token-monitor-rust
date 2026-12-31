@@ -509,10 +509,12 @@ impl Dock {
             if let Item::System { metric } = item {
                 wanted = true;
                 need.processes |= metric.is_some_and(Metric::has_programs);
-                need.io |= !matches!(metric, Some(Metric::Cpu | Metric::Memory));
+                need.io |= matches!(metric, None | Some(Metric::Gpu | Metric::Disk));
+                need.storage_only |= metric != Some(Metric::Storage);
                 need.fleet |= metric.is_none();
             }
         }
+        need.storage_only = !need.storage_only;
         if wanted && self.system.follow(ctx, monitor, need, own, names) {
             self.invalidate();
         }

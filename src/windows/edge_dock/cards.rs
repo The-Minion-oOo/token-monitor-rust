@@ -116,6 +116,8 @@ pub(in crate::windows) enum Kind {
     Tile,
     /// The live rate with its unit, the other unit below it and its curve beside it.
     Rate,
+    /// A bar alone.
+    Bar,
     /// A dot with a name above an amount, beside another one.
     Reading,
     /// The line of a part of the computer, with its scale and its time.

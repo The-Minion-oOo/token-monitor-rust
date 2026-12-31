@@ -8,7 +8,7 @@ pub(super) mod home;
 mod panel;
 mod settings;
 
-use crate::desktop_locale::phrase;
+use crate::desktop_locale::{Text, language, phrase};
 use crate::desktop_look::{Look, bold_font, bordered, font, icons, marks};
 use crate::device_kind::Kind;
 use crate::live_rate::{Rate, RateUnit};
@@ -20,10 +20,10 @@ use crate::windows::{device_icons, motion};
 use charts::{Chart, Line};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Galley, Margin, Popup, PopupCloseBehavior, Pos2, Rect,
+    Align2, Color32, Context, FontId, Galley, Margin, Mesh, Popup, PopupCloseBehavior, Pos2, Rect,
     RectAlign, Response, RichText, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
     WidgetInfo,
-    epaint::{RectShape, text::TextWrapping},
+    epaint::{PathStroke, RectShape, text::TextWrapping},
     pos2, vec2,
 };
 use panel::Panel;
@@ -43,10 +43,20 @@ pub(super) enum Metric {
     Gpu,
     Network,
     Disk,
+    Storage,
 }
 
 impl Metric {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 6] = [
+        Self::Cpu,
+        Self::Memory,
+        Self::Gpu,
+        Self::Storage,
+        Self::Network,
+        Self::Disk,
+    ];
+    /// Those with a line of their own. The storage changes too slowly for one.
+    pub(super) const LIVE: [Self; 5] = [
         Self::Cpu,
         Self::Memory,
         Self::Gpu,
@@ -60,7 +70,8 @@ impl Metric {
             Self::Memory => "Memory",
             Self::Gpu => "GPU",
             Self::Network => "Network",
-            Self::Disk => "Disk",
+            Self::Disk => "Disk I/O",
+            Self::Storage => "Storage",
         }
     }
 
@@ -71,6 +82,7 @@ impl Metric {
             Self::Gpu => "system-gpu",
             Self::Network => "system-network",
             Self::Disk => "system-disk",
+            Self::Storage => "system-storage",
         }
     }
 
@@ -81,6 +93,7 @@ impl Metric {
             Self::Gpu => [0x27_67ab, 0x7f_baff],
             Self::Network => [0x00_6e87, 0x5c_d4eb],
             Self::Disk => [0xa0_4b0e, 0xff_b072],
+            Self::Storage => [0x95_620c, 0xeb_bf72],
         };
         rgb(if dark { on_dark } else { light })
     }
@@ -91,6 +104,7 @@ impl Metric {
             Self::Cpu => (Field::Cpu, None),
             Self::Memory => (Field::Ram, None),
             Self::Gpu => (Field::Gpu, None),
+            Self::Storage => (Field::Storage, None),
             Self::Network => (Field::Received, Some((Field::Sent, ["Download", "Upload"]))),
             Self::Disk => (Field::Read, Some((Field::Written, ["Read", "Write"]))),
         }
@@ -113,7 +127,7 @@ pub(super) fn amount(field: Field, value: Option<f64>, short: bool) -> String {
         return "—".to_owned();
     };
     match field {
-        Field::Cpu | Field::Gpu => format!("{:.0}%", value.round()),
+        Field::Cpu | Field::Gpu | Field::Storage => format!("{:.0}%", value.round()),
         Field::Ram => {
             const UNITS: [[&str; 2]; 4] =
                 [[" B", "B"], [" KiB", "K"], [" MiB", "M"], [" GiB", "G"]];
@@ -150,6 +164,12 @@ pub(super) fn amount(field: Field, value: Option<f64>, short: bool) -> String {
     }
 }
 
+/// The size of a disk, such as "512.1 GB".
+fn size(bytes: f64) -> String {
+    let amount = format!("{:.1}", bytes / 1e9);
+    format!("{} GB", amount.strip_suffix(".0").unwrap_or(&amount))
+}
+
 /// The share of memory in use, or the value itself.
 fn percent(metric: Metric, reading: &Reading) -> Option<f64> {
     match metric {
@@ -178,6 +198,72 @@ fn put(ui: &Ui, at: Pos2, align: Align2, galley: Arc<Galley>) -> Rect {
     let rect = align.anchor_size(at, galley.size());
     ui.painter().galley(rect.min, galley, Color32::PLACEHOLDER);
     rect
+}
+
+/// The last minute of a value, from nothing to all of it.
+struct Spark {
+    ink: Color32,
+    width: f32,
+    filled: bool,
+    /// Its older part is paler.
+    fades: bool,
+    /// Two readings further apart than this have a gap between them.
+    far: i64,
+}
+
+impl Spark {
+    fn draw(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        history: &[Reading],
+        share: impl Fn(&Reading) -> Option<f64>,
+    ) {
+        let end = history.last().map_or(0, |last| last.at);
+        let mut runs: Vec<Vec<Pos2>> = vec![Vec::new()];
+        let mut last = None;
+        // One reading before the left edge draws the line up to it.
+        let first = history.partition_point(|row| row.at < end - 60_000);
+        for row in &history[first.saturating_sub(1)..] {
+            let share = share(row);
+            if share.is_none() || last.is_some_and(|last| row.at - last > self.far) {
+                runs.push(Vec::new());
+            }
+            last = share.map(|_| row.at);
+            if let (Some(share), Some(run)) = (share, runs.last_mut()) {
+                let across = 1.0 - (end - row.at) as f32 / 60_000.0;
+                let up = share.clamp(0.0, 100.0) as f32 / 100.0;
+                run.push(pos2(
+                    rect.left() + rect.width() * across.max(0.0),
+                    rect.bottom() - rect.height() * up,
+                ));
+            }
+        }
+        let (ink, fades) = (self.ink, self.fades);
+        let [left, wide] = [rect.left(), rect.width().max(1.0)];
+        let color = move |x: f32| {
+            let across = ((x - left) / wide / 0.4).clamp(0.0, 1.0);
+            ink.gamma_multiply(if fades { 0.6 + 0.4 * across } else { 1.0 })
+        };
+        for run in runs.into_iter().filter(|run| run.len() > 1) {
+            if self.filled {
+                let mut mesh = Mesh::default();
+                for (index, point) in run.iter().enumerate() {
+                    let fill = color(point.x).gamma_multiply(0.1);
+                    mesh.colored_vertex(*point, fill);
+                    mesh.colored_vertex(pos2(point.x, rect.bottom()), fill);
+                    if index > 0 {
+                        let at = index as u32 * 2;
+                        mesh.add_triangle(at - 2, at - 1, at);
+                        mesh.add_triangle(at - 1, at, at + 1);
+                    }
+                }
+                ui.painter().add(mesh);
+            }
+            let line = PathStroke::new_uv(self.width, move |_, at| color(at.x));
+            ui.painter().add(Shape::line(run, line));
+        }
+    }
 }
 
 /// Looks at the monitor for a part of the window, which is drawn again with each new reading.
@@ -297,6 +383,8 @@ struct Shown {
     device: String,
     history: Vec<Reading>,
     others: Vec<(String, Reading)>,
+    /// The last minute of every device, while the page lists all of them.
+    minutes: BTreeMap<String, Vec<Reading>>,
     local: Option<Reading>,
     failed: bool,
 }
@@ -331,7 +419,10 @@ impl Page {
         self.selected = None;
         match metric {
             Some(metric) => {
-                self.panel.show_metric(metric);
+                match metric {
+                    Metric::Storage => self.panel.reset(),
+                    metric => self.panel.show_metric(metric),
+                }
                 self.selected = Some(String::new());
             }
             None => self.order = Order::default(),
@@ -352,6 +443,7 @@ impl Page {
         let own = chosen.as_ref().is_some_and(|id| *id == own_id);
         let need = Need {
             io: true,
+            storage_only: false,
             processes: own && !self.pause,
             fleet: others || chosen.is_some() && !own,
         };
@@ -372,8 +464,21 @@ impl Page {
                     .cloned()
                     .collect()
             });
+            let every = state.remote().map(|(id, _)| id);
+            let every = every.chain([state.device()]);
+            let every = every.filter(|_| device.is_empty()).map(|id| {
+                let history = state.history(id);
+                let end = history
+                    .and_then(|history| history.back())
+                    .map_or(0, |row| row.at);
+                let recent = history.into_iter().flatten();
+                // Another device tells its readings about ten seconds apart.
+                let recent = recent.filter(|row| row.at >= end - 80_000);
+                (id.to_owned(), recent.cloned().collect())
+            });
             let shown = Shown {
                 own: state.device().to_owned(),
+                minutes: every.collect(),
                 device,
                 history: shown,
                 others: state
@@ -602,7 +707,7 @@ impl Page {
         let side = if wide <= 850.0 { 6.0 } else { 14.0 };
         let (_, row) = ui.allocate_space(vec2(ui.available_width(), 131.0));
         let width = (row.width() - 4.0 * gap) / 5.0;
-        for (index, metric) in Metric::ALL.into_iter().enumerate() {
+        for (index, metric) in Metric::LIVE.into_iter().enumerate() {
             let left = row.left() + index as f32 * (width + gap);
             let rect = Rect::from_min_size(pos2(left, row.top()), vec2(width, row.height()));
             let active = self.panel.metric == metric && (self.panel.whole || !own);
@@ -809,9 +914,17 @@ impl Page {
         let score = |id: &String| match self.order {
             Order::AsKnown => 0.0,
             Order::Rate => machine(id).and_then(|machine| machine.rate).unwrap_or(-1.0),
-            Order::By(metric) => {
-                reading(id).map_or(-2.0, |row| percent(metric, row).unwrap_or(-1.0))
-            }
+            Order::By(metric) => reading(id).map_or(-2.0, |row| {
+                let (field, second) = metric.fields();
+                let Some((other, _)) = second else {
+                    return percent(metric, row).unwrap_or(-1.0);
+                };
+                let both = [row.get(field), row.get(other)];
+                both.into_iter()
+                    .flatten()
+                    .reduce(|a, b| a + b)
+                    .unwrap_or(-1.0)
+            }),
         };
         ids.sort_by(|a, b| score(b).total_cmp(&score(a)));
         for (index, id) in ids.iter().enumerate() {
@@ -819,7 +932,14 @@ impl Page {
                 ui.add_space(14.0);
             }
             let own = *id == shown.own;
-            if card(ui, id, own, reading(id), machine(id)) {
+            let minute = shown.minutes.get(id).map_or(&[][..], Vec::as_slice);
+            if card(
+                ui,
+                id,
+                own,
+                reading(id).map(|row| (row, minute)),
+                machine(id),
+            ) {
                 self.selected = Some(id.clone());
                 self.panel.reset();
             }
@@ -967,13 +1087,17 @@ fn card(
     ui: &mut Ui,
     id: &str,
     own: bool,
-    reading: Option<&Reading>,
+    reading: Option<(&Reading, &[Reading])>,
     machine: Option<&Machine>,
 ) -> bool {
     let look = Look::of(ui);
-    let dark = ui.visuals().dark_mode;
     let window = ui.ctx().viewport_rect().width();
-    let height = if reading.is_some() { 183.0 } else { 67.0 };
+    // The words below 1120 pixels are two lines, and below 720 the parts too.
+    let height = match reading {
+        None => 67.0,
+        Some(_) if window <= 1120.0 => 265.0,
+        Some(_) => 257.0,
+    };
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
     let name = machine.map_or(id, |machine| &machine.name);
     let id = ui.scope_id().with(("device", id));
@@ -1029,11 +1153,11 @@ fn card(
     let left = inner.left() + 33.0;
     let room = right - left;
     let words = cut(ui, name, bold_font(ui, 16.0), text, room);
-    put(ui, pos2(left, inner.top()), Align2::LEFT_TOP, words);
+    put(ui, pos2(left, inner.top() - 1.0), Align2::LEFT_TOP, words);
     let status = match reading {
         None => phrase(ui, "Unavailable").to_owned(),
         Some(_) if own => phrase(ui, "This device").to_owned(),
-        Some(reading) => {
+        Some((reading, _)) => {
             let age = (chrono::Utc::now().timestamp_millis() - reading.at).max(0) / 1000;
             if age == 0 {
                 phrase(ui, "just now").to_owned()
@@ -1050,76 +1174,183 @@ fn card(
     };
     let words = cut(ui, &words, font(ui, 12.0), quiet, room);
     put(ui, pos2(left, inner.top() + 22.0), Align2::LEFT_TOP, words);
-    let Some(reading) = reading else {
+    let Some((reading, minute)) = reading else {
         return false;
     };
-    let top = inner.top() + 38.0 + 16.0;
+    let top = inner.top() + 39.0 + 16.0;
     ui.painter().hline(inner.x_range(), top, line);
-    // Memory has the longest words, so it gets the most room.
-    let gap = if window <= 1040.0 {
+    let gap = if window <= 960.0 {
         16.0
     } else {
-        (window * 0.03).clamp(16.0, 44.0)
+        (window * 0.03).clamp(20.0, 48.0)
     };
-    let shares = [1.0, 1.55, 1.0, 1.1, 1.1];
-    let unit = (inner.width() - 4.0 * gap) / shares.iter().sum::<f32>();
-    let mut left = inner.left();
-    for (metric, share) in Metric::ALL.into_iter().zip(shares) {
-        let place = Rect::from_min_size(pos2(left, top + 16.0), vec2(unit * share, 73.0));
-        left = place.right() + gap;
-        peer_metric(ui, place, metric, reading, dark);
+    let width = (inner.width() - 3.0 * gap) / 4.0;
+    let below = window <= 1120.0;
+    let height = if below { 82.0 } else { 74.0 };
+    let metrics = Metric::ALL.into_iter();
+    let shares = metrics.filter(|metric| metric.fields().1.is_none());
+    for (index, metric) in shares.enumerate() {
+        let left = inner.left() + index as f32 * (width + gap);
+        let place = Rect::from_min_size(pos2(left, top + 16.0), vec2(width, height));
+        peer_metric(ui, place, metric, reading, below);
+    }
+    let top = top + 16.0 + height + 16.0;
+    ui.painter().hline(inner.x_range(), top, line);
+    let width = (inner.width() - gap) / 2.0;
+    for (index, metric) in [Metric::Network, Metric::Disk].into_iter().enumerate() {
+        let left = inner.left() + index as f32 * (width + gap);
+        let place = Rect::from_min_size(pos2(left, top + 14.0), vec2(width, 41.0));
+        transfer(ui, place, metric, reading, minute, own);
     }
     pressed.clicked()
 }
 
-fn peer_metric(ui: &Ui, rect: Rect, metric: Metric, reading: &Reading, dark: bool) {
+/// A share of one part of a device. `below` puts the small words under it.
+fn peer_metric(ui: &Ui, rect: Rect, metric: Metric, reading: &Reading, below: bool) {
     let look = Look::of(ui);
-    let (quiet, ink) = (look.readable(), metric.ink(dark));
-    let (field, second) = metric.fields();
-    let head = rect.top() + 10.0;
+    let (quiet, ink) = (look.readable(), metric.ink(ui.visuals().dark_mode));
+    let head = rect.top() + 10.5;
     marks::paint_named(ui, metric.mark(), pos2(rect.left() + 8.0, head), 16.0, ink);
     let title = phrase(ui, metric.name());
     let title = cut(ui, title, font(ui, 13.0), quiet, rect.width() - 23.0);
-    put(
-        ui,
-        pos2(rect.left() + 23.0, head),
-        Align2::LEFT_CENTER,
-        title,
-    );
-    let Some((other, names)) = second else {
-        let share = percent(metric, reading);
-        let base = rect.top() + 47.0;
-        let words = amount(Field::Cpu, share, false);
-        let words = cut(ui, &words, bold_font(ui, 21.0), look.text, rect.width());
-        let end = on_line(ui, pos2(rect.left(), base), words).right() + 8.0;
-        if metric == Metric::Memory {
-            let total = amount(field, Some(reading.total), false);
-            let words = format!("{} / {total}", amount(field, reading.get(field), false));
-            let words = cut(ui, &words, font(ui, 11.0), quiet, rect.right() - end);
-            on_line(ui, pos2(end, base), words);
+    let at = pos2(rect.left() + 23.0, head);
+    put(ui, at, Align2::LEFT_CENTER, title);
+    let share = percent(metric, reading);
+    let words = amount(Field::Cpu, share, false);
+    let size = if below { 19.0 } else { 21.0 };
+    let words = cut(ui, &words, bold_font(ui, size), look.text, rect.width());
+    let note = match (metric, reading.storage) {
+        (Metric::Memory, _) => {
+            let [used, all] =
+                [reading.ram, reading.total].map(|bytes| amount(Field::Ram, Some(bytes), false));
+            format!("{used} / {all}")
         }
-        let bar = pos2(rect.left(), rect.top() + 64.0);
-        track(
-            ui,
-            Rect::from_min_size(bar, vec2(rect.width(), 5.0)),
-            share,
-            ink,
-        );
+        (Metric::Storage, Some([_, free])) => available(ui, free),
+        _ => String::new(),
+    };
+    if below {
+        put(ui, rect.min + vec2(0.0, 22.0), Align2::LEFT_TOP, words);
+        let note = cut(ui, &note, font(ui, 11.0), quiet, rect.width());
+        put(ui, rect.min + vec2(0.0, 47.0), Align2::LEFT_TOP, note);
+    } else {
+        let base = rect.top() + 48.0;
+        let end = on_line(ui, pos2(rect.left(), base), words).right() + 8.0;
+        let note = cut(ui, &note, font(ui, 11.0), quiet, rect.right() - end);
+        on_line(ui, pos2(end, base), note);
+    }
+    let bar = pos2(rect.left(), rect.bottom() - 10.0);
+    let bar = Rect::from_min_size(bar, vec2(rect.width(), 5.0));
+    track(ui, bar, share, ink);
+}
+
+/// How much of a disk is free, such as "512.1 GB available".
+fn available(ui: &Ui, free: f64) -> String {
+    crate::desktop_locale::fill(ui, "{size} available", &[("size", &size(free))])
+}
+
+/// What goes over the network or the disk in both directions, with the last minute behind them.
+fn transfer(ui: &Ui, rect: Rect, metric: Metric, reading: &Reading, minute: &[Reading], own: bool) {
+    let (field, Some((other, _))) = metric.fields() else {
         return;
     };
-    for (index, (field, name)) in [field, other].into_iter().zip(names).enumerate() {
-        let first = index == 0;
-        let (size, color) = if first {
-            (14.0, look.text)
+    let look = Look::of(ui);
+    let dark = ui.visuals().dark_mode;
+    let small = ui.ctx().viewport_rect().width() <= 960.0;
+    let names = if metric == Metric::Network {
+        [Text::NetworkDownload, Text::NetworkUpload].map(|name| language(ui).text(name))
+    } else {
+        ["Disk read", "Disk write"].map(|name| phrase(ui, name))
+    };
+    // They point down and up for the network, and right and left for the disk.
+    let turns = match metric {
+        Metric::Network => [-1.0, 1.0],
+        _ => [2.0, 0.0],
+    };
+    let inks = [metric.ink(dark), second_ink(dark)];
+    let gap = if small { 7.0 } else { 12.0 };
+    let texts = [0, 1].map(|index| {
+        let name = cut(
+            ui,
+            names[index],
+            font(ui, 12.0),
+            look.readable(),
+            rect.width(),
+        );
+        let value = amount(
+            [field, other][index],
+            reading.get([field, other][index]),
+            false,
+        );
+        let (value, unit) = value.split_once(' ').unwrap_or((&value, ""));
+        let size = if small { 16.0 } else { 18.0 };
+        let value = cut(ui, value, bold_font(ui, size), look.text, rect.width());
+        let unit = cut(ui, unit, font(ui, 12.0), look.readable(), rect.width());
+        (name, value, unit)
+    });
+    let least = texts.each_ref().map(|(name, value, unit)| {
+        (name.size().x + 22.0).max(value.size().x + 4.0 + unit.size().x)
+    });
+    let part = (rect.width() - 2.0 * gap) / 4.0;
+    let widths = least.map(|least| {
+        if small {
+            least.max(84.0)
         } else {
-            (12.0, quiet)
+            least.max(part)
+        }
+    });
+    let mut left = rect.left();
+    for (index, (name, value, unit)) in texts.into_iter().enumerate() {
+        let icon = Rect::from_center_size(pos2(left + 8.0, rect.top() + 8.0), Vec2::splat(16.0));
+        arrow(ui, icon, turns[index], inks[index]);
+        put(
+            ui,
+            pos2(left + 22.0, rect.top() + 8.0),
+            Align2::LEFT_CENTER,
+            name,
+        );
+        let base = pos2(left, rect.top() + 38.0);
+        let end = on_line(ui, base, value).right() + 4.0;
+        on_line(ui, pos2(end, base.y), unit);
+        left += widths[index] + gap;
+    }
+    let height = if small { 30.0 } else { 38.0 };
+    let plot = Rect::from_x_y_ranges(
+        left..=rect.right().max(left),
+        rect.center().y - height / 2.0..=rect.center().y + height / 2.0,
+    );
+    if plot.width() < 8.0 {
+        return;
+    }
+    let end = minute.last().map_or(0, |last| last.at);
+    let recent = minute.iter().filter(|row| row.at >= end - 60_000);
+    let most = recent.flat_map(|row| [row.get(field), row.get(other)]);
+    let most = most.flatten().fold(1.0, f64::max);
+    for (field, ink, width) in [(field, inks[0], 1.55), (other, inks[1], 1.35)] {
+        let spark = Spark {
+            ink,
+            width,
+            filled: width > 1.5,
+            fades: true,
+            far: if own { 3000 } else { 18_500 },
         };
-        let middle = rect.top() + if first { 40.0 } else { 66.0 };
-        let name = cut(ui, phrase(ui, name), font(ui, 12.0), quiet, rect.width());
-        let end = put(ui, pos2(rect.left(), middle), Align2::LEFT_CENTER, name).right() + 7.0;
-        let words = amount(field, reading.get(field), false);
-        let words = cut(ui, &words, bold_font(ui, size), color, rect.right() - end);
-        put(ui, pos2(end, middle), Align2::LEFT_CENTER, words);
+        spark.draw(ui, plot, minute, |row| {
+            row.get(field).map(|value| value / most * 100.0)
+        });
+    }
+}
+
+/// An arrow to the left, turned so many quarters clockwise.
+fn arrow(ui: &Ui, rect: Rect, turns: f32, ink: Color32) {
+    let turn = eframe::egui::emath::Rot2::from_angle(turns * std::f32::consts::FRAC_PI_2);
+    let unit = rect.width() / 24.0;
+    let line = Stroke::new(2.0 * unit, ink);
+    let place = |[x, y]: [f32; 2]| rect.center() + turn * (vec2(x - 12.0, y - 12.0) * unit);
+    for points in [
+        &[[12.0, 19.0], [5.0, 12.0], [12.0, 5.0]][..],
+        &[[19.0, 12.0], [5.0, 12.0]],
+    ] {
+        let points = points.iter().copied().map(place).collect();
+        ui.painter().add(Shape::line(points, line));
     }
 }
 

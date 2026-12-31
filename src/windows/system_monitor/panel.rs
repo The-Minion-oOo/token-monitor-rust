@@ -2,7 +2,9 @@
 
 use super::charts::{self, Chart, Line};
 use super::facts::{Adapter, Device, Facts, Identity, Sensors, display_name};
-use super::{Metric, amount, clock, cut, focus_ring, option, put, second_ink, track};
+use super::{
+    Metric, amount, available, clock, cut, focus_ring, option, put, second_ink, size, track,
+};
 use crate::desktop_locale::{language, phrase};
 use crate::desktop_look::{Look, bold_font, bordered, font, icons, marks};
 use crate::system_monitor::service::State;
@@ -1116,12 +1118,8 @@ fn meters(ui: &Ui, device: &Device, sensors: &Sensors, reading: &Reading) -> Vec
     };
     let memory = |bytes| amount(Field::Ram, Some(bytes), false);
     meters.push(used(Metric::Memory, [reading.ram, reading.total], &memory));
-    if let Some([total, free]) = device.storage {
-        let disk = |bytes: f64| {
-            let amount = format!("{:.1}", bytes / 1e9);
-            format!("{} GB", amount.strip_suffix(".0").unwrap_or(&amount))
-        };
-        meters.push(used(Metric::Disk, [total - free, total], &disk));
+    if let Some([total, free]) = reading.storage {
+        meters.push(used(Metric::Storage, [total - free, total], &size));
     }
     meters
 }
@@ -1453,7 +1451,13 @@ pub(super) fn figures_below(
             amount(field, free, false),
         ));
     }
-    let width = (rect.width() - 12.0 * (parts.len() - 1) as f32) / parts.len() as f32;
+    let free = reading.storage.filter(|_| !chart.own);
+    if free.is_some() {
+        let share = amount(Field::Storage, reading.get(Field::Storage), false);
+        parts.push((phrase(ui, "Storage").to_owned(), share));
+    }
+    let last = parts.len() - 1;
+    let width = (rect.width() - 12.0 * last as f32) / parts.len() as f32;
     for (index, (name, value)) in parts.into_iter().enumerate() {
         let mut left = rect.left() + index as f32 * (width + 12.0);
         if index > 0 {
@@ -1464,7 +1468,19 @@ pub(super) fn figures_below(
         let name = cut(ui, &name, font(ui, 12.0), look.readable(), width);
         put(ui, pos2(left, rect.top() + 14.0), Align2::LEFT_TOP, name);
         let value = cut(ui, &value, bold_font(ui, 15.0), look.text, width);
-        put(ui, pos2(left, rect.bottom()), Align2::LEFT_BOTTOM, value);
+        let value = put(ui, pos2(left, rect.bottom()), Align2::LEFT_BOTTOM, value);
+        if let Some([_, free]) = free.filter(|_| index == last) {
+            let at = pos2(value.right() + 8.0, value.center().y + 1.0);
+            let room = rect.left() + index as f32 * (width + 12.0) + width - at.x;
+            let words = cut(
+                ui,
+                &available(ui, free),
+                font(ui, 15.0),
+                look.readable(),
+                room,
+            );
+            put(ui, at, Align2::LEFT_CENTER, words);
+        }
     }
 }
 

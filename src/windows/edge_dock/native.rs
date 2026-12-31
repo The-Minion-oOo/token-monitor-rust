@@ -1841,6 +1841,7 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
             named(name, size, tone, palette).paint(dc, head.left, top, palette.panel);
             head.left += px(26.0 * zoom);
             write(&space.bold(12.0), head, &cell.title, ink);
+            ending(&space.bold(12.0), head, &cell.note, tone);
         }
     }
 
@@ -2132,6 +2133,11 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
                 let mut bounds = part(0.0, 20.0);
                 bounds.right = ending(&small, bounds, &end, palette.success()) - gap;
                 write(&space.bold(15.0), bounds, &name, ink);
+            }
+            Kind::Bar => {
+                if let Some(meter) = line.meter {
+                    paint_meter(dc, part(0.0, 5.0), meter, color, palette, false);
+                }
             }
             Kind::Quiet => write(&title, part(0.0, 15.0), &name, quiet),
             Kind::Section | Kind::Caption => {
@@ -3197,10 +3203,11 @@ mod tests {
                 Kind::Rate => (&figure, &small, 134),
                 Kind::Below => (&tiny, &tiny, 252 - 13),
                 Kind::Plot => (&tiny, &tiny, 252),
-                Kind::Strip => (&small, &small, 252 / 5),
+                Kind::Strip => (&small, &small, 252 / 6),
                 Kind::Task => (&small, &small, 252 - 20),
                 Kind::Device => (&title, &small, 252),
                 Kind::Quiet => (&title, &title, 252),
+                Kind::Bar => return,
                 Kind::Amounts | Kind::Stats => {
                     let columns = line.pairs.len() as i32;
                     let amounts = line.kind == Kind::Amounts;

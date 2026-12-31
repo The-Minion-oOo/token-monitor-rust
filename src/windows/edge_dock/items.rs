@@ -197,6 +197,7 @@ impl Item {
                 Some(Metric::Gpu) => "GPU",
                 Some(Metric::Network) => "NET",
                 Some(Metric::Disk) => "DISK",
+                Some(Metric::Storage) => "STORE",
                 None => "ALL",
             },
         }
@@ -385,9 +386,10 @@ pub(super) fn editor(
                 by_tool: false,
                 detail: Detail::Tools,
             };
-            let system: Vec<_> = Metric::ALL
-                .map(Some)
+            let system: Vec<_> = Metric::LIVE
                 .into_iter()
+                .chain([Metric::Storage])
+                .map(Some)
                 .chain([None])
                 .filter(|_| monitor)
                 .map(|metric| Item::System { metric })
@@ -686,6 +688,9 @@ impl Item {
                 cell.hint = language.phrase("System monitor");
                 if let Some(metric) = metric {
                     let (value, share) = style.system.rail(metric);
+                    if metric == Metric::Storage {
+                        cell.note.clone_from(&value);
+                    }
                     cell.value = value;
                     cell.system = Some((Some(metric), share));
                     cell.rows = style.system.card(metric, language);
