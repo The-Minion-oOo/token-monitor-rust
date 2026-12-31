@@ -100,7 +100,11 @@ const MODEL_SPACING: Duration = wait_millis(30_000);
 const REUSE_WINDOW: Duration = Duration::from_secs(15);
 /// How long a stopped collector may take before it is left behind.
 const STOP_WAIT: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
-const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Today is read again and again, so a tool that hangs must not hold up the others for long.
+const TODAY_TIMEOUT: Duration = Duration::from_secs(30);
+const SCAN_TIMEOUT: Duration = Duration::from_secs(120);
+/// All logs since the start can be many.
+const LIFETIME_TIMEOUT: Duration = Duration::from_secs(300);
 const STOPPED: &str = "The scanner stopped before returning a report.";
 const SCAN_TIMED_OUT: &str = "The scanner timed out before returning a report.";
 const LIVE_THREADS: usize = 4;
@@ -2591,6 +2595,25 @@ fn limit_threads(
 }
 
 /// Runs the scanner while `read` takes its output on another thread.
+/// How long the scanner may take for these arguments.
+fn time_limit(arguments: &[OsString]) -> Duration {
+    let named = |name: &str| {
+        let pairs = arguments.windows(2).filter(|pair| pair[0] == name);
+        let values = pairs.map(|pair| pair[1].to_string_lossy());
+        values.collect::<Vec<_>>()
+    };
+    let (since, windows) = (named("--since"), named("--window"));
+    if !since.is_empty() && since == named("--until") {
+        TODAY_TIMEOUT
+    } else if !since.is_empty()
+        || !windows.is_empty() && !windows.iter().any(|window| window.ends_with("::"))
+    {
+        SCAN_TIMEOUT
+    } else {
+        LIFETIME_TIMEOUT
+    }
+}
+
 fn agent_report_in_scope(outline: &Outline, clients: &str) -> bool {
     outline.tools.as_ref().is_none_or(|tools| {
         tools
@@ -2657,7 +2680,7 @@ fn read_scanner<T: Output + Send + 'static>(
         let value = read(&mut report);
         (value, report.limit() == 0)
     });
-    let time_limit = SCAN_TIMEOUT;
+    let time_limit = time_limit(&arguments);
     #[cfg(all(test, windows))]
     let time_limit = config
         .wsl_sources
@@ -6996,6 +7019,26 @@ exec cat "${0%/*}/$kind.json""#;
     }
 
     #[test]
+    fn a_scan_of_more_days_may_take_longer() {
+        let limit = |arguments: &[&str]| {
+            time_limit(&arguments.iter().map(OsString::from).collect::<Vec<_>>())
+        };
+        let day = "2026-12-31";
+        assert_eq!(limit(&["--since", day, "--until", day]), TODAY_TIMEOUT);
+        assert_eq!(
+            limit(&["--since", "2026-12-01", "--until", day]),
+            SCAN_TIMEOUT
+        );
+        let month = "month:2026-12-01:2026-12-31";
+        assert_eq!(limit(&["--window", month]), SCAN_TIMEOUT);
+        assert_eq!(
+            limit(&["--window", month, "--window", "all::"]),
+            LIFETIME_TIMEOUT
+        );
+        assert_eq!(limit(&["graph", "--offline"]), LIFETIME_TIMEOUT);
+    }
+
+    #[test]
     fn model_labels_allow_provider_ids_and_hide_pathlike_or_oversized_values() {
         for id in [
             "gpt-5.4",
@@ -7004,13 +7047,19 @@ exec cat "${0%/*}/$kind.json""#;
             "cline-pass/glm-5.2",
             "qwen3:30b",
             "ollama-model:latest",
+            "minimax/minimax-m3",
+            "deepseek/deepseek-v4:free",
+            "accounts/fireworks/models/kimi-k2",
         ] {
             assert_eq!(shared_model_label(id), id);
         }
         for id in [
             "",
-            "private/session",
+            "/private/session",
+            "private//session",
+            "a.folder/session",
             "openai/../secret",
+            "model:log.jsonl",
             "openai/log.jsonl",
             "C:/Users",
             "C:30b",
