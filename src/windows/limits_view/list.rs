@@ -404,6 +404,24 @@ impl List {
                 });
             });
             note(ui, connection(entry));
+            // The accounts that a tool on this computer is signed in to. Saved ones follow below.
+            let found = |own: &&Account| {
+                own.entry().id == entry.id && own.slot.is_none() && own.status == Status::Ready
+            };
+            let found = parts.accounts.iter().filter(found);
+            // The Antigravity CLI has its own list with the account in use.
+            for account in found.filter(|_| entry.id != "antigravity") {
+                rows::divider(ui);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(crate::desktop_look::bold(ui, account.title(ui)));
+                    let connected = phrase(ui, "Connected");
+                    let width = rows::text_width(ui, connected);
+                    rows::row_end(ui, width, |ui| {
+                        let color = Level::Good.color(ui);
+                        ui.label(RichText::new(connected).small().color(color))
+                    });
+                });
+            }
         });
         if entry.id == CODEX {
             rows::frame(ui, |ui| {
