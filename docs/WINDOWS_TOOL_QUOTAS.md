@@ -105,6 +105,14 @@ When a tool has several accounts, the tray, the bubble and the Edge Dock show th
 
 The choices are saved in `limit-providers.json` in the app’s state folder. If that fails, the switch goes back and Settings says why.
 
+## Several Antigravity accounts
+
+**Settings → AI Tool Limits → Antigravity** can hold several Google accounts for the installed `agy`. **Add account** starts the CLI’s own sign-in, which opens Google’s page in the browser. The app shows a link only when it leads to that page of Google. Each account gets a folder of its own on this computer, and `agy` signs in and renews the login there by itself.
+
+The Limits page, the Edge Dock card and the tray menu then list every account. **Switch** puts the login of one account where the CLI has its own, and keeps the one that was there in the list. If the CLI changed its login in the meantime, nothing is replaced. Removing an account deletes its copy from the app, and the login that the CLI uses stays.
+
+Until an account is added, the app only asks the CLI, as before, and doesn’t open its login. After that it reads the login to know whose it is. It never leaves this computer and isn’t sent to a Hub. I checked this with a stand-in for `agy`, not yet with real accounts.
+
 ## Checks in this build
 
 | Provider | Connection | Reports |
