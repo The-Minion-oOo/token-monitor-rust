@@ -12,7 +12,7 @@ The Windows build shows usage history and estimated costs, including per-model b
 
 ## What you can try
 
-This guide describes Preview 6 and the current source.
+This guide describes Preview 7 and the current source.
 
 - **Watch your year.** The **Recap** tab of the Windows Dashboard tells a year of usage as a short animation, with a card to save or copy and a video to save. [Yearly recap](WINDOWS_RECAP.md)
 - **Explore your usage.** Filter sessions by date and tool, find a title, and inspect the recorded replies. Review daily trends, projects, models, and streaks. [Sessions](WINDOWS_SESSIONS_VISUAL.md) · [Dashboard](WINDOWS_DASHBOARD.md) · [Projects and Activity](WINDOWS_MATCHED_PARITY.md#projects-and-activity-navigation)

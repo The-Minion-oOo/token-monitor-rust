@@ -61,6 +61,8 @@ For this setup on a separate device, pass `--hub-bind` with an explicit private 
 - Subscriptions are the list that the Hub’s devices share. [How they share it](WINDOWS_SUBSCRIPTIONS.md#one-list-on-every-device)
 - Paired clients receive model identifiers, including custom model aliases, in the model breakdowns. Labels that fall outside the supported model identifier format and rows beyond each tool’s limit are combined under **Other models**.
 
+I fed the same two made-up devices to this Hub and to the one of Token Monitor v0.117.0, and compared every answer that the Android app asks for. The totals, costs, tools, models, days, limits and subscriptions are the same. `/api/stats` leaves out `ageMs`, because `receivedAt` says the same.
+
 Android can check the Hub identity before pairing. Usage reads and the live stream require the bearer secret. Producer uploads use their own authenticated endpoints. [Desktop Hub API](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/API.md) · [Windows producer uploads](WINDOWS_HUB_UPLOADS.md)
 
 ## Live updates and recovery

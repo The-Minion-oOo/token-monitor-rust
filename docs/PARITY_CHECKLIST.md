@@ -2,7 +2,7 @@
 
 **11 of 18 milestones complete · 78 of 90 development steps verified**
 
-**Desktop Preview 6 is the newest download.** [Release notes](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.6) · [Desktop parity matrix](DESKTOP_PARITY.md)
+**Desktop Preview 7 is the newest download.** [Release notes](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.7) · [Desktop parity matrix](DESKTOP_PARITY.md)
 
 I use Javis’s Token Monitor every day. I’m rebuilding it in Rust, starting with Windows, and using v0.108.0 as the reference for which workflows and platforms to cover. The newer comparisons use v0.109.0 and v0.114.0, and the [releases up to v0.117.0](#javis-v01090-to-v01170) have their own list. [Reference release](https://github.com/Javis603/token-monitor/releases/tag/v0.108.0) · [Feature list and provider matrix](https://github.com/Javis603/token-monitor/blob/v0.108.0/README.md#features)
 
@@ -115,6 +115,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 - [x] **Live Flow.** Names and devices stay while there is room, the main card lists only the models of its own conversation, and ended sessions keep their order.
 - [x] **Device menu.** The menu of the Dashboard shows an icon, the tokens and the share of each device.
 - [x] **Hide the taskbar icon on Linux** with X11. Wayland has no way to ask for it.
+- [x] **Hub answers.** Compared field by field with the Hub of v0.117.0. [What a phone gets](ANDROID_HUB.md#data-shared)
 - [ ] **Try the system monitor and the video on a Mac and a Linux computer.** Hosted computers build and test them.
 
 ## What came later

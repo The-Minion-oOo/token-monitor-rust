@@ -82,7 +82,7 @@ Both windows were the same size on a normal screen, with identical sample usage,
 <details open>
 <summary><b>macOS and Linux results</b></summary>
 
-[Preview 5](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5) opened sooner and used less memory than the original on both systems. Its one-minute polling interval made live updates slower. Preview 6 watches files for changes. I haven’t measured that version on macOS and Linux yet.
+[Preview 5](https://github.com/The-Minion-oOo/token-monitor-rust/releases/tag/v0.1.0-preview.5) opened sooner and used less memory than the original on both systems. Its one-minute polling interval made live updates slower. Later previews watch files for changes. I haven’t measured those on macOS and Linux yet.
 
 </details>
 
@@ -137,7 +137,7 @@ Pick your file from the [desktop releases](https://github.com/The-Minion-oOo/tok
 You don’t need an account. The preview packages are unsigned, so Windows or macOS may warn you on first launch. [Package details and checksums](docs/DESKTOP_PACKAGES.md)
 
 > [!NOTE]
-> **This is a preview.** The macOS and Linux apps in Preview 6 are smaller than the Windows app. The next preview has the same app on all three systems. It keeps its own data, so you can run it next to [Javis’s original Token Monitor](https://github.com/Javis603/token-monitor).
+> **This is a preview.** Since Preview 7 the same app runs on Windows, macOS and Linux. I use it on Windows. On macOS and Linux only hosted computers have tested it so far. It keeps its own data, so you can run it next to [Javis’s original Token Monitor](https://github.com/Javis603/token-monitor).
 
 ## Documentation
 
