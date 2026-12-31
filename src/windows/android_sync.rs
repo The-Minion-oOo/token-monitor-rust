@@ -2,6 +2,7 @@ use super::appearance::Palette;
 use super::hub_receiver::{SPEND, lifetime_history_row, spend_row};
 use super::keyring_gate::Gate;
 use super::own_hub::Choices;
+use super::pair_phone::{self, PairPhone};
 use super::secret_clipboard;
 use super::system;
 use crate::desktop_locale::{self, Language, fill, phrase};
@@ -230,6 +231,8 @@ pub struct AndroidSync {
     retry: Option<(Instant, Duration)>,
     revealed_secret: Option<Zeroizing<String>>,
     confirm_reset: bool,
+    /// The QR code for a phone.
+    pair: PairPhone,
     waiting: Option<Waiting>,
     gate: Gate,
 }
@@ -268,6 +271,7 @@ impl AndroidSync {
             retry: None,
             revealed_secret: None,
             confirm_reset: false,
+            pair: PairPhone::default(),
             waiting: None,
             gate: Gate::default(),
         };
@@ -386,6 +390,7 @@ impl AndroidSync {
     pub fn conceal(&mut self) {
         self.revealed_secret = None;
         self.confirm_reset = false;
+        self.pair.close();
     }
 
     /// Whether hosting is the chosen sync method, even if the Hub can't start.
@@ -706,8 +711,18 @@ impl AndroidSync {
         });
         rule(ui);
         if let Some(hub) = hub.as_ref() {
-            address_ui(ui, hub, self.shared_https());
+            let chosen = address_ui(ui, hub, self.shared_https());
+            if let (Some(address), Some(saved)) = (chosen, &self.saved) {
+                match saved.secret() {
+                    Ok(secret) => self.pair.open(address, &secret),
+                    Err(_) => self.message = Some((true, UNREADABLE_SECRET)),
+                }
+            }
         }
+        let address = hub.as_ref();
+        let address = address.and_then(|hub| phone_address(hub, self.shared_https()));
+        self.pair.keep(address.as_deref());
+        self.pair.ui(ui);
         self.secret_ui(ui, hub.as_ref());
         let language = desktop_locale::language(ui);
         let label = |address| address_label(address, language);
@@ -823,10 +838,7 @@ impl AndroidSync {
                     }
                     Ok(secret) => self.revealed_secret = Some(secret),
                     Err(_) => {
-                        self.message = Some((
-                            true,
-                            "Windows could not read this secret. Regenerate it to pair again.",
-                        ));
+                        self.message = Some((true, UNREADABLE_SECRET));
                     }
                 }
             }
@@ -856,7 +868,18 @@ impl AndroidSync {
     }
 }
 
-fn address_ui(ui: &mut Ui, hub: &Hub, https: &str) {
+const UNREADABLE_SECRET: &str = "Windows could not read this secret. Regenerate it to pair again.";
+
+/// The address that a phone can use, if there is one.
+fn phone_address(hub: &Hub, https: &str) -> Option<String> {
+    if !https.is_empty() {
+        return pair_phone::is_public(https).then(|| https.to_owned());
+    }
+    (!hub.address.ip().is_loopback()).then(|| format!("http://{}", hub.address))
+}
+
+/// Shows the addresses. Returns the one that a phone should be paired with.
+fn address_ui(ui: &mut Ui, hub: &Hub, https: &str) -> Option<String> {
     let port = hub.address.port();
     let loopback = hub.address.ip().is_loopback();
     if !https.is_empty() {
@@ -870,6 +893,8 @@ fn address_ui(ui: &mut Ui, hub: &Hub, https: &str) {
         note(ui, "Other devices connect with:");
     }
     let look = Look::of(ui);
+    let phone = phone_address(hub, https);
+    let mut pair = None;
     let mut row = |url: String| {
         let frame = egui::Frame::new()
             .fill(look.overlay(0.05))
@@ -884,6 +909,13 @@ fn address_ui(ui: &mut Ui, hub: &Hub, https: &str) {
                     let copy = copy
                         .on_hover_text(fill(ui, "Copy {url}", &[("url", &url)]))
                         .clicked();
+                    if phone.as_ref() == Some(&url) {
+                        let label = fill(ui, "Pair phone at {url}", &[("url", &url)]);
+                        let code = rows::named_icon_button(ui, icons::QR_CODE, "Pair phone");
+                        if code.on_hover_text(label).clicked() {
+                            pair = Some(url.clone());
+                        }
+                    }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(&url).truncate());
                     });
@@ -896,7 +928,7 @@ fn address_ui(ui: &mut Ui, hub: &Hub, https: &str) {
     };
     if !https.is_empty() {
         row(https.to_owned());
-        return;
+        return pair;
     }
     row(format!("http://{}", hub.address));
     if loopback {
@@ -911,6 +943,7 @@ fn address_ui(ui: &mut Ui, hub: &Hub, https: &str) {
             "In Android, allow a private Wi-Fi address as the main Hub to use this address.",
         );
     }
+    pair
 }
 
 #[cfg(test)]
