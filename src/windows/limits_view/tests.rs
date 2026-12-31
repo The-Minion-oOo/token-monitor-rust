@@ -1871,13 +1871,14 @@ fn the_card_over_a_name_shows_the_saved_plan_and_what_the_usage_was_worth() {
     assert!(cards(&screen).is_empty());
     screen.frame(Vec::new(), |ui| _ = page(ui, &known, beside));
     let codex = "Price $20 / mo, Next charge Apr 10 · 21d left, Subscribed 2 mo · $60 to date, \
-        ***@example.com pays, This month at API prices $90, Value 4.5×";
-    let kimi = "Total 2 · $34 / mo, This month at API prices $17 (partial) · all accounts, \
-        Value ≥0.5×";
+        ***@example.com pays, This month at API prices ≈ $90, Value 4.5×, \
+        Equivalent API pricing for this month's tokens, not an amount you owe.";
+    let kimi = "Total 2 · $34 / mo, This month at API prices ≈ $17 (partial) · all accounts, \
+        Value ≥0.5×, Equivalent API pricing for this month's tokens, not an amount you owe.";
     let account = "Moderato, Price $19 / mo, Valid until Apr 10 · 21d left, Auto-renew Off, \
         Subscribed 2 mo · $57 to date, ***@example.com pays, \
-        Top-ups, Last top-up Mar 2 · $15, This month $15, Total $25 · 2 entries, \
-        Balance $5, Spend per day $0.26, Runs out Apr 8 · 19d left";
+        Top-ups, Last top-up Mar 2 · $15, Added this month $15, Total $25 · 2 top-ups, \
+        Balance $5, Burn rate $0.26/day, Runs out Apr 8 · 19d left";
     // The other account of Kimi has no record.
     assert_eq!(cards(&screen), [codex, kimi, account]);
     assert!(!screen.text.contains("Next charge"));

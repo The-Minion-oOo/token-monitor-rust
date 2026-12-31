@@ -1059,3 +1059,15 @@ fn every_provider_has_a_readable_mark_at_the_smallest_tray_size() {
         }
     }
 }
+
+#[test]
+fn an_added_item_shows_what_is_left_and_every_device() {
+    for style in [Style::Percent, Style::LiveRate] {
+        let [added, preset] = [Item::added(style), Item::new(style)];
+        assert_eq!(added.rows[0].value, Value::Remaining);
+        assert!(added.rows[0].rate_all_devices);
+        // A ready display follows the choice for all limits.
+        assert_eq!(preset.rows[0].value, Value::Follow);
+        assert!(!preset.rows[0].rate_all_devices);
+    }
+}

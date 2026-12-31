@@ -338,6 +338,16 @@ pub(super) struct Item {
 }
 
 impl Item {
+    /// What the editor adds: it shows what is left and counts every device, until changed.
+    fn added(style: Style) -> Self {
+        let mut item = Self::new(style);
+        for row in &mut item.rows {
+            row.value = Value::Remaining;
+            row.rate_all_devices = true;
+        }
+        item
+    }
+
     fn new(style: Style) -> Self {
         let mut rows = [Row::default(), Row::default()];
         match style {
@@ -688,7 +698,7 @@ pub(super) fn editor(
             let hint = "Choose an appearance first. You can set its data after it is added.";
             note(ui, hint);
             let groups = Style::GROUPS.map(|(group, styles)| (group, styles.to_vec()));
-            ordered_rows::additions(ui, 2, &groups).map(Item::new)
+            ordered_rows::additions(ui, 2, &groups).map(Item::added)
         },
     );
     (next != items).then_some(next)

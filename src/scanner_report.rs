@@ -380,6 +380,11 @@ impl Tool {
             && (trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("default"))
         {
             "cursor-auto"
+        } else if self == Self::Reasonix {
+            // Its log names the service before the model.
+            let own = ["deepseek/", "deepseek-flash/"].into_iter();
+            let mut names = own.filter_map(|service| trimmed.strip_prefix(service));
+            names.next().unwrap_or(model)
         } else {
             model
         }
