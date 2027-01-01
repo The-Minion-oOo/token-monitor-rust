@@ -693,8 +693,13 @@ impl AndroidSync {
             }
             return Err(message);
         }
-        next.save(&self.path)
-            .map_err(|_| "Could not save the Hub settings. Try again.")?;
+        if next.save(&self.path).is_err() {
+            drop(opened);
+            if running && hub.is_none() {
+                *hub = self.resume(RETRY_START);
+            }
+            return Err("Could not save the Hub settings. Try again.");
+        }
         let previous = self.saved.replace(next).filter(|_| running);
         // Both Hubs use the same title and settings files, so only one serves.
         *hub = None;

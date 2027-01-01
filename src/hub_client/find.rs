@@ -155,7 +155,7 @@ mod tests {
                 allowed,
                 "{ago}"
             );
-            assert_eq!(endpoint.heard(), from == this);
+            assert_eq!(endpoint.heard(), allowed);
         }
         assert_eq!(
             found(&both(

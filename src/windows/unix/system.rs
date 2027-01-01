@@ -141,12 +141,13 @@ fn routes(table: &str) -> impl Iterator<Item = (&str, u32, u32, u32)> {
     })
 }
 
-/// The interface with the network that an address is in.
+/// The interface with the smallest network that an address is in.
 fn interface(table: &str, address: Ipv4Addr) -> Option<&str> {
     let own = u32::from_ne_bytes(address.octets());
-    let mut routes = routes(table);
-    let found = routes
-        .find(|(_, network, gateway, mask)| *gateway == 0 && *mask != 0 && own & mask == *network);
+    let around = routes(table).filter(|(_, network, gateway, mask)| {
+        *gateway == 0 && *mask != 0 && own & mask == *network
+    });
+    let found = around.max_by_key(|(.., mask)| mask.count_ones());
     found.map(|(interface, ..)| interface)
 }
 

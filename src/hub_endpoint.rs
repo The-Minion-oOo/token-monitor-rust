@@ -93,9 +93,23 @@ impl Endpoint {
         url
     }
 
+    /// What stands for this Hub, whichever of its addresses is in use.
+    pub(crate) fn base(&self) -> Url {
+        Self::resource_at(&self.stream, &[])
+    }
+
+    /// Differs between two endpoints that don't follow the same choice of an address.
+    pub(crate) fn choice(&self) -> usize {
+        #[cfg(desktop)]
+        let choice = (self.second.as_ref()).map_or(0, |second| Arc::as_ptr(second).addr());
+        #[cfg(not(desktop))]
+        let choice = 0;
+        choice
+    }
+
     /// What the programs on this computer call this Hub, whatever they connect to it for.
     pub(crate) fn hub_name(&self) -> String {
-        crate::this_computer::hub_name(&Self::resource_at(&self.stream, &[]))
+        crate::this_computer::hub_name(&self.base())
     }
 
     #[cfg(desktop)]
@@ -159,8 +173,8 @@ impl Endpoint {
         }
     }
 
-    /// The connection to the address in use got something. Returns false once this computer
-    /// reaches that address in another way, because the Hub has to prove itself again then.
+    /// The connection to the address in use got something. Returns false if the Hub has to prove
+    /// itself again, after a silence or once this computer reaches that address in another way.
     #[cfg(desktop)]
     pub(crate) fn heard(&self) -> bool {
         let (Some(second), Some(both)) = (&self.second, self.both()) else {
@@ -170,8 +184,10 @@ impl Endpoint {
         let Some(chosen) = chosen.as_mut() else {
             return false;
         };
+        let trusted = chosen.index == 0 && self.trusts_first();
+        let recent = chosen.heard.elapsed().is_ok_and(|silent| silent < SILENT);
         chosen.heard = SystemTime::now();
-        chosen.from == leads_to(both[chosen.index])
+        trusted || recent && chosen.from == leads_to(both[chosen.index])
     }
 
     #[cfg(all(test, desktop))]

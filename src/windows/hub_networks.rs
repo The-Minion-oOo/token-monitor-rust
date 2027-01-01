@@ -144,7 +144,8 @@ mod tests {
             ..tail()
         };
         assert_eq!(tailscale(std::slice::from_ref(&mobile)), None);
-        assert_eq!(home(&[mobile.clone()], mobile.address, "", |_| true), None);
+        let only = std::slice::from_ref(&mobile);
+        assert_eq!(home(only, mobile.address, "", |_| true), None);
         assert_eq!(offered(&[mobile], None), None);
     }
 
