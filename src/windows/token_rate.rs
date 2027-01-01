@@ -1,7 +1,7 @@
 //! The average rate beside the title mark, and the live rate in the footer with its card.
 
 use super::*;
-use crate::desktop_locale::{fill, phrase};
+use crate::desktop_locale::{fill, language, phrase};
 use crate::desktop_look::{
     bold, display,
     marks::{self, Mark},
@@ -41,6 +41,13 @@ fn galley(ui: &Ui, text: RichText, width: f32) -> Arc<egui::Galley> {
 struct Fleet<'a> {
     rate: Option<Reading>,
     history: &'a std::collections::VecDeque<(Instant, Reading)>,
+    devices: &'a [DeviceModels],
+}
+
+/// The models that a device uses now.
+pub(super) struct DeviceModels {
+    pub(super) name: String,
+    pub(super) models: Vec<(String, Counters)>,
 }
 
 impl Fleet<'_> {
@@ -383,27 +390,49 @@ fn card(
     history_chart(ui, right, &history, unit, live);
 
     let models = latest.map_or(Vec::new(), |latest| ranked(latest, unit));
-    ui.add_space(if models.is_empty() { 2.0 } else { 12.0 });
+    let lists = !models.is_empty() || fleet.is_some_and(|fleet| !fleet.devices.is_empty());
+    ui.add_space(if lists { 12.0 } else { 2.0 });
     for (index, (tool, model, usage)) in models.into_iter().enumerate() {
         if index > 0 {
             ui.add_space(8.0);
         }
-        ui.horizontal(|ui| {
-            let (mark, _) = ui.allocate_exact_size(vec2(19.0, 12.0), Sense::hover());
-            let center = mark.left_center() + vec2(6.0, 0.0);
-            marks::paint(ui, Mark::Tool(tool), center, 12.0, look.text);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let value = reading(ui, usage, unit);
-                ui.label(RichText::new(value).color(look.muted));
-                ui.add_space(7.0);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let name = RichText::new(model).color(look.text);
-                    ui.add(egui::Label::new(name).truncate());
-                });
-            });
+        model_row(ui, Mark::Tool(tool), model, usage, unit);
+    }
+    let devices = fleet.map_or(&[][..], |fleet| fleet.devices);
+    for (index, device) in devices.iter().enumerate() {
+        ui.add_space(if index > 0 { 10.0 } else { 0.0 });
+        let name = RichText::new(&device.name).color(look.muted);
+        ui.add(egui::Label::new(name.size(10.0 * scale)).truncate());
+        let mut models: Vec<_> = device.models.iter().collect();
+        models.sort_by(|a, b| {
+            let rates = unit.of(b.1).total_cmp(&unit.of(a.1));
+            rates.then_with(|| a.0.cmp(&b.0))
         });
+        for (model, usage) in models {
+            ui.add_space(8.0);
+            let mark = home::model_rows::model_mark(model, false);
+            model_row(ui, mark, model, *usage, unit);
+        }
     }
     figure
+}
+
+fn model_row(ui: &mut Ui, mark: Mark, model: &str, usage: Counters, unit: RateUnit) {
+    let look = Look::of(ui);
+    ui.horizontal(|ui| {
+        let (place, _) = ui.allocate_exact_size(vec2(19.0, 12.0), Sense::hover());
+        let center = place.left_center() + vec2(6.0, 0.0);
+        marks::paint(ui, mark, center, 12.0, look.text);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let value = reading(ui, usage, unit);
+            ui.label(RichText::new(value).color(look.muted));
+            ui.add_space(7.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let name = RichText::new(model).color(look.text);
+                ui.add(egui::Label::new(name).truncate());
+            });
+        });
+    });
 }
 
 /// The large rate, and the other unit below it.
@@ -522,27 +551,50 @@ impl TrayApp {
         title_rate(usage.pricing?.timing?, unit)
     }
 
+    /// The devices at work with their models, this one first.
+    fn working_models(&self, ui: &Ui, now: Instant) -> Vec<DeviceModels> {
+        let own = self.live_rate.latest(now).filter(|latest| !latest.idle);
+        let own = own.map(|latest| DeviceModels {
+            name: language(ui).text(Text::DashboardThisDevice).into(),
+            models: latest
+                .models
+                .iter()
+                .map(|(_, model, usage)| ((*model).into(), *usage))
+                .collect(),
+        });
+        let others = self.native_rates.models(now).filter_map(|(id, models)| {
+            Some(DeviceModels {
+                name: self.all_devices.name(id)?.0,
+                models: models.to_vec(),
+            })
+        });
+        own.into_iter().chain(others).collect()
+    }
+
     /// The live rate in the footer. `hidden` makes room for something else there.
     pub(super) fn live_rate_ui(&mut self, ui: &mut Ui, row: Rect, hidden: bool) {
-        let fleet =
-            (self.home_settings.rate_all_devices() && self.all_devices.any()).then(|| Fleet {
-                rate: self.fleet_rate,
-                history: self.native_rates.native_history(),
-            });
-        let reading = fleet.map_or_else(
-            || self.live_rate.reading(Instant::now()),
-            |fleet| fleet.rate,
-        );
+        let now = Instant::now();
+        let every = self.home_settings.rate_all_devices() && self.all_devices.any();
+        let reading = if every {
+            self.fleet_rate
+        } else {
+            self.live_rate.reading(now)
+        };
         self.report_live_rate(reading);
-        let fleet =
-            (self.home_settings.rate_all_devices() && self.all_devices.any()).then(|| Fleet {
-                rate: self.fleet_rate,
-                history: self.native_rates.native_history(),
-            });
         if hidden {
             self.rate_pill.hide();
             return;
         }
+        let devices = if every {
+            self.working_models(ui, now)
+        } else {
+            Vec::new()
+        };
+        let fleet = every.then(|| Fleet {
+            rate: self.fleet_rate,
+            history: self.native_rates.native_history(),
+            devices: &devices,
+        });
         let unit = self.home_settings.rate_unit();
         let animated = motion::allowed();
         if self

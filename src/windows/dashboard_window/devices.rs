@@ -370,6 +370,13 @@ impl State {
         }
     }
 
+    /// Where the picker has a device. `None` is this computer.
+    pub(in crate::windows) fn place(&self, id: Option<&str>) -> Option<usize> {
+        let Some(id) = id else { return Some(1) };
+        let mut peers = self.feed.as_ref()?.peers();
+        peers.position(|peer| peer.id == id).map(|place| place + 2)
+    }
+
     pub(in crate::windows) fn select(&mut self, index: usize) -> bool {
         if !self.available() {
             return false;

@@ -5,7 +5,7 @@ use super::currency;
 use super::hub_receiver::{AccountIdentity, AccountProvider};
 use super::limit_providers::OPENAI;
 use super::limit_readings::{
-    ANTIGRAVITY_WEEKLY_BLOCK, Account, AntigravityLane, Credits, ENDED, End, Kind, Origin,
+    ANTIGRAVITY_WEEKLY_BLOCK, Account, AntigravityLane, Credits, ENDED, End, Foot, Kind, Origin,
     Provider, Quota, Spend, State, Status, TypeSafeUsage, Window, antigravity_group,
 };
 use super::tool_limits::OPENCODE_LOCAL;
@@ -304,6 +304,13 @@ fn write(states: &[State], computer: &str, interval: Duration) -> Value {
 /// Accounts of WorkBuddy in China and elsewhere are told apart by their region.
 const WORKBUDDY: [(&str, &str); 2] = [("workbuddy", "cn"), ("workbuddy-international", "ai")];
 
+/// What the desktop app calls the two balances and the cap of a Vercel key.
+const VERCEL: [(&str, &str); 3] = [
+    ("Token Pass", "vercel-token-pass"),
+    ("5-hour", "vercel-token-pass-5h"),
+    ("Gateway Credits", "vercel-gateway-balance"),
+];
+
 pub(super) fn own_key(parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
@@ -336,7 +343,7 @@ fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
         .flat_map(|quota| &quota.windows)
         // That a plan ran out stays on this computer.
         .filter(|window| window.amount.as_deref() != Some(ENDED) && window.typesafe_usage.is_none())
-        .map(|window| window_wire(window, entry != "trae"))
+        .map(|window| window_wire(window, entry))
         .collect();
     if let Some(credits) = account.and_then(|account| account.credits.as_deref()) {
         let mut window = json!({
@@ -403,10 +410,10 @@ fn amount(window: &mut Value, text: &str) {
 
 #[cfg(test)]
 fn write_window(window: &Window) -> Value {
-    window_wire(window, true)
+    window_wire(window, "")
 }
 
-fn window_wire(window: &Window, share_credit_totals: bool) -> Value {
+fn window_wire(window: &Window, provider: &str) -> Value {
     let kind = match window.kind {
         Kind::Session => "session",
         Kind::Daily => "daily",
@@ -462,7 +469,7 @@ fn window_wire(window: &Window, share_credit_totals: bool) -> Value {
     if window.note_only {
         row["showMeter"] = false.into();
     }
-    if let Some(credits) = window.credits.filter(|_| share_credit_totals) {
+    if let Some(credits) = window.credits.filter(|_| provider != "trae") {
         row["metric"] = "credits".into();
         row["currency"] = "CREDITS".into();
         row["used"] = json!(credits.used);
@@ -483,6 +490,24 @@ fn window_wire(window: &Window, share_credit_totals: bool) -> Value {
         }
     } else if let Some(text) = &window.amount {
         amount(&mut row, text);
+    }
+    let own = VERCEL.iter().find(|(name, _)| *name == window.label);
+    if let Some((_, id)) = own.filter(|_| provider == "vercel") {
+        row["limitId"] = (*id).into();
+        if let Some(Foot::Money {
+            used,
+            limit,
+            currency,
+        }) = &window.foot
+        {
+            row["metric"] = "credits".into();
+            row["currency"] = currency.as_str().into();
+            row["used"] = json!(used);
+            row["limit"] = json!(limit);
+            row["remaining"] = json!((limit - used).max(0.0));
+        } else if window.money.is_some() {
+            row["showMeter"] = false.into();
+        }
     }
     row
 }
@@ -536,6 +561,7 @@ fn read_account(row: &Value, limits: &SharedLimits) -> Option<State> {
         credits: None,
         reset_credits: row["resetCredits"]["availableCount"].as_u64(),
         reset_ends: reset_ends(&row["resetCredits"]),
+        name: None,
         origin: None,
     };
     let mut windows = Vec::new();
@@ -689,6 +715,18 @@ fn antigravity_weekly_blocked(read: &Window, input: &Value, source: &[Value]) ->
         })
 }
 
+/// The providers that call their rolling window so.
+const FIVE_HOURS: [&str; 8] = [
+    "alibaba",
+    "antigravity",
+    "cline",
+    "commandcode",
+    "kimi",
+    "volcengine",
+    "zai",
+    "zaiteam",
+];
+
 fn read_window(provider: Provider, window: &Value) -> Option<Window> {
     let kind = match window["kind"].as_str()? {
         "session" => Kind::Session,
@@ -739,6 +777,7 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
     } else {
         let label = match kind {
             _ if !label.is_empty() => label,
+            Kind::Session if FIVE_HOURS.contains(&provider.entry().id) => "5-hour",
             Kind::Session => "Session",
             Kind::Daily => "Daily",
             Kind::Weekly => "Weekly",
@@ -786,7 +825,11 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
         read
     };
     read.extra |= extra;
-    read.note_only = cline && label == "Usage credits" && read.spent;
+    let money_row = ["credits", "spend"]
+        .iter()
+        .any(|own| window["metric"] == *own);
+    read.note_only = cline && label == "Usage credits" && read.spent
+        || money_row && window["showMeter"] == false && label != "Token Pass";
     read.end = End::from_name(window["boundaryKind"].as_str());
     let whole = (window["currency"] == "CREDITS" && used.is_some()).then_some([
         spent,
@@ -802,7 +845,58 @@ fn read_window(provider: Provider, window: &Value) -> Option<Window> {
     read.detail = detail
         .map(Into::into)
         .or_else(|| spend.filter(|_| used.is_some() && limit.is_some()));
+    read.foot = read_foot(provider.entry().id, window, kind, label);
     Some(read)
+}
+
+/// What a key of OpenRouter has left.
+pub(super) fn key_limit(left: f64, limit: f64) -> Foot {
+    Foot::Text(format!("${left:.2} left · ${limit:.2} total"))
+}
+
+/// The amount of a limit as its own computer has it.
+fn read_foot(provider: &str, window: &Value, kind: Kind, label: &str) -> Option<Foot> {
+    let billing = kind == Kind::Billing;
+    if provider == "kimi" {
+        let text = window["detail"].as_str().filter(|_| billing)?;
+        return Some(Foot::Text(text.into()));
+    }
+    let number = |key: &str| window[key].as_f64();
+    let limit = number("limit").filter(|limit| *limit > 0.0)?;
+    let left = number("remaining");
+    let used = number("used").or(left.map(|left| (limit - left).max(0.0)))?;
+    if window["metric"] == "spend" {
+        let [used, limit] = [used, limit].map(|amount| money(window, amount));
+        return Some(Foot::Lead(format!("{used} / {limit}")));
+    }
+    let currency = window["currency"].as_str().unwrap_or("USD").to_owned();
+    let predictions = label == "Edit Predictions";
+    let team = matches!(label, "Standard" | "Select");
+    let pool = window["limitId"].is_string();
+    let daily = kind == Kind::Daily;
+    let (money_of, count) = (
+        Foot::Money {
+            used,
+            limit,
+            currency,
+        },
+        Foot::Count { used, limit },
+    );
+    match provider {
+        "ollama" | "openrouter" if window["metric"] == "credits" => {
+            Some(Foot::Lead(money(window, left?)))
+        }
+        "openrouter" => Some(key_limit(left?, limit)),
+        "vercel" if window["metric"] == "credits" => Some(money_of),
+        "commandcode" | "mistral" if billing => Some(money_of),
+        "zed" if billing && !predictions => Some(money_of),
+        "kiro" | "qoder" | "zed" if billing => Some(count),
+        "notion" if billing && team => Some(count),
+        "minimax" if label == "Video" => Some(count),
+        "hark" if billing || daily => Some(Foot::Tokens { used, limit }),
+        "zai" | "zaiteam" if daily || pool && billing => Some(Foot::Tokens { used, limit }),
+        _ => None,
+    }
 }
 
 fn key_of(state: &State) -> Option<&str> {
@@ -971,6 +1065,38 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_of_another_computer_has_its_amount() {
+        let foot = |check: &str, window: Value| {
+            let provider = Provider::find(check).unwrap();
+            let read = read_window(provider, &window).unwrap();
+            let quota = Quota::read(provider, Utc::now(), MAX_AGE, [read]);
+            let foot = quota.windows[0].foot.clone()?;
+            Some(match foot {
+                Foot::Lead(text) => format!("top {text}"),
+                foot => foot.text(false, |count| format!("{}M", count / 1_000_000)),
+            })
+        };
+        let window = |kind: &str, label: &str, used: f64, limit: f64| {
+            json!({"kind": kind, "label": label, "used": used, "limit": limit,
+                "remaining": limit - used, "usedPercent": used / limit * 100.0, "currency": "USD"})
+        };
+        let kiro = foot("kiro", window("billing", "Credits", 120.0, 500.0));
+        assert_eq!(kiro.as_deref(), Some("380/500"));
+        let zai = window("daily", "Daily", 181e6, 305e6);
+        assert_eq!(foot("zai", zai).as_deref(), Some("124M / 305M"));
+        let month = window("billing", "Monthly", 22.58, 70.0);
+        let month = foot("commandcode", month);
+        assert_eq!(month.as_deref(), Some("$47.42 / $70.00"));
+        let mut spend = window("billing", "Usage credits", 2.35, 20.0);
+        spend["metric"] = json!("spend");
+        let spend = foot("claude-web", spend);
+        assert_eq!(spend.as_deref(), Some("top $2.35 / $20.00"));
+        // Its percentage says enough.
+        let hours = window("session", "5-hour", 1.0, 14.0);
+        assert_eq!(foot("commandcode", hours), None);
+    }
+
+    #[test]
     fn antigravity_hub_keeps_disabled_periods_and_requires_an_exact_same_group_weekly_block() {
         let reset = Some(instant(&stamp(Utc::now() + TimeDelta::hours(2)).into()).unwrap());
         let expected = AntigravityLane::Unavailable;
@@ -1110,6 +1236,56 @@ mod tests {
             [(Some("$3.50".into()), true), (Some("$3.50".into()), false)]
         );
         assert!(windows.iter().all(|own| own.money.is_some()));
+    }
+
+    #[test]
+    fn a_vercel_key_is_the_same_on_another_computer() {
+        let mut pass = Window::named("Token Pass".into(), None, Some(37.5), None, None);
+        pass.kind = Kind::Billing;
+        pass.foot = Some(Foot::Money {
+            used: 7.5,
+            limit: 20.0,
+            currency: "USD".into(),
+        });
+        let mut wallet = Window::named(
+            "Gateway Credits".into(),
+            None,
+            None,
+            Some("$-1.25".into()),
+            None,
+        );
+        wallet.money = Some(("USD".into(), "-1.25".into()));
+        wallet.note_only = true;
+        let row = window_wire(&pass, "vercel");
+        assert_eq!(row["limitId"], "vercel-token-pass");
+        assert_eq!(
+            (&row["metric"], &row["remaining"]),
+            (&json!("credits"), &json!(12.5))
+        );
+        assert!(window_wire(&pass, "").get("limitId").is_none());
+        let sent = window_wire(&wallet, "vercel");
+        assert_eq!(sent["limitId"], "vercel-gateway-balance");
+        assert_eq!(
+            (&sent["showMeter"], &sent["remaining"]),
+            (&json!(false), &json!(-1.25))
+        );
+
+        let there = received(
+            &[state(
+                "vercel",
+                Status::Ready,
+                vec![pass.clone(), wallet],
+                1,
+            )],
+            false,
+        );
+        let windows = &there[0].quota.as_ref().unwrap().windows;
+        assert_eq!(
+            (windows[0].used, &windows[0].foot),
+            (Some(37.5), &pass.foot)
+        );
+        assert!(!windows[0].note_only && windows[1].note_only);
+        assert_eq!(windows[1].money, Some(("USD".into(), "-1.25".into())));
     }
 
     #[test]

@@ -1,40 +1,10 @@
 use super::{Client, Endpoint, get_json};
 use crate::hub::project_pages::{Row, revision, valid_revision};
-use crate::hub::projects::{ProjectReport, active_period};
-use chrono::Utc;
+use crate::hub::projects::ProjectReport;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeSet;
 
-const MAX_REPORT: usize = 32 * 1024 * 1024;
 const MAX_PAGE: usize = 600 * 1024;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum ProjectRange {
-    Today,
-    Month,
-    #[default]
-    AllTime,
-}
-
-impl ProjectRange {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Today => "Today",
-            Self::Month => "This month",
-            Self::AllTime => "All Time",
-        }
-    }
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::Today => "today",
-            Self::Month => "month",
-            Self::AllTime => "allTime",
-        }
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,14 +58,12 @@ async fn load_pages(
     Some(rows)
 }
 
-/// What a device reports about its projects in a period. `known` tells whether the Hub still
-/// has these projects of all time.
+/// What a device reports about its projects in a period.
 pub(super) async fn of_device(
     client: &Client,
     endpoint: &Endpoint,
     (id, device): (&str, &Value),
     (key, period): (&str, &Value),
-    known: impl FnOnce(&str) -> bool,
 ) -> ProjectReport {
     let mut report = ProjectReport::default();
     let Some(total) = period["totalTokens"]
@@ -108,14 +76,13 @@ pub(super) async fn of_device(
         report.incomplete = total > 0;
         return report;
     }
-    if key == ProjectRange::AllTime.key() {
+    if key == "allTime" {
         let overlap = device["allTimeProjectsIncomplete"] == true;
         let paged = device["allTimeProjectsOmitted"] == true;
         report.incomplete = overlap;
         if paged
             && !overlap
             && let Some(revision) = device["allTimeProjectsRevision"].as_str()
-            && known(revision)
             && let Some(rows) = load_pages(client, endpoint, id, revision).await
         {
             report.add_rows(rows.iter().map(|(key, row)| (key.as_str(), row)));
@@ -128,48 +95,4 @@ pub(super) async fn of_device(
     report.incomplete |= omitted
         || (total > 0 && !period["projects"].is_object() && !period["sessions"].is_object());
     report
-}
-
-pub(super) async fn load(
-    client: &Client,
-    endpoint: &Endpoint,
-    range: ProjectRange,
-) -> Result<ProjectReport, &'static str> {
-    let stats: Value =
-        get_json(client, endpoint, endpoint.resource(&["stats"]), MAX_REPORT).await?;
-    let payload: Value = get_json(
-        client,
-        endpoint,
-        endpoint.resource(&["devices"]),
-        MAX_REPORT,
-    )
-    .await?;
-    let devices = payload["devices"]
-        .as_array()
-        .ok_or("The Hub did not provide its device reports.")?;
-    let mut combined = ProjectReport::default();
-    let mut seen = BTreeSet::new();
-    let key = range.key();
-    let now = Utc::now();
-    for device in devices {
-        let Some(id) = device["deviceId"].as_str().filter(|id| !id.is_empty()) else {
-            combined.incomplete = true;
-            continue;
-        };
-        if !seen.insert(id) {
-            combined.incomplete = true;
-            continue;
-        }
-        let Some(period) = active_period(device, key, now) else {
-            continue;
-        };
-        let known = |revision: &str| stats["allTimeProjectRevisions"][id] == revision;
-        let source = (id, device);
-        let report = of_device(client, endpoint, source, (key, period), known).await;
-        combined.incomplete |= report.incomplete;
-        for row in report.rows.into_values() {
-            combined.add(row);
-        }
-    }
-    Ok(combined)
 }

@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 use super::{
     Error, Token, http,
-    readings::{Snapshot, identify},
+    readings::{Snapshot, identify, person, plan_name},
 };
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
 
@@ -230,7 +230,7 @@ impl Provider {
             }
             Ok(result)
         };
-        let mut plan = None;
+        let (mut plan, mut name) = (None, None);
         let observed = Utc::now();
         let deadline = Instant::now() + Duration::from_secs(16);
         let empty = http::Method::PostJson(b"{}");
@@ -249,7 +249,7 @@ impl Provider {
                     ("Referer", "https://commandcode.ai/"),
                 ];
                 let body = get(COMMAND_CODE_CREDITS, http::Method::Get, &headers)?;
-                let rows = parsers::command_code(&json(&body)?)?;
+                let mut rows = parsers::command_code(&json(&body)?)?;
                 let lookup_budget = Duration::from_millis(4 * u64::from(COMMAND_CODE_PHASE_MS));
                 let identity = if !rows.is_empty()
                     && deadline.saturating_duration_since(Instant::now()) >= lookup_budget
@@ -257,7 +257,10 @@ impl Provider {
                     get(COMMAND_CODE_SUBSCRIPTION, http::Method::Get, &headers)
                         .ok()
                         .and_then(|body| json(&body).ok())
-                        .and_then(|body| command_code_identity(&body, credential.header.as_str()))
+                        .and_then(|body| {
+                            plan = parsers::command_code_plan(&body, &mut rows);
+                            command_code_identity(&body, credential.header.as_str())
+                        })
                 } else {
                     None
                 };
@@ -380,8 +383,8 @@ impl Provider {
                         break;
                     }
                 }
-                let (rows, name) = usage.ok_or(Error::Unauthorized)?;
-                plan = name;
+                let (rows, tier) = usage.ok_or(Error::Unauthorized)?;
+                plan = tier;
                 rows
             }
             Self::Grok => {
@@ -422,7 +425,9 @@ impl Provider {
             }
             Self::Hark => {
                 let body = get("/api/billing/summary", http::Method::Get, &cookie)?;
-                parsers::hark(&json(&body)?)?
+                let body = json(&body)?;
+                plan = parsers::hark_plan(&body);
+                parsers::hark(&body)?
             }
             Self::Kimi => {
                 let bearer = credential.header.as_str();
@@ -531,7 +536,7 @@ impl Provider {
             Self::Notion => {
                 let workspace = workspace_id(workspace).ok_or(Error::Invalid)?;
                 let map = get("/api/v3/getSpaces", empty, &cookie)?;
-                let user = parsers::notion_workspace(&json(&map)?, workspace)?;
+                let (user, tier) = parsers::notion_workspace(&json(&map)?, workspace)?;
                 if Instant::now() >= deadline {
                     return Err(Error::Timeout);
                 }
@@ -544,6 +549,7 @@ impl Provider {
                     &cookie,
                 )?;
                 let rows = parsers::notion(&json(&result)?, observed)?;
+                plan = tier;
                 let scope = format!("{}{workspace}", user.hyphenated());
                 identify(
                     rows,
@@ -570,7 +576,11 @@ impl Provider {
                     http::Method::Get,
                     &headers,
                 )?;
-                let rows = parsers::opendesign(&json(&result)?, id)?;
+                let usage = json(&result)?;
+                let rows = parsers::opendesign(&usage, id)?;
+                let mut tiers = [&usage["tier"], &workspace["personalMembershipTier"]].into_iter();
+                name = person(&workspace["workspaceName"]);
+                plan = tiers.find_map(|tier| plan_name(tier.as_str()?));
                 identify(
                     rows,
                     Some(AccountIdentity::from_verified_parts(
@@ -602,9 +612,9 @@ impl Provider {
                 let detail = more("/platform/api/v1/tokenPlan/detail");
                 let usage = more("/platform/api/v1/tokenPlan/usage");
                 let spend = more("/platform/api/v1/usage");
-                let (rows, name) =
+                let (rows, tier) =
                     parsers::mimo_console(&balance, &detail, &usage, &spend, observed)?;
-                plan = Some(name);
+                plan = Some(tier);
                 rows
             }
             Self::OpenCodeConsole => {
@@ -624,6 +634,7 @@ impl Provider {
                 let mut read = |route| get(route, http::Method::Get, &headers);
                 let go = read("/console/api/go/status")?;
                 let mut rows = parsers::opencode_go(&json(&go)?)?;
+                plan = (!rows.is_empty()).then(|| "Go".into());
                 let billing = read("/console/api/billing/status");
                 match billing.and_then(|body| parsers::opencode_balance(&json(&body)?)) {
                     Ok(balance) => rows.extend(balance),
@@ -642,10 +653,14 @@ impl Provider {
                         ("Accept", "text/html"),
                     ],
                 )?;
-                parsers::ollama(std::str::from_utf8(&body).map_err(|_| Error::Invalid)?)?
+                let page = std::str::from_utf8(&body).map_err(|_| Error::Invalid)?;
+                plan = parsers::ollama_plan(page);
+                name = parsers::ollama_name(page);
+                parsers::ollama(page)?
             }
             Self::WorkBuddyCn | Self::WorkBuddyInternational => {
                 let international = self == Self::WorkBuddyInternational;
+                plan = Some("Personal".into());
                 let mut headers = vec![
                     ("Authorization", credential.header.as_str()),
                     ("Accept", "application/json"),
@@ -665,6 +680,7 @@ impl Provider {
                         ("X-Enterprise-Id", enterprise),
                         ("X-Tenant-Id", enterprise),
                     ]);
+                    plan = Some("Enterprise".into());
                     let route = "/v2/billing/meter/get-enterprise-user-usage";
                     let body = post(route, b"{}", &headers)?;
                     let rows = parsers::workbuddy_enterprise(&json(&body)?)?;
@@ -697,7 +713,9 @@ impl Provider {
             }
             Self::Zed => {
                 let body = get("/frontend/billing/usage", http::Method::Get, &cookie)?;
-                parsers::zed(&json(&body)?)?
+                let body = json(&body)?;
+                plan = parsers::zed_plan(&body);
+                parsers::zed(&body)?
             }
         };
         if rows.is_empty() {
@@ -710,6 +728,7 @@ impl Provider {
             plan,
             notices: Vec::new(),
             accounts: Vec::new(),
+            name,
         })
     }
 }

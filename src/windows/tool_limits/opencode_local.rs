@@ -40,9 +40,10 @@ fn estimate(files: &[PathBuf], now: DateTime<Utc>, cancel: &AtomicBool) -> Resul
         rows: windows(&costs.collect::<Vec<_>>(), now).ok_or(Error::NoSignIn)?,
         observed: now,
         spending_enabled: None,
-        plan: None,
+        plan: Some("Go".into()),
         notices: Vec::new(),
         accounts: Vec::new(),
+        name: None,
     })
 }
 

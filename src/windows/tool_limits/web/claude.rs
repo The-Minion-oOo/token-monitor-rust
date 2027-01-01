@@ -18,6 +18,7 @@ use super::super::readings::{
 use super::{Error, http};
 use crate::windows::currency::written;
 use crate::windows::hub_receiver::{AccountIdentity, AccountProvider};
+use crate::windows::limit_readings::Foot;
 use crate::windows::limit_readings::{Account, End};
 
 pub(super) const HOST: &str = "claude.ai";
@@ -215,6 +216,7 @@ fn read(
         plan: None,
         notices: Vec::new(),
         accounts,
+        name: None,
     })
 }
 
@@ -290,6 +292,8 @@ fn place(body: &Value, organization: &Value) -> Place {
                 &[&stable],
             )),
             plan: plan(organization, membership.unwrap_or(&Value::Null), account),
+            name: super::super::readings::person(field(account, &["email_address", "email"]))
+                .or_else(|| super::super::readings::person(&organization["name"])),
             ..Account::default()
         },
     }
@@ -395,6 +399,7 @@ fn spending(usage: &Value) -> Option<Reading> {
     let share = (spent / limit * 100.0).clamp(0.0, 100.0);
     let mut row = meter(name, Amount::Used(share), None);
     let [spent, limit] = [total, money(limit)].map(|amount| written(&currency, &amount));
+    row.foot = Some(Foot::Lead(format!("{spent} / {limit}")));
     row.spending_detail(format!("{spent} of {limit} used"));
     Some(row)
 }

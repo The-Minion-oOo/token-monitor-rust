@@ -3,7 +3,7 @@ use super::{
     appearance::Palette, currency, dashboard::duration_label, detail_tokens, model_settings,
 };
 use crate::desktop_locale::{self, Text};
-use crate::desktop_look::{self, Look, bold, heavy_font, icons, scaled};
+use crate::desktop_look::{self, Look, bold, heavy_font, scaled};
 use crate::usage::{LifetimeOverview, ModelReport};
 use eframe::egui::{self, RichText, Ui};
 use serde::Serialize;
@@ -128,7 +128,11 @@ impl Summary {
                 name.size().x + 14.0
             })
             .fold(92.0, f32::max);
-        let columns = (ui.available_width() / widest).floor().clamp(1.0, 8.0) as usize;
+        // The Dashboard window keeps them in one row, where a long name ends in dots.
+        let columns = match ui.available_width() {
+            width if width >= 640.0 => 8,
+            width => (width / widest).floor().clamp(1.0, 8.0) as usize,
+        };
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 10.0);
         for rows in rows.chunks(columns) {
             ui.columns(columns, |cells| {
@@ -156,19 +160,8 @@ impl Summary {
     fn value(&self, ui: &mut Ui, label: Text, value: &str, display: currency::Display) {
         let language = desktop_locale::language(ui);
         let is_cost = matches!(label, Text::DashboardHistoryCost);
-        let missing = (is_cost && self.unpriced > 0).then(|| {
-            let reason = if self.usd.is_some() {
-                Text::DashboardActivityPartial
-            } else {
-                Text::NoPricing
-            };
-            format!(
-                "{} · {} {}",
-                language.text(reason),
-                language.count(self.unpriced),
-                language.text(Text::Tokens)
-            )
-        });
+        let missing = (is_cost && self.unpriced > 0)
+            .then(|| super::usage_rows::excluded(language, self.unpriced));
         let exact = match label {
             Text::DashboardHistoryTokens => self.tokens,
             Text::DashboardHistoryPeak => self.peak,
@@ -208,26 +201,7 @@ impl Summary {
             area.right_top() + egui::vec2(4.0, 0.0),
             egui::vec2(mark - 4.0, cell.height()),
         );
-        let info = ui.interact(area, ui.scope_id().with("cost-info"), egui::Sense::click());
-        let palette = Palette::workspace(ui);
-        let color = if info.hovered() || info.has_focus() {
-            palette.text
-        } else {
-            palette.secondary
-        };
-        let mark = egui::Rect::from_center_size(area.center(), egui::Vec2::splat(12.0));
-        icons::paint(ui.painter(), icons::INFO, mark, color);
-        info.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &missing));
-        if info.clicked() {
-            info.request_focus();
-        }
-        if info.has_focus() {
-            egui::Tooltip::for_widget(&info).show(|ui| {
-                ui.label(missing);
-            });
-        } else {
-            info.on_hover_text(missing);
-        }
+        super::usage_rows::excluded_mark(ui, area, &missing);
     }
 }
 

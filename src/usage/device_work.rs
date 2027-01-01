@@ -2,10 +2,11 @@
 //! them, with or without the ones of this computer.
 
 use super::dashboard_work::{Entry, WorkReport};
-use super::{Session, SessionCost, SessionMetadata, Tokens, Tool, empty_tool_counts};
+use super::{HomeSession, Session, SessionCost, SessionMetadata, Tokens, Tool, empty_tool_counts};
 use crate::hub::projects::Project as SharedProject;
 use crate::hub_client::work::DeviceWork;
 use crate::projects::{Project, ProjectRange, ProjectReport};
+use crate::transcripts::SessionSource;
 use chrono::{DateTime, NaiveDate};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -16,6 +17,7 @@ pub(crate) struct Activity {
     pub(crate) at: DateTime<chrono::Utc>,
     pub(crate) state: crate::session_activity::State,
     pub(crate) finished: bool,
+    pub(crate) context: Option<crate::session_activity::Context>,
 }
 
 fn remote_activity(row: &Value, session: &Session) -> Option<Activity> {
@@ -38,6 +40,10 @@ fn remote_activity(row: &Value, session: &Session) -> Option<Activity> {
         at,
         state,
         finished: ended == Some(true),
+        context: row["contextTokens"]
+            .as_u64()
+            .zip(row["contextWindow"].as_u64())
+            .and_then(|(tokens, window)| crate::session_activity::Context::new(tokens, window)),
     })
 }
 
@@ -108,7 +114,60 @@ impl DevicesWork {
     }
 }
 
+/// The projects of this computer together with the ones of other devices.
+pub(crate) fn joined_projects(
+    local: &Arc<ProjectReport>,
+    devices: &[Arc<DeviceWork>],
+) -> Arc<ProjectReport> {
+    let own = WorkReport::of_projects(Arc::clone(local));
+    let joined = DevicesWork::new(Some(&own), devices, local.range, local.day);
+    Arc::clone(&joined.report.projects)
+}
+
 impl WorkReport {
+    /// The sessions of the other devices for the index of the Sessions page.
+    pub(crate) fn device_sessions(
+        &self,
+    ) -> impl Iterator<Item = (Session, SessionSource, &Arc<str>)> {
+        let rows = self.sessions.iter().zip(&self.setups);
+        rows.filter_map(|(row, setup)| {
+            let owner = row.owner.as_ref()?;
+            let recorded = row.recorded_title();
+            let named = (!recorded.is_empty()).then(|| recorded.to_owned());
+            let source = SessionSource {
+                title: named,
+                setup: setup.clone(),
+                ..SessionSource::default()
+            };
+            Some((row.session.clone(), source, owner))
+        })
+    }
+
+    /// Fills in the projects of sessions on this computer.
+    pub(crate) fn name_projects(&self, sessions: &mut [HomeSession]) {
+        for session in sessions {
+            let mut rows = self.sessions.iter().filter(|row| row.owner.is_none());
+            let row = rows
+                .find(|row| (row.session.tool, &row.session.id) == (session.key.0, &session.key.1));
+            if let Some(project) = row.and_then(|row| row.session.projects.first()) {
+                session.project = Some(project.clone());
+            }
+        }
+    }
+
+    /// The latest sessions of the other devices, for the list on Home.
+    pub(crate) fn home_sessions(&self, most: usize) -> Vec<HomeSession> {
+        let mut rows: Vec<_> = (self.sessions.iter().enumerate())
+            .filter(|(_, row)| row.owner.is_some())
+            .collect();
+        rows.sort_by_key(|(_, row)| std::cmp::Reverse(row.session.last_active_ms));
+        let rows = rows.into_iter().take(most);
+        rows.map(|(index, row)| {
+            HomeSession::shared(row, &self.setups[index], self.remote_activity.get(&index))
+        })
+        .collect()
+    }
+
     /// Adds the sessions of another report.
     fn add(&mut self, other: &Self) {
         let first = self.sessions.len();
@@ -219,14 +278,27 @@ fn read_session(device: &str, row: &Value) -> Option<Session> {
     let same_tool = row["parentClient"]
         .as_str()
         .is_none_or(|client| read_tool(client) == Some(tool));
+    // The device doesn't have to tell the kinds of tokens.
+    let kind = |name: &str| row[name].as_u64();
+    let kinds = kind("cacheReadTokens").and_then(|cache_read| {
+        let cache_write = kind("cacheWriteTokens").unwrap_or(0);
+        let output = kind("outputTokens").unwrap_or(0);
+        let known = cache_read.checked_add(cache_write)?.checked_add(output)?;
+        Some(Tokens {
+            input: tokens.checked_sub(known)?,
+            output,
+            cache_read,
+            cache_write,
+            ..Tokens::default()
+        })
+    });
     let models = row["models"].as_object().into_iter().flatten();
     let project = row["projectLabel"].as_str().and_then(SharedProject::of);
     Some(Session {
         tool,
         id: id(&row["sessionId"])?,
         last_active_ms: time(&row["lastUsedAt"]),
-        // The device doesn't have to tell the kinds of tokens.
-        tokens: Tokens::default(),
+        tokens: kinds.unwrap_or_default(),
         models: models
             .filter_map(|(model, tokens)| {
                 let input = tokens.as_u64()?;
@@ -242,8 +314,8 @@ fn read_session(device: &str, row: &Value) -> Option<Session> {
             usd: usd.unwrap_or(0.0),
             unpriced,
         },
-        native_total: Some(tokens),
-        recorded_calls: None,
+        native_total: kinds.is_none().then_some(tokens),
+        recorded_calls: row["messageCount"].as_u64(),
         metadata: SessionMetadata {
             title: None,
             started_ms: time(&row["startedAt"]),
@@ -265,10 +337,12 @@ mod tests {
         let session = read_session("fixture-device", &row).unwrap();
         assert!(remote_activity(&row, &session).is_none());
         row["turnEnded"] = false.into();
-        assert_eq!(
-            remote_activity(&row, &session).unwrap().state,
-            crate::session_activity::State::Running
-        );
+        row["contextTokens"] = 50.into();
+        assert!(remote_activity(&row, &session).unwrap().context.is_none());
+        row["contextWindow"] = 200.into();
+        let running = remote_activity(&row, &session).unwrap();
+        assert_eq!(running.state, crate::session_activity::State::Running);
+        assert_eq!(running.context.unwrap().percent_left(), 75);
         row["waitingForInput"] = true.into();
         assert_eq!(
             remote_activity(&row, &session).unwrap().state,

@@ -136,8 +136,6 @@ pub(super) struct Device {
     pub gpus: Option<Vec<Adapter>>,
     pub gpu: Option<String>,
     pub uptime: f64,
-    /// All bytes of the disk with the user's files, and the free ones.
-    pub storage: Option<[f64; 2]>,
 }
 
 impl Device {
@@ -445,8 +443,6 @@ mod tests {
     fn this_computer_is_known() {
         let device = Device::read();
         assert!(!device.system.is_empty() && device.threads > 0 && device.uptime > 0.0);
-        let [total, free] = device.storage.unwrap();
-        assert!(total > 0.0 && free <= total);
         assert!(!device.processor.is_empty() || !cfg!(windows));
         let mut sampler = crate::system_monitor::Sampler::new();
         let processes = sampler.processes();

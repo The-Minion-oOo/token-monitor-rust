@@ -708,7 +708,7 @@ pub(super) fn draw(ui: &mut Ui, frame: Option<&Frame>, view: &mut View, asked: (
         return;
     };
     let Reading::Ready(status) = &frame.reading else {
-        let message = "Could not read the model scores. Uninstall the plugin and install it again.";
+        let message = "Could not read the model scores.";
         ui.label(phrase(ui, message));
         return;
     };

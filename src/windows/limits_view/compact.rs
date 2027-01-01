@@ -178,7 +178,7 @@ impl Row {
             name,
             reset,
             reading: window.value(language(ui), show_used),
-            left: window.left(),
+            left: window.left_or_empty(),
             share: window.meter_share(show_used),
             show_meter: window.shows_meter(),
             pace,
@@ -244,9 +244,25 @@ fn rows(ui: &Ui, account: &Account, options: Options, now: DateTime<Utc>) -> Vec
         windows.retain(|window| !window.extra);
         windows.truncate(2);
     }
-    let rows = windows.iter();
-    rows.map(|window| Row::new(ui, window, options.dashboard, now))
-        .collect()
+    let rows = windows.iter().map(|window| {
+        let mut row = Row::new(ui, window, options.dashboard, now);
+        let period = match window.kind {
+            Kind::Session => "Session",
+            Kind::Daily => "Daily",
+            Kind::Weekly => "Weekly",
+            _ => return row,
+        };
+        // A model's own window says its period beside the general one, as "Fable Weekly".
+        if window.shown.is_some()
+            && windows.iter().filter(|own| own.kind == window.kind).count() > 1
+        {
+            let name = format!("{} {}", row.name, phrase(ui, period));
+            row.spoken = row.spoken.replacen(&row.name, &name, 1);
+            row.name = name;
+        }
+        row
+    });
+    rows.collect()
 }
 
 /// Readings are bare percentages, so the heading says which way they count.
@@ -680,7 +696,7 @@ mod tests {
     fn compact_balance_keeps_the_amount_and_shows_the_remaining_share() {
         let mut window = Window::named("Balance".into(), None, None, Some("$4.00".into()), None);
         window.money = Some(("USD".into(), "4".into()));
-        window.spend = Some(super::super::Spend {
+        window.spend = Some(crate::windows::limit_readings::Spend {
             currency: "USD".into(),
             month: Some(6.0),
             ..Default::default()

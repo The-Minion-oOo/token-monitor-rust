@@ -72,6 +72,16 @@ impl Rect {
         [self.x, self.y, self.width, self.height]
     }
 
+    /// The same with its sides changed over.
+    pub fn turned(self) -> Self {
+        Self {
+            x: self.y,
+            y: self.x,
+            width: self.height,
+            height: self.width,
+        }
+    }
+
     pub fn contains(self, x: i32, y: i32) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
     }

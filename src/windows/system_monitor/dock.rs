@@ -2,7 +2,7 @@
 
 use super::charts::{Chart, Plot};
 use super::facts::{Facts, Identity, display_name};
-use super::{Metric, amount, look, panel, percent};
+use super::{Metric, amount, look, panel, percent, size};
 use crate::desktop_locale::Language;
 use crate::desktop_look::marks::Mark;
 use crate::system_monitor::service::{Monitor, Need};
@@ -171,6 +171,28 @@ impl View {
             return vec![word("Unavailable").into()];
         };
         let ink = metric.ink(true);
+        if metric == Metric::Storage {
+            let Some([total, free]) = local.storage else {
+                return vec![word("Unavailable").into()];
+            };
+            let bar = Line {
+                kind: Kind::Bar,
+                meter: Some(Meter {
+                    left: None,
+                    shown: percent(metric, local).unwrap_or_default(),
+                    color: Some(ink),
+                    quiet: false,
+                }),
+                ..Line::default()
+            };
+            let used = format!("{} {} / {}", word("Used"), size(total - free), size(total));
+            let rest = format!("{} {}", word("Available"), size(free));
+            return vec![
+                bar,
+                Line::caption(used, String::new()),
+                Line::caption(rest, String::new()),
+            ];
+        }
         let (field, second) = metric.fields();
         let value = |field| amount(field, local.get(field), false);
         let mut amounts = Line {
@@ -233,7 +255,7 @@ impl View {
             Metric::Cpu => &self.top[0],
             Metric::Memory => &self.top[1],
             Metric::Disk => &self.top[2],
-            Metric::Gpu | Metric::Network => return rows,
+            Metric::Gpu | Metric::Network | Metric::Storage => return rows,
         };
         let quiet = |text| Line {
             kind: Kind::Quiet,
@@ -335,6 +357,7 @@ pub(in crate::windows) mod tests {
             total: 8.0 * 1_073_741_824.0,
             received: Some(received),
             sent: Some(10.0),
+            storage: Some([2e12, 5e11]),
             ..Reading::default()
         }
     }
@@ -388,13 +411,16 @@ pub(in crate::windows) mod tests {
         assert_eq!(network[0], "Download 500 B/s · Upload 10 B/s");
         let averages = "Average · Download 1.2 KB/s · Average · Upload 10 B/s";
         assert_eq!(network[2..], [averages]);
+        let storage = words(&view().card(Metric::Storage, language));
+        assert_eq!(storage[1..], ["Used 1500 GB / 2000 GB", "Available 500 GB"]);
+        assert_eq!(view().rail(Metric::Storage), ("75%".into(), Some(75.0)));
         assert_eq!(
             words(&View::default().card(Metric::Cpu, language)),
             ["Unavailable"]
         );
         let fleet = view().fleet(language);
-        let expected = ["laptop · This device", "40% 4G — 500B —", "tower · 4 s"];
+        let expected = ["laptop · This device", "40% 4G — 75% 500B —", "tower · 4 s"];
         assert_eq!(words(&fleet)[..3], expected);
-        assert_eq!(fleet[1].strip.len(), 5);
+        assert_eq!(fleet[1].strip.len(), 6);
     }
 }

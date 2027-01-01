@@ -1,6 +1,6 @@
 # Producer uploads to the Windows Hub
 
-An authorized producer can send a JSON snapshot to `POST /api/ingest`. Send `Authorization: Bearer <Hub secret>`. Include `x-token-monitor-upload: 1` to receive `upload.version` and an opaque `upload.revision` in the acknowledgment. An older producer can send a full snapshot without the negotiation header.
+An authorized producer can send a JSON snapshot to `POST /api/ingest`. Send `Authorization: Bearer <Hub secret>`, or the secret alone in `x-token-monitor-secret`. Include `x-token-monitor-upload: 1` to receive `upload.version` and an opaque `upload.revision` in the acknowledgment. An older producer can send a full snapshot without the negotiation header.
 
 Send later changes to `POST /api/ingest/delta` with the device ID, the last acknowledged `baseRevision`, and a JSON Patch array. A valid change returns the next revision. A stale, missing, or evicted base receives `409 upload_baseline_mismatch`. Send a current full snapshot to recover. A malformed patch leaves the last accepted snapshot and revision available. [Javis upload contract](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/uploadDelta.js) · [JSON Patch operations](https://www.rfc-editor.org/rfc/rfc6902.html)
 

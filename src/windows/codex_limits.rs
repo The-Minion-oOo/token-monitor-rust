@@ -2,7 +2,7 @@ pub(super) mod account_switch;
 pub(super) mod accounts;
 pub(super) mod claude;
 pub(super) mod history;
-mod login;
+pub(super) mod login;
 mod removal;
 mod rpc;
 
@@ -12,7 +12,7 @@ use super::limit_readings::{
     Account, Provider, Quota, State as ProviderState, Status, Window, codex_plan,
 };
 use super::{BenchmarkEvent, emit_benchmark};
-use super::{limit_settings, proxy, tray::CodexMenu};
+use super::{limit_settings, proxy, tray::AccountMenu};
 use crate::desktop_look::rows;
 use account_switch::Button;
 use accounts::{Action, Beside, Choice, Profiles};
@@ -192,6 +192,7 @@ impl rpc::Snapshot {
             }),
             reset_credits: self.reset_credits.map(NonZeroU64::get),
             reset_ends: self.reset_ends.clone(),
+            name: None,
             origin: None,
         }];
         quota
@@ -306,7 +307,7 @@ impl Limits {
     }
 
     /// The same accounts for the tray menu. Before the first switch the one of Codex has no slot.
-    pub fn menu(&self, ctx: &Context) -> CodexMenu {
+    pub fn menu(&self, ctx: &Context) -> AccountMenu {
         let accounts = self.accounts.as_ref().filter(|_| self.enabled());
         accounts.map(|own| own.menu(ctx)).unwrap_or_default()
     }
@@ -1334,7 +1335,14 @@ mod tests {
             // What the app does at start, for each frame and for Refresh.
             for _ in 0..3 {
                 let limits = [&mut codex, &mut claude];
-                providers.configure(true, settings.saved(), &credentials, &mut checks, limits);
+                providers.configure(
+                    true,
+                    settings.saved(),
+                    &credentials,
+                    None,
+                    &mut checks,
+                    limits,
+                );
                 for open in [false, true] {
                     refresh_due(open, [&mut codex, &mut claude], &ctx, false);
                 }
@@ -1391,7 +1399,14 @@ mod tests {
         let mut shown = |on| {
             providers.set_enabled("codex", on).unwrap();
             let limits = [&mut codex, &mut claude];
-            providers.configure(true, Default::default(), &credentials, &mut checks, limits);
+            providers.configure(
+                true,
+                Default::default(),
+                &credentials,
+                None,
+                &mut checks,
+                limits,
+            );
             rest(&mut checks);
             let states = checks.states().into_iter();
             states

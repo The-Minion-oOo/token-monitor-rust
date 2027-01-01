@@ -31,6 +31,11 @@ fn variables(source: Source) -> &'static [&'static str] {
         Source::DeepSeek => &["DEEPSEEK_API_KEY", "DEEPSEEK_KEY"],
         Source::MiniMax | Source::MiniMaxCn => &["MINIMAX_CODING_API_KEY"],
         Source::OpenRouterKey => &["TOKEN_MONITOR_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"],
+        Source::Vercel => &[
+            "TOKEN_MONITOR_VERCEL_API_KEY",
+            "VERCEL_AI_GATEWAY_API_KEY",
+            "AI_GATEWAY_API_KEY",
+        ],
         Source::Ollama => &["TOKEN_MONITOR_OLLAMA_API_KEY", "OLLAMA_API_KEY"],
         Source::ZaiGlobal | Source::ZaiChina => &[
             "ZAI_API_KEY",

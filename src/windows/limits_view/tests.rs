@@ -107,7 +107,7 @@ fn the_limits_meter_draws_only_the_funds_that_remain() {
         let reset = ended.then(|| Utc::now() - TimeDelta::seconds(10));
         let mut balance = Window::named("Balance".into(), None, None, None, reset);
         balance.money = Some(("USD".into(), amount.into()));
-        balance.spend = Some(Spend {
+        balance.spend = Some(limit_readings::Spend {
             currency: "USD".into(),
             month: Some(6.0),
             ..Default::default()
@@ -138,6 +138,7 @@ struct Profile {
     providers: Providers,
     credentials: Credentials,
     reports: Reports,
+    agy: crate::windows::agy_accounts::Accounts,
     hub: Receiver,
     shared: Shared,
     history_closed: bool,
@@ -172,6 +173,7 @@ impl Profile {
             providers: Providers::start(root.path(), Default::default(), None, found),
             credentials: Credentials::open(root.path()),
             reports: Reports::default(),
+            agy: crate::windows::agy_accounts::Accounts::open(root.path()),
             hub: Receiver::open(root.path(), &Default::default()),
             shared: Shared::default(),
             history_closed: false,
@@ -195,6 +197,7 @@ impl Profile {
             providers: &mut self.providers,
             credentials: &mut self.credentials,
             reports: &mut self.reports,
+            agy: &mut self.agy,
             hub: &mut self.hub,
             accounts,
             shared: &self.shared,
@@ -227,10 +230,6 @@ fn details_follow_the_language_and_other_texts_stay() {
         (
             "12.5% of $20 · $17.50 remaining",
             "12.5% de $20 · $17.50 restantes",
-        ),
-        (
-            "¥3.00 spent this month · ¥9.00 spent in total",
-            "¥3.00 gastados este mes · ¥9.00 gastados en total",
         ),
         ("Monthly tool allowance", "Cuota mensual de herramientas"),
         ("Kimi 12% · Code 3%", "Kimi 12% · Code 3%"),
@@ -410,7 +409,7 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
     assert!(days.len() == 2 && days[0].ends_with(" · Expires 3d 0h"));
     assert!(days[1].ends_with(" · Expires 12d 0h"), "{days:?}");
     let shown = resets(Language::English, accounts[0].details(), Utc::now()).unwrap();
-    assert_eq!(shown.1, "Expires 3d 0h · 12d 0h");
+    assert_eq!(shown.1, "3d 0h · 12d 0h");
     assert!(asked.is_empty());
     // The countdowns are drawn again within a minute and nothing sooner.
     assert!(
@@ -1414,6 +1413,8 @@ fn the_settings_say_what_other_devices_read_and_which_items_are_hidden() {
     profile.providers.trim(&mut read);
     let accounts = accounts(read, |_, _| (None, None));
     screen.frame(Vec::new(), |ui| profile.ui(ui, &accounts));
+    // The account that Codex itself is signed in to.
+    assert!(screen.text.contains("Connected"), "{}", screen.text);
     for name in ["Session", "Weekly", "Gone (not reported now)"] {
         assert!(screen.find(name).is_some(), "{name}");
     }
@@ -1434,14 +1435,14 @@ fn every_language_fits_a_narrow_window() {
         crate::desktop_locale::Settings::open(profile_root.path(), &screen.ctx, false);
         let all: Vec<_> = CATALOG.iter().map(|entry| entry.id).collect();
         let mut profile = Profile::new(&all);
-        profile.list.open = Some("deepseek");
         let accounts = sample();
         let mut widest = 0.0_f32;
-        for _ in 0..2 {
+        for open in ["deepseek", "codex", "codex"] {
+            profile.list.open = Some(open);
             screen.frame(Vec::new(), |ui| {
                 profile.ui(ui, &accounts);
                 compact::home(ui, &accounts, compact::Options::DASHBOARD);
-                widest = ui.min_rect().right();
+                widest = widest.max(ui.min_rect().right());
                 page(ui, &accounts, Beside::default());
             });
         }
@@ -1678,7 +1679,7 @@ fn workbuddy_has_a_total_only_when_every_account_fits() {
     assert_eq!(with_workbuddy_total(&screen.ctx, both.clone()), both);
     limit_settings::tests::total_workbuddy(&screen.ctx);
     screen.frame(vec![], |ui| _ = page(ui, &both, Beside::default()));
-    for text in ["Total credits", "60% left", "90% left", "50% left"] {
+    for text in ["Total credits", "240.00", "90.00", "150.00"] {
         assert!(screen.text.lines().any(|line| line == text), "{text}");
     }
     assert_eq!(with_workbuddy_total(&screen.ctx, both), [total]);
@@ -1875,13 +1876,14 @@ fn the_card_over_a_name_shows_the_saved_plan_and_what_the_usage_was_worth() {
     assert!(cards(&screen).is_empty());
     screen.frame(Vec::new(), |ui| _ = page(ui, &known, beside));
     let codex = "Price $20 / mo, Next charge Apr 10 · 21d left, Subscribed 2 mo · $60 to date, \
-        ***@example.com pays, This month at API prices $90, Value 4.5×";
-    let kimi = "Total 2 · $34 / mo, This month at API prices $17 (partial) · all accounts, \
-        Value ≥0.5×";
+        ***@example.com pays, This month at API prices ≈ $90, Value 4.5×, \
+        Equivalent API pricing for this month's tokens, not an amount you owe.";
+    let kimi = "Total 2 · $34 / mo, This month at API prices ≈ $17 (partial) · all accounts, \
+        Value ≥0.5×, Equivalent API pricing for this month's tokens, not an amount you owe.";
     let account = "Moderato, Price $19 / mo, Valid until Apr 10 · 21d left, Auto-renew Off, \
         Subscribed 2 mo · $57 to date, ***@example.com pays, \
-        Top-ups, Last top-up Mar 2 · $15, This month $15, Total $25 · 2 entries, \
-        Balance $5, Spend per day $0.26, Runs out Apr 8 · 19d left";
+        Top-ups, Last top-up Mar 2 · $15, Added this month $15, Total $25 · 2 top-ups, \
+        Balance $5, Burn rate $0.26/day, Runs out Apr 8 · 19d left";
     // The other account of Kimi has no record.
     assert_eq!(cards(&screen), [codex, kimi, account]);
     assert!(!screen.text.contains("Next charge"));
@@ -1897,7 +1899,7 @@ fn the_card_over_a_name_shows_the_saved_plan_and_what_the_usage_was_worth() {
 
 #[test]
 fn an_added_codex_account_has_the_button_that_codex_gets_it_with() {
-    use crate::windows::codex_limits::account_switch::Button;
+    use crate::windows::codex_limits::account_switch::{Button, Cli};
 
     let window = Window::timed(300, 40.0, Some(Utc::now() + TimeDelta::hours(2)));
     let own = |slot, signed_in| limit_readings::State {
@@ -1912,6 +1914,10 @@ fn an_added_codex_account_has_the_button_that_codex_gets_it_with() {
     let accounts = accounts(vec![own(1, true), own(2, false), own(3, false)], names);
     let mut screen = Screen::new(420.0);
     let mut shown = |buttons: Vec<(u64, Button)>, name: &str| {
+        let buttons = buttons.into_iter();
+        let buttons = buttons
+            .map(|(slot, button)| (Cli::Codex, slot, button))
+            .collect();
         let switches = switch::Switches::new(buttons);
         let beside = Beside {
             switches: Some(&switches),
@@ -1921,7 +1927,7 @@ fn an_added_codex_account_has_the_button_that_codex_gets_it_with() {
         screen.frame(Vec::new(), &mut draw);
         let text = screen.text.clone();
         screen.click(name, &mut draw);
-        (text, switches.clicked.take())
+        (text, switches.clicked.take().map(|(_, slot)| slot))
     };
     let work = "Use Work as this device’s Codex account";
     let both = |state| vec![(2, state), (3, Button::Switch)];

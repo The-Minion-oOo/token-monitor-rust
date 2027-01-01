@@ -3,7 +3,6 @@ use crate::desktop_locale::Language;
 use crate::desktop_look::rows::drawn;
 use crate::desktop_ui::{Compact, Units};
 use crate::live_rate::Reading;
-use crate::windows::BTreeSet;
 use crate::windows::{
     appearance::Palette,
     limit_providers::CATALOG,
@@ -11,6 +10,7 @@ use crate::windows::{
     surface_facts::tests::{with_facts, with_partial_facts},
 };
 use egui::Color32;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// Draws a picture on a plain background. Set `TOKEN_MONITOR_PICTURES` to a folder to keep it.
@@ -1057,5 +1057,17 @@ fn every_provider_has_a_readable_mark_at_the_smallest_tray_size() {
             let back = Color32::from_gray(if light { 238 } else { 28 });
             keep(&name, &sheet, back);
         }
+    }
+}
+
+#[test]
+fn an_added_item_shows_what_is_left_and_every_device() {
+    for style in [Style::Percent, Style::LiveRate] {
+        let [added, preset] = [Item::added(style), Item::new(style)];
+        assert_eq!(added.rows[0].value, Value::Remaining);
+        assert!(added.rows[0].rate_all_devices);
+        // A ready display follows the choice for all limits.
+        assert_eq!(preset.rows[0].value, Value::Follow);
+        assert!(!preset.rows[0].rate_all_devices);
     }
 }

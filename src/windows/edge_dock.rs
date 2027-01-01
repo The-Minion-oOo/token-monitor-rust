@@ -11,13 +11,13 @@ mod rail_motion;
 mod shape;
 mod stack;
 
-use super::codex_limits::account_switch::Button;
+use super::codex_limits::account_switch::{Buttons, Cli};
 use super::{
     Action,
     appearance::{Glass, Palette, TextSize},
     currency, dispatch,
     display_options::Options,
-    limit_readings::{self, Provider, Quota},
+    limit_readings::{Provider, Quota},
     limit_settings::{self, QuotaHistory},
     profile_json, session_settings,
     surface::{Display, Rect, displays},
@@ -228,7 +228,7 @@ pub(super) enum Event {
         per_minute: bool,
     },
     /// A click on the button that Codex gets the account of this slot with.
-    Codex(u64),
+    Account(Cli, u64),
     /// The rail can be seen now, or no longer.
     Seen,
     /// A display was added, removed or changed.
@@ -326,10 +326,15 @@ impl Layout {
     }
 
     /// An enlarged rail stops growing when it reaches the work area.
-    fn scales(&self, dpi: u32, work: Rect) -> Scales {
+    fn scales(&self, dpi: u32, work: Rect, edge: Edge) -> Scales {
         let scale = |percent| (dpi * percent + 50) / 100;
-        let length = rail_length(&self.rings()) as u32;
-        let fitting = work.height.max(0) as u32 * 96 / (length + 16);
+        let length = rail_length(&self.rings(), edge) as u32;
+        let room = if edge.horizontal() {
+            work.width
+        } else {
+            work.height
+        };
+        let fitting = room.max(0) as u32 * 96 / (length + 16);
         let rail = scale(self.size.percent(self.custom_scale));
         let rail = rail.min(fitting.max(dpi));
         let detail = self
@@ -413,7 +418,7 @@ pub(super) struct Dock {
         Glass,
     )>,
     last_forecast: Option<String>,
-    codex: Vec<(u64, Button)>,
+    switches: Buttons,
     /// Whether the monitor of the system is on.
     monitored: bool,
     system: Watch,
@@ -443,7 +448,7 @@ impl Dock {
             providers: Vec::new(),
             last_style: None,
             last_forecast: None,
-            codex: Vec::new(),
+            switches: Vec::new(),
             monitored: false,
             system: Watch::default(),
             expiry: None,
@@ -509,10 +514,12 @@ impl Dock {
             if let Item::System { metric } = item {
                 wanted = true;
                 need.processes |= metric.is_some_and(Metric::has_programs);
-                need.io |= !matches!(metric, Some(Metric::Cpu | Metric::Memory));
+                need.io |= matches!(metric, None | Some(Metric::Gpu | Metric::Disk));
+                need.storage_only |= metric != Some(Metric::Storage);
                 need.fleet |= metric.is_none();
             }
         }
+        need.storage_only = !need.storage_only;
         if wanted && self.system.follow(ctx, monitor, need, own, names) {
             self.invalidate();
         }
@@ -596,7 +603,7 @@ impl Dock {
                 self.save_layout(next);
                 false
             }
-            Event::Seen | Event::Codex(_) => false,
+            Event::Seen | Event::Account(..) => false,
             Event::Displays => {
                 self.displays = None;
                 self.placed = false;
@@ -644,7 +651,7 @@ impl Dock {
         hero(
             ui,
             title,
-            "A slim rail at the screen edge for limits and usage. Push the pointer to the edge to reveal it. Drag to move or switch sides.",
+            "A slim rail at the screen edge for limits and usage. Push the pointer to the edge to reveal it. Drag to move or switch edges.",
             &if next.floats() {
                 [Visibility::Always.label(), "Floating"]
             } else {
@@ -674,7 +681,7 @@ impl Dock {
                     ui,
                     "Each display remembers where you drag its Dock. Screen edge sets the default.",
                 );
-                let edges = [Edge::Left, Edge::Right].map(|edge| (Some(edge), edge.label()));
+                let edges = Edge::ALL.map(|edge| (Some(edge), edge.label()));
                 let before = (!next.floats()).then(|| next.edge());
                 let mut edge = before;
                 let right = Some(first.edge());
@@ -771,21 +778,6 @@ impl Dock {
         if self.unavailable {
             ui.label(phrase(ui, "Could not open the Edge Dock window."));
         }
-        if self.enabled() {
-            card(ui, "Codex quota", |ui| {
-                let quota = limit_readings::find(quotas, Provider::CODEX);
-                let mut windows = quota.into_iter().flat_map(Quota::account).peekable();
-                if windows.peek().is_none() {
-                    ui.label(phrase(ui, "No recent quota reading."));
-                }
-                for window in windows {
-                    ui.label(window.brief(language(ui), limit_settings::show_used(ui.ctx())));
-                }
-                if quota.is_some_and(|quota| quota.stale) {
-                    ui.label(phrase(ui, "Stale"));
-                }
-            });
-        }
         self.wants() != wanted
     }
 
@@ -819,10 +811,10 @@ impl Dock {
         index.is_some()
     }
 
-    /// The accounts that Codex can be switched to, for the card of its limits.
-    pub(super) fn set_codex(&mut self, buttons: Vec<(u64, Button)>) {
-        if self.codex != buttons {
-            self.codex = buttons;
+    /// The accounts that a CLI can be switched to, for the card of its limits.
+    pub(super) fn set_switches(&mut self, buttons: Buttons) {
+        if self.switches != buttons {
+            self.switches = buttons;
             self.invalidate();
         }
     }
@@ -892,7 +884,7 @@ impl Dock {
             running: self.saved.running_mark,
             mask_emails: masked,
             hidden: self.saved.hidden_accounts.clone(),
-            codex: self.codex.clone(),
+            switches: self.switches.clone(),
             system: self.system.view(),
         };
         let facts = facts();
@@ -1276,7 +1268,7 @@ mod tests {
             ..Layout::default()
         };
         let sizes = |layout: &Layout, dpi, work| {
-            let scales = layout.scales(dpi, work);
+            let scales = layout.scales(dpi, work, Edge::Right);
             (scales.dpi, scales.rail, scales.card)
         };
         assert_eq!(sizes(&Layout::default(), 144, work), (144, 144, 144));
@@ -1308,7 +1300,7 @@ mod tests {
         let layout: Layout = serde_json::from_value(json!({
             "enabled": true,
             "autoHide": false,
-            "edge": "top",
+            "edge": "corner",
             "mode": "sometimes",
             "triggerRange": "corner",
             "size": "huge",

@@ -803,14 +803,16 @@ impl Settings {
                 self.antigravity.ui(ui, &self.base);
             });
         }
-        card(ui, "WSL", |ui| {
-            switch_row(ui, "Scan tools inside WSL", &mut next.scan_wsl);
-            note(
-                ui,
-                "Scans only running WSL distributions and may increase WSL memory use. Leave off if a WSL headless agent already collects these tools to avoid double-counting.",
-            );
-            self.wsl.ui(ui);
-        });
+        if cfg!(windows) {
+            card(ui, "WSL", |ui| {
+                switch_row(ui, "Scan tools inside WSL", &mut next.scan_wsl);
+                note(
+                    ui,
+                    "Scans only running WSL distributions and may increase WSL memory use. Leave off if a WSL headless agent already collects these tools to avoid double-counting.",
+                );
+                self.wsl.ui(ui);
+            });
+        }
         card(ui, "Data retention", |ui| {
             switch_row(
                 ui,
@@ -1186,11 +1188,15 @@ pub(super) mod tests {
         let path = base.state_root().join("collection.json");
         std::fs::create_dir_all(base.state_root()).unwrap();
         // Written before the trend interval existed.
-        std::fs::write(&path, r#"{"cadence":"every15_minutes","catpaw":true}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"cadence":"every15_minutes","catpaw":true,"scan_wsl":true}"#,
+        )
+        .unwrap();
         let read = || -> Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
         let mut settings = Settings::open(base.clone());
         assert_eq!(
-            draw(&mut settings, Some("Scan tools inside WSL")),
+            draw(&mut settings, Some("Preserve deleted session usage")),
             Change::Restart
         );
         let first = read();
@@ -1198,7 +1204,7 @@ pub(super) mod tests {
             first,
             serde_json::json!({
                 "extra_roots": {}, "cadence": "every15_minutes", "trend_minutes": 15,
-                "preserve_deleted": true, "catpaw": true, "scan_wsl": true,
+                "preserve_deleted": false, "catpaw": true, "scan_wsl": true,
             })
         );
         assert_eq!(
@@ -1206,12 +1212,12 @@ pub(super) mod tests {
             Change::Restart
         );
         let mut second = read();
-        assert_eq!(second["preserve_deleted"], false);
-        second["preserve_deleted"] = true.into();
+        assert_eq!(second["preserve_deleted"], true);
+        second["preserve_deleted"] = false.into();
         assert_eq!(second, first);
 
         let reopened = Settings::open(base).config();
-        assert!(reopened.scan_wsl && reopened.untracked.is_empty() && !reopened.preserve_deleted);
+        assert!(reopened.scan_wsl && reopened.untracked.is_empty() && reopened.preserve_deleted);
         assert!(reopened.cadence == Cadence::Every15Minutes);
     }
 
@@ -1386,13 +1392,15 @@ pub(super) mod tests {
         let locked = crate::platform::testing::shut(&path);
         let mut settings = Settings::open(base);
         assert!(!settings.config().tracks(Tool::CatPaw));
-        let click = Some("Scan tools inside WSL");
+        let click = Some("Preserve deleted session usage");
         assert_eq!(draw(&mut settings, click), Change::None);
         drop(locked);
         settings.input = extra.display().to_string();
         assert_eq!(draw(&mut settings, Some("Add folder")), Change::Restart);
         let config = settings.config();
-        assert!(config.untracked.is_empty() && !config.scan_wsl && config.extra_roots.is_empty());
+        assert!(
+            config.untracked.is_empty() && config.preserve_deleted && config.extra_roots.is_empty()
+        );
         assert_eq!(config.trend_interval, Duration::from_secs(900));
         assert_eq!(std::fs::read(&path).unwrap(), saved);
         // The folder is still typed in, so it can be added now.
@@ -1408,10 +1416,10 @@ pub(super) mod tests {
         std::fs::create_dir_all(base.state_root().join("collection.json")).unwrap();
         let mut settings = Settings::open(base);
         assert_eq!(
-            draw(&mut settings, Some("Scan tools inside WSL")),
+            draw(&mut settings, Some("Preserve deleted session usage")),
             Change::None
         );
-        assert!(!settings.config().scan_wsl);
+        assert!(settings.config().preserve_deleted);
         assert!(settings.saved.message.is_some());
     }
 

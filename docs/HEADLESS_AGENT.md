@@ -34,9 +34,10 @@ The Hub listens on this computer only, unless I choose a private or Tailscale ad
 | `token-monitor-agent agent`, `hub` or `both` | Starts that role this time |
 | `token-monitor-agent run` | Starts with plain lines, as for a service. A role can follow. |
 | `token-monitor-agent setup` | Changes the setup. `--plain` asks for numbers, for example for a screen reader. |
-| `token-monitor-agent status` | Checks the setup, Tokscale and the Hub, and names the tools with records that could not be read |
+| `token-monitor-agent status` or `doctor` | Checks the setup, Tokscale and the Hub, and names the tools with records that could not be read |
 | `token-monitor-agent once` | Sends the usage one time, for the agent role |
 | `token-monitor-agent preview` | Prints what would be sent |
+| `token-monitor-agent version` | Prints the version |
 
 The setup is in `agent.json`, in one of these folders:
 
@@ -106,7 +107,7 @@ The agent downloads no prices. If the desktop app is on this computer, it copies
 
 ## Share how busy the computer is
 
-With `--system`, or `TOKEN_MONITOR_SYSTEM=1` in the environment as in Javis’s agent, the agent also sends the totals of the processor, memory, graphics, network and disk to the Hub. It is off by default. The names of programs are never sent. [System monitor](SYSTEM_MONITOR.md#other-computers)
+With `--system`, or `TOKEN_MONITOR_SYSTEM=1` in the environment as in Javis’s agent, the agent also sends the totals of the processor, memory, graphics, network, disk and storage to the Hub. It is off by default. The names of programs are never sent. [System monitor](SYSTEM_MONITOR.md#other-computers)
 
 ## Without setup
 

@@ -1,6 +1,6 @@
 # System monitor
 
-The system monitor shows how busy the computer is while the tools work: processor, memory, graphics, network and disk. It follows the one of Javis v0.117.0. It starts off. Turn it on under **Settings → General → Experimental features**.
+The system monitor shows how busy the computer is while the tools work: processor, memory, graphics, network, disk and storage. It follows the one of Javis v0.118.0. It starts off. Turn it on under **Settings → General → Experimental features**.
 
 ![The System page with this computer and two made-up devices from a Hub.](assets/system-monitor-fleet.jpg)
 
@@ -12,17 +12,19 @@ The system monitor shows how busy the computer is while the tools work: processo
 
 Select the section on Home or an item on the rail to open the Dashboard page.
 
-On Windows the figure of a program’s disk use counts everything it reads and writes, also from the cache, as Windows reports it. Temperatures and power only appear where the computer tells them without extra rights.
+On Windows the figure of a program’s disk use counts everything it reads and writes, also from the cache, as Windows reports it. **Storage** is how full the drive with your home folder is. The app looks every 30 seconds. Other drives don’t count.
+
+Temperatures and power only appear where the computer tells them without extra rights.
 
 ## Other computers
 
 A computer can share its totals with your Hub. Turn on **Share totals with Hub** under **Settings → Multi-device Sync**. It’s a choice of its own and starts off. It holds for that Hub and that device name, so another Hub asks again. The Hub needs a secret.
 
-Only the totals go to the Hub: the shares of the processor and graphics, the memory in use and its size, and the bytes per second of the network and the disk. **The names of programs never leave the computer.** The Hub keeps the last reading in memory for 45 seconds and writes nothing to a file.
+Only the totals go to the Hub: the shares of the processor and graphics, the memory in use and its size, the bytes per second of the network and the disk, and the size of the drive with the home folder and how much of it is free. **The names of programs never leave the computer.** The Hub keeps the last reading in memory for 45 seconds and writes nothing to a file.
 
 A computer sends every ten seconds while someone looks at the other devices, and otherwise every 30 seconds. The headless agent does the same with `--system`. [Headless agent](HEADLESS_AGENT.md#share-how-busy-the-computer-is)
 
-The Rust Hub and the Hub of Javis v0.117.0 can both pass the readings on. An older Hub doesn’t know them.
+The Rust Hub and the Hub of Javis can both pass the readings on, from v0.117.0 on and with storage from v0.118.0 on. An older Hub doesn’t know them.
 
 ## What it costs
 

@@ -129,6 +129,7 @@ fn check_with(
         plan: plan.as_deref().and_then(plan_name),
         notices: Vec::new(),
         accounts: Vec::new(),
+        name: None,
     })
 }
 

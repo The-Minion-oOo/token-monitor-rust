@@ -14,6 +14,7 @@ mod language;
 mod output;
 pub mod plugin_package;
 mod profile_json;
+mod replace_file;
 mod scanner_report;
 mod standalone;
 // The agent only shares the readings, and shows none.

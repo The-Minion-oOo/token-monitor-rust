@@ -1,9 +1,11 @@
 //! The rows of the Tools and Models views. A row opens to show where its tokens came from.
 
+use super::appearance::Palette;
 use super::display_options::list_mark;
 use super::number_roll::{self, Reading};
 use super::{cost_size, currency, detail_tokens::Mode, motion, overflow_text, surface};
 use crate::desktop_locale::{self, Language, Text, phrase};
+use crate::desktop_look::icons;
 use crate::desktop_look::{Look, marks::Mark};
 use crate::scanner_report::Tokens;
 use eframe::egui::{
@@ -73,7 +75,11 @@ pub(super) fn percent(value: u128, total: u128) -> String {
 }
 
 /// The price in a list. Part of it is unknown when some tokens have no price.
-fn price(currency: currency::Display, language: Language, cost: Option<(f64, u128)>) -> String {
+pub(super) fn price(
+    currency: currency::Display,
+    language: Language,
+    cost: Option<(f64, u128)>,
+) -> String {
     match cost {
         Some((usd, 0)) => currency.dashboard_cost(language, usd),
         Some((usd, _)) if usd > 0.0 => {
@@ -338,6 +344,37 @@ pub(super) fn categories(ui: &mut Ui, total: u128, tokens: Tokens) {
     if parts.unclassified > 0 {
         let name = desktop_locale::text(ui, Text::RibbonUnclassified);
         metric(ui, name, None, Value::Tokens(parts.unclassified));
+    }
+}
+
+/// Says how much of a total has no price.
+pub(super) fn excluded(language: Language, unpriced: u128) -> String {
+    let tokens = language.count(unpriced);
+    let text = "{tokens} tokens excluded from the cost estimate";
+    language.fill(text, &[("tokens", &tokens)])
+}
+
+/// The mark beside a cost that is incomplete. It opens with the pointer, a click and the keyboard.
+pub(super) fn excluded_mark(ui: &mut Ui, area: egui::Rect, missing: &str) {
+    let info = ui.interact(area, ui.scope_id().with("cost-info"), egui::Sense::click());
+    let palette = Palette::workspace(ui);
+    let color = if info.hovered() || info.has_focus() {
+        palette.text
+    } else {
+        palette.secondary
+    };
+    let mark = egui::Rect::from_center_size(area.center(), egui::Vec2::splat(12.0));
+    icons::paint(ui.painter(), icons::INFO, mark, color);
+    info.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, missing));
+    if info.clicked() {
+        info.request_focus();
+    }
+    if info.has_focus() {
+        egui::Tooltip::for_widget(&info).show(|ui| {
+            ui.label(missing);
+        });
+    } else {
+        info.on_hover_text(missing);
     }
 }
 

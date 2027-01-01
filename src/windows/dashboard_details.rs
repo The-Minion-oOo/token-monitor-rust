@@ -6,7 +6,7 @@ use super::dashboard_drawer::{self as drawer, BarRow, DRAWER_COLUMNS, Drawer, He
 use super::dashboard_ribbon::{cache_hit, composition};
 use super::dashboard_work::{Data, Rows, badge, cost_text, entry_title};
 use super::device_work::{Device, device_mark};
-use super::sessions::{RowLive, model_text};
+use super::sessions::model_text;
 use super::{currency, detail_tokens, model_settings, session_settings};
 use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{self, rows, scaled};
@@ -34,6 +34,10 @@ pub(super) enum Item {
     Model(String),
     Device,
     ScopedDevice(Option<String>),
+    /// Shows only this device, and opens nothing.
+    OnlyDevice(Option<String>),
+    /// The same for all of them.
+    EveryDevice,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +115,7 @@ impl<'a> Page<'a> {
                 return Some(Self::Workspace(report, project));
             }
             Item::Device => return Some(Self::Device),
+            Item::OnlyDevice(_) | Item::EveryDevice => return None,
             Item::ScopedDevice(id) => {
                 let device = data.devices?.iter().find(|device| {
                     device.name.as_ref().map(|(id, _)| id.as_str()) == id.as_deref()
@@ -356,7 +361,7 @@ fn live_facts(
 ) -> [(Text, Option<String>); 2] {
     let language = desktop_locale::language(ui);
     let item = rows.live(data, position);
-    let live = item.map(|item| RowLive::of(item, data.now));
+    let live = rows.row_live(data, position);
     let context = live.and_then(|live| live.context);
     let cache = live.and_then(|live| live.cache_minutes).map(|minutes| {
         let text = language.text(Text::DashboardCacheLeft);
@@ -1166,6 +1171,7 @@ mod tests {
             observed_at: None,
             usage,
             rate: None,
+            work: Default::default(),
         }
     }
 
@@ -1180,7 +1186,9 @@ mod tests {
         ]);
         page.click("Devices");
         assert!(
-            page.painted.windows(2).any(|pair| pair == ["Devices", "3"]),
+            page.painted
+                .windows(2)
+                .any(|pair| pair == ["Devices", "3/3"]),
             "{:?}",
             page.painted,
         );
@@ -1205,9 +1213,16 @@ mod tests {
             "Windows",
             DeviceUsage::from_local(Some(810), None, None, None),
         );
-        page.devices = Some(vec![linux, windows]);
-        let list = page.click("Devices");
-        let row = node(&list, "Workstation · 530 · $0.25");
+        // With several, a click only chooses one, and the row says what it does.
+        page.devices = Some(vec![linux.clone(), windows.clone()]);
+        page.click("Devices");
+        assert!(page.shows("1/2") && page.shows("Linux"));
+        page.click("Workstation · Linux · 530 · 40%");
+        assert!(!page.shows("Linux · Stale"));
+        page.details.item = None;
+        page.devices = Some(vec![linux]);
+        let list = page.draw(Vec::new());
+        let row = node(&list, "Workstation · Linux · 530 · 100%");
         let focused = page.draw(vec![egui::Event::AccessKitActionRequest(ActionRequest {
             action: Action::Focus,
             target_tree: TreeId::ROOT,
@@ -1237,7 +1252,9 @@ mod tests {
         assert!(!page.shows("$0.25 + ?"));
         assert_eq!(page.escape().focus, row);
 
-        page.click("Workstation · 810 · —");
+        page.devices = Some(vec![windows]);
+        page.draw(Vec::new());
+        page.click("Workstation · Windows · 810 · 100%");
         assert!(page.shows("Windows"));
         assert!(page.shows("—"));
         assert!(!page.shows("$0.25 + ?"));

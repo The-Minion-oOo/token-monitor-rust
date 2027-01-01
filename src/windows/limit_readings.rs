@@ -247,6 +247,8 @@ pub(super) struct Account {
     pub(super) reset_credits: Option<u64>,
     /// When the saved resets expire, the first one first.
     pub(super) reset_ends: Vec<DateTime<Utc>>,
+    /// The address or the name in the provider's own answer. It isn't sent to a Hub.
+    pub(super) name: Option<String>,
     /// Only for a reading of another computer.
     pub(super) origin: Option<Origin>,
 }
@@ -262,6 +264,136 @@ pub(super) struct Origin {
     pub(super) source: Option<&'static str>,
 }
 
+/// The names of Token Monitor for windows that have a longer one here.
+const NAMES: [(&str, &str, &str); 26] = [
+    ("commandcode", "Monthly credits", "Monthly"),
+    ("commandcode", "Purchased credits", "Top-up"),
+    ("copilot", "Premium requests", "Premium"),
+    ("copilot", "Chat requests", "Chat"),
+    ("deepseek", "Available balance", "Balance"),
+    ("factory", "Standard · 5-hour", "5-hour"),
+    ("factory", "Standard · Weekly", "Weekly"),
+    ("factory", "Standard · Monthly", "Monthly"),
+    ("factory", "Droid Core · 5-hour", "Core 5-hour"),
+    ("factory", "Droid Core · Weekly", "Core Weekly"),
+    ("factory", "Droid Core · Monthly", "Core Monthly"),
+    ("hark", "Daily tokens", "Daily"),
+    ("hark", "Monthly tokens", "Monthly"),
+    ("kiro", "Included plan credits", "Credits"),
+    ("minimax", "5-hour", "5h"),
+    ("ollama", "5-hour", "Session"),
+    ("ollama", "Monthly included usage", "Included credits"),
+    ("ollama", "Monthly included balance", "Included credits"),
+    ("opencode", "5-hour", "Session"),
+    ("opendesign", "5-hour", "Session"),
+    ("openrouter", "Credits", "Balance"),
+    ("openrouter", "Daily key limit", "Daily limit"),
+    ("openrouter", "Weekly key limit", "Weekly limit"),
+    ("openrouter", "Monthly key limit", "Monthly limit"),
+    ("workbuddy", "Enterprise credits", "Credits"),
+    ("workbuddy", "Personal credits", "Credits"),
+];
+
+fn shown_name(provider: &str, window: &Window) -> Option<String> {
+    if provider == "claude" && window.minutes == 10_080 {
+        // The week of one model is called like the model.
+        let model = window.label.strip_suffix(&duration_label(window.minutes))?;
+        return Some(model.trim().to_owned()).filter(|model| !model.is_empty());
+    }
+    if provider == "cursor" && window.label == "Included usage" {
+        let week = window
+            .length
+            .is_some_and(|length| length <= TimeDelta::days(8));
+        return Some(if week { "Weekly" } else { "Monthly" }.into());
+    }
+    current_name(provider, &window.label).map(Into::into)
+}
+
+/// Whether the amount of a limit stands below its bar. Token Monitor leaves it out where the
+/// percentage says enough.
+fn shows_amount(provider: &str, window: &Window) -> bool {
+    let own = [
+        "hark",
+        "kimi",
+        "kiro",
+        "minimax",
+        "mistral",
+        "notion",
+        "qoder",
+        "openrouter",
+        "vercel",
+    ];
+    match provider {
+        "commandcode" => matches!(window.label.as_str(), "Monthly credits" | "Monthly"),
+        "zai" | "zaiteam" | "zed" => true,
+        _ => own.contains(&provider) || matches!(window.foot, Some(Foot::Lead(_))),
+    }
+}
+
+/// The name that took the place of an earlier one.
+pub(super) fn current_name(provider: &str, label: &str) -> Option<&'static str> {
+    let mut names = NAMES.iter();
+    let found = names.find(|(own, old, _)| (*own, *old) == (provider, label));
+    found.map(|(_, _, name)| *name)
+}
+
+/// What a limit counts, for the line below its bar.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Foot {
+    /// Such as `120/500`.
+    Count {
+        used: f64,
+        limit: f64,
+    },
+    /// Such as `124M / 305M`.
+    Tokens {
+        used: f64,
+        limit: f64,
+    },
+    /// Such as `$47.42 / $70.00`.
+    Money {
+        used: f64,
+        limit: f64,
+        currency: String,
+    },
+    Text(String),
+    /// Stands at the top in place of the percentage, such as `$2.35 / $20.00`.
+    Lead(String),
+}
+
+impl Foot {
+    /// Counts what is used or what is left, as the bar does.
+    pub(super) fn text(&self, show_used: bool, compact: impl Fn(u128) -> String) -> String {
+        let shown = |used: f64, limit: f64| {
+            if show_used {
+                used
+            } else {
+                (limit - used).max(0.0)
+            }
+        };
+        match self {
+            Self::Count { used, limit } => {
+                let plain = |value: f64| ((value * 100.0).round() / 100.0).to_string();
+                format!("{}/{}", plain(shown(*used, *limit)), plain(*limit))
+            }
+            Self::Tokens { used, limit } => {
+                let count = |value: f64| compact(value.max(0.0).round() as u128);
+                format!("{} / {}", count(shown(*used, *limit)), count(*limit))
+            }
+            Self::Money {
+                used,
+                limit,
+                currency,
+            } => {
+                let money = |value: f64| written(currency, &format!("{value:.2}"));
+                format!("{} / {}", money(shown(*used, *limit)), money(*limit))
+            }
+            Self::Text(text) => text.clone(),
+            Self::Lead(_) => String::new(),
+        }
+    }
+}
+
 /// Credits a window counts, for adding up several accounts.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Credits {
@@ -269,6 +401,9 @@ pub(super) struct Credits {
     pub(super) limit: f64,
     pub(super) left: f64,
 }
+
+/// The name of the row that says it, also in the list of usage items.
+pub(super) const SPEND: &str = "Spend";
 
 /// What was spent from a balance.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -295,24 +430,50 @@ pub(super) enum Counter {
 }
 
 impl Spend {
-    /// Its parts in the words of the details beside a reading.
-    pub(super) fn text(&self) -> Option<String> {
-        let since = self.since.map(|since| since.with_timezone(&Local));
-        let total = since.map_or("in total".into(), |since| {
-            format!("since {}", since.format("%Y-%m-%d"))
-        });
+    /// The row below a balance: its summary, and the parts for the info mark when they say
+    /// more than the summary.
+    pub(super) fn note(&self, language: Language) -> Option<Window> {
+        let amount = |value: f64| written(&self.currency, &money(value));
         let parts = [
-            (self.today, "today"),
-            (self.week, "in 7 days"),
-            (self.month, "this month"),
-            (self.total, &total),
+            ("Today", self.today),
+            ("Week", self.week),
+            ("Month", self.month),
+            ("All time", self.total),
         ];
-        let parts = parts.into_iter().filter_map(|(amount, period)| {
-            let amount = written(&self.currency, &money(amount?));
-            Some(format!("{amount} spent {period}"))
+        let parts = parts.into_iter();
+        let mut parts: Vec<_> = parts
+            .filter_map(|(period, value)| Some((period, amount(value?))))
+            .collect();
+        let main = |period: &str| matches!(period, "Today" | "Month");
+        let preferred = parts.iter().any(|(period, _)| main(period));
+        let shown = parts
+            .iter()
+            .filter(|(period, _)| !preferred || main(period));
+        let shown = shown.take(2).map(|(period, amount)| match *period {
+            "Today" => language.fill("Today {value}", &[("value", amount)]),
+            "Month" => language.fill("Month {value}", &[("value", amount)]),
+            period => format!("{} {amount}", language.phrase(period)),
         });
-        let parts: Vec<_> = parts.collect();
-        (!parts.is_empty()).then(|| parts.join(" · "))
+        let shown: Vec<_> = shown.collect();
+        if shown.is_empty() {
+            return None;
+        }
+        // An amount the app adds up itself says when that began.
+        if let Some(since) = self.since.filter(|_| self.total.is_some())
+            && let Some((_, total)) = parts.last_mut()
+        {
+            let date = since.with_timezone(&Local).format("%Y-%m-%d");
+            let since = language.fill("since {date}", &[("date", &date)]);
+            *total = format!("{total} ({since})");
+        }
+        let more = parts.len() > shown.len() || self.since.is_some();
+        let summary = shown.join(" · ");
+        let mut row = Window::named(SPEND.into(), None, None, Some(summary), None);
+        row.note_only = true;
+        let details = parts.into_iter();
+        let details = details.map(|(period, amount)| LocalDetail::Text(period, amount));
+        row.local_details = more.then(|| details.collect());
+        Some(row)
     }
 }
 
@@ -401,8 +562,11 @@ pub(super) struct Window {
     pub(super) spend_detail: bool,
     /// The provider supplied a number without a quota meter.
     pub(super) note_only: bool,
+    pub(super) foot: Option<Foot>,
     pub(super) typesafe_usage: Option<Arc<TypeSafeUsage>>,
     pub(super) label: String,
+    /// What the screen calls it in place of its label, which stays the same in the history.
+    pub(super) shown: Option<String>,
     /// The length of a Codex or Claude window. Zero for the other providers.
     pub(super) minutes: u32,
     /// How long it runs before it resets, when that is known.
@@ -492,6 +656,14 @@ pub(super) fn codex_plan(name: &str) -> Option<String> {
     })
 }
 
+/// Credits with two decimals. Other texts stay as they are.
+pub(super) fn credits_text(credits: &str) -> String {
+    match credits.parse::<f64>() {
+        Ok(credits) if credits.is_finite() => format!("{credits:.2}"),
+        _ => credits.to_owned(),
+    }
+}
+
 /// A percentage with the word that says which way it counts, or an amount.
 pub(super) fn reading(language: Language, window: &Window, show_used: bool) -> String {
     let value = window.value(language, show_used);
@@ -535,6 +707,8 @@ impl Window {
             spent: false,
             spend_detail: false,
             note_only: false,
+            foot: None,
+            shown: None,
             typesafe_usage: None,
             credits: None,
             spend: None,
@@ -606,6 +780,8 @@ impl Window {
             spent: false,
             spend_detail: false,
             note_only: false,
+            foot: None,
+            shown: None,
             typesafe_usage: None,
             credits: None,
             spend: None,
@@ -639,8 +815,24 @@ impl Window {
         self.used.map(|used| 100.0 - used)
     }
 
+    /// The same, with nothing left of a balance that is used up.
+    pub(super) fn left_or_empty(&self) -> Option<f64> {
+        if self.note_only && self.credit_balance.is_none() {
+            return None;
+        }
+        self.left().or_else(|| {
+            let amount = match (&self.money, self.credit_balance) {
+                (Some((_, total)), _) => total.parse().ok()?,
+                (None, credits) => credits?,
+            };
+            (!self.spent && amount <= 0.0).then_some(0.0)
+        })
+    }
+
     pub(super) fn shows_meter(&self) -> bool {
-        !self.note_only && (self.antigravity_lane.is_none() || self.used.is_some())
+        !self.note_only
+            && !(self.spent && self.used.is_none())
+            && (self.antigravity_lane.is_none() || self.used.is_some())
     }
 
     /// A custom readout can select a quota or a monetary balance.
@@ -690,6 +882,9 @@ impl Window {
 
     /// The name in the limits views. `short` names every window by its period, as Home does.
     pub(super) fn title(&self, language: Language, short: bool) -> String {
+        if let Some(shown) = &self.shown {
+            return language.phrase(shown).into();
+        }
         let period = match self.kind {
             Kind::Session => "Session",
             Kind::Daily => "Daily",
@@ -725,7 +920,7 @@ impl Window {
     /// The reading without its label, such as `64%` or `$12.50`.
     pub(super) fn value(&self, language: Language, show_used: bool) -> String {
         match (self.used, &self.amount) {
-            (Some(used), _) => format!("{:.0}%", limit_settings::shown(used, show_used).0),
+            (Some(used), _) => format!("{:.0}%", limit_settings::shown(used, show_used).0.round()),
             (None, Some(amount)) => language.refill(&["Credits {amount}", ENDED], amount),
             (None, None) => "--".into(),
         }
@@ -868,10 +1063,17 @@ impl Quota {
         windows: impl IntoIterator<Item = Window>,
     ) -> Self {
         let expires = checked + max_age;
+        let mut windows: Vec<_> = windows.into_iter().collect();
+        for window in &mut windows {
+            window.shown = shown_name(provider.entry().id, window);
+            if !shows_amount(provider.entry().id, window) {
+                window.foot = None;
+            }
+        }
         Self {
             provider,
             accounts: Vec::new(),
-            windows: windows.into_iter().collect(),
+            windows,
             checked,
             expires,
             until: expires,
@@ -1589,5 +1791,125 @@ pub(super) mod tests {
             Choice::Primary
         );
         assert_eq!(Provider::CLAUDE.tool(), Some(Tool::Claude));
+    }
+}
+
+#[cfg(test)]
+mod foot_tests {
+    use super::*;
+
+    #[test]
+    fn the_line_below_a_bar_counts_like_the_bar() {
+        let compact = |count: u128| format!("{}M", count / 1_000_000);
+        let both = |foot: Foot| [true, false].map(|used| foot.text(used, compact));
+        let (used, limit) = (120.0, 500.0);
+        assert_eq!(both(Foot::Count { used, limit }), ["120/500", "380/500"]);
+        let (used, limit) = (10.25, 20.5);
+        assert_eq!(both(Foot::Count { used, limit }), ["10.25/20.5"; 2]);
+        let (used, limit) = (181e6, 305e6);
+        let tokens = Foot::Tokens { used, limit };
+        assert_eq!(both(tokens), ["181M / 305M", "124M / 305M"]);
+        let money = |currency: &str| Foot::Money {
+            used: 80.0,
+            limit: 70.0,
+            currency: currency.into(),
+        };
+        assert_eq!(both(money("USD")), ["$80.00 / $70.00", "$0.00 / $70.00"]);
+        assert_eq!(both(money("SEK"))[1], "SEK 0.00 / SEK 70.00");
+    }
+
+    #[test]
+    fn a_spend_row_sums_up_and_keeps_the_rest_for_its_mark() {
+        let row = |spend: Spend| {
+            let spend = Spend {
+                currency: "USD".into(),
+                ..spend
+            };
+            let row = spend.note(Language::English)?;
+            let details = row.local_details.iter().flat_map(|rows| rows.iter());
+            let details: Vec<_> = details.map(|row| row.text(Language::English)).collect();
+            Some((row.value(Language::English, false), details.join(", ")))
+        };
+        let (today, month) = (Some(0.42), Some(12.1));
+        let short = Spend {
+            today,
+            month,
+            ..Default::default()
+        };
+        assert_eq!(
+            row(short.clone()),
+            Some(("Today $0.42 · Month $12.10".into(), "".into()))
+        );
+        let full = Spend {
+            week: Some(5.0),
+            total: Some(40.0),
+            ..short
+        };
+        let all = "Today · $0.42, Week · $5.00, Month · $12.10, All time · $40.00";
+        assert_eq!(
+            row(full),
+            Some(("Today $0.42 · Month $12.10".into(), all.into()))
+        );
+        let total = Spend {
+            total: Some(9.0),
+            since: Some("2026-12-01T12:00:00Z".parse().unwrap()),
+            ..Default::default()
+        };
+        let since = "All time · $9.00 (since 2026-12-01)";
+        assert_eq!(row(total), Some(("All time $9.00".into(), since.into())));
+        assert_eq!(row(Spend::default()), None);
+    }
+
+    #[test]
+    fn an_empty_balance_has_nothing_left() {
+        let balance = |amount: &str| {
+            let mut window = Window::named("Balance".into(), None, None, None, None);
+            window.money = Some(("USD".into(), amount.into()));
+            window
+        };
+        assert_eq!(balance("0.00").left_or_empty(), Some(0.0));
+        assert_eq!(balance("-1.25").left_or_empty(), Some(0.0));
+        assert_eq!(balance("0.01").left_or_empty(), None);
+        let mut spent = balance("0.00");
+        spent.spent = true;
+        assert_eq!(spent.left_or_empty(), None);
+        let half = Window::named("Weekly".into(), None, Some(50.0), None, None);
+        assert_eq!(half.left_or_empty(), Some(50.0));
+    }
+
+    #[test]
+    fn a_window_has_the_name_and_the_amount_of_token_monitor() {
+        let now = Utc::now();
+        let read = |check: &str, window: Window| {
+            let provider = Provider::find(check).unwrap();
+            let mut quota = Quota::read(provider, now, TimeDelta::hours(1), [window]);
+            quota.windows.remove(0)
+        };
+        let named = |check: &str, label: &str, minutes: Option<f64>| {
+            let mut window = Window::named(label.into(), minutes, Some(20.0), None, None);
+            window.foot = Some(Foot::Count {
+                used: 1.0,
+                limit: 5.0,
+            });
+            let window = read(check, window);
+            // The history finds it under the label it always had.
+            assert_eq!(window.label, label);
+            let title = window.title(Language::English, false);
+            (title, window.foot.is_some())
+        };
+        let copilot = named("copilot", "Premium requests", None);
+        assert_eq!(copilot, ("Premium".into(), false));
+        assert_eq!(named("kiro", "Bonus", None), ("Bonus".into(), true));
+        let kiro = named("kiro", "Included plan credits", None);
+        assert_eq!(kiro, ("Credits".into(), true));
+        let cursor = |minutes| named("cursor", "Included usage", minutes).0;
+        assert_eq!(cursor(Some(10_080.0)), "Weekly");
+        assert_eq!(cursor(None), "Monthly");
+        let claude = |pool| {
+            let window = Window::timed(10_080, 5.0, None).pool(pool);
+            read("claude-web", window).title(Language::English, false)
+        };
+        assert_eq!(claude(Some("Fable")), "Fable");
+        assert_eq!(claude(None), "Weekly");
     }
 }

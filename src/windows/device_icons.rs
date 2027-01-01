@@ -140,7 +140,11 @@ pub(super) fn paint_system(ui: &Ui, system: &str, center: Pos2, size: f32, color
     };
     let logo = if starts(&["macos", "mac os", "darwin"]) {
         "os-apple"
-    } else if system.to_ascii_lowercase().contains("linux") {
+    } else if system.to_ascii_lowercase().contains("linux")
+        || starts(&[
+            "ubuntu", "debian", "fedora", "arch", "opensuse", "pop!_os", "nixos",
+        ])
+    {
         "os-linux"
     } else {
         let place = Rect::from_center_size(center, Vec2::splat(size));
@@ -166,16 +170,26 @@ pub(super) fn paint_system(ui: &Ui, system: &str, center: Pos2, size: f32, color
     marks::paint_named(ui, logo, center, size, color);
 }
 
+/// The width of a [`menu`] that names the choice.
+pub(super) fn menu_width(ui: &Ui, device: Key<'_>, detected: Kind) -> f32 {
+    rows::menu_width(ui, title(ui, device, detected)) + 20.0
+}
+
+fn title(ui: &Ui, device: Key<'_>, detected: Kind) -> &'static str {
+    let now = kind(ui.ctx(), device, detected);
+    let title = CHOICES.iter().find(|(kind, _)| *kind == now);
+    phrase(ui, title.expect("Kind").1)
+}
+
 /// The menu with the kinds. A `named` one says the kind beside its icon.
 pub(super) fn menu(ui: &mut Ui, device: Key<'_>, detected: Kind, name: &str, named: bool) {
     let look = Look::of(ui);
     let now = kind(ui.ctx(), device, detected);
-    let title = CHOICES.iter().find(|(kind, _)| *kind == now);
-    let title = phrase(ui, title.expect("Kind").1);
+    let title = title(ui, device, detected);
     let width = if named {
-        rows::menu_width(ui, title) + 20.0
+        menu_width(ui, device, detected)
     } else {
-        36.0
+        42.0
     };
     let salt = ("device-icon", device.hub(), device.1);
     // The icon has its place before the name.

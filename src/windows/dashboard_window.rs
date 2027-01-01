@@ -378,6 +378,7 @@ struct ScopedSummary {
     today: chrono::NaiveDate,
     expires: Option<chrono::DateTime<chrono::Utc>>,
     aliases: model_settings::Aliases,
+    model: Option<String>,
     summary: Summary,
 }
 
@@ -1463,6 +1464,17 @@ impl Window {
         }
     }
 
+    /// Shows only this device, or only this computer.
+    pub(super) fn show_device(&mut self, ctx: &Context, id: Option<&str>) {
+        let index = {
+            let content = self.content.lock().expect("Dashboard content");
+            content.devices.place(id)
+        };
+        if let Some(index) = index {
+            self.select_device(ctx, index);
+        }
+    }
+
     pub(super) fn device_scope(&self) -> Option<devices::State> {
         let content = self.content.lock().expect("Dashboard content");
         content.devices.scoped().then(|| content.devices.clone())
@@ -1529,6 +1541,7 @@ impl Window {
         local: (DeviceUsage, Option<Arc<LifetimeDays>>),
         now: chrono::DateTime<chrono::Utc>,
         aliases: &model_settings::Aliases,
+        model: Option<String>,
     ) -> Summary {
         let today = now.with_timezone(&chrono::Local).date_naive();
         let generation = scope.generation();
@@ -1540,6 +1553,7 @@ impl Window {
                 && cached.today == today
                 && cached.expires.is_none_or(|end| now < end)
                 && cached.aliases == *aliases
+                && cached.model == model
         };
         if let Some(cached) = self.scoped_summary.as_ref().filter(|cached| same(cached)) {
             return cached.summary.clone();
@@ -1548,11 +1562,11 @@ impl Window {
         let dates = histories
             .as_deref()
             .and_then(|history| scope.lifetime_days(history, local.1.as_deref(), today, now));
-        let model = histories
-            .as_deref()
-            .and_then(|history| scope.lifetime_model(history, now))
-            .map(|model| model_settings::label(aliases, model).to_owned());
-        let summary = Summary::scoped(usage, dates, model);
+        let own = || {
+            let model = scope.lifetime_model(histories.as_deref()?, now)?;
+            Some(model_settings::label(aliases, model).to_owned())
+        };
+        let summary = Summary::scoped(usage, dates, model.clone().or_else(own));
         let expires = histories
             .as_deref()
             .and_then(|history| scope.next_history_day(history, now));
@@ -1563,6 +1577,7 @@ impl Window {
             today,
             expires,
             aliases: aliases.clone(),
+            model,
             summary: summary.clone(),
         });
         summary

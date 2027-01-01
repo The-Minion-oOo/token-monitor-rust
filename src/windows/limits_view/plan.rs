@@ -22,6 +22,8 @@ enum Row {
     Note(String),
 }
 
+const API_PRICES: &str = "Equivalent API pricing for this month's tokens, not an amount you owe.";
+
 /// The line that opens the card.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Line {
@@ -164,11 +166,11 @@ impl Plans<'_> {
         }
         let month = record.topped_up_in_month(today);
         if month > 0 {
-            fact("This month", price(month));
+            fact("Added this month", price(month));
         }
         let count = record.payments().len();
         if count > 1 {
-            let entries = language.fill("{count} entries", &[("count", &count)]);
+            let entries = language.fill("{count} top-ups", &[("count", &count)]);
             fact(
                 "Total",
                 format!("{} · {entries}", price(record.topped_up())),
@@ -177,7 +179,9 @@ impl Plans<'_> {
         if let Some(reading) = self.data.balance(record) {
             fact("Balance", written(&reading.currency, reading.balance));
             if let Some(spent) = reading.per_day {
-                fact("Spend per day", written(&reading.currency, spent));
+                let spent = written(&reading.currency, spent);
+                let spent = language.fill("{amount}/day", &[("amount", &spent)]);
+                fact("Burn rate", spent);
             }
             if let Some(day) = reading.runs_out {
                 fact("Runs out", dated(language, day, today));
@@ -212,8 +216,9 @@ impl Plans<'_> {
                 usage = format!("{usage}{before}{part}");
             }
         }
-        rows.push(Row::Fact("This month at API prices", usage));
+        rows.push(Row::Fact("This month at API prices", format!("≈ {usage}")));
         rows.push(Row::Fact("Value", worth.multiple_text()));
+        rows.push(Row::Note(language.phrase(API_PRICES).into()));
     }
 }
 

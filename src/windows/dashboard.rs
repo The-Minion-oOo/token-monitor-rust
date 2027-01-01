@@ -181,6 +181,9 @@ pub(super) struct OverviewDetails<'a> {
 pub(super) enum Destination {
     Session(Tool, String, crate::session_history::SessionRange),
     Limits,
+    /// Only this device from now on, or this computer.
+    Device(Option<String>),
+    EveryDevice,
 }
 
 impl TrayApp {
@@ -223,6 +226,8 @@ impl TrayApp {
                 }
             }
             Some(Destination::Limits) => self.set_page(Page::Limits, ctx),
+            Some(Destination::EveryDevice) => self.dashboard_window.select_device(ctx, 0),
+            Some(Destination::Device(id)) => self.dashboard_window.show_device(ctx, id.as_deref()),
             None => (),
         }
     }
@@ -1022,9 +1027,17 @@ impl OverviewFrame {
                     overview.reported_attribution = Some((period, attribution.clone()));
                 }
             });
+        let mut device = None;
         if preferences.is_some() {
-            if let Some((item, opener)) = drawer_open {
-                overview.details.open(item, opener);
+            match drawer_open {
+                Some((dashboard_details::Item::OnlyDevice(id), _)) => {
+                    device = Some(Destination::Device(id));
+                }
+                Some((dashboard_details::Item::EveryDevice, _)) => {
+                    device = Some(Destination::EveryDevice);
+                }
+                Some((item, opener)) => overview.details.open(item, opener),
+                None => {}
             }
             let rows = &overview.work.rows;
             overview.details.draw(ui, &work_data, rows);
@@ -1033,6 +1046,7 @@ impl OverviewFrame {
             Destination::Session(tool, id, crate::session_history::SessionRange::AllDates)
         })
         .or(open_limits.then_some(Destination::Limits))
+        .or(device)
     }
 }
 

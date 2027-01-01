@@ -32,7 +32,6 @@ pub(super) enum Devices {
     Unnamed,
     This,
     All {
-        count: usize,
         /// A device didn't report this range.
         partial: bool,
     },
@@ -47,7 +46,6 @@ impl Headline {
                 .map(ModelReport::pricing_totals)
                 .ok_or(no_cost),
             devices: (usage.shared).map_or(Devices::Unnamed, |shared| Devices::All {
-                count: shared.devices,
                 partial: shared.missing > 0,
             }),
         }
@@ -87,15 +85,9 @@ impl Headline {
                 ui.style_mut().interaction.selectable_labels = false;
                 let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
                 let mut title = language.text(Text::TotalTokens).to_owned();
-                let whose = match self.devices {
-                    Devices::Unnamed => None,
-                    Devices::This => Some(phrase(ui, "This device").to_owned()),
-                    Devices::All { count, .. } => {
-                        Some(fill(ui, "{count} devices", &[("count", &count)]))
-                    }
-                };
-                if let Some(whose) = whose {
-                    title = format!("{title} · {}", whose.to_uppercase());
+                // The total has every device of a Hub, except where a view says otherwise.
+                if let Devices::This = self.devices {
+                    title = format!("{title} · {}", phrase(ui, "This device").to_uppercase());
                 }
                 ui.add(egui::Label::new(RichText::new(title).color(look.muted)).truncate());
                 ui.add_space(6.5);
@@ -249,7 +241,7 @@ impl TrayApp {
     /// Whether the shared total describes this view. Plugins have their own pages, and
     /// sessions read from a Hub have their own range.
     fn has_headline(&self, view: Page) -> bool {
-        view != Page::Plugins && !(view == Page::Sessions && self.hub_receiver.remote_sessions())
+        !(view == Page::Sessions && self.hub_receiver.remote_sessions())
     }
 
     /// The date range that a view shows.
@@ -351,8 +343,12 @@ impl TrayApp {
     }
 
     fn headline(&self, view: Page) -> Headline {
-        let own = lists_own_work(view);
+        let own = self.lists_own_work(view);
         let usage = || self.period_headline(self.usage_for_headline(view), self.view_period(view));
+        if !own && lists_own_work(view) {
+            // The list has every device, like the total of the other views.
+            return usage();
+        }
         let mut headline = headline(
             view,
             Local::now().date_naive(),
@@ -366,8 +362,18 @@ impl TrayApp {
         headline
     }
 
+    /// Whether the list of a view leaves out the other devices.
+    fn lists_own_work(&self, view: Page) -> bool {
+        let joined = match view {
+            Page::Sessions => self.session_view.joined.is_some(),
+            Page::Projects => self.project_view.joined.is_some(),
+            _ => false,
+        };
+        lists_own_work(view) && !joined
+    }
+
     pub(super) fn usage_for_headline(&self, view: Page) -> UsageView<'_> {
-        if lists_own_work(view) {
+        if self.lists_own_work(view) {
             self.current_usage()
         } else {
             self.all_usage()
@@ -885,10 +891,7 @@ mod tests {
         let headline = Headline {
             tokens: Some(987_654_321_098),
             cost: Ok((1_234_567.89, 1_234_567)),
-            devices: Devices::All {
-                count: 12,
-                partial: false,
-            },
+            devices: Devices::This,
         };
         for language in Language::CHOICES {
             for (width, zoom) in [(212.5, 1.2), (320.0, 1.2), (320.0, 1.0), (900.0, 1.0)] {

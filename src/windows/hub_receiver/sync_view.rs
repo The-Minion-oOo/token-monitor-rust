@@ -7,7 +7,7 @@ use super::Receiver;
 use super::profiles::UPLOAD_MINUTES;
 use crate::desktop_locale::{self, Language, fill, phrase, tokens_label};
 use crate::desktop_look::rows::{
-    self, Side, card, fold_row, hint_field, menu, note, rule, switch_row, text_edit,
+    self, Side, fold_row, hint_field, menu, note, rule, switch_row, text_edit,
 };
 use crate::desktop_look::{Look, icons};
 use crate::device_kind;
@@ -85,60 +85,39 @@ impl BuildCheck {
         self.accept(Self::epoch(state), connection.build_reply());
     }
 
+    /// What kind of Hub it is, and whether its version needs attention.
     fn ui(&mut self, ui: &mut Ui, connection: &Connection, state: &State) {
         let Some(epoch) = Self::epoch(state) else {
             return;
         };
-        ui.horizontal_wrapped(|ui| {
-            let checking = matches!(self, Self::Checking(asking) if *asking == epoch);
-            let label = if checking {
-                "Checking…"
-            } else {
-                "Check Hub build"
-            };
-            if ui
-                .add_enabled(!checking, Button::new(phrase(ui, label)))
-                .clicked()
-                && connection.check_build(epoch)
-            {
-                *self = Self::Checking(epoch);
-            }
-            if let Self::Ready(checked, build) = self
-                && *checked == epoch
-            {
-                let kind = match build.runtime {
-                    Runtime::Rust => "Rust Hub",
-                    Runtime::App => "Built-in Hub",
-                    Runtime::Standalone => "Standalone Hub",
-                    Runtime::Node => "Node Hub",
-                    Runtime::Worker => "Cloudflare Worker",
-                    Runtime::Unknown => "Hub",
-                };
-                let text = build.description();
-                let result = if let Some(version) = &build.version {
-                    format!("{} {version}", phrase(ui, kind))
-                } else if build.runtime == Runtime::Unknown {
-                    phrase(ui, text).to_owned()
-                } else {
-                    format!("{} · {}", phrase(ui, kind), phrase(ui, text))
-                };
-                note(ui, result);
-            }
-        });
-    }
-}
-
-impl Build {
-    fn description(&self) -> &'static str {
-        match self.condition {
-            Condition::Unavailable => "Hub build unavailable",
-            Condition::Legacy => "Build not reported",
-            Condition::Unknown => "Unknown Hub build",
-            Condition::Current => "Current build",
-            Condition::Older => "Hub update available",
-            Condition::Newer => "Newer Hub build",
-            Condition::Version => "",
+        if matches!(self, Self::Idle) && connection.check_build(epoch) {
+            *self = Self::Checking(epoch);
         }
+        let Self::Ready(checked, build) = self else {
+            return;
+        };
+        if *checked != epoch {
+            return;
+        }
+        let kind = match build.runtime {
+            Runtime::Rust => "Rust Hub",
+            Runtime::App => "Built-in Hub",
+            Runtime::Standalone => "Standalone Hub",
+            Runtime::Node => "Node Hub",
+            Runtime::Worker => "Cloudflare Worker",
+            // An unknown Hub that works needs no word about it.
+            Runtime::Unknown => return,
+        };
+        let kind = phrase(ui, kind);
+        let text = match (&build.version, build.condition) {
+            (Some(version), _) => format!("{kind} {version}"),
+            (None, Condition::Older) => {
+                format!("{kind} · {}", phrase(ui, "Hub update available"))
+            }
+            (None, Condition::Newer) => format!("{kind} · {}", phrase(ui, "Newer Hub build")),
+            (None, _) => kind.to_owned(),
+        };
+        note(ui, text);
     }
 }
 
@@ -161,10 +140,14 @@ impl Receiver {
         }
     }
 
+    /// Whether the form of a Hub is open, which it is until there is one.
+    pub(in crate::windows) fn changes_connection(&self) -> bool {
+        self.profiles.hubs().is_empty() || self.adding || self.editing.is_some()
+    }
+
     /// Returns where a line to the device list starts, unless a form is in between.
     pub(in crate::windows) fn connection_ui(&mut self, ui: &mut Ui) -> Option<f32> {
-        let empty = self.profiles.hubs().is_empty();
-        let editing = empty || self.adding || self.editing.is_some();
+        let editing = self.changes_connection();
         let (status, detail) = self.status();
         let palette = Palette::workspace(ui);
         let error = ui.visuals().error_fg_color;
@@ -207,19 +190,6 @@ impl Receiver {
                     && let Some(connection) = &self.connection
                 {
                     self.build.ui(ui, connection, &self.state);
-                }
-                if let Some(id) = self.active
-                    && !self.sending_to_own_hub()
-                {
-                    let mut download = self.downloads_history();
-                    if switch_row(
-                        ui,
-                        "Download Hub history for all-device views and exports",
-                        &mut download,
-                    ) && let Err(error) = self.profiles.download_history(id, download)
-                    {
-                        self.error = Some(error);
-                    }
                 }
             }
             if let Some(detail) = detail {
@@ -388,6 +358,11 @@ impl Receiver {
                 "This secret is short, so it can be guessed. Set one of at least 16 characters on the Hub.",
             );
         }
+        switch_row(ui, "Share local usage with this Hub", &mut self.share);
+        note(
+            ui,
+            "Your usage, plans and limits then show on your other devices.",
+        );
         ui.add_space(3.0);
         let removable = self.editing.filter(|_| self.profiles.hubs().len() > 1);
         rows::actions(ui, |ui| {
@@ -532,39 +507,54 @@ impl Receiver {
         }
     }
 
-    /// What this computer sends to the saved Hub, and how often.
     /// Whether the device list has a row for this computer.
     pub(in crate::windows) fn lists_this_device(&self) -> bool {
         let local = self.local_device();
         local.is_some_and(|id| self.devices().iter().any(|device| device.id == id))
     }
 
+    /// What this computer sends to the saved Hub, and how often.
     pub(in crate::windows) fn this_device_ui(&mut self, ui: &mut Ui) {
         let Some(id) = self.active else {
             return;
         };
         let mut share = self.profiles.usage_device(id).is_some();
         let same_hub = self.sending_to_own_hub();
-        ui.add_enabled_ui(share, |ui| {
+        ui.add_enabled_ui(share || !same_hub, |ui| {
+            if switch_row(ui, "Share local usage with this Hub", &mut share) {
+                self.share_usage(share);
+            }
+        })
+        .response
+        .on_hover_text(phrase(ui, STOPS));
+        if same_hub {
+            note(
+                ui,
+                "This app already publishes local usage, plans and limits to its own Hub.",
+            );
+        } else if share {
             let labels = UPLOAD_LABELS.iter();
             let label = "Sync upload frequency";
             if let Some(index) = menu(ui, label, self.upload_label(), labels) {
                 self.set_upload_minutes(UPLOAD_MINUTES[index]);
             }
-        });
-        ui.add_enabled_ui(share || !same_hub, |ui| {
-            if switch_row(ui, "Share local usage with this Hub", &mut share) {
-                self.share_usage(share);
-            }
-        });
-        note(
+        }
+    }
+
+    /// Whether views and exports of all devices read the history of the Hub.
+    fn download_ui(&mut self, ui: &mut Ui) {
+        let Some(id) = self.active.filter(|_| !self.sending_to_own_hub()) else {
+            return;
+        };
+        let mut download = self.downloads_history();
+        if switch_row(
             ui,
-            if same_hub {
-                "This app already publishes local usage, plans and limits to its own Hub."
-            } else {
-                "Turning this off stops uploads of usage, plans and limits, and removes shared names. The totals on the Hub stay there."
-            },
-        );
+            "Download Hub history for all-device views and exports",
+            &mut download,
+        ) && let Err(error) = self.profiles.download_history(id, download)
+        {
+            self.error = Some(error);
+        }
     }
 
     /// Optional content. `host` has the switches of a Hub on this computer, which `host_ui` draws.
@@ -609,6 +599,7 @@ impl Receiver {
             if self.active.is_none() {
                 self.shared_titles_ui(ui);
             } else {
+                self.download_ui(ui);
                 let choices = [spend, lifetime, sessions, details, projects, titles];
                 self.content_ui(ui, shares.is_some(), choices);
                 if on == 0 {
@@ -639,17 +630,15 @@ impl Receiver {
 
     /// The name of this computer on every Hub. True when it changed.
     pub(in crate::windows) fn device_id_ui(&mut self, ui: &mut Ui, hosted: Option<&Hub>) -> bool {
-        rule(ui);
         let saved = self.profiles.chosen_id();
         let mut text = self.device_id.clone().unwrap_or_else(|| saved.to_owned());
         let field = text_edit(&mut text).char_limit(128);
-        hint_field(ui, "Device ID", "automatic", field);
+        hint_field(ui, "Device ID", "auto (hostname)", field).on_hover_text(phrase(
+            ui,
+            "Names this computer on every Hub, where other devices can read it. Leave it empty to show the name of the computer.",
+        ));
         let changed = text.trim() != saved;
         self.device_id = (text != saved).then_some(text);
-        note(
-            ui,
-            "Names this computer on every Hub, where other devices can read it. Leave it empty for a random one.",
-        );
         let mut save = false;
         if changed {
             rows::actions(ui, |ui| {
@@ -794,31 +783,9 @@ impl Receiver {
             }
         });
     }
-
-    /// Usage read from the connected Hub.
-    pub(in crate::windows) fn remote_usage_ui(&mut self, ui: &mut Ui) {
-        let Some(snapshot) = &self.state.snapshot else {
-            return;
-        };
-        let connected = self.state.status == Status::Connected;
-        let label = if connected {
-            "Remote Today usage"
-        } else {
-            "Last received Today usage"
-        };
-        let total = snapshot.today.map_or_else(
-            || phrase(ui, "Unavailable").to_owned(),
-            |total| tokens_label(ui, total),
-        );
-        card(ui, "Hub usage", |ui| {
-            ui.label(format!("{} · {total}", phrase(ui, label)));
-            if connected {
-                self.history.ui(ui);
-                self.projects.ui(ui);
-            }
-        });
-    }
 }
+
+const STOPS: &str = "Turning this off stops uploads of usage, plans and limits, and removes shared names. The totals on the Hub stay there.";
 
 /// What the choice about spend sends.
 pub(in crate::windows) const SPEND: &str = "Send what was spent from each balance today, in 7 days, this month and in total, and since when.";
@@ -856,7 +823,8 @@ fn upload_problem(status: &UploadStatus) -> Option<&'static str> {
 /// The icon of this computer.
 pub(in crate::windows) fn this_icon(ui: &mut Ui) {
     let name = phrase(ui, "This device’s icon");
-    rows::row(ui, name, None, 160.0, |ui, _| {
+    let width = device_icons::menu_width(ui, Key::THIS, device_kind::host());
+    rows::row(ui, name, None, width, |ui, _| {
         device_icons::menu(ui, Key::THIS, device_kind::host(), name, true);
     });
 }
@@ -913,6 +881,7 @@ fn device_row(
                 || phrase(ui, "Today usage unavailable").to_owned(),
                 |total| format!("{} · {}", phrase(ui, "Today"), tokens_label(ui, total)),
             );
+            let mut below = false;
             ui.horizontal(|ui| {
                 let color = if device.stale { look.muted } else { look.text };
                 // A long name makes room for what follows it.
@@ -924,14 +893,19 @@ fn device_row(
                 } else {
                     0.0
                 };
-                let room = (ui.available_width() - pill - 34.0).max(24.0);
+                let mut room = ui.available_width() - pill - 42.0;
+                // In a narrow window the mark takes a line of its own.
+                below = local && room < 64.0;
+                if below {
+                    room += pill;
+                }
                 ui.scope(|ui| {
-                    ui.set_max_width(room);
+                    ui.set_max_width(room.max(24.0));
                     let name = RichText::new(&device.name).color(color);
                     ui.add(Label::new(name).truncate())
                         .on_hover_text(format!("{}\n{today}", device.id));
                 });
-                if local {
+                if local && !below {
                     rows::pill(ui, phrase(ui, "This device"), look.accent, look.accent);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -947,6 +921,9 @@ fn device_row(
                     device_icons::menu(ui, key, detected, &label, false);
                 });
             });
+            if below {
+                rows::pill(ui, phrase(ui, "This device"), look.accent, look.accent);
+            }
             if !device.system.is_empty() {
                 note(ui, &device.system);
             }
@@ -965,12 +942,19 @@ fn device_row(
                     Utc::now(),
                     desktop_locale::language(ui),
                 ));
-                let shown = ui.label(shown.small().color(look.muted));
+                let removable = can_remove && device.stale && !local;
+                // Long words go on below instead of making the page wider.
+                let shown = ui.vertical(|ui| {
+                    let button = if removable { 96.0 } else { 0.0 };
+                    ui.set_max_width((ui.available_width() - button).max(60.0));
+                    ui.label(shown.small().color(look.muted))
+                });
+                let shown = shown.inner;
                 if let Some(at) = device.received_at {
                     let at = at.with_timezone(&Local).format("%b %e, %H:%M");
                     shown.on_hover_text(at.to_string());
                 }
-                if !can_remove || !device.stale || local {
+                if !removable {
                     return;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1052,6 +1036,7 @@ mod tests {
         receiver.name = "Fixture Hub".to_owned();
         receiver.address = address.to_owned();
         receiver.secret.push_str(secret);
+        receiver.share = false;
         receiver.save(ctx);
         assert_eq!(receiver.error, None);
     }
@@ -1090,7 +1075,9 @@ mod tests {
         assert!(!labels.contains_key("Remove Hub"));
 
         receiver.address = "http://127.0.0.1:9".to_owned();
-        assert!(drawn(|ui| receiver.connection_ui(ui))["Save"]);
+        // One Save connects and shares, unless the switch in the form is off.
+        let labels = drawn(|ui| receiver.connection_ui(ui));
+        assert!(labels["Save"] && labels["Share local usage with this Hub"] && receiver.share);
         // A short secret still works.
         for (secret, warns) in [("generated-short", true), ("generated-longer", false)] {
             receiver.secret = secret.to_owned().into();
@@ -1129,7 +1116,7 @@ mod tests {
         receiver.share_usage(false);
         assert!(!labels.contains_key("Connect"));
         assert!(labels["Share local usage with this Hub"]);
-        assert!(!labels["Live"]);
+        assert!(!labels.contains_key("Live"));
         let saved = std::fs::read_to_string(root.path().join("hub-profiles.json")).unwrap();
         assert!(!saved.contains(SECRET));
 

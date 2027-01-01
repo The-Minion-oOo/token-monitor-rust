@@ -56,7 +56,10 @@ fn installed() -> bool {
     let path = env::var_os("PATH").unwrap_or_default();
     let mut folders = env::split_paths(&path).chain(own);
     folders.any(|folder| {
-        let names = ["amp.exe", "amp.cmd"];
+        let names: &[&str] = match cfg!(windows) {
+            true => &["amp.exe", "amp.cmd"],
+            false => &["amp"],
+        };
         names.iter().any(|name| folder.join(name).is_file())
     })
 }

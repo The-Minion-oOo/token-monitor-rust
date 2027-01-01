@@ -1008,7 +1008,11 @@ systemFreeMemoryMb: 16000.0
         }
         // Prove the private values reached the state the report reads.
         let devices = &receiver.state().snapshot.as_ref().unwrap().devices;
-        assert!(devices.iter().any(|device| device.name == "PRIVATE-HOST"));
+        assert!(
+            devices
+                .iter()
+                .any(|device| device.name == "private-device-id")
+        );
 
         let empty = State::default();
         let filled = |connected_hub, route| Sources {

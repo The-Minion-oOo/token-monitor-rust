@@ -6,7 +6,7 @@ Use Ctrl or Alt, with optional Shift, and a letter, number, Space, Tab, Enter, o
 
 Opening the app again shows the window that is already running for that profile.
 
-In **Settings → General**, **Start at login** adds the current copy to the Run entries for your Windows account. Windows **Settings → Apps → Startup** controls whether the entry is allowed to run. The app uses the same tray startup path when launched from the registered command. If you move the portable folder, open the new copy and register it there. [Windows sign-in entries](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)
+In **Settings → General**, **Start at login** adds the current copy to the Run entries for your Windows account. Windows **Settings → Apps → Startup** controls whether the entry is allowed to run. The window opens at sign-in, as in Javis’s app. With **Hide taskbar icon** on, the app stays in the tray. An entry from a version that always started in the tray is changed once this version runs. If you move the portable folder, open the new copy and register it there. [Windows sign-in entries](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys)
 
 ![Current Main Window tab showing the shortcut recorder.](assets/windows-matched/window-main-tab-rust.jpg)
 
@@ -29,7 +29,7 @@ In Javis v0.108.0 tray mode, I pressed Ctrl+Alt+F10 from the second display. It 
 
 On two extended displays I opened the app from a foreground window on each screen. I also tested a visible but unfocused window and a conflict with a combination held by a separate test app. The old shortcut continued to work after the failed edit. The focus and conflict checks are in the earlier replay recorded separately in the results. I confirmed the final build’s show and hide paths, then restored the original display arrangement. [Focused Windows results](../benchmarks/windows_shortcuts_results.json)
 
-I launched the final portable copy from a folder with spaces using the same arguments as its sign-in entry. Home stayed hidden until I used the shortcut. I recorded and saved a new combination, hid the window, restarted the app, and used the saved combination to open it again.
+I launched the final portable copy from a folder with spaces using the same arguments as its sign-in entry. That version still started in the tray, so Home stayed hidden until I used the shortcut. I recorded and saved a new combination, hid the window, restarted the app, and used the saved combination to open it again.
 
 The native registry test used an isolated key to register, update, and remove the command. It also checked that a stale Settings view could not remove a replacement command. I tested the launch command inside the existing Windows session. A full Windows sign-out and sign-in was outside this run.
 

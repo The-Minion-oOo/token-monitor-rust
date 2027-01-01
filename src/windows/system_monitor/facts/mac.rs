@@ -553,11 +553,6 @@ pub(super) fn device() -> Device {
         libc::sysctlbyname(c"kern.boottime".as_ptr(), room, &mut size, null_mut(), 0)
     };
     let now = chrono::Utc::now().timestamp();
-    let home = std::env::home_dir().unwrap_or_default();
-    let storage = rustix::fs::statvfs(&home).ok().map(|disk| {
-        let block = disk.f_frsize as f64;
-        [disk.f_blocks as f64 * block, disk.f_bavail as f64 * block]
-    });
     Device {
         model: setting_text(c"hw.model"),
         system: crate::this_system::release().0,
@@ -570,7 +565,6 @@ pub(super) fn device() -> Device {
         } else {
             0.0
         },
-        storage: storage.filter(|[total, _]| *total > 0.0),
         ..Device::default()
     }
 }

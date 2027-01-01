@@ -55,6 +55,7 @@ pub(crate) const PROVIDERS: &[&str] = &[
     "manus",
     "hark",
     "opendesign",
+    "vercel",
     "thirdparty",
 ];
 

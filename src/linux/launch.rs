@@ -40,7 +40,7 @@ impl Entry {
                 "The sign-in program needs an absolute path without '='.",
             ));
         }
-        let command = argument(program)? + " --start-in-tray";
+        let command = argument(program)?;
         let body = format!(
             "[Desktop Entry]\nType=Application\nName={TITLE}\nExec={command}\nTerminal=false"
         );

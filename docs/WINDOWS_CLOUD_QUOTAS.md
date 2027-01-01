@@ -1,12 +1,13 @@
 # Cloud quotas on Windows
 
-Turn on a provider under **Settings → AI Tool Limits**. OpenRouter and Ollama use a saved key. Volcengine uses the active Ark CLI profile. [Add a provider](WINDOWS_TOOL_QUOTAS.md)
+Turn on a provider under **Settings → AI Tool Limits**. OpenRouter, Ollama and Vercel use a saved key. Volcengine uses the active Ark CLI profile. [Add a provider](WINDOWS_TOOL_QUOTAS.md)
 
 | Connection | Reports |
 | --- | --- |
-| OpenRouter key usage | The selected key’s daily, weekly, monthly and total spend. Any effective budget appears separately from the key’s own cap. |
+| OpenRouter key usage | The limit of the selected key, with its spend of today, the week, the month and all time in one row. Any effective budget appears separately from the key’s own cap. |
 | OpenRouter account credits | The remaining credits for the account or organization that the Management key can read. |
 | Ollama Cloud | Legacy session and weekly limits or the current monthly included allowance, plus the separate purchased credit wallet. |
+| Vercel | What is left of a Token Pass and of its five-hour cap, and the ordinary AI Gateway credits. |
 | Volcengine Ark | Personal Coding Plan and Agent Plan quota windows for the active CLI profile. |
 | New API | Account balance with an access token or token quota with a model key, using the instance’s reported unit conversion. |
 | Sub2API | The signed-in account balance using its access token. |
@@ -15,6 +16,8 @@ Turn on a provider under **Settings → AI Tool Limits**. OpenRouter and Ollama 
 [OpenRouter key endpoint](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-key) · [OpenRouter credits endpoint](https://openrouter.ai/docs/api/api-reference/credits/get-credits) · [Ollama balance endpoint](https://docs.ollama.com/api/balance) · [Ark CLI usage command](https://github.com/volcengine/ark-cli/blob/v1.0.74/skills/arkcli-usage/references/arkcli-usage-plan.md)
 
 A normal OpenRouter key goes to the key usage endpoint. Account credits are a separate check for a Management key. OpenRouter’s daily, weekly and monthly key readings expire at their UTC boundaries. Ollama’s monthly reset applies to the included allowance. Purchased credit is its own balance. Ark runs `arkcli usage plan --format json` from the native Windows CLI. A failed plan leaves a working sibling visible.
+
+Vercel needs a standard AI Gateway API key, not one that belongs to a Token Pass only. The pass and the credits run out on their own, so each has its own row and can be hidden on its own under **Visible usage items**. When the gateway says that nothing is left, it does so with status 402, and the app reads that answer too. Without a monthly amount in the answer, the app takes five times the five-hour cap, which is what the standard pass has. The key goes only to `ai-gateway.vercel.sh`. I have tested this with made-up answers, not with a real key. [Vercel API keys](https://vercel.com/docs/ai-gateway/authentication-and-byok/api-keys)
 
 For self-hosted instances, enter the HTTPS server address before pasting a key. New API account mode accepts the optional numeric user ID required by older servers. If the server omits its conversion rate, Windows shows the original quota units. Custom mode supports Bearer and X-API-Key headers and optional used and total fields. A check stays at the entered host and port, including when the server sends a redirect. [New API token usage](https://github.com/QuantumNous/new-api-docs/blob/main/docs/api/token-usage.md) · [Sub2API authenticated account route](https://github.com/Wei-Shaw/sub2api/blob/main/backend/internal/server/routes/auth.go#L252)
 

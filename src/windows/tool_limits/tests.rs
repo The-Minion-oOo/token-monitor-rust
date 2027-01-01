@@ -190,11 +190,9 @@ fn supported_routes_use_the_selected_provider_and_preserve_reported_units() {
             }
             Source::DeepSeek => {
                 assert_eq!(actual.spending_enabled, Some(true));
-                assert_eq!(
-                    balance(&actual.rows[0].amount),
-                    ("USD", "10.123456789012345678")
-                );
-                assert_eq!(balance(&actual.rows[1].amount), ("CNY", "12.3400"));
+                // The larger one of two currencies.
+                assert_eq!(actual.rows.len(), 1);
+                assert_eq!(balance(&actual.rows[0].amount), ("CNY", "12.3400"));
             }
             Source::MiniMax => assert_eq!(used(&actual), [25.0, 40.0]),
             _ => unreachable!(),

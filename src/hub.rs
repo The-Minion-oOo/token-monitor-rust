@@ -57,7 +57,7 @@ pub(crate) use devices::{AggregatePeriod, DeviceAccounting, DeviceSummary, Devic
 pub const DEFAULT_BIND: &str = "127.0.0.1:17324";
 pub const SECRET_ENV: &str = "TOKEN_MONITOR_RUST_HUB_SECRET";
 pub(crate) const LOCAL_DEVICE_ID: &str = "rust-desktop";
-const MAX_SUBSCRIBERS: usize = 8;
+const MAX_SUBSCRIBERS: usize = 32;
 #[cfg(desktop)]
 const STALE_AFTER_MS: i64 = 10 * 60 * 1000;
 const HEARTBEAT: Duration = Duration::from_secs(30);
@@ -1019,7 +1019,13 @@ fn routes(state: ServerState) -> Router {
 
 fn authorized(headers: &HeaderMap, secret: &[u8]) -> bool {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let value = values.next().and_then(|header| header.to_str().ok());
+    let Some(value) = values.next() else {
+        // Token Monitor takes the secret in a header of its own too.
+        let mut own = headers.get_all("x-token-monitor-secret").iter();
+        let given = own.next().filter(|_| own.next().is_none());
+        return given.is_some_and(|given| given.as_bytes().ct_eq(secret).into());
+    };
+    let value = value.to_str().ok();
     if values.next().is_some() {
         return false;
     }
@@ -1305,6 +1311,27 @@ mod standalone_tests {
         // A day can start while this runs.
         let day = latest.borrow().frame.as_ref().unwrap().day;
         assert!((today..=Local::now().date_naive()).contains(&day));
+    }
+
+    #[test]
+    fn the_secret_comes_as_a_bearer_or_in_its_own_header() {
+        let allowed = |rows: &[(&'static str, &'static str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in rows {
+                headers.append(*name, HeaderValue::from_static(value));
+            }
+            super::authorized(&headers, b"the secret")
+        };
+        let own = "x-token-monitor-secret";
+        assert!(allowed(&[("authorization", "Bearer the secret")]));
+        assert!(allowed(&[(own, "the secret")]));
+        assert!(!allowed(&[]) && !allowed(&[(own, "")]) && !allowed(&[(own, "the secre")]));
+        // Two answers to one question are none.
+        assert!(!allowed(&[(own, "the secret"), (own, "the secret")]));
+        assert!(!allowed(&[
+            ("authorization", "Bearer wrong"),
+            (own, "the secret")
+        ]));
     }
 
     #[test]

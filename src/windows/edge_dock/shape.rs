@@ -121,6 +121,9 @@ pub(super) fn cut(
     line: Color32,
     tint: Tint,
 ) -> Vec<Outline> {
+    // Everything is cut as for a rail at the side, and turned with it afterwards.
+    let (turned, first) = (edge.horizontal(), edge.first());
+    let geometry = geometry.turned();
     let Rect { width, height, .. } = geometry.window;
     let mut cover = vec![0.0_f32; pixels.len()];
     let mut outlines = Vec::new();
@@ -134,9 +137,10 @@ pub(super) fn cut(
             let spans: [_; SAMPLES] = std::array::from_fn(|sample| {
                 let [start, end] = span(y as f32 + (sample as f32 + 0.5) / SAMPLES as f32);
                 let (start, end) = (start.max(0.0), end.min(area.width as f32));
-                let [start, end] = match edge {
-                    Edge::Right => [start, end],
-                    Edge::Left => [area.width as f32 - end, area.width as f32 - start],
+                let [start, end] = if first {
+                    [area.width as f32 - end, area.width as f32 - start]
+                } else {
+                    [start, end]
                 };
                 let start = (area.x as f32 + start).max(0.0);
                 [start, (area.x as f32 + end).min(width as f32)]
@@ -182,21 +186,33 @@ pub(super) fn cut(
     if let Some(area) = geometry.card {
         let dpi = geometry.scales.card;
         let (radius, neck) = (scaled(18, dpi), scaled(18, dpi));
-        let row = geometry.rail_row(row.unwrap_or(0));
+        let row = geometry.turned().rail_row(row.unwrap_or(0));
         let end = area.height as f32 - radius - neck;
         let tip = ((row.start + row.end) / 2 - area.y) as f32;
         let tip = tip.min(end).max(radius + neck);
         let area = Rect {
-            x: match edge {
-                Edge::Right => area.x,
-                Edge::Left => area.x - geometry.tail,
-            },
+            x: area.x - if first { geometry.tail } else { 0 },
             width: area.width + geometry.tail,
             ..area
         };
         let tail = [geometry.tail as f32, neck];
         fill(area, &|y| card(size(area), radius, tail, tip, y));
     }
+    let (width, height) = if turned {
+        let from =
+            |index: usize| index % height as usize * width as usize + index / height as usize;
+        cover = (0..cover.len()).map(|index| cover[from(index)]).collect();
+        for point in outlines.iter_mut().flatten() {
+            point.reverse();
+        }
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let edge_at = [
+        [-1, width][usize::from(!first)],
+        [-1, height][usize::from(!first)],
+    ];
     let [red, green, blue, strength] = line.to_srgba_unmultiplied();
     for (index, pixel) in pixels.iter_mut().enumerate() {
         let alpha = cover[index].min(1.0);
@@ -223,7 +239,7 @@ pub(super) fn cut(
         }
         let near = |x: i32, y: i32| {
             // Nothing outlines the side at the screen edge.
-            if !geometry.floating && x == [-1, width][usize::from(edge == Edge::Right)] {
+            if !geometry.floating && [x, y][usize::from(turned)] == edge_at[usize::from(turned)] {
                 alpha
             } else if (0..width).contains(&x) && (0..height).contains(&y) {
                 cover[(y * width + x) as usize].min(1.0)
@@ -301,10 +317,7 @@ mod tests {
             let (shoulder, radius) = (dock.shoulder as f32, px(20, dpi) as f32);
             for (index, pixel) in pixels.iter().enumerate() {
                 let (x, y) = (index as i32 % width, index as i32 / width);
-                let x = match edge {
-                    Edge::Right => x,
-                    Edge::Left => width - 1 - x,
-                };
+                let x = if edge.first() { width - 1 - x } else { x };
                 let lines = (0..256).map(|line| y as f32 + (line as f32 + 0.5) / 256.0);
                 let parts = lines.map(|y| {
                     let [start, _] = rail(size, shoulder, radius, y);

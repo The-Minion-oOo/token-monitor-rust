@@ -231,7 +231,7 @@ impl Project {
     }
 
     pub(crate) fn key(&self) -> String {
-        self.label.to_lowercase().nfc().collect()
+        shared_key(&self.label)
     }
 
     #[cfg(desktop)]
@@ -264,6 +264,11 @@ impl Project {
         }
         Some(())
     }
+}
+
+/// What the spellings of one project name have in common.
+pub(crate) fn shared_key(label: &str) -> String {
+    label.to_lowercase().nfc().collect()
 }
 
 pub(super) fn normalized_client(raw: &str) -> Option<String> {

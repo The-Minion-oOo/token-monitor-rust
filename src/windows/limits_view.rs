@@ -13,18 +13,21 @@ mod switch;
 use super::TrayApp;
 use super::appearance::Palette;
 use super::billing_services;
+use super::codex_limits::account_switch::{Buttons, Cli};
 use super::dashboard_window::{DeviceSource, DeviceState};
 use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
 use super::limit_providers::{CODEX, Entry, Place, Providers};
 use super::limit_readings::{
-    self, Credits, End, Kind, Provider, Quota, Spend, State, Status, Window, reading,
+    self, Credits, End, Foot, Kind, Provider, Quota, State, Status, Window, reading,
 };
 use super::limit_settings::{self, QuotaHistory};
+use super::motion;
 use super::reset_forecast;
 use super::shared_limits::{Notice, own_key};
 use super::subscriptions::Binding;
 use super::tool_limits;
+use super::tray::AccountMenu;
 use crate::desktop_locale::{Language, fill, language, language_of, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons, paint};
@@ -36,6 +39,8 @@ use plan::{Line, Plans};
 use refresh::Refresh;
 use std::cmp::Ordering;
 use std::time::Duration;
+
+type SwitchEnded = Option<Option<&'static str>>;
 
 impl TrayApp {
     pub(super) fn limits_page(&mut self, ui: &mut Ui) {
@@ -51,7 +56,7 @@ impl TrayApp {
             .into_iter()
             .filter(|notice| self.limit_providers.enabled(notice.provider))
             .collect();
-        let switches = switch::Switches::new(self.codex_limits.switch_buttons());
+        let switches = switch::Switches::new(self.switch_buttons());
         let mut billing = self.billing.lock().expect("Billing");
         let refresh = billing.with_data(&ui.ctx().clone(), frame, |data| {
             let plans = data.map(|data| plan::Plans { data, computer });
@@ -69,12 +74,63 @@ impl TrayApp {
             )
         });
         drop(billing);
-        if let Some(slot) = switches.clicked.take() {
-            self.codex_limits.switch_account(slot, ui.ctx());
+        if let Some((cli, slot)) = switches.clicked.take() {
+            self.switch_account(cli, slot, ui.ctx());
         }
         if let Some(index) = refresh {
             self.refresh_account(ui.ctx(), index);
         }
+    }
+
+    /// The accounts that Codex and the Antigravity CLI can be switched to.
+    pub(super) fn switch_buttons(&self) -> Buttons {
+        let codex = self.codex_limits.switch_buttons().into_iter();
+        let codex = codex.map(|(slot, button)| (Cli::Codex, slot, button));
+        let on = self.limit_providers.enabled("antigravity");
+        let paused = |slot| !on || self.limit_providers.is_paused(slot);
+        let agy = self.agy_accounts.buttons(paused).into_iter();
+        let agy = agy.map(|(slot, button)| (Cli::Antigravity, slot, button));
+        codex.chain(agy).collect()
+    }
+
+    /// The accounts of a CLI for the tray menu, and why the last switch failed once it has ended.
+    pub(super) fn account_menu(&self, cli: Cli, ctx: &egui::Context) -> (AccountMenu, SwitchEnded) {
+        match cli {
+            Cli::Codex => (
+                self.codex_limits.menu(ctx),
+                self.codex_limits.switch_ended(),
+            ),
+            Cli::Antigravity => {
+                let on = self.limit_providers.enabled("antigravity");
+                let paused = |slot| self.limit_providers.is_paused(slot);
+                let menu = on.then(|| self.agy_accounts.menu(ctx, paused));
+                (menu.unwrap_or_default(), self.agy_accounts.switch_ended())
+            }
+        }
+    }
+
+    pub(super) fn switch_account(&mut self, cli: Cli, slot: u64, ctx: &egui::Context) {
+        match cli {
+            Cli::Codex => self.codex_limits.switch_account(slot, ctx),
+            Cli::Antigravity => self.agy_accounts.switch(slot, ctx),
+        }
+    }
+
+    /// Follows the accounts of the Antigravity CLI. An account that was added again isn't paused.
+    pub(super) fn follow_agy_accounts(&mut self, ctx: &egui::Context, shown: bool) {
+        let on = self.limit_providers.enabled("antigravity") && !self.benchmark;
+        // Accounts can also be added and removed while the provider is off.
+        if !self.agy_accounts.poll(ctx, on.then_some(shown)) {
+            return;
+        }
+        if let Some(slot) = self.agy_accounts.take_fresh()
+            && self.limit_providers.is_paused(slot)
+        {
+            let _ = self.limit_providers.set_paused(slot, false);
+        }
+        self.configure_limits();
+        self.limit_checks.refresh(Some("antigravity"));
+        ctx.request_repaint();
     }
 
     /// Checks every enabled provider again. Returns false when there is none.
@@ -325,12 +381,16 @@ impl Account {
                 balance.typesafe_usage = usage;
             }
         }
+        if self.entry().id == "openrouter" {
+            // The balance stands above the limits of a key.
+            windows.sort_by_key(|window| window.label != "Credits");
+        }
         if let Some(credits) = self.details().and_then(|account| account.credits.clone()) {
             windows.push(Window::named(
                 "Credits".into(),
                 None,
                 None,
-                Some(credits),
+                Some(limit_readings::credits_text(&credits)),
                 None,
             ));
         }
@@ -388,6 +448,7 @@ pub(super) fn ordered_accounts(
                 identify(state.account, key.and_then(|account| account.key.as_ref()));
             let origin = key.and_then(|account| account.origin.as_ref());
             let name = name.or_else(|| origin?.name.clone());
+            let name = name.or_else(|| key?.name.clone());
             let account = Account {
                 provider: state.provider,
                 status: state.status,
@@ -533,6 +594,7 @@ fn workbuddy_total(own: &[Account]) -> Option<Account> {
             window.detail = Some(format!("{used} of {limit} credits used · {left} remaining"));
             if windows.len() == 1 {
                 window.label = "Total credits".into();
+                window.shown = None;
             }
             window.credits = Some(sum);
             Some(window)
@@ -662,7 +724,7 @@ pub(super) fn status_text(status: Status) -> &'static str {
         Status::SignedOut | Status::Rejected => "Sign in again",
         Status::ClineSignedOut => "Open Cline",
         Status::AppSessionEncrypted => "Encrypted by app",
-        Status::RateLimited => "Limited",
+        Status::RateLimited => "Usage API limited",
         Status::Unavailable => "Unavailable",
         Status::Locked => "Keyring locked",
     }
@@ -915,9 +977,7 @@ fn provider(ui: &mut Ui, own: &[Account], beside: Beside<'_>) -> Option<usize> {
             }
             if account.signed_in {
                 signed_in(ui, title, account);
-            } else if entry.id == CODEX
-                && let Some(switches) = beside.switches
-            {
+            } else if let Some(switches) = beside.switches {
                 switches.ui(ui, account, title);
             }
             let center = title.right_center() + vec2(12.0, 0.0);
@@ -936,8 +996,19 @@ fn provider(ui: &mut Ui, own: &[Account], beside: Beside<'_>) -> Option<usize> {
             let rect = line(ui, 12.0);
             let small = font(ui, 9.0);
             let texts = [&count, &expiry].map(|text| (text.as_str(), &small, look.muted));
-            ends(ui, rect, 0.0, texts);
             let dates = reset_dates(language(ui), account.details(), now);
+            let mark = if dates.is_empty() { 0.0 } else { 14.0 };
+            ends(ui, rect.with_max_x(rect.right() - mark), 0.0, texts);
+            if mark > 0.0 {
+                let center = rect.right_center() - vec2(5.0, 0.0);
+                let icon = Rect::from_center_size(center, vec2(10.0, 10.0));
+                icons::paint(
+                    ui.painter(),
+                    icons::INFO,
+                    icon,
+                    look.muted.gamma_multiply(0.6),
+                );
+            }
             let id = ui.scope_id().with(("resets", index));
             let line = ui.interact(rect, id, Sense::hover());
             line.widget_info(|| {
@@ -965,7 +1036,7 @@ fn provider(ui: &mut Ui, own: &[Account], beside: Beside<'_>) -> Option<usize> {
     again
 }
 
-/// How many resets an account has saved, and when the first of them expire.
+/// How many resets an account has saved, and how long the first of them last.
 pub(super) fn resets(
     language: Language,
     account: Option<&limit_readings::Account>,
@@ -983,12 +1054,7 @@ pub(super) fn resets(
     let more = ends.len().saturating_sub(3);
     ends.truncate(3);
     ends.extend((more > 0).then(|| format!("+{more}")));
-    let expiry = if ends.is_empty() {
-        String::new()
-    } else {
-        language.fill("Expires {value}", &[("value", &ends.join(" · "))])
-    };
-    Some((language.fill(text, &[("count", &count)]), expiry))
+    Some((language.fill(text, &[("count", &count)]), ends.join(" · ")))
 }
 
 /// The day and time each saved reset expires, one to a line.
@@ -1149,7 +1215,14 @@ fn window_title(
 /// The meters, two on a line. A balance and the odd one at the end take the whole width.
 fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     let colors = [limit_color(ui, account.provider), name_color(ui, account)];
-    let windows = account.windows();
+    let mut windows = account.windows();
+    balances_last(account.entry().id, &mut windows);
+    // What was spent has a row of its own at the end.
+    let spends = windows.iter().filter_map(|window| window.spend.as_ref());
+    let notes: Vec<_> = spends
+        .filter_map(|spend| spend.note(language(ui)))
+        .collect();
+    windows.extend(notes);
     let top = ui.cursor().min;
     let area = Rect::from_min_size(top, vec2(ui.available_width(), 0.0));
     let info = if account.provider.id() == "antigravity" {
@@ -1174,7 +1247,7 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
                     gap,
                     colors,
                     true,
-                    true,
+                    |_| false,
                     None,
                 ));
             }
@@ -1186,13 +1259,15 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
                 gap,
                 colors,
                 false,
-                false,
+                |_| true,
                 None,
             )
         }
     } else {
         let codex = (account.provider == Provider::CODEX).then_some(windows.as_slice());
-        window_rows(ui, &windows, gap, colors, false, true, codex)
+        let id = account.entry().id;
+        let alone = |window: &Window| takes_a_line(id, window);
+        window_rows(ui, &windows, gap, colors, false, alone, codex)
     };
     let area = area.with_max_y(ui.min_rect().bottom());
     history::attach(ui, area, account, &windows, colors[0]);
@@ -1200,6 +1275,38 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     for (rect, window, details) in info {
         detail_button(ui, rect, window, details);
     }
+}
+
+/// These say what is left of a balance without a bar, below the windows with one.
+fn balances_last(provider: &str, windows: &mut [Window]) {
+    if !["claude", "codex", "factory", "opencode"].contains(&provider) {
+        return;
+    }
+    for window in windows.iter_mut() {
+        let balance = window.kind == Kind::Billing || window.money.is_some();
+        window.note_only |= window.used.is_none() && (balance || window.label == "Credits");
+    }
+    windows.sort_by_key(|window| window.note_only);
+}
+
+/// Whether a window has a line of its own, as in Token Monitor. The others stand two on a line.
+fn takes_a_line(provider: &str, window: &Window) -> bool {
+    const LINES: [&str; 10] = [
+        "copilot",
+        "cursor",
+        "grok",
+        "kiro",
+        "mimo",
+        "openrouter",
+        "qoder",
+        "thirdparty",
+        "workbuddy",
+        "zed",
+    ];
+    let pairs = ["hark", "hermes", "manus", "notion", "vercel", "volcengine"];
+    LINES.contains(&provider)
+        || window.note_only
+        || window.kind == Kind::Billing && !pairs.contains(&provider)
 }
 
 type DetailTarget<'a> = (Rect, &'a Window, &'a [limit_readings::LocalDetail]);
@@ -1210,27 +1317,35 @@ fn window_rows<'a>(
     gap: f32,
     colors: [Color32; 2],
     grouped: bool,
-    pair_rows: bool,
+    alone: impl Fn(&Window) -> bool,
     codex: Option<&[Window]>,
 ) -> Vec<DetailTarget<'a>> {
     let mut windows = windows.into_iter().peekable();
-    let mut first = true;
+    let mut space = 0.0;
     let mut info = Vec::new();
     while let Some(window) = windows.next() {
         let fits = |window: &Window| {
-            (grouped || window.used.is_some()) && !(codex.is_some() && window.extra)
+            (grouped || window.used.is_some())
+                && !(codex.is_some() && window.extra)
+                && !alone(window)
         };
-        let next = if pair_rows && fits(window) {
+        let next = if fits(window) {
             windows.next_if(|next| fits(next))
         } else {
             None
         };
         let row = std::iter::once(window).chain(next);
-        if !std::mem::take(&mut first) {
-            ui.add_space(10.0);
-        }
+        ui.add_space(space);
         let resets = window.reset.is_some() || next.is_some_and(|next| next.reset.is_some());
-        let rect = line(ui, if resets { 41.0 } else { 25.0 });
+        let height = match resets {
+            true => 41.0,
+            // A row without a bar.
+            false if !window.shows_meter() => 14.0,
+            false => 25.0,
+        };
+        // A line of text brings some space of its own.
+        space = if height == 25.0 { 9.0 } else { 7.0 };
+        let rect = line(ui, height);
         let width = if next.is_some() {
             (rect.width() - gap) / 2.0
         } else {
@@ -1253,8 +1368,7 @@ fn window_rows<'a>(
             let card = limit_settings::history_card(ui.ctx()) == QuotaHistory::Hover;
             let detail = window.detail.as_ref();
             let detail = detail.filter(|_| !(card && window.used.is_some()));
-            let spend = window.spend.as_ref().and_then(Spend::text);
-            if detail.is_some() || spend.is_some() {
+            if let Some(detail) = detail {
                 let id = ui.scope_id().with(("window", &window.label, window.owner));
                 let hit = if window.local_details.is_some() {
                     rect.with_max_x(rect.right() - 16.0)
@@ -1263,9 +1377,7 @@ fn window_rows<'a>(
                 };
                 let response = ui.interact(hit, id, Sense::hover());
                 response.on_hover_ui(|ui| {
-                    for text in spend.iter().chain(detail) {
-                        ui.label(language(ui).refill(&DETAILS, text));
-                    }
+                    ui.label(language(ui).refill(&DETAILS, detail));
                 });
             }
         }
@@ -1308,9 +1420,13 @@ fn meter(
         let share = if ended {
             0.0
         } else {
-            window.meter_share(show_used)
+            // An amount that is left stands beside a bar of what is left.
+            window.meter_share(show_used && lead(ui.ctx(), window).is_none())
         };
-        let strong = window.kind == Kind::Session || window.used.is_none();
+        let key = ("limit", &window.label, window.owner);
+        let share = motion::bar(ui, key, share, motion::watched(ui));
+        let amount = lead(ui.ctx(), window).is_some();
+        let strong = window.kind == Kind::Session || window.used.is_none() || amount;
         if share > 0.0 {
             let fill = Rect::from_min_size(bar.min, vec2(bar.width() * share, 6.0));
             painter.rect_filled(fill, 3, look.tint(color, if strong { 0.95 } else { 0.68 }));
@@ -1322,12 +1438,16 @@ fn meter(
         let text = window.reset.map_or_else(String::new, |reset| {
             reset_text(language(ui), window.end, reset, now)
         });
+        let compact = crate::windows::detail_tokens::compact(ui.ctx());
+        let amount = window.foot.as_ref().filter(|_| !ended);
+        let amount = amount.map(|amount| amount.text(show_used, |count| compact.count(count)));
+        let amount = amount.unwrap_or_default();
         let font = font(ui, 9.0);
         ends(
             ui,
             foot,
             0.0,
-            [(&text, &font, look.muted), ("", &font, look.muted)],
+            [(&text, &font, look.muted), (&amount, &font, look.muted)],
         );
     }
     top
@@ -1346,7 +1466,7 @@ fn detail_button(ui: &mut Ui, row: Rect, window: &Window, details: &[limit_readi
     let color = if response.hovered() || response.has_focus() {
         look.accent
     } else {
-        look.muted
+        look.muted.gamma_multiply(0.6)
     };
     let icon = Rect::from_center_size(rect.center(), vec2(11.0, 11.0));
     icons::paint(ui.painter(), icons::INFO, icon, color);
@@ -1385,7 +1505,31 @@ fn displayed_value(
         }
         return month;
     }
+    if window.reset.is_none_or(|reset| reset > now)
+        && let Some(lead) = lead(ctx, window)
+    {
+        return lead;
+    }
     value_now(language, window, show_used, now)
+}
+
+/// The amount of a window that counts credits or spend, which says more than its percentage.
+fn lead(ctx: &egui::Context, window: &Window) -> Option<String> {
+    if let Some(Foot::Lead(text)) = &window.foot {
+        return Some(text.clone());
+    }
+    if let Some(credits) = window.credits.filter(|_| window.used.is_some()) {
+        let left = credits.left.max(0.0);
+        return Some(if left < 100_000.0 {
+            format!("{left:.2}")
+        } else {
+            super::detail_tokens::compact(ctx).count(left as u128)
+        });
+    }
+    let (currency, amount) = window.money.as_ref()?;
+    let spent = window.spent && window.label != "Month spent";
+    let amount = super::currency::written(currency, amount);
+    spent.then(|| language_of(ctx).fill("{amount} spent", &[("amount", &amount)]))
 }
 
 /// What a window had left before its reset says nothing about it now.
@@ -1398,7 +1542,7 @@ fn value_now(language: Language, window: &Window, show_used: bool, now: DateTime
 
 /// What a reading says beside its percentage. The first one that fits counts, so the longer
 /// ones come first.
-const DETAILS: [&str; 20] = [
+const DETAILS: [&str; 15] = [
     "{used} of {total} credits used",
     "{count} credits used",
     "{used} of {total} requests used",
@@ -1409,11 +1553,6 @@ const DETAILS: [&str; 20] = [
     "{amount} remaining of {total}",
     "{amount} remaining",
     "{share}% of {total}",
-    "{amount} spent today",
-    "{amount} spent in 7 days",
-    "{amount} spent this month",
-    "{amount} spent in total",
-    "{amount} spent since {date}",
     "{used} of {total} used",
     "{amount} used",
     "Key expires {time}",
@@ -1458,11 +1597,14 @@ fn ghost(ui: &mut Ui) {
     }
 }
 
-/// Accounts with the least left first. One without a percentage counts as full.
+/// Accounts with the least left first. An empty balance has nothing left, and any other reading
+/// without a percentage counts as full.
 fn by_remaining(a: &Account, b: &Account) -> Ordering {
     let left = |account: &Account| {
         let windows = account.quota.iter().flat_map(|quota| &quota.windows);
-        windows.filter_map(Window::left).fold(100.0, f64::min)
+        windows
+            .filter_map(Window::left_or_empty)
+            .fold(100.0, f64::min)
     };
     left(a).total_cmp(&left(b))
 }

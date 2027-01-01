@@ -426,6 +426,27 @@ impl Settings {
     }
 }
 
+/// Windows has fonts of its own, which hide a gap in the ones that Linux needs. So this reads
+/// the bundled font of the language itself.
+#[cfg(test)]
+pub(crate) fn assert_bundled<'a>(language: Language, texts: impl Iterator<Item = &'a str>) {
+    use skrifa::MetadataProvider;
+    let Some(bytes) = language.font() else {
+        return;
+    };
+    let font = skrifa::FontRef::new(bytes).unwrap();
+    let known = font.charmap();
+    let missing: std::collections::BTreeSet<_> = texts
+        .flat_map(str::chars)
+        .filter(|&letter| letter >= '\u{2e80}' && known.map(letter).is_none())
+        .collect();
+    let tag = language.tag();
+    assert!(
+        missing.is_empty(),
+        "{tag}: {missing:?}, run scripts/subset_desktop_fonts.py"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,6 +622,15 @@ mod tests {
         ] {
             let tags: Vec<_> = tags.iter().map(|&tag| tag.to_owned()).collect();
             assert_eq!(first_weekday(&tags), first, "{tags:?}");
+        }
+    }
+
+    #[test]
+    fn the_bundled_fonts_have_every_translated_character() {
+        for language in Language::CHOICES {
+            let phrases = catalog::PHRASES.iter().map(|row| row[language.column()]);
+            let labels = catalog::ALL_TEXT.iter().map(|key| language.text(*key));
+            assert_bundled(language, labels.chain(phrases));
         }
     }
 

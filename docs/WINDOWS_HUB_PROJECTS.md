@@ -1,6 +1,6 @@
 # Projects from a Windows Hub
 
-Open **Settings → Multi-device Sync**, connect to a Hub, and open **Hub projects**. Choose **Today**, **This month**, or **All Time**, then choose **Show Hub projects**. The view combines shared rows with the same project label and shows their tokens and reported cost. A coverage note appears if a device has withheld a report or sent only part of it.
+With a Hub, **Projects** combines the rows of every device with the same project name and adds up their tokens and costs.
 
 The Hub accepts project reports from connected producers. It reads an inline project rollup when supplied and can derive recent projects from shared session labels. This computer only sends its own project names after you turn on **Project names** under **Additional sync**. A saved Hub and the Hub that this app hosts each have their own switch. [Sharing local usage](WINDOWS_SAVED_HUBS.md#share-local-usage)
 
@@ -23,7 +23,7 @@ I sent the same project reports to the Rust and Javis v0.108.0 Node Hubs and con
 | The second device disables project sharing | 100 | | Partial |
 | Remove the second device | 100 | | Complete |
 
-I verified that the unpublished page set was unavailable, the old revision was rejected after replacement, and a wrong Hub secret returned `401`. I added a local 350-token fixture and checked that the device response included its usage with no project name or workspace path. The Rust tests also check the digest, the page lease, and the upload baseline after sharing is disabled. [Windows replay script](../benchmarks/windows_hub_projects.py) · [Raw results](../benchmarks/windows_hub_projects_results.json)
+I verified that the unpublished page set was unavailable, the old revision was rejected after replacement, and a wrong Hub secret returned `401`. I added a local 350-token fixture and checked that the device response included its usage with no project name or workspace path. The Rust tests also check the digest, the page lease, and the upload baseline after sharing is disabled. The panel that this replay used is gone, because the Projects views show the same. [Raw results](../benchmarks/windows_hub_projects_results.json)
 
 ## Windows usage regression
 

@@ -477,7 +477,8 @@ impl View {
         let units = detail_tokens::Mode::read(ui);
         let average_label = match metric {
             Metric::Tokens => units.compact_count(average.round() as u128, language),
-            Metric::Cost if frame.cost_complete && !frame.partial => {
+            // Days without a price don't hide what the others cost.
+            Metric::Cost if average > 0.0 || frame.cost_complete => {
                 display.compact_dashboard_cost(average, units.compact(language))
             }
             Metric::Cost => language.text(Text::NoPricing).to_owned(),

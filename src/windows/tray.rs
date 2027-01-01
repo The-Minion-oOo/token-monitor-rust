@@ -2,6 +2,7 @@ use super::{
     Action, Period, ProjectRange, RangeUsage, TITLE,
     appearance::Palette,
     chrome::{Chrome, WindowMode},
+    codex_limits::account_switch::Cli,
     composition::{self, Drawn, Look, Part, Reader, Typing},
     currency, dispatch, edge_dock,
     limit_readings::{self, Provider, Quota},
@@ -11,7 +12,9 @@ use super::{
 };
 use crate::desktop_locale::{Language, Text, language_of, phrase};
 use crate::desktop_look::marks;
-use crate::desktop_look::rows::{self, card, choices, hero, note, surface, switch_row};
+use crate::desktop_look::rows::{
+    self, card, choices, hero, note, surface, switch_row, undo_switch,
+};
 use crate::edge_geometry::Edge;
 use crate::usage::Tool;
 use chrono::Utc;
@@ -156,8 +159,10 @@ impl Default for Layout {
 }
 
 impl Layout {
-    /// The app icon without readouts, which a new profile starts with.
+    /// The app icon without readouts.
     const ICON: Self = Self::combined(Period::Today, false, false);
+    /// What a new profile starts with: the app icon, and today's tokens beside it in a menu bar.
+    const NEW: Self = Self::combined(Period::Today, cfg!(target_os = "macos"), false);
 
     const fn combined(period: Period, tokens: bool, cost: bool) -> Self {
         Self {
@@ -352,7 +357,7 @@ impl Settings {
         let (saved, message) = match read_layout(&path) {
             Ok(_) if new_profile && !path.exists() => {
                 let saved = Saved {
-                    layout: Layout::ICON,
+                    layout: Layout::NEW,
                     items: None,
                 };
                 // The next start finds a used profile, so it needs the file.
@@ -442,7 +447,7 @@ impl Settings {
         let (mut next, mut items) = previous.clone();
         let mut chosen = false;
         let preset = |layout: Layout| layout.display_preset().unwrap_or(DISPLAY_PRESETS.len());
-        let (mut index, first) = (preset(self.saved), preset(Layout::default()));
+        let (mut index, first) = (preset(self.saved), preset(Layout::NEW));
         let name = |index: usize| DISPLAY_LABELS[index];
         let all = 0..DISPLAY_LABELS.len();
         if rows::undo_menu(ui, "Tray text", &mut index, all, name, first) {
@@ -480,7 +485,7 @@ impl Settings {
                 ui,
                 "The tray icon is small, so one to three items work best.",
             );
-            switch_row(ui, BADGE, &mut next.badge);
+            undo_switch(ui, BADGE, &mut next.badge, Layout::NEW.badge);
             rows::rule(ui);
             note(ui, "Tooltip and menu");
             let periods = PERIODS.map(|period| (period, period_name(period)));
@@ -534,7 +539,8 @@ impl Settings {
                 });
             }
             let mut badge = self.saved.badge;
-            if switch_row(ui, BADGE, &mut badge) {
+            undo_switch(ui, BADGE, &mut badge, Layout::NEW.badge);
+            if badge != self.saved.badge {
                 self.save(Layout {
                     badge,
                     ..self.saved
@@ -620,10 +626,7 @@ struct MenuCommands {
     /// Shown for a season, with the year.
     dashboard: MenuItem,
     recap: (MenuItem, Option<i32>),
-    /// The accounts that Codex can use, when there are several.
-    codex: Group,
-    codex_items: Vec<CheckMenuItem>,
-    codex_shown: CodexMenu,
+    accounts: [AccountGroup; 2],
     display: Group,
     displays: Vec<CheckMenuItem>,
     window: Group,
@@ -639,16 +642,24 @@ struct MenuCommands {
     root: RefCell<Option<Menu>>,
 }
 
-/// The accounts that Codex on this computer can use, as the menu shows them.
+/// The accounts that a CLI can use, when there are several.
+struct AccountGroup {
+    cli: Cli,
+    menu: Group,
+    items: Vec<CheckMenuItem>,
+    shown: AccountMenu,
+}
+
+/// The accounts that a CLI on this computer can use, as the menu shows them.
 #[derive(Default, PartialEq)]
-pub(super) struct CodexMenu {
-    /// The slot of an account that can be chosen, its name, and whether Codex uses it.
+pub(super) struct AccountMenu {
+    /// The slot of an account that can be chosen, its name, and whether the CLI uses it.
     pub(super) accounts: Vec<(Option<u64>, String, bool)>,
     pub(super) switching: bool,
 }
 
 /// The default profile and every one that can be added.
-const CODEX_ITEMS: usize = 17;
+const ACCOUNT_ITEMS: usize = 17;
 
 /// The place of the recap, after the Dashboard.
 const RECAP: usize = 3;
@@ -658,7 +669,7 @@ enum MenuAction {
     Display(Layout),
     Dock(edge_dock::Shortcut),
     Window(Option<WindowMode>),
-    Codex(usize),
+    Account(Cli, usize),
 }
 
 impl MenuAction {
@@ -668,8 +679,14 @@ impl MenuAction {
             Self::Display(layout) => Action::TrayDisplay(*layout),
             Self::Dock(shortcut) => Action::TrayDock(*shortcut),
             Self::Window(mode) => Action::TrayWindow(*mode),
-            Self::Codex(place) => Action::TrayCodex(*place),
+            Self::Account(cli, place) => Action::TrayAccount(*cli, *place),
         }
+    }
+}
+
+impl AccountGroup {
+    fn several(&self) -> bool {
+        self.shown.accounts.len() > 1
     }
 }
 
@@ -718,9 +735,12 @@ impl MenuCommands {
             recap: (recap, None),
             root: RefCell::default(),
             version,
-            codex: Group::new("Codex"),
-            codex_items: Vec::new(),
-            codex_shown: CodexMenu::default(),
+            accounts: Cli::ALL.map(|cli| AccountGroup {
+                cli,
+                menu: Group::new(cli.label()),
+                items: Vec::new(),
+                shown: AccountMenu::default(),
+            }),
             display: submenu(Phrase("Tray Display")),
             displays: Vec::new(),
             window: submenu(Phrase("Window Presentation")),
@@ -735,10 +755,12 @@ impl MenuCommands {
         for page in &pages {
             commands.views.append(page)?;
         }
-        for place in 0..CODEX_ITEMS {
-            let item = CheckMenuItem::new("", true, false, None);
-            callbacks.push((item.id().clone(), MenuAction::Codex(place)));
-            commands.codex_items.push(item);
+        for group in &mut commands.accounts {
+            for place in 0..ACCOUNT_ITEMS {
+                let item = CheckMenuItem::new("", true, false, None);
+                callbacks.push((item.id().clone(), MenuAction::Account(group.cli, place)));
+                group.items.push(item);
+            }
         }
         let mut check = |menu: &Group, label, action| {
             let check = CheckMenuItem::new(label, true, false, None);
@@ -773,6 +795,8 @@ impl MenuCommands {
             ),
             (true, "Left", Shortcut::Side(Edge::Left)),
             (false, "Right", Shortcut::Side(Edge::Right)),
+            (false, "Top", Shortcut::Side(Edge::Top)),
+            (false, "Bottom", Shortcut::Side(Edge::Bottom)),
         ] {
             if separator {
                 commands.dock.append(&PredefinedMenuItem::separator())?;
@@ -844,26 +868,31 @@ impl MenuCommands {
         previous != year
     }
 
-    /// Shows the accounts of Codex in the open menu once there are two.
-    fn sync_codex(&mut self, shown: CodexMenu, language: Language) {
-        if self.codex_shown == shown {
+    /// Shows the accounts of a CLI in the open menu once there are two.
+    fn sync_accounts(&mut self, cli: Cli, shown: AccountMenu, language: Language) {
+        let earlier = self.accounts[..cli as usize].iter();
+        let earlier = earlier.filter(|group| group.several()).count();
+        let place = RECAP + usize::from(self.recap.1.is_some()) + earlier;
+        let group = &mut self.accounts[cli as usize];
+        if group.shown == shown {
             // Choosing one checks it at once, also when it was the one before.
-            for (item, account) in self.codex_items.iter().zip(&shown.accounts) {
+            for (item, account) in group.items.iter().zip(&shown.accounts) {
                 if item.is_checked() != account.2 {
                     item.set_checked(account.2);
                 }
             }
             return;
         }
-        let Some(menu) = &self.codex.0 else {
-            self.codex_shown = shown;
+        let Some(menu) = &group.menu.0 else {
+            group.shown = shown;
             return;
         };
-        let (before, now) = (self.codex_shown.accounts.len(), shown.accounts.len());
-        for item in self.codex_items.iter().take(before).skip(now) {
+        let counts = [&group.shown, &shown].map(|shown| shown.accounts.len().min(ACCOUNT_ITEMS));
+        let [before, now] = counts;
+        for item in group.items.iter().take(before).skip(now) {
             let _ = menu.remove(item);
         }
-        for (place, (item, account)) in self.codex_items.iter().zip(&shown.accounts).enumerate() {
+        for (place, (item, account)) in group.items.iter().zip(&shown.accounts).enumerate() {
             item.set_text(menu_text(&account.1));
             item.set_checked(account.2);
             item.set_enabled(!shown.switching);
@@ -872,19 +901,19 @@ impl MenuCommands {
             }
         }
         let current = shown.accounts.iter().find(|account| account.2);
+        let provider = cli.label();
         menu.set_text(match current {
-            Some(account) => menu_text(&format!("Codex · {}", account.1)),
-            None => language.phrase("Codex Account").into(),
+            Some(account) => menu_text(&format!("{provider} · {}", account.1)),
+            None => language.fill("{provider} Account", &[("provider", &provider)]),
         });
         if let Some(root) = &*self.root.borrow() {
-            let place = RECAP + usize::from(self.recap.1.is_some());
             match (before > 1, now > 1) {
                 (false, true) => _ = root.insert(menu, place),
                 (true, false) => _ = root.remove(menu),
                 _ => (),
             }
         }
-        self.codex_shown = shown;
+        group.shown = shown;
     }
 
     fn menu(&self, rows: &[MenuItem]) -> tray_icon::menu::Result<Menu> {
@@ -895,8 +924,8 @@ impl MenuCommands {
         if self.recap.1.is_some() {
             menu.append(&self.recap.0)?;
         }
-        if self.codex_shown.accounts.len() > 1 {
-            self.codex.join(&menu)?;
+        for group in self.accounts.iter().filter(|group| group.several()) {
+            group.menu.join(&menu)?;
         }
         menu.append(&PredefinedMenuItem::separator())?;
         self.display.join(&menu)?;
@@ -999,8 +1028,8 @@ pub(super) struct Surface {
     readouts: Vec<MenuItem>,
     /// The refresh from the menu that still runs, from [`crate::usage::Collector::refresh`].
     pub(super) refreshing: Option<u64>,
-    /// An account of Codex was chosen in the menu or on the Edge Dock, and its switch still runs.
-    pub(super) asked_codex: bool,
+    /// An account was chosen in the menu or on the Edge Dock, and its switch still runs.
+    pub(super) asked_switch: [bool; 2],
     settings: Settings,
     image: Image,
     /// The tray drawing and the default source for its preview.
@@ -1073,7 +1102,7 @@ impl Surface {
             commands,
             readouts: Vec::new(),
             refreshing: None,
-            asked_codex: false,
+            asked_switch: [false; 2],
             settings,
             image: Image::default(),
             parts: Vec::new(),
@@ -1233,14 +1262,15 @@ impl Surface {
         }
     }
 
-    /// Offers the accounts of Codex in the menu.
-    pub(super) fn sync_codex(&mut self, shown: CodexMenu, language: Language) {
-        self.commands.sync_codex(shown, language);
+    /// Offers the accounts of a CLI in the menu.
+    pub(super) fn sync_accounts(&mut self, cli: Cli, shown: AccountMenu, language: Language) {
+        self.commands.sync_accounts(cli, shown, language);
     }
 
-    /// The account at this place of the menu, unless Codex uses it already.
-    pub(super) fn codex_slot(&self, place: usize) -> Option<u64> {
-        let account = self.commands.codex_shown.accounts.get(place)?;
+    /// The account at this place of the menu, unless the CLI uses it already.
+    pub(super) fn account_slot(&self, cli: Cli, place: usize) -> Option<u64> {
+        let group = &self.commands.accounts[cli as usize];
+        let account = group.shown.accounts.get(place)?;
         account.0.filter(|_| !account.2)
     }
 
@@ -1300,13 +1330,17 @@ impl Surface {
         }
         let facts = facts();
         self.preview = None;
+        let reader = Reader {
+            facts: &facts,
+            currency,
+            show_used: style.show_used,
+            now: Utc::now(),
+        };
+        let usage_mark = layout.shows_usage().then(|| {
+            let by_cost = layout.cost && !layout.tokens;
+            reader.usage_mark(layout.period, by_cost)
+        });
         let resolved = layout.drawn.map(|drawn| {
-            let reader = Reader {
-                facts: &facts,
-                currency,
-                show_used: style.show_used,
-                now: Utc::now(),
-            };
             let items = self.settings.items();
             let live = reader.resolve(drawn, &items, false);
             if preview && shown {
@@ -1329,10 +1363,13 @@ impl Surface {
             }
         }
         let mut rows = layout.readouts(language, usage, currency, quota, style.show_used);
-        let (parts, next) = resolved.map_or((Vec::new(), None), |resolved| {
-            rows.extend(resolved.rows);
-            (resolved.parts, resolved.next)
-        });
+        let (parts, next) = resolved.map_or(
+            (usage_mark.flatten().into_iter().collect(), None),
+            |resolved| {
+                rows.extend(resolved.rows);
+                (resolved.parts, resolved.next)
+            },
+        );
         self.expiry = [self.expiry, next].into_iter().flatten().min();
         self.parts = parts;
         if shown
@@ -1622,7 +1659,7 @@ mod tests {
     fn the_menu_offers_the_accounts_of_codex_once_there_are_two() {
         let (mut commands, callbacks) = MenuCommands::new().unwrap();
         let root = commands.menu(&[]).unwrap();
-        let shown = |names: &[&str], current: usize| CodexMenu {
+        let shown = |names: &[&str], current: usize| AccountMenu {
             accounts: names
                 .iter()
                 .enumerate()
@@ -1631,9 +1668,9 @@ mod tests {
             switching: false,
         };
         let english = Language::English;
-        commands.sync_codex(shown(&["Home"], 0), english);
+        commands.sync_accounts(Cli::Codex, shown(&["Home"], 0), english);
         assert_eq!(root.items().len(), 12);
-        commands.sync_codex(shown(&["Home", "R&D", "Study"], 1), english);
+        commands.sync_accounts(Cli::Codex, shown(&["Home", "R&D", "Study"], 1), english);
         let menu = root.items()[RECAP].as_submenu().unwrap().clone();
         assert_eq!((root.items().len(), menu.items().len()), (13, 3));
         assert_eq!(menu.text(), "Codex · R&&D");
@@ -1648,18 +1685,31 @@ mod tests {
         // The choice of the third one names its place.
         let third = menu.items()[2].id().clone();
         let (_, action) = callbacks.iter().find(|(id, _)| *id == third).unwrap();
-        assert!(matches!(action.action(), Action::TrayCodex(2)));
+        assert!(matches!(
+            action.action(),
+            Action::TrayAccount(Cli::Codex, 2)
+        ));
         // The system checks what was clicked, but the account changes only with the switch.
-        commands.codex_items[2].set_checked(true);
-        commands.sync_codex(shown(&["Home", "R&D", "Study"], 1), english);
+        commands.accounts[0].items[2].set_checked(true);
+        commands.sync_accounts(Cli::Codex, shown(&["Home", "R&D", "Study"], 1), english);
         assert!(!checks(&menu)[2].1);
+        // Those of the other CLI come after them, whichever was there first.
+        commands.sync_accounts(Cli::Antigravity, shown(&["One", "Two"], 5), english);
+        let other = root.items()[RECAP + 1].as_submenu().unwrap().clone();
+        assert_eq!(other.text(), "Antigravity CLI Account");
+        commands.sync_accounts(Cli::Codex, shown(&["Home"], 0), english);
+        assert_eq!(root.items()[RECAP].id(), other.id());
+        commands.sync_accounts(Cli::Codex, shown(&["Home", "R&D", "Study"], 1), english);
+        assert_eq!(root.items()[RECAP].id(), menu.id());
+        commands.sync_accounts(Cli::Antigravity, AccountMenu::default(), english);
+        assert_eq!(root.items().len(), 13);
         commands.sync_recap(Some(2026));
         assert_eq!(root.items()[RECAP + 1].id(), menu.id());
         // The menu of the next rows has it too, and it goes with the accounts.
         drop(root);
         let root = commands.menu(&[]).unwrap();
         assert_eq!(root.items()[RECAP + 1].id(), menu.id());
-        commands.sync_codex(shown(&["Home"], 0), english);
+        commands.sync_accounts(Cli::Codex, shown(&["Home"], 0), english);
         assert_eq!((root.items().len(), menu.items().len()), (13, 1));
     }
 
@@ -1930,7 +1980,7 @@ mod tests {
         let state = |menu: &Menu| {
             let submenu = unsafe { GetSubMenu(menu.hpopupmenu() as _, 6) };
             assert!(!submenu.is_null());
-            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 8);
+            assert_eq!(unsafe { GetMenuItemCount(submenu) }, 10);
             [0, 2, 3, 4, 6, 7].map(|index| {
                 let id = unsafe { GetMenuItemID(submenu, index) };
                 let state = unsafe { GetMenuState(submenu, index as u32, MF_BYPOSITION) };
@@ -1959,6 +2009,8 @@ mod tests {
                     | (3, Shortcut::Mode(Visibility::AlwaysExceptFullScreen))
                     | (4, Shortcut::Side(Edge::Left))
                     | (5, Shortcut::Side(Edge::Right))
+                    | (6, Shortcut::Side(Edge::Top))
+                    | (7, Shortcut::Side(Edge::Bottom))
             ));
         }
         assert_eq!(dock.apply_shortcut(Shortcut::Toggle), Ok(true));
@@ -1982,7 +2034,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_new_profile_starts_with_the_app_icon() {
+    fn only_a_new_profile_starts_without_readouts_or_with_tokens_on_a_mac() {
         let root = tempfile::tempdir().unwrap();
         // An earlier version left the file out until the tray was changed.
         let earlier = Settings::open(root.path(), false);
@@ -1990,10 +2042,12 @@ mod tests {
         assert!(!earlier.path.exists());
 
         let settings = Settings::open(root.path(), true);
-        assert_eq!(settings.label(), "Icon only");
+        let mac = cfg!(target_os = "macos");
+        let first = if mac { "Tokens Today" } else { "Icon only" };
+        assert_eq!(settings.label(), first);
         assert_eq!(settings.message, None);
         // The next start keeps it, although the profile is no longer new.
-        assert_eq!(Settings::open(root.path(), false).saved, Layout::ICON);
+        assert_eq!(Settings::open(root.path(), false).saved, Layout::NEW);
 
         // A choice that came with an imported profile stays.
         let month = Layout::combined(Period::Month, false, true);

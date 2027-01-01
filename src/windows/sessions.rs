@@ -1,11 +1,13 @@
 use super::appearance::Palette;
 use super::currency;
+use super::dashboard_drawer::Mark as DeviceMark;
 use super::display_options::{Options, list_mark};
 use super::model_settings::{Aliases, Settings as ModelSettings, label as model_label};
 use super::page_header::{Headline, action_button};
 use super::session_settings;
 use super::{
-    Period, SessionView, detail_tokens, home, motion, overflow_text, scroll_offset_for_row,
+    Period, SessionView, detail_tokens, device_icons, home, motion, overflow_text,
+    scroll_offset_for_row,
 };
 use crate::desktop_locale::{self, Language, Text, fill, phrase};
 use crate::desktop_look::rows::{self, Side};
@@ -14,12 +16,14 @@ use crate::desktop_look::{
     marks::{self, Mark},
 };
 use crate::desktop_ui::Compact;
+use crate::device_kind::Kind;
 use crate::session_activity::{Context, Setup, State};
 use crate::session_history::{
-    GroupKind, IndexedSession, SessionGroup, SessionIndex, SessionRange, SessionTotals, local_time,
+    GroupKind, IndexedSession, Owner, SessionGroup, SessionIndex, SessionRange, SessionTotals,
+    local_time,
 };
 use crate::transcripts::{Turn, Turns, is_conversation_uuid, process_tool, transcript_id};
-use crate::usage::{ClaudeProcessSession, HomeSession, Session, Tokens, Tool};
+use crate::usage::{ClaudeProcessSession, HomeSession, Session, Tokens, Tool, WorkReport};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use eframe::egui::{self, RichText, Ui};
 use std::borrow::Cow;
@@ -37,8 +41,77 @@ impl SessionView {
         self.selected.is_some() || self.selected_claude_process.is_some() || self.group.is_some()
     }
 
+    /// Takes in what the other devices share for the range, or leaves them out again.
+    pub(super) fn join(
+        &mut self,
+        work: Option<Arc<WorkReport>>,
+        titles: bool,
+        device: impl Fn(&str) -> Option<(String, Kind)>,
+    ) {
+        let range = self.range;
+        let same = |held: &(Arc<WorkReport>, SessionRange, _)| {
+            let work = work.as_ref();
+            work.is_some_and(|work| Arc::ptr_eq(&held.0, work)) && held.1 == range
+        };
+        if self.index.is_none() || self.joined.as_ref().map_or(work.is_none(), same) {
+            return;
+        }
+        let Some(index) = &mut self.index else { return };
+        let mut owners = BTreeMap::new();
+        let rows = work.iter().flat_map(|work| work.device_sessions());
+        index.set_devices(rows.map(|(session, mut source, id)| {
+            if !titles {
+                source.title = None;
+            }
+            let owner = owners.entry(Arc::clone(id)).or_insert_with(|| {
+                let (name, kind) = device(id).unwrap_or_else(|| (id.to_string(), Kind::default()));
+                Arc::new(Owner {
+                    id: id.to_string(),
+                    name,
+                    kind,
+                    range,
+                })
+            });
+            (session, source, Arc::clone(owner))
+        }));
+        self.joined = work.map(|work| {
+            let live = work.home_sessions(usize::MAX);
+            (work, range, live.into())
+        });
+        // The own rows keep their places, and the others can be new ones.
+        if self
+            .selected
+            .is_some_and(|place| index.rows.get(place).is_none_or(|row| row.owner.is_some()))
+        {
+            self.selected = None;
+        }
+        self.live = None;
+        self.together = None;
+        self.period = None;
+        self.filtered_day = None;
+    }
+
     /// Finds the rows with live activity, once for each new set of either.
     fn match_live(&mut self, recent: &Arc<[HomeSession]>) {
+        let others = self.joined.as_ref().map(|(.., others)| others);
+        let recent = match others.filter(|others| !others.is_empty()) {
+            None => Arc::clone(recent),
+            Some(others) => {
+                let known = |[own, away, _]: &&[Arc<_>; 3]| {
+                    Arc::ptr_eq(own, recent) && Arc::ptr_eq(away, others)
+                };
+                match self.together.as_ref().filter(known) {
+                    Some([.., all]) => Arc::clone(all),
+                    None => {
+                        let all: Arc<_> = recent.iter().chain(others.iter()).cloned().collect();
+                        let held = [recent, others, &all].map(Arc::clone);
+                        self.together = Some(held);
+                        all
+                    }
+                }
+            }
+        };
+        let recent = &recent;
         let known = |(source, _): &(Arc<_>, _)| Arc::ptr_eq(source, recent);
         if self.live.as_ref().is_some_and(known) {
             return;
@@ -492,10 +565,10 @@ impl SessionView {
                 .max()
                 .unwrap_or(0);
             self.id_rows = (0..self.matches.len())
-                .filter(|&place| {
+                .flat_map(|place| {
                     let position = self.matches[place];
                     let grouped = groups.is_some_and(|groups| groups.contains_key(&position));
-                    row_id(&index.rows[position], grouped).is_some()
+                    std::iter::repeat_n(place, more_lines(&index.rows[position], grouped))
                 })
                 .collect();
             self.filtered_day = Some(today);
@@ -660,7 +733,7 @@ impl SessionView {
         });
         let gap = ui.spacing().item_spacing.y;
         let pending_before = |position| pending.partition_point(|(at, ..)| *at < position);
-        // A row with an ID has one more line than the others.
+        // A row with an ID or from another device has one more line than the others.
         let row_top = |position: usize| {
             let place = position - pending_before(position);
             let taller = self.id_rows.partition_point(|&row| row < place);
@@ -1617,9 +1690,19 @@ fn row_id(row: &IndexedSession, grouped: bool) -> Option<Cow<'_, str>> {
         || row.title_hidden
         || row.is_retained()
         || row.session.projects.is_empty();
+    let id = match &row.owner {
+        // The ID of the device comes first.
+        Some(_) => row.session.id.rsplit('/').next().unwrap_or_default(),
+        None => &row.session.id,
+    };
     (!named)
-        .then(|| session_detail_id(row.session.tool, &row.session.id, None))
+        .then(|| session_detail_id(row.session.tool, id, None))
         .flatten()
+}
+
+/// How many lines a row has below the ones of every row.
+fn more_lines(row: &IndexedSession, grouped: bool) -> usize {
+    usize::from(row_id(row, grouped).is_some()) + usize::from(row.owner.is_some())
 }
 
 /// What a row shows while its session is live.
@@ -1641,6 +1724,16 @@ impl<'a> RowLive<'a> {
             size: item.last_context(),
             cache_minutes: item.cache_minutes(now),
             setup: Some(&item.setup),
+        }
+    }
+
+    /// A session of another device, which shares its state and its context.
+    pub(super) fn shared(state: State, context: Option<Context>) -> Self {
+        Self {
+            state,
+            context,
+            size: context,
+            ..Self::default()
         }
     }
 
@@ -1988,6 +2081,15 @@ fn paint_state(ui: &Ui, tool_mark: egui::Pos2, live: RowLive<'_>, palette: Palet
     }
 }
 
+/// The green dot at the corner of an icon whose device or tool works.
+pub(super) fn live_dot(ui: &Ui, icon: egui::Pos2, palette: Palette) {
+    let running = RowLive {
+        state: State::Running,
+        ..Default::default()
+    };
+    paint_state(ui, icon, running, palette);
+}
+
 /// Draws a line that fades and scrolls when it's wider than `width`. Returns its area.
 fn fading(ui: &Ui, at: egui::Pos2, width: f32, text: RichText) -> egui::Rect {
     let galley = egui::WidgetText::from(text.clone()).into_galley(
@@ -2146,8 +2248,9 @@ fn session_row(
     let bounds = ui.available_rect_before_wrap();
     let width = (bounds.right().min(ui.clip_rect().right()) - bounds.left()).max(0.0);
     let own_id = row_id(row, view.group.is_some() || view.page.is_some());
-    let id_height = own_id.as_ref().map_or(0.0, |_| layout.detail_height);
-    let (_, area) = ui.allocate_space(egui::vec2(width, layout.height() + id_height));
+    let more = more_lines(row, view.group.is_some() || view.page.is_some()) as f32;
+    let more = more * layout.detail_height;
+    let (_, area) = ui.allocate_space(egui::vec2(width, layout.height() + more));
     let left = area.left() + 17.0;
     let right = area.right() - SessionRowLayout::END;
     let top = area.top();
@@ -2202,6 +2305,9 @@ fn session_row(
         say(phrase(ui, "Tokens unavailable"));
     }
     say(&activity);
+    if let Some(owner) = &row.owner {
+        say(&owner.name);
+    }
     if retained {
         say(phrase(ui, "Retained usage"));
     }
@@ -2324,7 +2430,23 @@ fn session_row(
                 .galley(area.right_top(), count, palette.secondary);
         }
     }
-    let lines_end = line_tops[1] + layout.detail_height;
+    let mut lines_end = line_tops[1] + layout.detail_height;
+    if let Some(owner) = &row.owner {
+        let kind = device_icons::peer(ui.ctx(), &owner.id, owner.kind);
+        let size = layout.detail.size;
+        let middle = lines_end + layout.detail_height / 2.0;
+        DeviceMark::Peer(kind).paint(ui, egui::pos2(left + size / 2.0, middle), size, false);
+        let start = left + size + 4.0;
+        let label = text(
+            &owner.name,
+            &layout.detail,
+            right - start,
+            palette.secondary,
+        );
+        let at = egui::pos2(start, lines_end);
+        ui.painter().galley(at, label, palette.secondary);
+        lines_end += layout.detail_height;
+    }
     if let Some(own_id) = own_id {
         let label = text(&own_id, &layout.detail, right - left, palette.secondary);
         ui.painter()
@@ -2333,7 +2455,7 @@ fn session_row(
     let bar = egui::Rect::from_min_size(
         egui::pos2(
             area.left(),
-            lines_end + id_height + SessionRowLayout::BAR_GAP,
+            line_tops[1] + layout.detail_height + more + SessionRowLayout::BAR_GAP,
         ),
         egui::vec2((right - area.left()).max(0.0), SessionRowLayout::BAR_HEIGHT),
     );

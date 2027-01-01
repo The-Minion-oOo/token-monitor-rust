@@ -79,6 +79,7 @@ fn check_with(
         plan,
         notices: Vec::new(),
         accounts: Vec::new(),
+        name: None,
     })
 }
 

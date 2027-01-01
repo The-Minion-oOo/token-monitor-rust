@@ -487,10 +487,6 @@ pub(super) fn device() -> Device {
     };
     let uptime = text("/proc/uptime");
     let uptime = uptime.split(' ').next().and_then(|time| time.parse().ok());
-    let storage = rustix::fs::statvfs(&home()).ok().map(|disk| {
-        let block = disk.f_frsize as f64;
-        [disk.f_blocks as f64 * block, disk.f_bavail as f64 * block]
-    });
     Device {
         system: crate::this_system::release().0,
         kernel: Some(format!("Linux {}", text("/proc/sys/kernel/osrelease"))),
@@ -499,7 +495,6 @@ pub(super) fn device() -> Device {
             .unwrap_or_default(),
         gpus: Some(graphics()).filter(|gpus| !gpus.is_empty()),
         uptime: uptime.unwrap_or_default(),
-        storage: storage.filter(|[total, _]| *total > 0.0),
         ..Device::default()
     }
 }

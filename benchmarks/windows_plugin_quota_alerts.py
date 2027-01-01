@@ -11,7 +11,6 @@ import tempfile
 import time
 
 from native_desktop import isolated_usage_profile, running
-from plugin_views_desktop import package
 from windows_quota_history import mock_codex
 
 READINGS = [9, 9, 10, 100, 100]
@@ -46,9 +45,6 @@ console.log(JSON.stringify(events));
 def replay(exe, scanner, root, reference):
     directory, env, _, _ = isolated_usage_profile(root)
     source = reference / 'plugins' / 'quota-alerts'
-    (directory / 'plugin-review.tmplugin').write_text(
-        json.dumps(package(source), ensure_ascii=False), encoding='utf-8',
-    )
     mock_codex(root)
     env['PATH'] = str(root) + os.pathsep + env['PATH']
     fixture = Path(env['CODEX_HOME']) / 'mock-quota-replies.txt'
@@ -74,9 +70,7 @@ def replay(exe, scanner, root, reference):
 
     def configure(command, wait, setting):
         command('plugins')
-        observe(wait, settingsMounted=False, installed=True)
-        command('plugin-settings')
-        observe(wait, settingsMounted=True)
+        observe(wait, settingsMounted=True, enabled=True)
         command('plugin-delivery-' + ('on' if setting else 'off'))
         observe(wait, settingsMounted=True, deliveryEnabled=setting)
 
@@ -93,13 +87,9 @@ def replay(exe, scanner, root, reference):
     with running(exe, None, env, root / 'alerts.log', scanner=scanner,
                  forbidden=forbidden) as (command, wait):
         command('plugins')
-        observe(wait, installed=False)
-        command('plugin-review')
-        observe(wait, pending=False, supported=True)
-        command('plugin-add')
-        observe(wait, installed=True, deliveryEnabled=False)
-        command('plugin-settings')
-        observe(wait, settingsMounted=True)
+        observe(wait, enabled=False, settingsMounted=True)
+        command('plugin-enable')
+        observe(wait, enabled=True, deliveryEnabled=False)
         command('plugin-low-on')
         observe(wait, preferences={'lowQuota': True})
         command('plugin-recovery-on')
@@ -135,11 +125,11 @@ def replay(exe, scanner, root, reference):
         replacement.write_text('{invalid', encoding='utf-8')
         replacement.replace(settings_path)
         bad_settings = read(command, wait, 9, 1, 0)
-        assert not bad_settings['installed'] and bad_settings['settingsError']
+        assert not bad_settings['enabled'] and bad_settings['settingsError']
         replacement.write_text(original, encoding='utf-8')
         replacement.replace(settings_path)
         refresh(command, 9)
-        observe(wait, installed=True, settingsError=False, quotaAlerts={'sent': 0, 'last': None})
+        observe(wait, enabled=True, settingsError=False, quotaAlerts={'sent': 0, 'last': None})
         edited = json.loads(original)
         edited.update(quotaNotifications=False, revision=edited['revision'] + 1)
         replacement.write_text(json.dumps(edited), encoding='utf-8')
@@ -150,17 +140,19 @@ def replay(exe, scanner, root, reference):
         refresh(command, 9)
         observe(wait, settingsMounted=False, quotaAlerts={'sent': 1, 'last': 'low'})
         command('plugins')
-        command('plugin-remove')
-        observe(wait, installed=False, deliveryEnabled=False)
+        observe(wait, settingsMounted=True)
+        command('plugin-forget')
+        observe(wait, enabled=False, deliveryEnabled=False)
+        assert not ledger.exists()
 
     settings = json.loads(settings_path.read_text(encoding='utf-8'))
-    assert settings['preferences'] == {'lowQuota': True, 'threshold': 10, 'recovery': True}
+    assert settings['preferences'] == {'lowQuota': False, 'threshold': 10, 'recovery': False}
     assert not settings['quotaNotifications']
     assert not (directory / 'quota-alerts.json').exists()
     return {'stock_events': [kind for events in stock for kind in events],
             'separate_opt_in': True, 'unverified_windows_ignored': True,
             'restart_deduplicated': True, 'settings_read_recovered': True, 'external_opt_out': True,
-            'removal_disabled_delivery': True, 'fixture_state_isolated': True}
+            'deleting_the_data_disabled_delivery': True, 'fixture_state_isolated': True}
 
 
 def main():

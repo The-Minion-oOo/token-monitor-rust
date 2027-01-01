@@ -177,12 +177,12 @@ impl Row<'_> {
 pub(super) fn show(
     ui: &mut Ui,
     project: &Project,
-    title: &str,
     estimate: &str,
     selected: bool,
     peak: u64,
     shares: &[Share<'_>],
 ) -> Response {
+    let title = &project.name;
     let tokens = project.tokens.total();
     let sessions = project.session_count();
     Row {
@@ -466,9 +466,9 @@ mod tests {
             let mut id = None;
             let mut output = context.run_ui(egui::RawInput::default(), |ui| {
                 if leading_row {
-                    show(ui, &other, &other.name, "$0.00", false, 1, &[]);
+                    show(ui, &other, "$0.00", false, 1, &[]);
                 }
-                id = Some(show(ui, &target, &target.name, "$0.00", false, 1, &[]).id);
+                id = Some(show(ui, &target, "$0.00", false, 1, &[]).id);
             });
             output.textures_delta.clear();
             id.unwrap()
@@ -494,7 +494,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let row = show(ui, &project, &project.name, "$0.12", false, 1_400, &[]);
+                    let row = show(ui, &project, "$0.12", false, 1_400, &[]);
                     let points = [
                         row.rect.right_top() + egui::vec2(-6.0, 8.0),
                         row.rect.right_top()

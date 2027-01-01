@@ -45,11 +45,12 @@ Without a terminal and with the secret in the environment, it ignores what setup
 
   setup [--plain]        Choose what this computer does: agent, Hub or both.
                          With --plain it asks for numbers, for example for a screen reader.
-  status                 Check the saved setup, the scanner and the Hub
+  status | doctor        Check the saved setup, the scanner and the Hub
   run                    Start with plain output, as for a service
   agent | hub | both     Start another role this time
   once                   Send the usage one time
   preview                Print what would be sent
+  version                Print the version (also --version or -v)
 
 With options, the agent uses only these and nothing from setup:
 
@@ -387,7 +388,7 @@ impl Command {
                 plain: true,
             },
             "setup" => Self::Setup { plain: false },
-            "status" => Self::Status,
+            "status" | "doctor" => Self::Status,
             "once" => Self::Once,
             "preview" => Self::Preview,
             role => Self::Start {
@@ -412,6 +413,13 @@ impl Command {
 
 pub(crate) fn run() -> io::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [only] = &args[..]
+        && ["version", "--version", "-v"]
+            .iter()
+            .any(|name| only == name)
+    {
+        return crate::output::say(env!("CARGO_PKG_VERSION"));
+    }
     let command = Command::parse(&args)?;
     let environment = environment_secret();
     if command.is_older_service(environment.is_some(), term::interactive()) {
@@ -1249,6 +1257,7 @@ mod tests {
             (&["setup"], Command::Setup { plain: false }),
             (&["setup", "--plain"], Command::Setup { plain: true }),
             (&["status"], Command::Status),
+            (&["doctor"], Command::Status),
             (&["once"], Command::Once),
             (&["preview"], Command::Preview),
             (&["--hub", "https://hub.example"], Command::Options),

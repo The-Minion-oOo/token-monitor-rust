@@ -1,6 +1,7 @@
 //! Checks the enabled limits away from the UI thread: signed-in CLIs, saved credentials and
 //! sign-ins that are already on this computer.
 
+use super::agy_accounts::Profile;
 use super::codex_limits::accounts::Beside;
 use super::limit_credentials::{Record, vault};
 use super::limit_readings::{Provider, Quota, State, Status};
@@ -45,6 +46,8 @@ pub(super) enum Origin {
     Saved(Record),
     /// A Codex profile beside the active one.
     Codex(Beside),
+    /// One of several accounts of the Antigravity CLI.
+    Agy(Profile),
 }
 
 /// One background check of an enabled tool. A replaced credential makes it another check.
@@ -61,7 +64,15 @@ impl Wanted {
         match &self.origin {
             Origin::Saved(record) => Some(record.id),
             Origin::Codex(profile) => Some(profile.slot()),
+            Origin::Agy(profile) => profile.slot,
             Origin::Cli | Origin::SignIn => None,
+        }
+    }
+
+    fn agy(&self) -> Option<&Profile> {
+        match &self.origin {
+            Origin::Agy(profile) => Some(profile),
+            _ => None,
         }
     }
 }
@@ -280,6 +291,13 @@ impl Lanes {
                 quota.keep_for(age);
             }
         }
+        // A switch only changes where the login of an account is, so its reading stays.
+        let moved: Vec<_> = self
+            .lanes
+            .iter()
+            .filter(|lane| lane.wanted && !wanted.contains(&lane.check))
+            .filter_map(|lane| Some((lane.check.agy()?.email.clone(), lane.quota.clone()?)))
+            .collect();
         for lane in &mut self.lanes {
             let keep = wanted.contains(&lane.check);
             if lane.wanted && !keep {
@@ -300,6 +318,14 @@ impl Lanes {
         for check in wanted {
             if self.lanes.iter().all(|lane| lane.check != *check) {
                 let mut lane = Lane::new(check.clone());
+                let before = check.agy().and_then(|own| {
+                    let mut moved = moved.iter();
+                    moved.find(|(email, _)| *email == own.email)
+                });
+                if let Some((_, quota)) = before {
+                    lane.quota = Some(quota.clone());
+                    lane.status = Status::Ready;
+                }
                 let held = self.held.iter().position(|(id, _)| *id == check.check);
                 if let Some(held) = held {
                     lane.timing = self.held.remove(held).1;
@@ -474,8 +500,11 @@ impl Lanes {
             // The estimate takes the place of the check without a reading.
             .filter(|lane| lane.check.tool != "opencode" || lane.local() == estimated)
             .filter_map(|lane| {
-                let default =
-                    matches!(&lane.check.origin, Origin::Codex(profile) if profile.is_current());
+                let default = match &lane.check.origin {
+                    Origin::Codex(profile) => profile.is_current(),
+                    Origin::Agy(profile) => profile.home.is_none(),
+                    _ => false,
+                };
                 Some(State {
                     provider: Provider::find(lane.check.check)?,
                     status: lane.status,

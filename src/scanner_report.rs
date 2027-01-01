@@ -307,7 +307,7 @@ impl Tool {
             Self::OpenClaw => "OpenClaw",
             Self::CherryStudio => "Cherry Studio",
             Self::LmStudio => "LM Studio",
-            Self::Mimo => "MiMo",
+            Self::Mimo => "Xiaomi MiMo",
             Self::Muse => "Muse Code",
             Self::Unsloth => "Unsloth",
             Self::CodeBuddy => "CodeBuddy",
@@ -380,6 +380,11 @@ impl Tool {
             && (trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("default"))
         {
             "cursor-auto"
+        } else if self == Self::Reasonix {
+            // Its log names the service before the model.
+            let own = ["deepseek/", "deepseek-flash/"].into_iter();
+            let mut names = own.filter_map(|service| trimmed.strip_prefix(service));
+            names.next().unwrap_or(model)
         } else {
             model
         }
@@ -986,24 +991,29 @@ pub(crate) fn shared_model_label(model: &str) -> &str {
     if model.len() > 96 {
         return OTHER_MODELS;
     }
-    let id = match model.split_once('/') {
-        Some((
-            "openai" | "anthropic" | "google" | "meta-llama" | "mistralai" | "deepseek"
-            | "deepseek-ai" | "qwen" | "openrouter" | "x-ai" | "nvidia" | "cohere" | "moonshotai"
-            | "z-ai" | "amazon" | "cline-pass" | "cline-free",
-            id,
-        )) => id,
-        Some(_) => return OTHER_MODELS,
-        None => model,
+    // The vendors before the name, as in "minimax/minimax-m3" and "accounts/fireworks/models/glm-5".
+    let (vendors, id) = model.rsplit_once('/').unwrap_or(("", model));
+    let vendor = |part: &str| {
+        let part = part.as_bytes();
+        part.len() <= 48
+            && part.first().is_some_and(u8::is_ascii_alphanumeric)
+            && part
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
     };
+    if model.contains('/') && !vendors.split('/').all(vendor) {
+        return OTHER_MODELS;
+    }
     // Keep version dots, while excluding filenames, directory components and
     // arbitrary text. The scanner's original ID is used only to match prices.
     let id = if let Some((name, tag)) = id.split_once(':') {
-        let sized = tag.as_bytes().first().is_some_and(u8::is_ascii_digit)
-            && tag
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'));
-        if name.len() <= 1 || tag.len() > 48 || (!sized && !tag.eq_ignore_ascii_case("latest")) {
+        // Such as "30b", "latest" and "free". Only a version has a dot.
+        let sized = tag.as_bytes().first().is_some_and(u8::is_ascii_digit);
+        let tagged = !tag.is_empty()
+            && tag.bytes().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_') || (sized && c == b'.')
+            });
+        if name.len() <= 1 || tag.len() > 48 || !tagged {
             return OTHER_MODELS;
         }
         name
@@ -1287,14 +1297,15 @@ impl Row for GraphRow {
 }
 
 impl GraphRow {
+    /// A mixed cost is partly reported and partly estimated, or lacks the price of a part. What
+    /// it says was spent all the same.
     pub(crate) fn known_cost(&self) -> Option<f64> {
-        matches!(
-            self.cost_provenance
-                .as_ref()
-                .map(|value| value.kind.as_str()),
-            Some("providerReported" | "estimated")
-        )
-        .then_some(self.cost)
+        let kind = self.cost_provenance.as_ref();
+        match kind.map(|value| value.kind.as_str()) {
+            Some("providerReported" | "estimated") => Some(self.cost),
+            Some("mixed") if self.cost > 0.0 => Some(self.cost),
+            _ => None,
+        }
     }
 
     /// The tokens and verified cost of this row.

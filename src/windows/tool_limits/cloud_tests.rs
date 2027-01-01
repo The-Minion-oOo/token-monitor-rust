@@ -2,6 +2,7 @@ use super::{
     super::{Error, Source},
     balance, parse, used,
 };
+use crate::windows::limit_readings::Foot;
 use crate::windows::tool_limits::{check_with, http};
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
@@ -34,6 +35,12 @@ fn cloud_keys_use_their_own_scope_and_ark_uses_only_the_local_runner() {
             "ollama_monthly",
             "ollama.com",
             "/api/balance",
+        ),
+        (
+            Source::Vercel,
+            "vercel",
+            "ai-gateway.vercel.sh",
+            "/v1/credits",
         ),
     ] {
         let actual = check_with(
@@ -86,15 +93,14 @@ fn openrouter_uses_the_authoritative_remaining_and_correct_utc_period() {
         result.rows[0].resets_at.unwrap().to_rfc3339(),
         "2027-02-01T00:00:00+00:00"
     );
-    assert_eq!(
-        result.rows[1].resets_at,
-        Some("2027-01-02T00:00:00Z".parse().unwrap())
-    );
-    assert_eq!(
-        result.rows[2].resets_at,
-        Some("2027-01-04T00:00:00Z".parse().unwrap())
-    );
-    assert!(result.rows[4].resets_at.is_none());
+    // What was spent stands in one row below the limit.
+    assert_eq!(result.rows.len(), 1);
+    let spend = result.rows[0].spend.as_ref().unwrap();
+    let field = |name: &str| key["data"][name].as_f64();
+    assert_eq!(spend.today, field("usage_daily"));
+    assert_eq!(spend.month, field("usage_monthly"));
+    assert_eq!(spend.total, field("usage"));
+    assert!(spend.total.is_some());
     key["data"]["limit_remaining"] = Value::Null;
     let used_without_remaining = parse(Source::OpenRouterKey, &key).unwrap();
     assert_eq!(used(&used_without_remaining), [32.0]);
@@ -148,13 +154,13 @@ fn ollama_purchased_credits_survive_invalid_and_absent_included_usage() {
     let current_meter = used(&current);
     assert_eq!(current_meter.len(), 1);
     assert!((current_meter[0] - 27.5).abs() < 1e-10);
-    assert_eq!(balance(&current.rows[0].amount), ("USD", "72.50"));
-    assert_eq!(balance(&current.rows[2].amount), ("USD", "25.00"));
+    assert_eq!(current.rows[0].foot, Some(Foot::Lead("$72.50".into())));
+    assert_eq!(balance(&current.rows[1].amount), ("USD", "25.00"));
     assert_eq!(
         current.rows[0].resets_at.unwrap().to_rfc3339(),
         "2027-02-01T00:00:00+00:00"
     );
-    assert!(current.rows[2].resets_at.is_none());
+    assert!(current.rows[1].resets_at.is_none());
     let mut legacy = fixture["ollama_legacy"].clone();
     let legacy_result = parse(Source::Ollama, &legacy).unwrap();
     assert_eq!(used(&legacy_result), [25.0, 60.0]);
@@ -233,4 +239,39 @@ fn ark_accepts_alternate_viewers_and_does_not_treat_missing_sso_identity_as_sign
             .iter()
             .all(|row| row.account.is_none())
     );
+}
+
+#[test]
+fn a_vercel_key_has_a_pass_with_a_cap_and_a_balance_of_its_own() {
+    let read = |body: Value| parse(Source::Vercel, &body);
+    let labels =
+        |rows: &[super::Reading]| rows.iter().map(|row| row.label.clone()).collect::<Vec<_>>();
+    let body = fixture()["vercel"].clone();
+    let snapshot = read(body.clone()).unwrap();
+    // Without what the month has, it is five times the cap.
+    assert_eq!(used(&snapshot), [37.5, 25.0]);
+    let rows = snapshot.rows;
+    assert_eq!(labels(&rows), ["Token Pass", "5-hour", "Gateway Credits"]);
+    let foot = rows[0].foot.as_ref().unwrap();
+    assert_eq!(foot.text(false, |_| String::new()), "$12.50 / $20.00");
+    assert!(rows[0].resets_at.is_some() && rows[2].note_only);
+    assert_eq!(balance(&rows[2].amount), ("USD", "-1.25"));
+
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut body = body.clone();
+        change(&mut body);
+        read(body)
+    };
+    // More than there was can't be a share of it.
+    let odd = with(&|body| body["token_pass"]["granted"] = 10.into()).unwrap();
+    assert_eq!(balance(&odd.rows[0].amount), ("USD", "12.50"));
+    let ended = with(&|body| body["token_pass"] = Value::Null).unwrap();
+    assert_eq!(labels(&ended.rows), ["Gateway Credits"]);
+    for broken in [
+        with(&|body| _ = body.as_object_mut().unwrap().remove("token_pass")),
+        with(&|body| body["token_pass"]["remaining"] = "none".into()),
+        with(&|body| *body = json!({"error": "Payment required"})),
+    ] {
+        assert_eq!(broken, Err(Error::Invalid));
+    }
 }

@@ -1,7 +1,7 @@
 mod data;
 mod worker;
 
-use crate::desktop_locale::{self, fill, phrase};
+use crate::desktop_locale::{Language, fill, language, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, bold, icons, outlined, rows};
 use chrono::Utc;
@@ -426,10 +426,11 @@ impl Status {
         };
         let now = Utc::now();
         let seconds = (now - report.checked).num_seconds().max(0);
-        let age = if seconds < 60 {
-            fill(ui, "{seconds}s ago", &[("seconds", &seconds)])
-        } else {
-            desktop_locale::language(ui).age(report.checked, now)
+        // Whole minutes and hours that have passed, however many.
+        let age = match (seconds, seconds / 60, seconds / 3600) {
+            (..60, ..) => fill(ui, "{seconds}s ago", &[("seconds", &seconds)]),
+            (_, minutes, 0) => fill(ui, "{minutes}m ago", &[("minutes", &minutes)]),
+            (_, _, hours) => fill(ui, "{hours}h ago", &[("hours", &hours)]),
         };
         let Some(reading) = reading else {
             return Row {
@@ -439,9 +440,12 @@ impl Status {
             };
         };
         let healthy = reading.health == Health::Operational;
-        let affected = reading.components.join(", ");
+        let language = language(ui);
+        let components = reading.components.iter();
+        let components = components.map(|name| one_language(name, language, true));
+        let affected = components.collect::<Vec<_>>().join(", ");
         let headline = match &reading.incident {
-            Some(title) => title.clone(),
+            Some(title) => one_language(title, language, false),
             None if healthy && reading.maintenance_active => {
                 phrase(ui, "Maintenance in progress").to_owned()
             }
@@ -610,11 +614,58 @@ fn until_next(refresh: Refresh, previous: Option<Instant>, now: Instant) -> Opti
     })
 }
 
+/// The page of DeepSeek writes Chinese and then English in brackets, whatever language it is
+/// asked for. A component names its model before the Chinese part.
+fn one_language(text: &str, language: Language, component: bool) -> String {
+    let han = |letter: char| ('\u{3400}'..='\u{9fff}').contains(&letter);
+    let parts = || {
+        let inner = text.trim().strip_suffix([')', '）'])?;
+        let (chinese, english) = inner.rsplit_once(['(', '（'])?;
+        let both = chinese.contains(han) && !english.contains(han);
+        both.then_some((chinese.trim(), english.trim()))
+    };
+    let Some((chinese, english)) = parts() else {
+        return text.to_owned();
+    };
+    if language == Language::SimplifiedChinese {
+        return chinese.to_owned();
+    }
+    if !component {
+        return english.to_owned();
+    }
+    let model = chinese.split(han).next().unwrap_or_default();
+    let mut words: Vec<_> = model.split_whitespace().collect();
+    if words.last() == english.split_whitespace().next().as_ref() {
+        words.pop();
+    }
+    words.push(english);
+    words.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_locale;
     use std::sync::mpsc;
     use tokio::sync::watch;
+
+    #[test]
+    fn a_text_in_two_languages_shows_one() {
+        let name = "DeepSeek V4 Pro API服务(API Service)";
+        let english = Language::English;
+        let shown = one_language(name, english, true);
+        assert_eq!(shown, "DeepSeek V4 Pro API Service");
+        let chinese = one_language(name, Language::SimplifiedChinese, true);
+        assert_eq!(chinese, "DeepSeek V4 Pro API服务");
+        let title = "API 服务异常（Degraded API performance）";
+        assert_eq!(
+            one_language(title, english, false),
+            "Degraded API performance"
+        );
+        for plain in ["Elevated errors (API)", "服务异常", ""] {
+            assert_eq!(one_language(plain, english, false), plain);
+        }
+    }
 
     #[test]
     fn scheduling_refreshes_once_in_manual_mode_and_waits_until_due_otherwise() {

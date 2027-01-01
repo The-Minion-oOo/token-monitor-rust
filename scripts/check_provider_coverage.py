@@ -14,7 +14,7 @@ USAGE_STEPS = {"7.5", *(f"11.{index}" for index in range(2, 11))}
 QUOTA_STEPS = {"10.1", "10.2", "11.11", "11.12", "11.13"}
 # Tools and limits a later release added. They leave these lists when the reference moves to it.
 LATER_USAGE = {"Raven": "raven", "Augment Code": "augment"}
-LATER_LIMITS = {"Gemini app": "gemini", "Hermes Agent": "hermes"}
+LATER_LIMITS = {"Gemini app": "gemini", "Hermes Agent": "hermes", "Vercel": "vercel"}
 QUOTA_ALIASES = {
     "claude-web": "claude",
     "alibaba-token": "alibaba",

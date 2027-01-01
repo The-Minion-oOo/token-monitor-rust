@@ -1242,7 +1242,7 @@ pub(crate) fn summarize_upload(history: &mut Value, today: NaiveDate) {
     history["summary"] = result;
 }
 
-#[cfg(any(desktop, test))]
+#[cfg(test)]
 #[derive(Deserialize)]
 pub(crate) struct RangeHistory {
     daily: Vec<RangeDay>,
@@ -1254,7 +1254,7 @@ pub(crate) struct RangeHistory {
     summary: RangeHistorySummary,
 }
 
-#[cfg(any(desktop, test))]
+#[cfg(test)]
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RangeHistorySummary {
@@ -1262,7 +1262,7 @@ struct RangeHistorySummary {
     active_days_complete: bool,
 }
 
-#[cfg(any(desktop, test))]
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RangeDay {
@@ -1274,7 +1274,7 @@ struct RangeDay {
     unpriced_tokens: u64,
 }
 
-#[cfg(any(desktop, test))]
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RangeTotal {
@@ -1285,7 +1285,7 @@ pub(crate) struct RangeTotal {
     pub complete: bool,
 }
 
-#[cfg(any(desktop, test))]
+#[cfg(test)]
 impl RangeHistory {
     pub(crate) fn range(&self, from: NaiveDate, through: NaiveDate) -> Option<RangeTotal> {
         if from > through {

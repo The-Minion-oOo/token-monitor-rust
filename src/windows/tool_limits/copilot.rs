@@ -318,5 +318,6 @@ fn snapshot(result: AccountGetQuotaResult) -> Result<Snapshot, Error> {
         plan: None,
         notices: Vec::new(),
         accounts: Vec::new(),
+        name: None,
     })
 }

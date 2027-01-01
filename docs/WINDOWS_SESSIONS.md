@@ -12,7 +12,7 @@ A mark on the tool’s icon shows a session that is running or waiting for you. 
 
 Subagents share a row with the session that started them. Codex’s automatic reviews and Grok Bot activity have a row each. Open such a row to see its sessions. Choosing a tool adds its subtotal, share, and cost above the list.
 
-Session history loads when you open the view. It uses the raw and archived logs that Tokscale can still read. It also lists deleted sessions the app has saved, marked **Archived**. The index stays in memory. A Hub gets this computer’s sessions only after I turn that on. One scan covers every date range. It stops after 30 seconds, or when the report passes 280 MiB. When a refresh fails, the last successful results stay visible with an error.
+Session history loads when you open the view. It uses the raw and archived logs that Tokscale can still read. It also lists deleted sessions the app has saved, marked **Archived**. The index stays in memory. A Hub gets this computer’s sessions only after I turn that on. One scan covers every date range. It stops after two minutes, or after five for all dates, or when the report passes 280 MiB. When a refresh fails, the last successful results stay visible with an error.
 
 For Codex Work tasks with no Codex transcript, Sessions shows the recorded usage updates as **Model attempt**. Antigravity reply previews keep up to 8,192 UTF-16 units per reply. Long sessions shorten the previews when they reach the shared text budget.
 

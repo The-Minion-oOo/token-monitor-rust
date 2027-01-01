@@ -8,7 +8,7 @@ use super::system;
 use super::token_rate::{self, Boost};
 use super::tray::Presence;
 use crate::desktop_locale::{self, Text, fill, phrase, text};
-use crate::desktop_look::rows::{menu, note, switch_row};
+use crate::desktop_look::rows::{menu, note, switch_row, undo_switch};
 use crate::desktop_look::{Look, bold, icons, marks, paint};
 use crate::live_rate::RateUnit;
 use crate::profile_json;
@@ -214,7 +214,13 @@ impl Chrome {
         }
         if cfg!(windows) && (self.window_mode == WindowMode::Floating || bubble) {
             let mut keep_above = self.keep_above_taskbar;
-            if switch_row(ui, "Keep above taskbar (Experimental)", &mut keep_above) {
+            undo_switch(
+                ui,
+                "Keep above taskbar (Experimental)",
+                &mut keep_above,
+                false,
+            );
+            if keep_above != self.keep_above_taskbar {
                 if profile_json::write(&self.keep_above_path, &keep_above).is_ok() {
                     self.keep_above_taskbar = keep_above;
                     self.keep_above_error = None;
@@ -223,6 +229,10 @@ impl Chrome {
                     self.keep_above_error = Some("Could not save the taskbar setting.");
                 }
             }
+            note(
+                ui,
+                "Re-asserts the widget above the Windows taskbar while they overlap. It may briefly flicker during some app switches.",
+            );
             if let Some(error) = self.keep_above_error {
                 ui.small(phrase(ui, error));
             }
@@ -480,8 +490,10 @@ impl Chrome {
             return;
         };
         let window_right = ui.ctx().viewport_rect().right();
+        // At the mark the pointer shows the rate instead.
+        let beside_mark = egui::vec2(CAPTION_MARK_WIDTH + 7.0, 0.0);
         let show_buttons = ui.rect_contains_pointer(Rect::from_min_max(
-            ui.next_widget_position(),
+            ui.next_widget_position() + beside_mark,
             egui::pos2(ui.max_rect().right(), ui.next_widget_position().y + 30.0),
         ));
         let mark_width = room - inline_width(size) + CAPTION_MARK_WIDTH;

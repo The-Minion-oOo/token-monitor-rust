@@ -1,16 +1,17 @@
 //! Every AI tool with limits in Javis's order, and the saved choice of which
 //! ones are read and which comes first.
 
+use super::agy_accounts::Accounts as Agy;
 use super::codex_limits::Limits;
 use super::limit_checks::{Checks, Origin, Wanted};
 use super::limit_credentials::{Credentials, Record};
-use super::limit_readings::{State, Status};
+use super::limit_readings::{SPEND, State, Status, current_name};
 use super::limit_settings;
 use super::limits_view::{Account, list::Change};
 use super::profile_json::{self, Stored};
 use super::tool_limits;
 use crate::desktop_locale::Language;
-use crate::usage::{Config, Tool};
+use crate::usage::{Config, Tool, tool_sources};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -59,7 +60,7 @@ const fn cli(id: &'static str, label: &'static str, adapters: &'static [&'static
     }
 }
 
-pub(super) const CATALOG: [Entry; 38] = [
+pub(super) const CATALOG: [Entry; 39] = [
     entry(CLAUDE, "Claude", &["claude-web"]),
     entry(CODEX, "Codex", &[]),
     entry(
@@ -139,6 +140,7 @@ pub(super) const CATALOG: [Entry; 38] = [
     entry("manus", "Manus", &["manus"]),
     entry("hark", "Hark", &["hark"]),
     entry("opendesign", "OpenDesign", &["opendesign"]),
+    entry("vercel", "Vercel", &["vercel"]),
     entry(
         "thirdparty",
         "Third-party APIs",
@@ -305,6 +307,13 @@ impl Providers {
         });
         if saved.message.is_some() {
             saved.value = older;
+        }
+        for name in &mut saved.value.hidden_items {
+            if let Some((id, item)) = name.split_once('/')
+                && let Some(current) = current_name(id, item)
+            {
+                *name = format!("{id}/{current}");
+            }
         }
         Self {
             saved,
@@ -536,6 +545,11 @@ impl Providers {
         quota
             .windows
             .retain(|window| !hides(&window.title(Language::English, false)));
+        if quota.windows.iter().any(|window| window.spend.is_some()) && hides(SPEND) {
+            for window in &mut quota.windows {
+                window.spend = None;
+            }
+        }
         for account in &mut quota.accounts {
             if account.credits.is_some() && hides(CREDITS) {
                 account.credits = None;
@@ -562,6 +576,9 @@ impl Providers {
         for account in own {
             for window in account.quota.iter().flat_map(|quota| &quota.windows) {
                 add(window.title(Language::English, false), true, true);
+                if window.spend.is_some() {
+                    add(SPEND.into(), true, true);
+                }
             }
             let details = account.details();
             if details.is_some_and(|account| account.credits.is_some()) {
@@ -611,9 +628,18 @@ impl Providers {
 
     /// The checks the background makes for the enabled tools: one for each saved account,
     /// or the sign-in on this computer without any. Nothing is opened or read here.
-    pub(super) fn background(&self, credentials: &Credentials) -> Vec<Wanted> {
+    pub(super) fn background(&self, credentials: &Credentials, agy: Option<&Agy>) -> Vec<Wanted> {
         let mut checks = Vec::new();
         for entry in CATALOG.iter().filter(|entry| self.enabled(entry.id)) {
+            let own = agy.filter(|_| entry.id == "antigravity");
+            if let Some(own) = own.and_then(|agy| agy.checks(|slot| self.is_paused(slot))) {
+                checks.extend(own.into_iter().map(|origin| Wanted {
+                    tool: entry.id,
+                    check: entry.adapters[0],
+                    origin,
+                }));
+                continue;
+            }
             let wanted = |check, origin| Wanted {
                 tool: entry.id,
                 check,
@@ -730,11 +756,12 @@ impl Providers {
         background: bool,
         saved: limit_settings::Saved,
         credentials: &Credentials,
+        agy: Option<&Agy>,
         checks: &mut Checks,
         [codex, claude]: [&mut Limits; 2],
     ) {
         let wanted = if background {
-            let mut wanted = self.background(credentials);
+            let mut wanted = self.background(credentials, agy);
             let beside = self.enabled(CODEX).then(|| codex.beside());
             wanted.extend(beside.into_iter().flatten().map(|profile| Wanted {
                 tool: CODEX,
@@ -845,24 +872,27 @@ fn accounts<'a>(
     checks.flat_map(|check| credentials.accounts(check))
 }
 
-/// The tools with usage here whose limits need no pasted credential. This looks at
-/// folders and files and starts nothing.
+/// The providers a new profile begins with: those of the tools with usage here, and those whose
+/// program is installed. This looks at folders and files and starts nothing.
 pub(super) fn found(config: &Config) -> Vec<&'static str> {
-    let roots = config.default_roots();
-    let used = |tool| {
-        roots
-            .iter()
-            .any(|(root, path)| *root == tool && path.is_dir())
-    };
-    CATALOG
-        .iter()
-        .map(|entry| entry.id)
-        .filter(|&id| match id {
-            CLAUDE => used(Tool::Claude),
-            CODEX => used(Tool::Codex),
-            _ => tool_limits::installed(id),
-        })
+    let sources = tool_sources(config).into_iter();
+    let used = sources.filter(|(_, own)| own.iter().any(|source| source.exists));
+    let used: BTreeSet<_> = used.map(|(tool, _)| provider_of(tool)).collect();
+    let ids = CATALOG.iter().map(|entry| entry.id);
+    ids.filter(|id| used.contains(id) || tool_limits::installed(id))
         .collect()
+}
+
+/// Most providers are called like their tool.
+fn provider_of(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Droid => "factory",
+        Tool::Zcode => "zai",
+        Tool::QoderCn => "qoder",
+        Tool::Dsh => "deepseek",
+        Tool::Mcode => "minimax",
+        tool => tool.id(),
+    }
 }
 
 #[cfg(test)]
@@ -945,9 +975,9 @@ mod tests {
     /// The enabled checks as `check` for a CLI, `check?` for a sign-in on this computer
     /// and `check#slot` for a saved account.
     fn checks(providers: &Providers, credentials: &Credentials) -> Vec<String> {
-        let checks = providers.background(credentials).into_iter();
+        let checks = providers.background(credentials, None).into_iter();
         let name = |wanted: Wanted| match wanted.origin {
-            Origin::Cli | Origin::Codex(_) => wanted.check.into(),
+            Origin::Cli | Origin::Codex(_) | Origin::Agy(_) => wanted.check.into(),
             Origin::SignIn => format!("{}?", wanted.check),
             Origin::Saved(record) => format!("{}#{}", wanted.check, record.id),
         };
@@ -1007,7 +1037,7 @@ mod tests {
         assert!(!providers.offers(OPENAI) && providers.offers("zai"));
         assert!(providers.set_credits(Some(false)) && !providers.set_credits(Some(false)));
         providers.set_enabled(OPENAI, true).unwrap();
-        assert_eq!(providers.background(&credentials).len(), 1);
+        assert_eq!(providers.background(&credentials, None).len(), 1);
 
         let mut window = Window::named("API credits".into(), None, Some(60.0), None, None);
         window.amount = Some("$8.00".into());
@@ -1031,7 +1061,7 @@ mod tests {
 
         // Nothing is asked without the plugin, also when the tool is still turned on.
         providers.set_credits(None);
-        assert!(!providers.enabled(OPENAI) && providers.background(&credentials).is_empty());
+        assert!(!providers.enabled(OPENAI) && providers.background(&credentials, None).is_empty());
         providers.forget_openai(&mut credentials).unwrap();
         assert_eq!(credentials.accounts("openai-credits").count(), 0);
         providers.set_credits(Some(false));
@@ -1046,7 +1076,7 @@ mod tests {
             "claude codex opencode hermes cursor antigravity cline factory kimi grok copilot zed \
              commandcode mimo muse zai zaiteam kiro workbuddy qoder deepseek devin minimax \
              mistral gemini typesafe openrouter volcengine ollama trae alibaba stepfun notion manus \
-             hark opendesign thirdparty openai"
+             hark opendesign vercel thirdparty openai"
         );
         let labels: Vec<_> = ["claude", "zai", "factory", "minimax"]
             .into_iter()
@@ -1113,7 +1143,7 @@ mod tests {
             let first = providers.shown_in(Place::Dashboard);
             assert_eq!(first.first().map_or("", |entry| entry.id), dashboard);
             let credentials = Credentials::open(root.path());
-            assert!(providers.background(&credentials).is_empty());
+            assert!(providers.background(&credentials, None).is_empty());
             assert!(!providers.codex_in_background());
             // Reading the older settings writes nothing.
             assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
@@ -1295,7 +1325,21 @@ mod tests {
     }
 
     #[test]
-    fn local_folders_decide_whether_codex_and_claude_were_found() {
+    fn a_hidden_item_stays_hidden_under_its_new_name() {
+        let root = tempfile::tempdir().unwrap();
+        let mut older = Saved::new(&["copilot"], &[]);
+        let hidden = ["copilot/Premium requests", "copilot/Bonus", "kiro/Bonus"];
+        older.hidden_items = hidden.map(Into::into).into();
+        let path = root.path().join("limit-providers.json");
+        std::fs::write(&path, serde_json::to_vec(&older).unwrap()).unwrap();
+        let providers = Providers::open(root.path(), limits(false, false), None);
+        assert!(providers.hides("copilot", "Premium"));
+        assert!(!providers.hides("copilot", "Premium requests"));
+        assert!(providers.hides("copilot", "Bonus") && providers.hides("kiro", "Bonus"));
+    }
+
+    #[test]
+    fn a_new_profile_begins_with_the_providers_of_the_tools_here() {
         let root = tempfile::tempdir().unwrap();
         let config = Config::fixture(root.path());
         let local = |config: &Config| {
@@ -1308,5 +1352,13 @@ mod tests {
         assert_eq!(local(&config), ["claude"]);
         std::fs::create_dir_all(config.codex_home.join("sessions")).unwrap();
         assert_eq!(local(&config), ["claude", "codex"]);
+        // Other tools bring their providers too, also those with another name.
+        let ids = CATALOG.map(|entry| entry.id);
+        let folder = root.path().join("home/.zcode/projects/one");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("session.jsonl"), "{}").unwrap();
+        assert!(found(&config).contains(&"zai"));
+        let known = Tool::ALL.into_iter().map(provider_of);
+        assert!(known.filter(|id| ids.contains(id)).count() > 20);
     }
 }

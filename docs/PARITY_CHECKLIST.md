@@ -44,7 +44,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 ### v0.110.0
 
 - [x] **First setup.** Four steps on a new profile, which **Replay setup** in Settings can show again. [Issue #532](https://github.com/The-Minion-oOo/token-monitor-rust/issues/532) · [PR #533](https://github.com/The-Minion-oOo/token-monitor-rust/pull/533) · [What differs](DESKTOP_PARITY.md#first-setup) · [Comparison](WINDOWS_MATCHED_PARITY.md#first-setup)
-- [x] **Model Intelligence and Dashboard pages from plugins.** The page is built in and only runs with its known package. Code from other plugins doesn’t run. [Issue #536](https://github.com/The-Minion-oOo/token-monitor-rust/issues/536) · [PR #537](https://github.com/The-Minion-oOo/token-monitor-rust/pull/537) · [Plugins](PLUGIN_COMPATIBILITY.md) · [Comparison](WINDOWS_MATCHED_PARITY.md#model-intelligence)
+- [x] **Model Intelligence and Dashboard pages from plugins.** The page is built in and has a switch in **Settings → Plugins**. Community plugins can’t be added. [Issue #536](https://github.com/The-Minion-oOo/token-monitor-rust/issues/536) · [PR #537](https://github.com/The-Minion-oOo/token-monitor-rust/pull/537) · [Plugins](PLUGIN_COMPATIBILITY.md) · [Comparison](WINDOWS_MATCHED_PARITY.md#model-intelligence)
 - [x] **Dashboard cards from plugins** and the shared plugin controls. Left out on purpose. A card is drawn by the plugin’s own JavaScript, and no official plugin has one. [Plugins](PLUGIN_COMPATIBILITY.md#plugins-with-their-own-code)
 - [x] **Limits of the Gemini app and Hermes Agent**, the new MiMo Console, and email addresses as account names. A real account is still open. [Issue #528](https://github.com/The-Minion-oOo/token-monitor-rust/issues/528) · [PR #529](https://github.com/The-Minion-oOo/token-monitor-rust/pull/529) · [Tool quotas](WINDOWS_TOOL_QUOTAS.md)
 - [x] **ChatGPT tasks on this computer.** Off by default. A real account is still open. [Issue #534](https://github.com/The-Minion-oOo/token-monitor-rust/issues/534) · [PR #535](https://github.com/The-Minion-oOo/token-monitor-rust/pull/535) · [Collection](WINDOWS_COLLECTION.md#tasks-from-chatgpt)
@@ -104,6 +104,7 @@ These rows cover what changed in Javis’s app since v0.108.0. They aren’t par
 ### Found while comparing v0.116.0
 
 - [x] **Switch the account of Codex itself**, from the Limits page, the Edge Dock card, the settings and the tray menu. Checked with generated sign-ins. [Codex accounts](WINDOWS_CODEX_PROFILES.md#switch-codex-to-another-account)
+- [x] **Several Antigravity CLI accounts**, with adding, switching and removing. Checked with a stand-in for `agy`. [Antigravity accounts](WINDOWS_TOOL_QUOTAS.md#several-antigravity-accounts)
 - [x] **Usage from the running Antigravity editor.** It starts off. Checked with a stand-in for the scanner. [Antigravity](WINDOWS_IDE_SOURCES.md#sessions-from-the-antigravity-editor)
 - [ ] **Try both with real accounts and a real editor.**
 
@@ -492,6 +493,7 @@ Javis’s interactive workspace flow and wider provider coverage remain ahead. P
 - [x] **17.2 Plugin UI and placement.** Review a package on the Plugins page, mount the verified Quota alerts view in Settings, and show the placements declared by other packages. [Issue #198](https://github.com/The-Minion-oOo/token-monitor-rust/issues/198) · [PR #199](https://github.com/The-Minion-oOo/token-monitor-rust/pull/199)
 - [x] **17.3 Optional plugin backends.** Start and stop the Windows Codex alert adapter from the saved settings. Verify low quota, recovery, and restart behavior with a verified session reading. [Issue #200](https://github.com/The-Minion-oOo/token-monitor-rust/issues/200) · [PR #201](https://github.com/The-Minion-oOo/token-monitor-rust/pull/201)
 - [x] **17.4 Plugin acceptance.** Verify Quota alerts, OpenAI API Credit, and the placement fixture across the desktop builds. Record what each package can do in Rust. [Plugin compatibility](PLUGIN_COMPATIBILITY.md) · [Issue #202](https://github.com/The-Minion-oOo/token-monitor-rust/issues/202) · [PR #203](https://github.com/The-Minion-oOo/token-monitor-rust/pull/203)
+- [x] **17.5 Built-in plugins.** Turn Quota alerts, Model Intelligence and OpenAI API Credits on with a switch, without a package file. The Plugins view and its package review from 17.2 are gone. [Plugins](PLUGIN_COMPATIBILITY.md)
 
 ### 18. Migration and release acceptance
 

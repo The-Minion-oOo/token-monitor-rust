@@ -1,5 +1,5 @@
-use super::cards::{InCodex, Kind, Line, Meter};
-use super::geometry::{Edge, Geometry, Place};
+use super::cards::{InUse, Kind, Line, Meter};
+use super::geometry::{Edge, Geometry, Grab, Place};
 use super::glass::Glass;
 use super::hover::{Change, Handle, Hover, Pointer, View};
 use super::items::{Cell, Item};
@@ -13,7 +13,7 @@ use crate::desktop_look::marks::Mark;
 use crate::live_rate::RateUnit;
 use crate::session_activity::State as Activity;
 use crate::usage::Tool;
-use crate::windows::codex_limits::account_switch::Button;
+use crate::windows::codex_limits::account_switch::{Button, Cli};
 use crate::windows::{
     BenchmarkEvent,
     appearance::Palette,
@@ -57,6 +57,8 @@ const OPEN_POLL_MS: u32 = 40;
 const MOTION_MS: u32 = 16;
 /// The wait before a dock that could not be drawn is tried again.
 const RETRY_MS: u32 = 2_000;
+/// How long the glass stays away after it failed.
+const GLASS_PAUSE: std::time::Duration = std::time::Duration::from_secs(10);
 /// How far the pointer moves before a press becomes a drag.
 const DRAG_START: i32 = 4;
 
@@ -69,8 +71,7 @@ pub(super) struct Window {
 /// A press on the rail that is or can become a drag.
 struct Drag {
     start: POINT,
-    /// How far from the corner of the rail it holds, without the scale of the display.
-    grab: (i32, i32),
+    grab: Grab,
     /// Where the dock is now, once it moves: the display by its name, and the place there.
     at: Option<(String, Place)>,
 }
@@ -87,6 +88,8 @@ struct State {
     data: Option<Readouts>,
     geometry: Option<Geometry>,
     glass: Option<Glass>,
+    /// When the glass last failed, and how often. It gets three more tries.
+    glass_lost: Option<(Instant, u8)>,
     /// Whether the last picture was to have glass behind it.
     blurs: bool,
     displays: Vec<Display>,
@@ -241,6 +244,7 @@ impl State {
             data: None,
             geometry: None,
             glass: None,
+            glass_lost: None,
             blurs: false,
             displays: Vec::new(),
             hover: Hover::new(true),
@@ -298,7 +302,7 @@ impl State {
             return;
         };
         // The window can still be on another display, so its own DPI doesn't count.
-        let (work, primary) = (display.work, display.primary);
+        let (work, bounds, primary) = (display.work, display.bounds, display.primary);
         self.dpi = display.dpi;
         let card = self.hover.view.card();
         let cell = card.and_then(|card| self.cell(card));
@@ -317,12 +321,14 @@ impl State {
         let mut geometry = Geometry::new(
             work,
             place,
-            self.layout.scales(self.dpi, work),
+            self.layout.scales(self.dpi, work, place.edge),
             self.hover.view == View::Peek,
             &self.layout.rings(),
             card.map(|_| most),
         );
-        geometry = geometry.grown(work, self.handle.value(Instant::now()));
+        geometry = geometry
+            .beside_bar(work, bounds)
+            .grown(work, self.handle.value(Instant::now()));
         let first = self
             .first
             .min(self.items.len().saturating_sub(geometry.rows));
@@ -396,6 +402,14 @@ impl State {
             self.blurs = blur;
             // Windows 10 has none, and trying once is enough.
             self.glass = blur.then(Glass::open).flatten();
+            self.glass_lost = None;
+        } else if let Some((at, times)) = self.glass_lost
+            && self.glass.is_none()
+            && times <= 3
+            && at.elapsed() > GLASS_PAUSE
+        {
+            self.glass = Glass::open();
+            self.glass_lost = Some((Instant::now(), times + 1));
         }
         let Some(data) = &self.data else {
             return true;
@@ -414,6 +428,8 @@ impl State {
             } else if !glass.place(window, geometry.window, outlines) {
                 // Without it the background has to carry the text.
                 self.glass = None;
+                let times = self.glass_lost.map_or(1, |(_, times)| times);
+                self.glass_lost = Some((Instant::now(), times));
                 return self.draw(window, geometry);
             }
         }
@@ -676,7 +692,7 @@ impl State {
         let (x, y) = (at.x - geometry.window.x, at.y - geometry.window.y);
         let pointer = if geometry.card.is_some_and(|card| card.contains(x, y)) {
             Pointer::Card
-        } else if geometry.beside_card(y) || geometry.rail.contains(x, y) {
+        } else if geometry.beside_card(x, y) || geometry.rail.contains(x, y) {
             Pointer::Rail
         } else {
             Pointer::Away
@@ -692,7 +708,7 @@ impl State {
         if self.layout.quota_history == QuotaHistory::Hover {
             self.open_history(window, self.history_row());
         }
-        let over = self.codex_row();
+        let over = self.switch_row();
         if self.over != over {
             self.over = over;
             self.reflow(window, false);
@@ -772,17 +788,17 @@ impl State {
         self.card_rows().get(row)?.history.as_ref().map(|_| row)
     }
 
-    /// The row under the pointer with a button for Codex, and whether the button is under it.
-    fn codex_row(&self) -> Option<(usize, bool)> {
+    /// The row under the pointer with a button for its account, and whether the button is under it.
+    fn switch_row(&self) -> Option<(usize, bool)> {
         let at = cursor().filter(|_| self.pointer() == Pointer::Card)?;
         let row = self.line_at(at)?.checked_sub(1)?;
-        Some((row, self.codex_button(row, at)?.1))
+        Some((row, self.switch_button(row, at)?.1))
     }
 
     /// The account that the button of a row is for, and whether it is at this place.
-    fn codex_button(&self, row: usize, at: POINT) -> Option<(u64, bool)> {
+    fn switch_button(&self, row: usize, at: POINT) -> Option<((Cli, u64), bool)> {
         let line = *self.card_rows().get(row)?;
-        let Some(InCodex::Switch(slot, _)) = line.codex else {
+        let Some(InUse::Switch(cli, slot, _)) = line.in_use else {
             return None;
         };
         let (geometry, data) = (self.geometry?, self.data.as_ref()?);
@@ -792,7 +808,10 @@ impl State {
         let button = space.button(line, top, data.language)?;
         let (x, y) = (at.x - geometry.window.x, at.y - geometry.window.y);
         let inside = (button.left..button.right).contains(&x);
-        Some((slot, inside && (button.top..button.bottom).contains(&y)))
+        Some((
+            (cli, slot),
+            inside && (button.top..button.bottom).contains(&y),
+        ))
     }
 
     /// Changes what the open card shows here. Returns whether there was a switch.
@@ -815,8 +834,8 @@ impl State {
             }
             return switches;
         };
-        if let Some((slot, true)) = self.codex_button(row, at) {
-            (self.tell)(Event::Codex(slot));
+        if let Some(((cli, slot), true)) = self.switch_button(row, at) {
+            (self.tell)(Event::Account(cli, slot));
             return true;
         }
         let rows = self.card_rows();
@@ -872,12 +891,10 @@ impl State {
             && let Some(geometry) = self.geometry
             && let Some(start) = cursor()
         {
-            let below = start.y - geometry.window.y - geometry.rail.y;
-            let beside = start.x - geometry.window.x - geometry.rail.x;
-            let held = |points| points * 96 / geometry.scales.rail as i32;
+            let (x, y) = (start.x - geometry.window.x, start.y - geometry.window.y);
             self.drag = Some(Drag {
                 start,
-                grab: (held(beside), held(below)),
+                grab: Grab::new(geometry, x, y),
                 at: None,
             });
             capture_pointer(window);
@@ -902,18 +919,20 @@ impl State {
             return true;
         };
         let work = display.work;
-        let scales = self.layout.scales(display.dpi, work);
-        let rail = Geometry::new(work, Edge::Left, scales, false, &self.layout.rings(), None);
-        let (beside, below) = drag.grab;
-        let grab = (px(beside, scales.rail), px(below, scales.rail));
-        let place = rail.dropped(work, (at.x, at.y), grab);
+        let rails = [Edge::Left, Edge::Top].map(|edge| {
+            let scales = self.layout.scales(display.dpi, work, edge);
+            Geometry::new(work, edge, scales, false, &self.layout.rings(), None)
+        });
+        let mut grab = drag.grab;
+        let place = grab.carry(work, rails, (at.x, at.y));
         let next = Some((display.preferred_id().to_owned(), place));
-        if drag.at != next {
-            let from = drag.at.as_ref().map(|(name, _)| name);
-            let crossed = from.is_none_or(|name| !display.matches(name));
-            if let Some(drag) = &mut self.drag {
-                drag.at = next;
-            }
+        let moved = drag.at != next;
+        let from = drag.at.as_ref().map(|(name, _)| name);
+        let crossed = from.is_none_or(|name| !display.matches(name));
+        if let Some(drag) = &mut self.drag {
+            (drag.at, drag.grab) = (next, grab);
+        }
+        if moved {
             self.pressed = None;
             self.history = None;
             self.hover.hold();
@@ -1437,7 +1456,7 @@ fn paint_history(
     let grid = palette.secondary;
     let base = |y: f32| [[0.0, y], [width as f32, y]];
     picture.line(&base(at([0.0, 0.0])[1] + scale(1.5)), 1.0, grid, 0.3);
-    if chart.cycle {
+    if chart.cycle && chart.money.is_none() {
         picture.line(&[at([0.0, 1.0]), at([1.0, 0.0])], scale(1.0), color, 0.3);
     }
     for points in &chart.lines {
@@ -1458,10 +1477,10 @@ fn paint_history(
     picture.paint(dc, area.left, area.top + line, palette.panel);
 }
 
-/// The logos of the tools at work in the middle of the rail, then how many more there are.
+/// The logos of the tools at work in the middle of a cell, then how many more there are.
 fn paint_working(
     dc: HDC,
-    (rail, middle): (Rect, i32),
+    (area, middle): (Rect, i32),
     tools: &[Tool],
     font: &Font,
     size: i32,
@@ -1475,7 +1494,7 @@ fn paint_working(
     let room = rest
         .as_ref()
         .map_or(0, |rest| gap + font.measure_width(rest).unwrap_or_default());
-    let mut left = rail.x + (rail.width - (size + gap) * shown as i32 + gap - room) / 2;
+    let mut left = area.x + (area.width - (size + gap) * shown as i32 + gap - room) / 2;
     for &tool in &tools[..shown] {
         let logo = logo(Mark::Tool(tool), size, palette);
         logo.paint(dc, left, middle - size / 2, palette.panel);
@@ -1485,7 +1504,7 @@ fn paint_working(
         let bounds = RECT {
             left,
             top: middle - size,
-            right: rail.x + rail.width,
+            right: area.x + area.width,
             bottom: middle + size,
         };
         text(dc, font, bounds, &rest, palette.secondary, false);
@@ -1519,11 +1538,8 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     };
     fill(dc, rect(whole), palette.panel);
     // The height of each line and the text in it. Letters may reach past their line.
-    let lines = |row,
-                 bounds: std::ops::Range<i32>,
-                 gap,
-                 lines: &[(i32, &Font, &str, Color32, Option<usize>)]| {
-        let mut top = bounds.start;
+    let lines = |row, bounds: Rect, gap, lines: &[(i32, &Font, &str, Color32, Option<usize>)]| {
+        let mut top = bounds.y;
         for &(height, font, content, color, field) in lines {
             // The value stands a little lower in its line, and the detail higher.
             let down = match field {
@@ -1532,9 +1548,9 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 None => 0,
             };
             let line = RECT {
-                left: rail.x + scale(4),
+                left: bounds.x,
                 top: top + down - height / 2,
-                right: rail.x + rail.width - scale(4),
+                right: bounds.x + bounds.width,
                 bottom: top + down + height + height / 2,
             };
             if let Some(field) = field {
@@ -1554,7 +1570,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
     };
     let shown = data.cells.iter().enumerate().skip(state.first);
     for (row_index, (index, cell)) in shown.take(geometry.rows).enumerate() {
-        let row = geometry.rail_row(row_index);
+        let area = geometry.cell(row_index);
         let idle = cell.working.as_ref().is_some_and(Vec::is_empty);
         let known = !idle && !matches!(cell.value.as_str(), "—" | "--");
         let focused = state.hover.view.card() == Some(index);
@@ -1574,7 +1590,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 (_, true) => 34,
             });
             let gap = scale(if compact { 2 } else { 7 });
-            let top = (row.start + row.end - side - gap - value.0) / 2 + scale(1);
+            let top = area.y + (area.height - side - gap - value.0) / 2 + scale(1);
             // A waiting ring keeps its full strength without animations.
             let moves = if cell.waiting {
                 state.turning
@@ -1586,8 +1602,9 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                 (Some(provider), _) => ring(side, cell.left, cell.waiting, turn, provider, palette),
                 (None, system) => system_mark(side, system.unwrap_or_default(), palette),
             };
-            picture.paint(dc, rail.x + (rail.width - side) / 2, top, palette.panel);
-            lines(row_index, top + side + gap..row.end, 0, &[reading]);
+            picture.paint(dc, area.x + (area.width - side) / 2, top, palette.panel);
+            let y = top + side + gap;
+            lines(row_index, Rect { y, ..area }, 0, &[reading]);
         } else {
             if cell.button {
                 let size = scale(if compact { 14 } else { 16 });
@@ -1597,8 +1614,9 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
                     palette.text
                 };
                 let arrow = refresh(size, ink, palette);
-                let left = rail.x + (rail.width - size) / 2;
-                arrow.paint(dc, left, (row.start + row.end - size) / 2, palette.panel);
+                let left = area.x + (area.width - size) / 2;
+                let top = area.y + (area.height - size) / 2;
+                arrow.paint(dc, left, top, palette.panel);
                 continue;
             }
             let mut texts = vec![
@@ -1612,12 +1630,12 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             let below = working.map_or(0, |_| scale(if compact { 11 } else { 13 }) + gap);
             let height: i32 = texts.iter().map(|line| line.0 + gap).sum();
             let top =
-                (row.start + row.end - height - below + gap) / 2 - working.map_or(0, |_| scale(1));
-            lines(row_index, top..row.end, gap, &texts);
+                area.y + (area.height - height - below + gap) / 2 - working.map_or(0, |_| scale(1));
+            lines(row_index, Rect { y: top, ..area }, gap, &texts);
             if let Some(tools) = working {
                 let middle = top + height + (below - gap) / 2;
                 let size = scale(if compact { 9 } else { 11 });
-                paint_working(dc, (rail, middle), tools, &more, size, scale(3), palette);
+                paint_working(dc, (area, middle), tools, &more, size, scale(3), palette);
             }
         }
     }
@@ -1634,9 +1652,15 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
             geometry.rail_row(geometry.rows - 1).end + scale(2),
         ),
     ];
-    for (_, top) in more.into_iter().filter(|(more, _)| *more) {
+    let turned = geometry.edge.horizontal();
+    for (_, along) in more.into_iter().filter(|(more, _)| *more) {
         for step in -1..=1 {
-            let left = rail.x + rail.width / 2 + scale(5) * step - scale(1);
+            let across = |start: i32, size: i32| start + size / 2 + scale(5) * step - scale(1);
+            let (left, top) = if turned {
+                (along, across(rail.y, rail.height))
+            } else {
+                (across(rail.x, rail.width), along)
+            };
             let dot = RECT {
                 left,
                 top,
@@ -1701,7 +1725,7 @@ impl Space {
 
     /// The button behind the name of an account in the row at `top`. A long name makes room.
     fn button(&self, line: &Line, top: f32, language: Language) -> Option<RECT> {
-        let Some(InCodex::Switch(_, state)) = line.codex else {
+        let Some(InUse::Switch(_, _, state)) = line.in_use else {
             return None;
         };
         let row = self.place([0.0, self.width()], top, 13.0 * self.zoom);
@@ -1841,6 +1865,7 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
             named(name, size, tone, palette).paint(dc, head.left, top, palette.panel);
             head.left += px(26.0 * zoom);
             write(&space.bold(12.0), head, &cell.title, ink);
+            ending(&space.bold(12.0), head, &cell.note, tone);
         }
     }
 
@@ -2133,6 +2158,11 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
                 bounds.right = ending(&small, bounds, &end, palette.success()) - gap;
                 write(&space.bold(15.0), bounds, &name, ink);
             }
+            Kind::Bar => {
+                if let Some(meter) = line.meter {
+                    paint_meter(dc, part(0.0, 5.0), meter, color, palette, false);
+                }
+            }
             Kind::Quiet => write(&title, part(0.0, 15.0), &name, quiet),
             Kind::Section | Kind::Caption => {
                 let mut bounds = part(0.0, 12.0);
@@ -2166,8 +2196,8 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
                     sign.paint(dc, bounds.left, middle, palette.panel);
                     bounds.left += px(16.0 * zoom);
                 }
-                match line.codex {
-                    Some(InCodex::Current) => {
+                match line.in_use {
+                    Some(InUse::Current) => {
                         let size = px(8.0 * zoom);
                         let mut check = Picture::new(size, size);
                         let points = [[0.16, 0.54], [0.4, 0.78], [0.86, 0.24]];
@@ -2180,7 +2210,7 @@ fn paint_card(dc: HDC, dpi: u32, card: Rect, state: &State, data: &Readouts, cel
                         check.paint(dc, left, top, palette.panel);
                     }
                     // Like on the Limits page it waits for the pointer, unless it says something.
-                    Some(InCodex::Switch(_, button)) => {
+                    Some(InUse::Switch(_, _, button)) => {
                         let lit = state.over.filter(|over| over.0 == index).map(|over| over.1);
                         if let Some(area) = space.button(line, top, language)
                             && (lit.is_some() || button != Button::Switch)
@@ -2391,9 +2421,10 @@ mod tests {
                 x: first.x + 30,
                 y: first.y + 40,
             };
+            let grab = Grab::new(state.geometry.unwrap(), 30, 40);
             let hold = || Drag {
                 start,
-                grab: (30, 40),
+                grab,
                 at: None,
             };
             state.drag = Some(hold());
@@ -2431,7 +2462,7 @@ mod tests {
             state.drag = Some(hold());
             let middle = POINT {
                 x: last.x - 600,
-                y: far.y,
+                y: work.y + work.height / 2,
             };
             state.follow(window, middle);
             assert!(state.floats() && !state.folds());
@@ -2459,9 +2490,11 @@ mod tests {
             let mut state = dock.popup.state.borrow_mut();
             state.displays = two_displays();
             let start = POINT { x: 0, y: 0 };
+            let work = state.displays[0].work;
+            let dock = Geometry::new(work, Edge::Right, 96, false, &[true], None);
             state.drag = Some(Drag {
                 start,
-                grab: (0, 0),
+                grab: Grab::new(dock, 0, 0),
                 at: None,
             });
             capture_pointer(window);
@@ -2758,14 +2791,14 @@ mod tests {
 
         // Codex gets another account only with the button itself, also when its name is long.
         for name in ["Work", "a.very.long.address.of.an.account@example.com"] {
-            let account = |codex| Line {
+            let account = |in_use| Line {
                 value: "Plus".into(),
-                codex: Some(codex),
+                in_use: Some(in_use),
                 ..Line::from(name.to_owned())
             };
-            let button = InCodex::Switch(7, Button::Switch);
+            let button = InUse::Switch(Cli::Codex, 7, Button::Switch);
             state.data.as_mut().unwrap().cells[1].rows =
-                vec![account(InCodex::Current), account(button)];
+                vec![account(InUse::Current), account(button)];
             open(&mut state, 1);
             let count = told.lock().unwrap().len();
             for (part, line) in [(1, 1), (5, 1), (9, 1), (1, 2)] {
@@ -2777,16 +2810,19 @@ mod tests {
             let card = state.geometry.unwrap();
             let left = card.window.x + card.card.unwrap().x;
             let hits: Vec<_> = (left..left + card.card.unwrap().width)
-                .filter(|&x| state.codex_button(1, on(x)).unwrap().1)
+                .filter(|&x| state.switch_button(1, on(x)).unwrap().1)
                 .collect();
             // It stands behind the name and before the plan.
             assert!(hits.len() > 30 && hits[0] > row.x);
             assert!(*hits.last().unwrap() < left + card.card.unwrap().width - 40);
-            assert_eq!(state.codex_button(1, row), Some((7, false)));
-            assert_eq!(state.codex_button(0, on(hits[0])), None);
+            assert_eq!(state.switch_button(1, row), Some(((Cli::Codex, 7), false)));
+            assert_eq!(state.switch_button(0, on(hits[0])), None);
             assert_eq!(told.lock().unwrap().len(), count);
             assert!(state.switch(window, on(hits[5])));
-            assert!(matches!(told.lock().unwrap().last(), Some(Event::Codex(7))));
+            assert!(matches!(
+                told.lock().unwrap().last(),
+                Some(Event::Account(Cli::Codex, 7))
+            ));
         }
     }
 
@@ -3108,7 +3144,7 @@ mod tests {
         let geometry = Geometry::new(
             work,
             layout.edge,
-            layout.scales(dpi, work),
+            layout.scales(dpi, work, layout.edge),
             false,
             &layout.rings(),
             Some(tall(first_history.filter(|_| opened.is_some()))),
@@ -3197,10 +3233,11 @@ mod tests {
                 Kind::Rate => (&figure, &small, 134),
                 Kind::Below => (&tiny, &tiny, 252 - 13),
                 Kind::Plot => (&tiny, &tiny, 252),
-                Kind::Strip => (&small, &small, 252 / 5),
+                Kind::Strip => (&small, &small, 252 / 6),
                 Kind::Task => (&small, &small, 252 - 20),
                 Kind::Device => (&title, &small, 252),
                 Kind::Quiet => (&title, &title, 252),
+                Kind::Bar => return,
                 Kind::Amounts | Kind::Stats => {
                     let columns = line.pairs.len() as i32;
                     let amounts = line.kind == Kind::Amounts;

@@ -214,10 +214,22 @@ pub(crate) fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 pub(crate) fn card_with(ui: &mut Ui, title: &str, detail: &str, add: impl FnOnce(&mut Ui)) {
     let height = if detail.is_empty() { 10.0 } else { 14.0 };
     let detail = |ui: &mut Ui| {
-        if !detail.is_empty() {
-            let size = TextStyle::Small.resolve(ui.style()).size * 0.95;
-            let color = Look::of(ui).muted.gamma_multiply(0.65);
-            ui.label(RichText::new(phrase(ui, detail)).size(size).color(color));
+        if detail.is_empty() {
+            return;
+        }
+        let size = TextStyle::Small.resolve(ui.style()).size * 0.95;
+        let color = Look::of(ui).muted.gamma_multiply(0.65);
+        let detail = RichText::new(phrase(ui, detail)).size(size).color(color);
+        let width = |text: RichText| {
+            let text = egui::WidgetText::from(text);
+            let wrap = Some(egui::TextWrapMode::Extend);
+            let galley = text.into_galley(ui, wrap, f32::INFINITY, TextStyle::Small);
+            galley.size().x
+        };
+        // A long title of a narrow window has the line for itself.
+        let title = caption(ui, title, color);
+        if width(title) + width(detail.clone()) + 8.0 <= ui.available_width() {
+            ui.label(detail);
         }
     };
     titled(ui, title, height, detail, add);

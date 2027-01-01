@@ -4,7 +4,7 @@ Turn on **Show live token rate** in **Settings → Appearance** to see the lates
 
 Click the rate to switch between output tokens per second (tok/s) and all tokens per minute (TPM). The same choice applies to the average beside the Σ mark in the title bar, which appears under the pointer or with keyboard focus and covers the range on screen. Enter and Space switch it too. The unit is saved as `rateUnit` in `home-layout.json`, next to the switch.
 
-Move the pointer over the rate, or reach it with Tab, to open its card. The card has both units, the readings of the last five minutes in the order they arrived, and the rate of each model. Escape closes it. The rate makes room for the Refresh button, for the project breakdown and while Settings is open.
+Move the pointer over the rate, or reach it with Tab, to open its card. The card has both units, the readings of the last five minutes in the order they arrived, and the rate of each model. With other devices included, the models stand under the name of their device. A device shows its models only when it sends the times of each model, as Token Monitor does. Escape closes it. The rate makes room for the Refresh button, for the project breakdown and while Settings is open.
 
 ![Compact Windows Home with the live rate card open above the footer, showing 8 tok/s and 1.6K TPM for claude-sonnet-4-6.](assets/windows-live-rate-card.jpg)
 

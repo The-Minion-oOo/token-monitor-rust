@@ -116,6 +116,8 @@ pub(crate) struct Live {
 #[derive(Clone, Debug)]
 pub(crate) struct Reading {
     stamp: (Option<std::time::SystemTime>, u64),
+    /// When the last line that says it was written, in milliseconds.
+    pub(crate) written_ms: Option<i64>,
     recheck_at: Option<DateTime<Utc>>,
     pub(crate) live: Live,
 }
@@ -460,14 +462,6 @@ pub(crate) fn complete_lines(bytes: &[u8], partial: bool) -> impl Iterator<Item 
 }
 
 #[cfg(desktop)]
-impl Reading {
-    /// When the log was written last, in milliseconds.
-    pub(crate) fn written_ms(&self) -> Option<i64> {
-        Some(DateTime::<Utc>::from(self.stamp.0?).timestamp_millis())
-    }
-}
-
-#[cfg(desktop)]
 pub(crate) fn read_live(
     file: File,
     tool: crate::usage::Tool,
@@ -481,6 +475,11 @@ pub(crate) fn read_live(
     }) {
         return Ok(reading.clone());
     }
+    let written_ms = file
+        .try_clone()
+        .ok()
+        .and_then(|file| last_time(file, stamp.1))
+        .or_else(|| Some(DateTime::<Utc>::from(stamp.0?).timestamp_millis()));
     let mut recheck_at = None;
     let live = match tool {
         crate::usage::Tool::Codex => {
@@ -497,7 +496,12 @@ pub(crate) fn read_live(
         }
         crate::usage::Tool::Claude => {
             let (bytes, partial) = read_tail(file, stamp.1)?;
-            claude_live(complete_lines(&bytes, partial))
+            let mut live = claude_live(complete_lines(&bytes, partial));
+            // A long tool result can fill the whole tail here too.
+            if partial && live.state == State::Idle && !live.finished {
+                live.state = State::Running;
+            }
+            live
         }
         tool if tool.is_buddy() => {
             let (bytes, partial) = read_tail(file, stamp.1)?;
@@ -514,6 +518,7 @@ pub(crate) fn read_live(
     };
     Ok(Reading {
         stamp,
+        written_ms,
         recheck_at,
         live,
     })
@@ -725,6 +730,25 @@ mod tests {
     use serde_json::json;
     use std::fs;
     use std::io::Write;
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_tool_result_as_long_as_the_tail_keeps_claude_running() {
+        let folder = tempfile::tempdir().unwrap();
+        let read = |last: &str| {
+            let long = "x".repeat(TAIL_BYTES as usize);
+            let path = folder.path().join("session.jsonl");
+            fs::write(&path, format!("{{\"text\":\"{long}\"}}\n{last}\n")).unwrap();
+            let file = File::open(&path).unwrap();
+            read_live(file, crate::usage::Tool::Claude, Utc::now(), None)
+                .unwrap()
+                .live
+                .state
+        };
+        assert_eq!(read(r#"{"type":"custom-title"}"#), State::Running);
+        let stopped = r#"{"type":"user","message":{"content":"[Request interrupted by user]"}}"#;
+        assert_eq!(read(stopped), State::Idle);
+    }
 
     #[cfg(desktop)]
     #[test]

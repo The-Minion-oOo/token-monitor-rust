@@ -7,14 +7,14 @@ The Windows app can share its usage totals and limits with the existing Token Mo
 ## Pair from Windows Settings
 
 1. Open **Settings** from the Windows tray, expand **Multi-device Sync**, and set **Sync method** to **Host hub on this device**. In Preview 5, select an address and choose **Start sharing** instead. In Preview 4 the tab is named **Android Sync**. The Hub starts on an address that only this PC can reach.
-2. Under **Address**, select the Tailscale IPv4 address if the PC and phone are on the same tailnet. For trusted home Wi-Fi, select the PC’s private network address. Leave the port at 17324 unless it’s already in use, then choose **Save**.
+2. Under **Address**, select the Tailscale IPv4 address if the PC and phone are on the same tailnet. For trusted home Wi-Fi, select the PC’s private network address. The choice applies at once, and the list keeps up with your networks. Leave the port at 17324 unless it’s already in use. **Save** appears after a change of the port.
 3. In the Android app, open **Settings → Connection → Add Hub**. Enter the Hub address shown on Windows. On Windows, choose **Show** or **Copy secret** and enter that value in Android. For the Wi-Fi route, turn on **Use Wi-Fi as the main Hub address**.
 
 The button with the small squares beside the address opens **Pair phone**, a QR code with the address and the secret. It is made on this computer and closes when the window loses the focus, the address changes or the secret is regenerated. Keep it private, because anyone who photographs it can read the usage until the secret changes. It appears for a private or Tailscale address and for a public HTTPS address, not for one that only this PC can reach. The code has the format of [my proposal for Token Monitor](https://github.com/Javis603/token-monitor/pull/1596). The released Android app can’t scan it yet. [Scanning in the Android app](https://github.com/The-Minion-oOo/token-monitor-android/issues/207)
 
 While hosting is on, restarting the app opens the Hub on the saved address again. If that address isn’t available yet, the Hub waits and starts once it is. If a new port or address can’t be opened, the panel says why and the running Hub stays on its current one.
 
-Choosing another sync method stops the Hub and disconnects clients. Choosing **Host hub on this device** again keeps the port and secret but always starts on 127.0.0.1. Select the Tailscale or network address and choose **Save** to share it again.
+Choosing another sync method stops the Hub and disconnects clients. Choosing **Host hub on this device** again keeps the port and secret but always starts on 127.0.0.1. Select the Tailscale or network address to share it again.
 
 Windows Data Protection protects the secret under the current user account. **Copy secret** keeps it out of the Windows clipboard history and cloud clipboard. On macOS and Linux it asks clipboard managers not to keep it, and macOS may still pass it to your other Apple devices. **Regenerate** revokes the existing secret, so pair again with the replacement. If the saved settings are damaged, hosting sets up a new secret and keeps the old file beside it. If they’re only locked by another program, the secret stays and you can choose the method again. [Windows preview setup](WINDOWS_PORTABLE.md)
 
@@ -35,7 +35,7 @@ The address takes a host name and an optional port. If the saved one is damaged,
 
 I tested this with generated settings on this PC, not yet through a real proxy.
 
-For an Android emulator on this PC, choose the loopback address. Windows Settings then shows the emulator address to enter on Android.
+For an Android emulator on this PC, choose the loopback address and enter `http://10.0.2.2:17324` on Android, with your own port if you changed it.
 
 [Pairing comparison and preview 4 benchmark](WINDOWS_PREVIEW_4.md)
 
@@ -61,7 +61,7 @@ For this setup on a separate device, pass `--hub-bind` with an explicit private 
 - The Hub shares aggregate token counts without raw logs. Sessions, their details and project names of the computer that runs it are only there after you turn them on.
 - Limits of the providers that are turned on in the app: the plan, what is left, when it resets, and when it was read. Saved keys, sign-ins, email addresses and the names I give my accounts stay on the computer. The key that stands for an account can be checked against a known email address, and a Hub passes on the addresses that the original desktop app sends. [How the Hub combines them](WINDOWS_HUB_DEVICES.md#limits-of-every-device)
 - Subscriptions are the list that the Hub’s devices share. [How they share it](WINDOWS_SUBSCRIPTIONS.md#one-list-on-every-device)
-- Paired clients receive model identifiers, including custom model aliases, in the model breakdowns. Labels that fall outside the supported model identifier format and rows beyond each tool’s limit are combined under **Other models**.
+- Paired clients receive model identifiers, including custom model aliases, in the model breakdowns. Labels that don’t look like a model identifier, such as a path or a file name, and rows beyond each tool’s limit are combined under **Other models**.
 
 I fed the same two made-up devices to this Hub and to the one of Token Monitor v0.117.0, and compared every answer that the Android app asks for. The totals, costs, tools, models, days, limits and subscriptions are the same. `/api/stats` leaves out `ageMs`, because `receivedAt` says the same.
 

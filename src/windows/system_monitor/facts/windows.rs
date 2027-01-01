@@ -17,7 +17,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     DeleteDC, DeleteObject, SelectObject,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{
@@ -389,11 +389,6 @@ fn is_package(name: &str) -> bool {
 
 pub(super) fn device() -> Device {
     let (system, build) = crate::this_system::release();
-    let home = std::env::home_dir().unwrap_or_default();
-    let home = wide(&home.to_string_lossy());
-    let (mut free, mut total) = (0, 0);
-    // SAFETY: The path ends with a zero.
-    let known = unsafe { GetDiskFreeSpaceExW(home.as_ptr(), &mut free, &mut total, null_mut()) };
     Device {
         system,
         build,
@@ -401,7 +396,6 @@ pub(super) fn device() -> Device {
         gpus: Some(graphics()).filter(|gpus| !gpus.is_empty()),
         // SAFETY: It only answers.
         uptime: unsafe { GetTickCount64() } as f64 / 1000.0,
-        storage: (known != 0 && total > 0).then_some([total as f64, free as f64]),
         ..Device::default()
     }
 }
