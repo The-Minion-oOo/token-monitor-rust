@@ -1,6 +1,6 @@
 # Scheduled usage exports on Windows
 
-Open **Settings → Collection → Sources and export → Data export** and turn on **Auto-export to a folder**. Click **Choose folder…**, then pick **Auto-export frequency** and **Auto-export range**. Each change saves right away. The label beside the switch reads **Not set** until there is a folder, then **● Active**. The frequency can be 30 seconds, 1 minute, 5 minutes, 15 minutes, 30 minutes, or 60 minutes.
+Open **Settings → Collection → Data export** and turn on **Auto-export to a folder**. Click **Choose folder…**, then pick **Auto-export frequency** and **Auto-export range**. Each change saves right away. The label beside the switch reads **Not set** until there is a folder, then **● Active**. The frequency can be 30 seconds, 1 minute, 5 minutes, 15 minutes, 30 minutes, or 60 minutes.
 
 ![Current schedule controls in Collection.](assets/windows-settings-scheduled-export.jpg)
 

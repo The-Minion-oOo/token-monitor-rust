@@ -145,9 +145,10 @@ I’m rebuilding the original features one at a time. The [parity checklist](doc
 
 | Desktop | Development | Other setups |
 | --- | --- | --- |
-| [Desktop guide](docs/DESKTOP_GUIDE.md) | [Desktop parity](docs/DESKTOP_PARITY.md) | [Standalone Hub](docs/STANDALONE_HUB.md) |
-| [Windows Home](docs/WINDOWS_HOME.md) | [Tool coverage](docs/PROVIDER_COVERAGE.md) | [Headless agent](docs/HEADLESS_AGENT.md) |
-| [Dashboard](docs/WINDOWS_DASHBOARD.md) | [Roadmap](docs/ROADMAP.md) | [WSL usage](docs/WINDOWS_WSL_USAGE.md) |
+| [Desktop guide](docs/DESKTOP_GUIDE.md) | [How the app is built](docs/ARCHITECTURE.md) | [Standalone Hub](docs/STANDALONE_HUB.md) |
+| [Home](docs/features/home.md) | [Tool coverage](docs/PROVIDER_COVERAGE.md) | [Headless agent](docs/HEADLESS_AGENT.md) |
+| [Dashboard](docs/features/dashboard.md) | [Roadmap](docs/ROADMAP.md) | [WSL usage](docs/WINDOWS_WSL_USAGE.md) |
+| [All features](docs/README.md) | [Desktop parity](docs/DESKTOP_PARITY.md) | |
 
 ## Thank you, Javis
 

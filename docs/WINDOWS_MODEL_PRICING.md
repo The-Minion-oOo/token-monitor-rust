@@ -1,6 +1,6 @@
 # Custom model pricing on Windows
 
-Open **Settings → Collection → Models** and choose a model or enter its exact ID and click **Load model**. Enter a display name and click **Save name** to recognize it in Windows usage, trends, project and session views. Session search accepts the display name and the original ID.
+Open **Settings → Collection → Models and pricing** and choose a model or enter its exact ID and click **Load model**. Enter a display name and click **Save name** to recognize it in Windows usage, trends, project and session views. Session search accepts the display name and the original ID.
 
 ![Current Models settings showing the saved synthetic alias and rates.](assets/windows-settings-models.jpg)
 

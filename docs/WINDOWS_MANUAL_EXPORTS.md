@@ -1,6 +1,6 @@
 # Manual usage exports on Windows
 
-Open **Settings → Collection → Sources and export** and go to **Data export**. Choose a range, click **Manual export…**, and pick a folder. Files there with the same names are replaced. The button shows **Exported ✓** or **Export failed** for a moment.
+Open **Settings → Collection → Data export**. Choose a range, click **Manual export…**, and pick a folder. Files there with the same names are replaced. The button shows **Exported ✓** or **Export failed** for a moment.
 
 ![Current Data export controls showing 290 generated tokens.](assets/windows-settings-export.jpg)
 
