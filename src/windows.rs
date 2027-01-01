@@ -6985,6 +6985,7 @@ mod tests {
         };
         let mut app = TrayApp::new(ctx.clone(), options, None).unwrap();
         // Nothing arrives by itself.
+        app.collector.end();
         app.collector.updates = mpsc::channel().1;
         app.set_page(Page::Usage, &ctx);
         let mut frame = eframe::Frame::_new_kittest();

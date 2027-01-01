@@ -4827,6 +4827,14 @@ impl Collector {
     }
 
     /// Ends the scans that run and starts none.
+    /// Stops the worker and waits for it, so it doesn't wake the app any more.
+    pub(crate) fn end(&mut self) {
+        self.stop();
+        if let Some(worker) = self.worker.take() {
+            worker.finish(STOP_WAIT);
+        }
+    }
+
     pub(crate) fn stop(&self) {
         self.stopping.store(true, Ordering::Relaxed);
         let _ = self.requests.send(Request::Stop);
@@ -5170,10 +5178,7 @@ fn finish_clear(updates: &Receiver<Update>, archive: Option<PathBuf>) -> Option<
 
 impl Drop for Collector {
     fn drop(&mut self) {
-        self.stop();
-        if let Some(worker) = self.worker.take() {
-            worker.finish(STOP_WAIT);
-        }
+        self.end();
     }
 }
 
