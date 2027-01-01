@@ -4,7 +4,7 @@ use super::date_control::menu_keys;
 use super::display_options::Options;
 use super::popups::menu_frame;
 use super::*;
-use crate::desktop_locale::{fill, phrase};
+use crate::desktop_locale::{fill, language, phrase};
 use crate::desktop_look::outlined;
 use eframe::egui::{Key, Modifiers, PointerButton, Popup, Rect, Response, Sense, Stroke};
 use std::time::Duration;
@@ -462,7 +462,7 @@ impl Refresh {
             (State::Settled(false, _), _) => phrase(ui, "Refresh failed").to_owned(),
             (State::Idle, None) => phrase(ui, "Refresh stats").to_owned(),
             (State::Idle, Some(at)) => {
-                let time = at.format("%H:%M:%S");
+                let time = language(ui).clock(at, true, true);
                 let read = fill(ui, "Stats refreshed {time}", &[("time", &time)]);
                 format!("{} · {read}", phrase(ui, "Refresh stats"))
             }
@@ -1173,7 +1173,7 @@ mod tests {
         }
 
         refresh.at = Some(Local::now());
-        let read = refresh.at.unwrap().format("%H:%M:%S");
+        let read = Language::English.clock(refresh.at.unwrap(), true, true);
         let label = format!("Refresh stats · Stats refreshed {read}");
         assert_eq!(frame(&mut refresh, 0.1, true).0, label);
 

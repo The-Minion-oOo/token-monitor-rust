@@ -24,6 +24,9 @@ const RECENT: TimeDelta = TimeDelta::hours(6);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Account {
     key: String,
+    /// It goes by a name that was chosen for the status line of Claude Code.
+    pub profile: bool,
+    pub email: Option<String>,
     pub preview_name: Option<String>,
     pub presentation_key: Option<String>,
 }
@@ -42,27 +45,42 @@ impl Account {
         if !valid_id(user, 128) || !valid_id(workspace, 128) {
             return None;
         }
-        let key = hash(None, b"codex", &[user.as_bytes(), workspace.as_bytes()])?;
+        Self::new(b"codex", &[user.as_bytes(), workspace.as_bytes()])
+    }
+
+    /// Codex no longer gives the user's ID, so the address stands for it.
+    pub fn codex_email(email: &str, workspace: &str) -> Option<Self> {
+        if !valid_id(workspace, 128) {
+            return None;
+        }
+        let email = email.to_lowercase();
+        Self::new(b"codex-email", &[email.as_bytes(), workspace.as_bytes()])
+    }
+
+    fn new(domain: &[u8], fields: &[&[u8]]) -> Option<Self> {
         Some(Self {
-            key,
+            key: hash(None, domain, fields)?,
+            profile: false,
+            email: None,
             preview_name: None,
             presentation_key: None,
         })
+    }
+
+    /// The account of Claude Code by the key its session of claude.ai has too.
+    pub fn claude_key(key: &str) -> Option<Self> {
+        Self::new(b"claude-key", &[key.as_bytes()])
     }
 
     pub fn claude(home: &Path, slot: &str) -> Option<Self> {
         if !valid_slot(slot) {
             return None;
         }
-        let key = hash(
-            None,
-            b"claude",
-            &[home.as_os_str().as_encoded_bytes(), slot.as_bytes()],
-        )?;
+        let home = home.as_os_str().as_encoded_bytes();
+        let account = Self::new(b"claude", &[home, slot.as_bytes()])?;
         Some(Self {
-            key,
-            preview_name: None,
-            presentation_key: None,
+            profile: true,
+            ..account
         })
     }
 }

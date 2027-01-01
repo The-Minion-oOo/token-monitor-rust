@@ -5,8 +5,7 @@ pub(crate) use crate::language::Language;
 use crate::language::preferred_languages;
 use crate::profile_json;
 pub(crate) use catalog::Text;
-use chrono::Datelike;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike, Utc};
 use eframe::egui::{self, Context, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -136,10 +135,47 @@ impl Language {
     pub(crate) fn numeric_day(self, date: NaiveDate) -> String {
         let format = match self {
             Self::Korean => "%-m. %-d.",
-            Self::Portuguese | Self::Spanish => "%-d/%-m",
+            Self::Portuguese => "%d/%m",
+            Self::Spanish => "%-d/%-m",
             _ => "%-m/%-d",
         };
         date.format(format).to_string()
+    }
+
+    /// A time of day the way the language writes it. `wide` keeps two digits for the hour.
+    pub(crate) fn clock(self, at: DateTime<Local>, wide: bool, seconds: bool) -> String {
+        let (morning, evening) = match self {
+            Self::English => (" AM", " PM"),
+            Self::Korean => ("오전 ", "오후 "),
+            Self::TraditionalChinese => ("上午", "下午"),
+            _ => ("", ""),
+        };
+        let hours = match (morning.is_empty(), wide) {
+            (false, true) => "%I",
+            (false, false) => "%-I",
+            (true, true) => "%H",
+            (true, false) => "%-H",
+        };
+        let rest = if seconds { ":%M:%S" } else { ":%M" };
+        let time = at.format(&format!("{hours}{rest}")).to_string();
+        let half = if at.hour() < 12 { morning } else { evening };
+        match self {
+            Self::English => time + half,
+            _ => format!("{half}{time}"),
+        }
+    }
+
+    /// A day without its year, and the time.
+    pub(crate) fn numeric_moment(self, at: DateTime<Local>, wide: bool) -> String {
+        let comma = match self {
+            Self::English | Self::Portuguese | Self::Spanish => ",",
+            _ => "",
+        };
+        let (day, clock) = (
+            self.numeric_day(at.date_naive()),
+            self.clock(at, wide, false),
+        );
+        format!("{day}{comma} {clock}")
     }
 
     /// How a date is typed into a field, as chrono writes it.
@@ -695,6 +731,47 @@ mod tests {
             .filter(|row| row[0].contains(WINDOWS))
         {
             assert!(row.iter().all(|text| text.contains(WINDOWS)), "{}", row[0]);
+        }
+    }
+
+    #[test]
+    fn a_time_of_day_is_written_like_in_the_language() {
+        use chrono::{Local, TimeZone};
+        let at = |hour| Local.with_ymd_and_hms(2027, 1, 7, hour, 5, 9).unwrap();
+        // The answers of `toLocaleString` for the same times.
+        for (language, moments, clock) in [
+            (
+                Language::English,
+                ["1/7, 04:05 AM", "1/7, 4:05 PM"],
+                "12:05:09 AM",
+            ),
+            (
+                Language::TraditionalChinese,
+                ["1/7 上午04:05", "1/7 下午4:05"],
+                "上午12:05:09",
+            ),
+            (
+                Language::SimplifiedChinese,
+                ["1/7 04:05", "1/7 16:05"],
+                "00:05:09",
+            ),
+            (
+                Language::Korean,
+                ["1. 7. 오전 04:05", "1. 7. 오후 4:05"],
+                "오전 12:05:09",
+            ),
+            (Language::Japanese, ["1/7 04:05", "1/7 16:05"], "00:05:09"),
+            (
+                Language::Portuguese,
+                ["07/01, 04:05", "07/01, 16:05"],
+                "00:05:09",
+            ),
+            (Language::Spanish, ["7/1, 04:05", "7/1, 16:05"], "00:05:09"),
+        ] {
+            let shown = [(4, true), (16, false)];
+            let shown = shown.map(|(hour, wide)| language.numeric_moment(at(hour), wide));
+            assert_eq!(shown, moments);
+            assert_eq!(language.clock(at(0), true, true), clock);
         }
     }
 }

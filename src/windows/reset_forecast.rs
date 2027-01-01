@@ -410,8 +410,8 @@ fn moment(language: Language, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
         _ => return language.weekday_date(at.date_naive()),
     };
     let clock = match language {
-        Language::English => at.format("%-I:%M %p"),
-        _ => at.format("%H:%M"),
+        Language::TraditionalChinese => at.format("%H:%M").to_string(),
+        _ => language.clock(at, false, false),
     };
     format!("{} {clock}", language.phrase(day))
 }

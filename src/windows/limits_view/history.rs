@@ -303,10 +303,7 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
     let language = language(ui);
     let (small, body) = (font(ui, 10.0), font(ui, 11.0));
     let date = |at: DateTime<Utc>| language.numeric_day(at.with_timezone(&Local).date_naive());
-    let moment = |at: DateTime<Utc>| {
-        let clock = at.with_timezone(&Local).format("%H:%M");
-        format!("{}, {clock}", date(at))
-    };
+    let moment = |at: DateTime<Utc>| language.numeric_moment(at.with_timezone(&Local), true);
     let muted = |ui: &mut Ui, text: &str| {
         ui.label(RichText::new(text).font(small.clone()).color(look.muted));
     };
@@ -316,7 +313,7 @@ fn card(ui: &mut Ui, account: &Account, windows: &[Window], color: Color32) {
 
     let title = phrase(ui, account.entry().label);
     let name = match account.plan() {
-        Some(plan) if !account.goes_by_name() => plan.to_owned(),
+        Some(plan) if account.name.is_none() && !account.goes_by_name() => plan.to_owned(),
         _ => account.title(ui),
     };
     let title = (title, &bold_font(ui, 13.0), look.text);
@@ -473,7 +470,7 @@ fn draw_trend(
     // The hours of a short window say more than its one date.
     let label = |at: DateTime<Utc>| {
         if end - start < TimeDelta::days(1) {
-            at.with_timezone(&Local).format("%H:%M").to_string()
+            language(ui).clock(at.with_timezone(&Local), true, false)
         } else {
             date(at)
         }
