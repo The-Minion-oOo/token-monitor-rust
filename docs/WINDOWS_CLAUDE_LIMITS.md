@@ -18,7 +18,7 @@ With **Settings → AI Tool Limits → Claude → Ask Claude Code for its limits
 
 The arguments and the text rules are those of the Claude CLI fallback in Javis v0.114.0. Javis also has a way for older versions, which types into an interactive session. I left that out. [Reference source](https://github.com/Javis603/token-monitor/blob/v0.114.0/src/shared/providers/claude/limits.js)
 
-I tested this with generated usage text and a stand-in program. A check with a real Claude Code sign-in is still open.
+I tested this with generated usage text, a stand-in program and my own Claude Code sign-in.
 
 ## Add a claude.ai account
 
@@ -31,7 +31,7 @@ Under **Settings → AI Tool Limits → Claude**, choose **Add Claude account**,
 - The key is encrypted for my Windows account and is sent only to claude.ai.
 - An account that Claude Code also reports appears once, with what claude.ai says. For that, the app reads the account and organization IDs in `.claude.json`. They stay on this computer.
 
-I tested this with made-up answers. A check with a real session key is still open.
+I tested this with made-up answers and with my own account, which showed its windows, plan and saved reset.
 
 ## Set up the Claude Code status line
 
