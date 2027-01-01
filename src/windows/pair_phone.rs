@@ -1,7 +1,7 @@
 //! The QR code that pairs a phone with a Hub. It holds the address and the shared secret in the
 //! format that the Token Monitor app for Android reads, and it is made on this computer.
 
-use crate::desktop_locale::phrase;
+use crate::desktop_locale::{fill, phrase};
 use crate::desktop_look::icons::{self, Icon, paint};
 use crate::desktop_look::rows::{self, note};
 use crate::desktop_look::{Look, bold_font, bordered, font};
@@ -133,6 +133,8 @@ pub(super) struct PairPhone {
     height: Option<((i32, bool, &'static str), f32)>,
     measured: (i32, bool, &'static str),
     swiped: bool,
+    /// Shows how to pair although there is a phone, until one joins besides so many.
+    another: Option<usize>,
     /// Shows the code without a click, for a picture with generated data.
     benchmark: bool,
 }
@@ -145,6 +147,17 @@ impl PairPhone {
     pub(super) fn benchmark(&mut self, manual: bool) {
         self.turn(manual);
         self.benchmark = true;
+    }
+
+    /// Whether the user wants to pair another phone. `joined` counts those that came so far.
+    pub(super) fn another(&mut self, joined: usize) -> bool {
+        self.another = self.another.filter(|before| *before == joined);
+        self.another.is_some()
+    }
+
+    pub(super) fn pair_another(&mut self, joined: Option<usize>) {
+        self.another = joined;
+        self.close();
     }
 
     pub(super) fn is_manual(&self) -> bool {
@@ -245,7 +258,7 @@ impl PairPhone {
         let pixels = ui.pixels_per_point();
         let code = ACROSS * (SQUARE * pixels).ceil() / pixels;
         let code = (code + 0.5).min(ui.available_width());
-        fields.max(code + below(ui, words(reach)))
+        fields.max(code + below(ui, &words(ui, reach)))
     }
 
     /// The code, or a button that shows it.
@@ -257,20 +270,18 @@ impl PairPhone {
         secret: impl FnOnce() -> Option<Zeroizing<String>>,
     ) {
         let now = Instant::now();
-        // The user went to another window, or the time is over.
-        let away = !self.benchmark && !ui.input(|input| input.focused);
-        if away || self.shown.as_ref().is_some_and(|shown| shown.until <= now) {
+        if self.shown.as_ref().is_some_and(|shown| shown.until <= now) {
             self.close();
         }
         let mut until = self.shown.as_ref().map(|shown| shown.until);
-        let side = |ui: &Ui, words| (height - below(ui, words)).min(ui.available_width());
+        let side = |ui: &Ui, words: &str| (height - below(ui, words)).min(ui.available_width());
         if until.is_none() {
-            const HIDDEN: &str = "Hidden because it contains your secret.";
-            if self.benchmark || cover(ui, side(ui, HIDDEN)) {
+            let hidden = phrase(ui, "Hidden because it contains your secret.");
+            if self.benchmark || cover(ui, side(ui, hidden)) {
                 until = Some(now + SHOWN);
             }
             if !self.benchmark {
-                centered(ui, HIDDEN);
+                centered(ui, hidden);
             }
         }
         let Some(until) = until else {
@@ -303,10 +314,11 @@ impl PairPhone {
         match self.shown.as_ref().and_then(|shown| shown.code.as_ref()) {
             Some(code) => {
                 let top = ui.next_widget_position().y;
-                draw(ui, code, side(ui, words(reach)));
-                let used = ui.min_rect().bottom() - top + below(ui, words(reach));
+                let words = words(ui, reach);
+                draw(ui, code, side(ui, &words));
+                let used = ui.min_rect().bottom() - top + below(ui, &words);
                 ui.add_space(((height - used) / 2.0).clamp(0.0, 8.0));
-                centered(ui, words(reach));
+                centered(ui, &words);
             }
             None => note(
                 ui,
@@ -317,8 +329,8 @@ impl PairPhone {
 }
 
 /// What a phone can do with the code.
-fn words(reach: &Reach) -> &'static str {
-    if is_public(&reach.main) {
+fn words(ui: &Ui, reach: &Reach) -> String {
+    let words = if is_public(&reach.main) {
         "This code works from anywhere. Anyone who photographs it can read your usage until you change the Hub secret."
     } else if reach.home.is_some() {
         "One scan for home and away. Keep this code private. It contains your shared secret."
@@ -326,13 +338,15 @@ fn words(reach: &Reach) -> &'static str {
         "Works on your home network. Keep this code private. It contains your shared secret."
     } else {
         "Your phone needs Tailscale too. Keep this code private. It contains your shared secret."
-    }
+    };
+    let waiting = phrase(ui, "Waiting for your phone…");
+    format!("{waiting}\n{}", phrase(ui, words))
 }
 
 fn small(ui: &Ui, words: &str) -> egui::text::LayoutJob {
     let style = egui::TextStyle::Small.resolve(ui.style());
     let mut job = egui::text::LayoutJob::simple(
-        phrase(ui, words).to_owned(),
+        words.to_owned(),
         style,
         Look::of(ui).muted,
         ui.available_width(),
@@ -397,6 +411,31 @@ pub(super) fn closed_ui(ui: &mut Ui, open: bool) -> bool {
         "Opens the Hub on your home network and Tailscale. Devices there still need the secret.",
     );
     allow
+}
+
+/// The phone that has this Hub, instead of a way to pair it. Returns whether to pair another one.
+pub(super) fn phone_ui(ui: &mut Ui, network: Option<&str>, last: Option<&str>) -> bool {
+    let look = Look::of(ui);
+    let color = if last.is_some() {
+        look.muted
+    } else {
+        look.success
+    };
+    let mut another = false;
+    rows::node(ui, icons::PHONE, Some(color), |ui| {
+        let words = match last {
+            Some(age) => fill(ui, "Phone last seen {age}", &[("age", &age)]),
+            None => phrase(ui, "Phone connected").to_owned(),
+        };
+        ui.label(rows::heading(ui, words));
+        if let Some(network) = network {
+            note(ui, network);
+        }
+        another = ui
+            .add(rows::link(icons::QR_CODE, "Pair another phone"))
+            .clicked();
+    });
+    another
 }
 
 /// How the Hub is open on a network.
@@ -563,10 +602,8 @@ mod tests {
     #[test]
     fn the_code_shows_after_a_click_and_hides_again() {
         let mut pair = PairPhone::default();
-        let focus = std::cell::Cell::new(true);
         let show = |pair: &mut PairPhone, click: Option<&str>, reach: &Reach, secret: &str| {
             rows::clicked(click, |ui| {
-                ui.input_mut(|input| input.focused = focus.get());
                 ui.set_width(300.0);
                 let secret = || Some(Zeroizing::new(secret.to_owned()));
                 pair.code_ui(ui, reach, 260.0, secret);
@@ -583,12 +620,6 @@ mod tests {
         show(&mut pair, None, &other, "secret");
         let shown = pair.shown.as_mut().unwrap();
         assert!(shown.reach == other && shown.until == until);
-        focus.set(false);
-        show(&mut pair, None, &other, "secret");
-        assert!(pair.shown.is_none());
-        focus.set(true);
-        show(&mut pair, Some("Show code"), &other, "secret");
-        let shown = pair.shown.as_mut().unwrap();
         shown.until = Instant::now();
         show(&mut pair, None, &other, "secret");
         assert!(pair.shown.is_none());

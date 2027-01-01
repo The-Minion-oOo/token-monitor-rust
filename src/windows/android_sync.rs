@@ -12,12 +12,13 @@ use crate::hub::{self, Hub, HubSettings};
 use crate::hub_client::Endpoint;
 use crate::profile_json;
 use crate::secrets;
+use chrono::{DateTime, Utc};
 use eframe::egui::{self, Color32, RichText, Ui};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{mem, str};
@@ -64,6 +65,9 @@ struct SavedPairing {
     /// Stands for the router of the home network. Empty if the system didn't tell.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     router: String,
+    /// When a phone read this Hub last, in seconds since 1970. Zero if none did with this secret.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    phone: i64,
     /// Where a reverse proxy on this PC serves the Hub, or empty. The Hub itself then only
     /// listens on this PC, whatever `address` says.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -152,6 +156,10 @@ impl SavedPairing {
             .with_session_titles(self.accept_titles);
         Ok((settings.listen()?, settings))
     }
+}
+
+fn is_zero(time: &i64) -> bool {
+    *time == 0
 }
 
 fn invalid_settings() -> io::Error {
@@ -367,6 +375,7 @@ impl AndroidSync {
 
     /// Returns true when a waiting pairing starts sharing.
     pub fn poll(&mut self, ctx: &egui::Context, hub: &mut Option<Hub>) -> bool {
+        self.remember_phone(hub.as_ref());
         if let Some(waiting) = self.waiting
             && self.gate.answered(ctx, waiting != Waiting::Resume)
         {
@@ -404,6 +413,37 @@ impl AndroidSync {
             ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
         }
         hub.is_some()
+    }
+
+    /// Saves when a phone read the Hub last, and nothing else about it.
+    fn remember_phone(&mut self, hub: Option<&Hub>) {
+        let (Some(phone), Some(saved)) = (hub.and_then(Hub::phone), &mut self.saved) else {
+            return;
+        };
+        let at = phone.at.timestamp();
+        // While it is connected, now and then is enough.
+        let wait = if phone.connected && saved.phone != 0 {
+            10 * 60
+        } else {
+            1
+        };
+        if at - saved.phone >= wait {
+            saved.phone = at;
+            let _ = saved.save(&self.path);
+        }
+    }
+
+    /// The phone that has this Hub.
+    fn phone(&self, hub: &Hub) -> Option<hub::Phone> {
+        hub.phone().or_else(|| {
+            let at = self.saved.as_ref()?.phone;
+            Some(hub::Phone {
+                connected: false,
+                at: DateTime::from_timestamp(at, 0).filter(|_| at != 0)?,
+                called: None,
+                joined: 0,
+            })
+        })
     }
 
     fn profile(&self) -> &Path {
@@ -542,6 +582,19 @@ impl AndroidSync {
         }
     }
 
+    /// Reads the Hub as a phone does, until the app ends.
+    pub fn benchmark_phone(&self, hub: Option<&Hub>) {
+        let secret = self.saved.as_ref().and_then(|saved| saved.secret().ok());
+        let Some((hub, secret)) = hub.zip(secret) else {
+            return;
+        };
+        let at = *hub.more_addresses().first().unwrap_or(&hub.address);
+        std::thread::spawn(move || -> io::Result<u64> {
+            let mut stream = read_as_phone(at, &secret)?;
+            io::copy(&mut stream, &mut io::sink())
+        });
+    }
+
     /// Hosts on the address and port in the panel.
     fn save(&mut self, hub: &mut Option<Hub>) {
         if Gate::is_open() {
@@ -612,6 +665,7 @@ impl AndroidSync {
             share_projects: false,
             networks: self.networks && https.is_empty(),
             router,
+            phone: self.saved.as_ref().map_or(0, |saved| saved.phone),
             https,
         };
         next.choose(self.choices());
@@ -705,6 +759,7 @@ impl AndroidSync {
         let protected = secrets::protect(secret.as_bytes(), None)
             .map_err(|_| "Windows could not protect the pairing secret.")?;
         let previous = mem::replace(&mut saved.protected_secret, protected);
+        saved.phone = 0;
         if saved.save(&self.path).is_err() {
             saved.protected_secret = previous;
             return Err("Could not save the new secret. The existing pairing is still valid.");
@@ -713,6 +768,7 @@ impl AndroidSync {
             hub.replace_secret(&secret);
         }
         self.conceal();
+        self.pair.pair_another(None);
         Ok(())
     }
 
@@ -895,7 +951,23 @@ impl AndroidSync {
         let before = running.address;
         let https = self.shared_https().to_owned();
         let reach = self.reach(running);
-        if let Some(reach) = &reach {
+        // A phone can come or go at any time.
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        let phone = self.phone(running).filter(|_| reach.is_some());
+        let joined = phone.as_ref().map(|phone| phone.joined);
+        if let Some(phone) = phone.filter(|phone| !self.pair.another(phone.joined)) {
+            self.pair.close();
+            let network = phone.called.and_then(|called| match called {
+                IpAddr::V4(ip) if self.in_tailscale(ip) => Some("Tailscale"),
+                IpAddr::V4(ip) if ip != Ipv4Addr::LOCALHOST => Some("Home network"),
+                _ => None,
+            });
+            let age = desktop_locale::language(ui).age(phone.at, Utc::now());
+            let last = (!phone.connected).then_some(age.as_str());
+            if pair_phone::phone_ui(ui, network, last) {
+                self.pair.pair_another(joined);
+            }
+        } else if let Some(reach) = &reach {
             if self.pair.tabs_ui(ui) {
                 self.look_again(hub);
             }
@@ -927,6 +999,9 @@ impl AndroidSync {
                 ui.min_rect().right_bottom(),
             );
             self.pair.swipe(ui, block);
+            if joined.is_some() && ui.add(rows::link(icons::PHONE, "Back")).clicked() {
+                self.pair.pair_another(None);
+            }
         } else if https.is_empty() {
             self.pair.close();
             ui.label(rows::heading(ui, phrase(ui, "Pair phone")));
@@ -1212,6 +1287,16 @@ impl AndroidSync {
 
 const UNREADABLE_SECRET: &str = "Windows could not read this secret. Regenerate it to pair again.";
 
+/// Opens the stream of a Hub with the name of the Android app.
+fn read_as_phone(at: SocketAddr, secret: &str) -> io::Result<std::net::TcpStream> {
+    let mut stream = std::net::TcpStream::connect(at)?;
+    write!(
+        stream,
+        "GET /api/stats/stream HTTP/1.1\r\nHost: {at}\r\nUser-Agent: Token-Monitor-Android/0\r\nAuthorization: Bearer {secret}\r\n\r\n"
+    )?;
+    Ok(stream)
+}
+
 /// An address with a button to copy it.
 fn address_row(ui: &mut Ui, url: &str) {
     ui.horizontal(|ui| {
@@ -1398,6 +1483,7 @@ mod tests {
             share_projects: false,
             networks: false,
             router: String::new(),
+            phone: 0,
             https: String::new(),
         }
     }
@@ -1542,6 +1628,92 @@ mod tests {
 
     thread_local! {
         static NETWORKS: std::cell::RefCell<Vec<Network>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Other loopback addresses stand for the networks here too.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn the_page_shows_the_phone_that_has_the_hub() {
+        use crate::desktop_look::rows::{clicked, drawn};
+        use crate::usage::Snapshot;
+
+        let ctx = egui::Context::default();
+        let profile = profile();
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        sync.benchmark_networks();
+        sync.benchmark_host(free_port(), &mut hub);
+        sync.host_networks(false, &mut hub);
+        let publish = |hub: &Option<Hub>| {
+            let snapshot = Snapshot {
+                day: chrono::Local::now().date_naive(),
+                total: 0,
+                tools: std::collections::BTreeMap::new(),
+                sessions: Vec::new(),
+            };
+            let hub = hub.as_ref().unwrap();
+            hub.publish_and_wait(&snapshot, Utc::now(), false);
+        };
+        publish(&hub);
+        let secret = |sync: &AndroidSync| sync.saved.as_ref().unwrap().secret().unwrap();
+        let reads = |hub: &Option<Hub>, last, secret: &str| {
+            let port = hub.as_ref().unwrap().address.port();
+            let at = SocketAddr::from(([127, 0, 0, last], port));
+            let mut stream = read_as_phone(at, secret).unwrap();
+            let mut start = [0; 12];
+            stream.read_exact(&mut start).unwrap();
+            (stream, start)
+        };
+        let shown = |sync: &mut AndroidSync, hub: &mut Option<Hub>| {
+            drawn(|ui| {
+                sync.ui(ui, hub);
+            })
+        };
+        let click = |name: &str, sync: &mut AndroidSync, hub: &mut Option<Hub>| {
+            clicked(Some(name), |ui| {
+                sync.ui(ui, hub);
+            });
+        };
+
+        // Only the right secret makes a phone.
+        let (_, refused) = reads(&hub, 3, "wrong");
+        assert_eq!(&refused, b"HTTP/1.1 401");
+        assert!(shown(&mut sync, &mut hub)["QR code"]);
+        let (stream, accepted) = reads(&hub, 3, &secret(&sync));
+        assert_eq!(&accepted, b"HTTP/1.1 200");
+        let labels = shown(&mut sync, &mut hub);
+        assert!(labels["Phone connected"] && !labels.contains_key("QR code"));
+        let phone = hub.as_ref().unwrap().phone().unwrap();
+        assert_eq!(phone.called, Some(Ipv4Addr::new(127, 0, 0, 3).into()));
+        assert!(phone.connected && phone.joined == 1);
+
+        click("Pair another phone", &mut sync, &mut hub);
+        assert!(shown(&mut sync, &mut hub)["QR code"]);
+        click("Back", &mut sync, &mut hub);
+        assert!(shown(&mut sync, &mut hub)["Phone connected"]);
+
+        // The time stays for the next start, and nothing about the phone itself.
+        assert!(!sync.poll(&ctx, &mut hub));
+        drop(stream);
+        while hub.as_ref().unwrap().phone().unwrap().connected {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(shown(&mut sync, &mut hub)["Phone last seen just now"]);
+        drop((sync, hub));
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        sync.benchmark_networks();
+        sync.follow_networks(&mut hub);
+        assert!(shown(&mut sync, &mut hub)["Phone last seen just now"]);
+
+        // A new secret ends every pairing, also of a phone that is reading.
+        publish(&hub);
+        let (_stream, accepted) = reads(&hub, 2, &secret(&sync));
+        assert_eq!(&accepted, b"HTTP/1.1 200");
+        assert!(shown(&mut sync, &mut hub)["Phone connected"]);
+        sync.rotate(hub.as_ref()).unwrap();
+        assert!(hub.as_ref().unwrap().phone().is_none() && !sync.poll(&ctx, &mut hub));
+        assert!(shown(&mut sync, &mut hub)["QR code"]);
+        let saved = fs::read_to_string(profile.0.join("android-sync.json")).unwrap();
+        assert!(!saved.contains("\"phone\""));
     }
 
     /// Other loopback addresses stand for the networks. A Mac only has the first.

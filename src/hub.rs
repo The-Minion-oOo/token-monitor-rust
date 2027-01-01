@@ -40,6 +40,8 @@ pub(crate) mod history;
 mod identity;
 pub(crate) mod limits;
 mod listener;
+#[cfg(desktop)]
+mod phones;
 pub(crate) mod project_pages;
 pub(crate) mod projects;
 mod refusals;
@@ -53,6 +55,8 @@ mod uploads;
 pub(crate) use device_report::DeviceReport;
 #[cfg(desktop)]
 pub(crate) use devices::{AggregatePeriod, DeviceAccounting, DeviceSummary, DeviceTool};
+#[cfg(desktop)]
+pub(crate) use phones::Phone;
 
 pub const DEFAULT_BIND: &str = "127.0.0.1:17324";
 pub const SECRET_ENV: &str = "TOKEN_MONITOR_RUST_HUB_SECRET";
@@ -447,6 +451,8 @@ struct ServerState {
     uploads: Arc<Mutex<uploads::Uploads>>,
     upload_slots: Arc<Semaphore>,
     systems: system::Readings,
+    #[cfg(desktop)]
+    phones: phones::Phones,
 }
 
 impl ServerState {
@@ -575,6 +581,8 @@ impl Server {
             uploads: Arc::new(Mutex::new(uploads)),
             upload_slots: uploads::slots(),
             systems: system::Readings::default(),
+            #[cfg(desktop)]
+            phones: phones::Phones::default(),
         };
         Ok(Self {
             listener,
@@ -680,6 +688,7 @@ pub struct Hub {
     addresses: mpsc::UnboundedSender<listener::Change>,
     changes: mpsc::UnboundedSender<Change>,
     latest: watch::Sender<LatestSnapshot>,
+    phones: phones::Phones,
     #[cfg(test)]
     uploads: Arc<Mutex<uploads::Uploads>>,
     shutdown: Option<oneshot::Sender<()>>,
@@ -706,6 +715,7 @@ impl Hub {
         let address = server.address()?;
         let addresses = server.addresses.clone();
         let latest = server.state.latest.clone();
+        let phones = server.state.phones.clone();
         #[cfg(test)]
         let uploads = Arc::clone(&server.state.uploads);
         let (shutdown, stopping) = oneshot::channel();
@@ -730,6 +740,7 @@ impl Hub {
             addresses,
             changes,
             latest,
+            phones,
             #[cfg(test)]
             uploads,
             shutdown: Some(shutdown),
@@ -742,6 +753,11 @@ impl Hub {
     /// The addresses this Hub is open on besides [`Self::address`].
     pub(crate) fn more_addresses(&self) -> &[SocketAddr] {
         &self.more
+    }
+
+    /// The phone that read this Hub last, since it started or its secret changed.
+    pub(crate) fn phone(&self) -> Option<Phone> {
+        self.phones.latest()
     }
 
     /// Serves the same on another address too, until it is closed or the Hub stops.
@@ -864,6 +880,7 @@ impl Hub {
             latest.secret = secret;
             latest.removals.0 += 1;
         });
+        self.phones.forget();
         self.queue(|state| {
             state.change(|latest, _| {
                 latest.removals.1 += 1;
@@ -1012,7 +1029,7 @@ impl Drop for Hub {
 }
 
 fn routes(state: ServerState) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route("/api/health", get(health))
         .route("/api/ingest", post(uploads::full))
         .route("/api/ingest/delta", post(uploads::delta))
@@ -1046,8 +1063,13 @@ fn routes(state: ServerState) -> Router {
         .layer(axum::middleware::from_fn_with_state(
             Arc::default(),
             refusals::slow,
-        ))
-        .with_state(state)
+        ));
+    #[cfg(desktop)]
+    let routes = routes.layer(axum::middleware::from_fn_with_state(
+        state.phones.clone(),
+        phones::notice,
+    ));
+    routes.with_state(state)
 }
 
 fn authorized(headers: &HeaderMap, secret: &[u8]) -> bool {
@@ -1291,6 +1313,8 @@ mod standalone_tests {
             uploads,
             upload_slots: Arc::new(Semaphore::new(1)),
             systems: system::Readings::default(),
+            #[cfg(desktop)]
+            phones: phones::Phones::default(),
         };
         tokio::select! {
             _ = update_staleness(state) => {},
@@ -1454,7 +1478,7 @@ mod tests {
         for (standalone, deployment) in [(false, "desktop"), (true, "standalone")] {
             let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
             let server = Server::open(settings, standalone).unwrap();
-            let called = ConnectInfo(listener::LocalAddress(None));
+            let called = ConnectInfo(listener::LocalAddress(None, None));
             let reply = health(State(server.state), called, Uri::from_static("/api/health")).await;
             assert_eq!(reply.status(), StatusCode::OK);
             let body = axum::body::to_bytes(reply.into_body(), 8192).await.unwrap();

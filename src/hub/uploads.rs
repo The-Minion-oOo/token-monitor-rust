@@ -873,6 +873,8 @@ mod tests {
                 uploads: Arc::new(Mutex::new(Uploads::default())),
                 upload_slots: slots(),
                 systems: Default::default(),
+                #[cfg(desktop)]
+                phones: Default::default(),
             },
         )
     }

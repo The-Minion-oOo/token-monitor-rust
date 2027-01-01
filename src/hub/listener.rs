@@ -22,6 +22,7 @@ const FIRST_BYTE_WAIT: Duration = Duration::from_secs(10);
 const PROGRESS_WAIT: Duration = Duration::from_secs(75);
 
 /// Opens or closes another address of a running Hub.
+#[cfg_attr(not(desktop), expect(dead_code))]
 pub(super) enum Change {
     Open(std::net::TcpListener),
     Close(SocketAddr),
@@ -128,13 +129,15 @@ impl Listener for Bounded {
     }
 }
 
-/// The address of this Hub that a client called.
+/// The address of this Hub that a client called, and the one of the client.
 #[derive(Clone)]
-pub(super) struct LocalAddress(pub(super) Option<SocketAddr>);
+#[cfg_attr(not(desktop), expect(dead_code))]
+pub(super) struct LocalAddress(pub(super) Option<SocketAddr>, pub(super) Option<SocketAddr>);
 
 impl Connected<IncomingStream<'_, Bounded>> for LocalAddress {
     fn connect_info(stream: IncomingStream<'_, Bounded>) -> Self {
-        Self(stream.io().socket.local_addr().ok())
+        let socket = &stream.io().socket;
+        Self(socket.local_addr().ok(), socket.peer_addr().ok())
     }
 }
 

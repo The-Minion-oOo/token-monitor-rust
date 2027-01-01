@@ -222,6 +222,7 @@ enum Action {
     CollectionChange(collection_settings::Change),
     SyncMethod(sync_settings::Method, Option<u16>),
     Pairing(Option<bool>),
+    Phone,
     SupportReport,
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
@@ -680,6 +681,7 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 "sync-networks" => Action::Pairing(None),
                 "sync-pair-code" => Action::Pairing(Some(false)),
                 "sync-pair-manual" => Action::Pairing(Some(true)),
+                "sync-phone" => Action::Phone,
                 // Hosts on this PC only, so a test can't open a network port.
                 line if line.starts_with("sync-host ") => {
                     let Ok(port) = line["sync-host ".len()..].parse() else {
@@ -5928,6 +5930,11 @@ impl eframe::App for TrayApp {
                 Action::Pairing(manual) => {
                     if let Some(sync) = &mut self.android_sync {
                         sync.benchmark_pairing(manual, &mut self.hub);
+                    }
+                }
+                Action::Phone => {
+                    if let Some(sync) = &self.android_sync {
+                        sync.benchmark_phone(self.hub.as_ref());
                     }
                 }
                 Action::TrayDisplay(layout) => {

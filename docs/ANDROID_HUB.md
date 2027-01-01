@@ -14,6 +14,8 @@ The Windows app can share its usage totals and limits with the existing Token Mo
 
 The code is JSON with `type`, `version`, `url` and `secret`, as in [my proposal for Token Monitor](https://github.com/Javis603/token-monitor/pull/1596). When the Hub is open on both networks, `url` has the Tailscale address and `homeUrl` the one at home. An app that doesn't know `homeUrl` uses only `url`, so the phone then needs Tailscale at home too. [Scanning in the Android app](https://github.com/The-Minion-oOo/token-monitor-android/issues/207)
 
+Once the Android app reads the Hub with the right secret, **Phone connected** takes the place of the code, with the network it uses. Later the page shows when a phone was last seen. **Pair another phone** brings the code back. The Hub recognizes the app by the name that it sends with each request. The app saves only the time, to within about ten minutes while the phone is connected, and no address or name of the phone. With several phones, the page shows the one that connected last. After a crash of the phone or a lost network, it can take about a minute until the page notices.
+
 ### Home network and Tailscale together
 
 The Hub listens on this PC, on the address in the home network and on the Tailscale address, and on no other. The page shows for each network whether the Hub is open there. If one is missing, the other goes on, and the missing one opens once it is back. The app looks every 10 seconds while one is missing or the page is open, and every 30 seconds otherwise.
