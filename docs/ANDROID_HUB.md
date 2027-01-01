@@ -16,11 +16,13 @@ The code is JSON with `type`, `version`, `url` and `secret`, as in [my proposal 
 
 Once the Android app reads the Hub with the right secret, **Phone connected** takes the place of the code, with the network it uses. Later the page shows when a phone was last seen. **Pair another phone** brings the code back. The Hub recognizes the app by the name that it sends with each request. The app saves only the time, to within about ten minutes while the phone is connected, and no address or name of the phone. An app version that labels itself with a random number, made for each Hub, counts as one phone in both networks, and the page then shows how many phones are connected. The label gives no access, and the Hub keeps it only in memory. All phones with an older app count as one. After a crash of the phone or a lost network, it can take about a minute until the page notices.
 
+![The Hub page with a code for the phone, the same page once a phone is connected, and the form of another computer with two URLs. All data is made up](assets/hub-phone.png)
+
 ### Home network and Tailscale together
 
-The Hub listens on this PC, on the address in the home network and on the Tailscale address, and on no other. The page shows for each network whether the Hub is open there. If one is missing, the other goes on, and the missing one opens once it is back. The app looks every 10 seconds while one is missing or the page is open, and every 30 seconds otherwise.
+The Hub listens on this PC, on the address in the home network and on the Tailscale address, and on no other. The page shows for each network whether the Hub is open there. If one is missing, the other goes on, and the missing one opens once it is back. The app looks every 30 seconds, and every 10 seconds while the page is open. Some mobile networks use addresses from the same range as Tailscale. The Hub opens there only on the address of Tailscale itself.
 
-When the router gives this computer another address, the Hub follows on Windows and Linux. It recognizes the home network by the hardware address of its router, of which it saves a hash. In any other network, such as a café, it stays closed until I choose **Use this network**. If the system didn't know the router when I allowed the phone, and always on macOS, the Hub stays with the address it had and doesn't follow.
+When the router gives this computer another address, the Hub follows on Windows and Linux. It recognizes the home network by the hardware address of its router, of which it saves a hash. In any other network, such as a café, it stays closed until I choose **Use this network**. If the system didn't know the router when I allowed the phone, and always on macOS, the Hub stays with the address it had and doesn't follow. It then can't tell two networks apart, so it also opens in another one that gives this computer the same address.
 
 A Hub that was set up in an earlier version keeps its one address. **Use home network and Tailscale** opens it on both. Under **Advanced → Address** I can also choose one address or only this PC. An earlier version of the app opens such a Hub only on the home address.
 

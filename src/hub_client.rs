@@ -644,7 +644,10 @@ async fn connect(
         // A new stream starts with all the numbers, and the last ones stay until then.
         let failure = tokio::select! {
             failure = stream => failure,
-            () = refresh.notified() => continue,
+            () = refresh.notified() => {
+                settings.choose(None);
+                continue;
+            }
         };
         settings.choose(None);
         if failure.is_none() {
@@ -715,6 +718,9 @@ async fn read_stream(
         let Ok(Some(chunk)) = chunk else {
             return Some(Failure::Dropped);
         };
+        if !endpoint.heard() {
+            return Some(Failure::Dropped);
+        }
         if events
             .push(&chunk, |snapshot| {
                 ready = true;

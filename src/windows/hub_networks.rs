@@ -18,6 +18,13 @@ pub(super) struct Network {
     pub(super) router: Option<String>,
 }
 
+impl Network {
+    fn can_be_home(&self) -> bool {
+        !self.tailscale && !is_tailscale(self.address)
+    }
+}
+
+/// Whether an address is from the range of Tailscale. Some mobile networks use it too.
 pub(super) fn is_tailscale(address: Ipv4Addr) -> bool {
     let [first, second, ..] = address.octets();
     first == 100 && (64..128).contains(&second)
@@ -26,13 +33,14 @@ pub(super) fn is_tailscale(address: Ipv4Addr) -> bool {
 /// The networks this computer is in now, Tailscale first.
 pub(super) fn current() -> Vec<Network> {
     let routers = system::routers().unwrap_or_default();
+    let tailscale = system::tailscale().unwrap_or_default();
     let mut addresses = system::addresses().unwrap_or_default();
     addresses.retain(|address| !address.is_loopback() && hub::allowed_bind(*address));
     addresses.sort_unstable_by_key(|address| (!is_tailscale(*address), *address));
     addresses.dedup();
     let network = |address| Network {
         address,
-        tailscale: is_tailscale(address),
+        tailscale: is_tailscale(address) && tailscale.contains(&address),
         router: routers
             .iter()
             .find(|(at, _)| *at == address)
@@ -52,7 +60,7 @@ fn mark(router: &[u8; 6]) -> String {
 /// The network to offer as the one at home. `last` comes first, then one with a router, because
 /// virtual machines have networks of their own without one.
 pub(super) fn offered(networks: &[Network], last: Option<Ipv4Addr>) -> Option<&Network> {
-    let home = || networks.iter().filter(|network| !network.tailscale);
+    let home = || networks.iter().filter(|network| network.can_be_home());
     home()
         .find(|network| Some(network.address) == last)
         .or_else(|| home().find(|network| network.router.is_some()))
@@ -68,7 +76,7 @@ pub(super) fn home(
     open: impl Fn(Ipv4Addr) -> bool,
 ) -> Option<Ipv4Addr> {
     let ours = |network: &&Network| match &network.router {
-        _ if network.tailscale => false,
+        _ if !network.can_be_home() => false,
         // Without a known router, only the chosen address itself counts.
         _ if router.is_empty() => network.address == address,
         Some(known) => known == router,
@@ -130,6 +138,14 @@ mod tests {
         assert_eq!(home(&[tail()], tail().address, "", |_| true), None);
         assert_eq!(tailscale(&moved), Some(tail().address));
         assert_eq!(tailscale(&both), None);
+        // A mobile network can give out an address from the same range.
+        let mobile = Network {
+            tailscale: false,
+            ..tail()
+        };
+        assert_eq!(tailscale(std::slice::from_ref(&mobile)), None);
+        assert_eq!(home(&[mobile.clone()], mobile.address, "", |_| true), None);
+        assert_eq!(offered(&[mobile], None), None);
     }
 
     #[test]
@@ -148,6 +164,7 @@ mod tests {
         for network in current() {
             assert!(own.contains(&network.address) && hub::allowed_bind(network.address));
             assert!(network.router.is_none_or(|router| router.len() == 32));
+            assert!(!network.tailscale || is_tailscale(network.address));
         }
         assert!(system::routers().is_ok());
         assert_ne!(mark(&[1; 6]), mark(&[2; 6]));

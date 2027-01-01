@@ -17,6 +17,8 @@ use tokio_stream::StreamExt;
 const APP: &str = "Token-Monitor-Android/";
 /// A random label that the app made for this Hub. Apps before it send none. It gives no access.
 const LABEL: &str = "x-token-monitor-phone";
+/// A new phone past this many is no longer told from the others.
+const KNOWN: usize = 256;
 /// A phone asks for a few things before it opens its stream, and again when it opens a new one.
 const STAYS: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 10 });
 
@@ -142,7 +144,9 @@ pub(super) async fn notice(
     }
     let called = address.0.map(|address| address.ip());
     seen.last = Some((Instant::now(), Utc::now(), called));
-    seen.known.insert(who);
+    if seen.known.len() < KNOWN {
+        seen.known.insert(who);
+    }
     if !streams {
         return response;
     }

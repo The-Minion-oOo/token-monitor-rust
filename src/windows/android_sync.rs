@@ -28,9 +28,8 @@ const SETTINGS_VERSION: u8 = 1;
 const DEFAULT_PORT: u16 = 17324;
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
 const RETRY_START: Duration = Duration::from_secs(5);
-/// How often a Hub that is open on networks looks at them: when one is missing, and when all are
-/// there.
-const LOOK_AGAIN: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(30)];
+/// How often a Hub that is open on networks looks at them while the panel is closed.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// How long a list of addresses counts while the panel is open.
 const LIST_AGAIN: Duration = Duration::from_secs(10);
 const RETRY_MAX: Duration = Duration::from_secs(60);
@@ -391,12 +390,10 @@ impl AndroidSync {
             return hub.is_some() != before;
         }
         if hub.is_some() && self.uses_networks() {
-            let due = self.listed + self.wait(hub.as_ref());
-            if Instant::now() >= due {
+            if self.listed.elapsed() >= LOOK_AGAIN {
                 self.follow_networks(hub);
             }
-            let due = self.listed + self.wait(hub.as_ref());
-            ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
+            ctx.request_repaint_after(LOOK_AGAIN.saturating_sub(self.listed.elapsed()));
         }
         let Some((due, wait)) = self.retry else {
             return false;
@@ -460,11 +457,6 @@ impl AndroidSync {
     fn uses_networks(&self) -> bool {
         let saved = self.saved.as_ref();
         saved.is_some_and(|saved| saved.networks && saved.https.is_empty())
-    }
-
-    fn wait(&self, hub: Option<&Hub>) -> Duration {
-        let open = hub.map_or(0, |hub| hub.more_addresses().len());
-        LOOK_AGAIN[usize::from(open == 2)]
     }
 
     /// Lists the networks for the page. The Hub follows what the page shows.
@@ -671,8 +663,10 @@ impl AndroidSync {
         };
         next.choose(self.choices());
         let bind = next.bind().into();
+        // Phones that are connected would stay, so a Hub that leaves the networks starts anew.
+        let leaves = |hub: &Hub| !next.networks && !hub.more_addresses().is_empty();
         // Only what devices are told changes, so the running Hub keeps its socket.
-        if hub.as_ref().is_some_and(|hub| hub.address == bind) {
+        if (hub.as_ref()).is_some_and(|hub| hub.address == bind && !leaves(hub)) {
             next.save(&self.path)
                 .map_err(|_| "Could not save the Hub settings. Try again.")?;
             self.saved = Some(next);
@@ -682,10 +676,10 @@ impl AndroidSync {
             return Ok(());
         }
         let running = hub.is_some();
-        // The Hub itself can have the address already, as one of its networks.
+        // The Hub itself can have the address already.
         if hub
             .as_ref()
-            .is_some_and(|hub| hub.more_addresses().contains(&bind))
+            .is_some_and(|hub| hub.address == bind || hub.more_addresses().contains(&bind))
         {
             *hub = None;
         }
@@ -1743,6 +1737,24 @@ mod tests {
         assert!(shown(&mut sync, &mut hub)["QR code"]);
         let saved = fs::read_to_string(profile.0.join("android-sync.json")).unwrap();
         assert!(!saved.contains("\"phone\""));
+
+        // A phone that is reading doesn't stay when only this PC may.
+        let (mut stream, accepted) = reads(&hub, 3, &secret(&sync));
+        assert_eq!(&accepted, b"HTTP/1.1 200");
+        sync.host(&mut hub);
+        assert!(hub.as_ref().unwrap().more_addresses().is_empty());
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        // Windows can report the end as a reset.
+        let ended = stream.read_to_end(&mut Vec::new());
+        let waited = |error: &io::Error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            )
+        };
+        assert!(!ended.as_ref().is_err_and(waited), "{ended:?}");
     }
 
     /// Other loopback addresses stand for the networks. A Mac only has the first.
@@ -1777,7 +1789,7 @@ mod tests {
             more
         };
         let look = |sync: &mut AndroidSync, hub: &mut Option<Hub>| {
-            sync.listed = Instant::now().checked_sub(LOOK_AGAIN[1]).unwrap();
+            sync.listed = Instant::now().checked_sub(LOOK_AGAIN).unwrap();
             assert!(!sync.poll(&ctx, hub));
         };
         let click = |name: &str, sync: &mut AndroidSync, hub: &mut Option<Hub>| {
@@ -1856,7 +1868,7 @@ mod tests {
         // The Hub goes on without any network, and opens what comes back.
         join(Vec::new());
         look(&mut sync, &mut hub);
-        assert!(more(&hub).is_empty() && answers(1) && sync.wait(hub.as_ref()) == LOOK_AGAIN[0]);
+        assert!(more(&hub).is_empty() && answers(1));
         join(vec![tailscale(), network(2, Some("café"))]);
         look(&mut sync, &mut hub);
         assert_eq!(more(&hub), [at(2), at(3)]);

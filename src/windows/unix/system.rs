@@ -132,21 +132,43 @@ pub(super) fn routers() -> io::Result<Vec<(Ipv4Addr, [u8; 6])>> {
     Ok(addresses()?.into_iter().filter_map(with_router).collect())
 }
 
-fn router(routes: &str, neighbors: &str, address: Ipv4Addr) -> Option<[u8; 6]> {
-    // Interface, destination, gateway and, further on, the mask. Numbers have the byte order of
-    // this computer.
-    let routes = || {
-        routes.lines().skip(1).filter_map(|line| {
-            let fields: Vec<_> = line.split_whitespace().collect();
-            let number = |at: usize| u32::from_str_radix(fields.get(at)?, 16).ok();
-            Some((fields[0], number(1)?, number(2)?, number(7)?))
-        })
-    };
+/// Interface, destination, gateway and mask. Numbers have the byte order of this computer.
+fn routes(table: &str) -> impl Iterator<Item = (&str, u32, u32, u32)> {
+    table.lines().skip(1).filter_map(|line| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let number = |at: usize| u32::from_str_radix(fields.get(at)?, 16).ok();
+        Some((fields[0], number(1)?, number(2)?, number(7)?))
+    })
+}
+
+/// The interface with the network that an address is in.
+fn interface(table: &str, address: Ipv4Addr) -> Option<&str> {
     let own = u32::from_ne_bytes(address.octets());
-    let (interface, ..) = routes().find(|(_, network, gateway, mask)| {
-        *gateway == 0 && *mask != 0 && own & mask == *network
-    })?;
-    let (_, _, gateway, _) = routes()
+    let mut routes = routes(table);
+    let found = routes
+        .find(|(_, network, gateway, mask)| *gateway == 0 && *mask != 0 && own & mask == *network);
+    found.map(|(interface, ..)| interface)
+}
+
+/// The addresses that can be from Tailscale. Its interface has no network in the main table, and
+/// any other one with an address from the same range does.
+pub(super) fn tailscale() -> io::Result<Vec<Ipv4Addr>> {
+    let interfaces = fs::read_to_string("/proc/net/dev")?;
+    let mut names = interfaces.lines().map(str::trim_start);
+    if !names.any(|name| name.starts_with("tailscale")) {
+        return Ok(Vec::new());
+    }
+    let table = fs::read_to_string("/proc/net/route")?;
+    let mut found = addresses()?;
+    found.retain(|address| {
+        interface(&table, *address).is_none_or(|name| name.starts_with("tailscale"))
+    });
+    Ok(found)
+}
+
+fn router(table: &str, neighbors: &str, address: Ipv4Addr) -> Option<[u8; 6]> {
+    let interface = interface(table, address)?;
+    let (_, _, gateway, _) = routes(table)
         .find(|(name, network, gateway, _)| *name == interface && *network == 0 && *gateway != 0)?;
     let gateway = Ipv4Addr::from(gateway.to_ne_bytes()).to_string();
     let line = neighbors.lines().skip(1).find(|line| {
@@ -211,6 +233,8 @@ mod tests {
             None
         );
         assert_eq!(router("", "", home), None);
+        assert_eq!(interface(routes, home), Some("wlan0"));
+        assert_eq!(interface(routes, Ipv4Addr::new(100, 64, 0, 1)), None);
     }
 
     #[test]

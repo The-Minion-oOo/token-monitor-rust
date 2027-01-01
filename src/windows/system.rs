@@ -281,13 +281,7 @@ pub(super) fn routers() -> io::Result<Vec<(Ipv4Addr, [u8; 6])>> {
         }
     };
     let mut found = Vec::new();
-    let mut next = adapters.as_ptr().cast::<IP_ADAPTER_INFO>();
-    if adapters.is_empty() {
-        next = null();
-    }
-    // The entries point at each other inside `adapters`.
-    while let Some(adapter) = unsafe { next.as_ref() } {
-        next = adapter.Next;
+    for adapter in adapters_in(&adapters) {
         let router = addresses_in(&adapter.GatewayList).find_map(|gateway| {
             let row = rows.iter().find(|row| {
                 row.dwIndex == adapter.Index
@@ -302,6 +296,24 @@ pub(super) fn routers() -> io::Result<Vec<(Ipv4Addr, [u8; 6])>> {
         }
     }
     Ok(found)
+}
+
+/// The addresses of the adapter that Tailscale makes.
+pub(super) fn tailscale() -> io::Result<Vec<Ipv4Addr>> {
+    let adapters = table(|bytes, size| unsafe { GetAdaptersInfo(bytes.cast(), size) })?;
+    let found = adapters_in(&adapters).filter(|adapter| {
+        let name = adapter.Description.map(|letter| letter as u8);
+        name.starts_with(b"Tailscale")
+    });
+    let found = found.flat_map(|adapter| addresses_in(&adapter.IpAddressList));
+    Ok(found.collect())
+}
+
+/// The entries of the list point at each other inside `table`.
+fn adapters_in(table: &[u64]) -> impl Iterator<Item = &IP_ADAPTER_INFO> {
+    let first = (!table.is_empty()).then(|| table.as_ptr().cast::<IP_ADAPTER_INFO>());
+    let first = first.and_then(|first| unsafe { first.as_ref() });
+    std::iter::successors(first, |adapter| unsafe { adapter.Next.as_ref() })
 }
 
 /// The addresses of a list in an adapter, without the 0.0.0.0 that stands for none.

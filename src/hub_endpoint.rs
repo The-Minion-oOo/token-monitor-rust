@@ -2,12 +2,12 @@ use crate::hub_wire::UploadLimit;
 use reqwest::{Url, header::HeaderValue};
 use serde::de::DeserializeOwned;
 #[cfg(desktop)]
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::net::{Ipv4Addr, Ipv6Addr};
 #[cfg(desktop)]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 #[cfg(desktop)]
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, SystemTime};
 
 #[derive(Clone)]
 pub(crate) struct Endpoint {
@@ -22,23 +22,63 @@ pub(crate) struct Endpoint {
 #[cfg(desktop)]
 struct Second {
     stream: Url,
-    chosen: AtomicU8,
+    chosen: Mutex<Option<Chosen>>,
+}
+
+#[cfg(desktop)]
+struct Chosen {
+    index: usize,
+    /// When the Hub was heard there last. This clock also runs while the computer sleeps.
+    heard: SystemTime,
+    /// The address of this computer that leads there.
+    from: Option<IpAddr>,
+}
+
+/// A connected Hub is heard every 30 seconds.
+#[cfg(desktop)]
+const SILENT: Duration = Duration::from_secs(40);
+
+/// Which address of this computer leads to another one. Nothing is sent for it.
+#[cfg(desktop)]
+fn leads_to(address: &Url) -> Option<IpAddr> {
+    let to = Endpoint::socket_of(address)?;
+    let any: IpAddr = match to {
+        SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    let socket = UdpSocket::bind((any, 0)).ok()?;
+    socket.connect(to).ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
+#[cfg(desktop)]
+impl Second {
+    fn chosen(&self) -> MutexGuard<'_, Option<Chosen>> {
+        self.chosen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Endpoint {
     pub(crate) fn resource(&self, parts: &[&str]) -> Url {
         #[cfg(desktop)]
         if let Some(second) = &self.second {
-            return match second.chosen.load(Ordering::Relaxed) {
-                0 => Self::resource_at(&self.stream, parts),
-                1 => Self::resource_at(&second.stream, parts),
-                // Nothing may go out before an address has proven itself. Port 0 can't be reached.
-                _ => {
-                    let mut nowhere = self.stream.clone();
-                    let _ = nowhere.set_port(Some(0));
-                    Self::resource_at(&nowhere, parts)
+            let first = (self.trusts_first()).then(|| Self::resource_at(&self.stream, parts));
+            let chosen = match &*second.chosen() {
+                Some(chosen) => {
+                    let address = [&self.stream, &second.stream][chosen.index];
+                    let recent = chosen.heard.elapsed().is_ok_and(|silent| silent < SILENT);
+                    let proven = recent && chosen.from == leads_to(address);
+                    (proven || chosen.index == 0 && self.trusts_first())
+                        .then(|| Self::resource_at(address, parts))
                 }
+                None => first,
             };
+            // Nothing may go out before an address has proven itself. Port 0 can't be reached.
+            return chosen.unwrap_or_else(|| {
+                let mut nowhere = self.stream.clone();
+                let _ = nowhere.set_port(Some(0));
+                Self::resource_at(&nowhere, parts)
+            });
         }
         Self::resource_at(&self.stream, parts)
     }
@@ -85,9 +125,8 @@ impl Endpoint {
         }
         self.second = Some(Arc::new(Second {
             stream: second.stream,
-            chosen: AtomicU8::new(0),
+            chosen: Mutex::default(),
         }));
-        self.choose(None);
         Ok(self)
     }
 
@@ -102,22 +141,52 @@ impl Endpoint {
         Self::socket_of(address).is_some_and(|address| network(address.ip()) == "lan")
     }
 
-    /// Takes one of two addresses into use. Without a choice, only a first address away from home
-    /// stays in use, as for a Hub with one address.
+    /// Whether the first address needs no proof, as for a Hub with one address.
     #[cfg(desktop)]
-    pub(crate) fn choose(&self, index: Option<u8>) {
-        if let Some(second) = &self.second {
-            let without = if self.is_home(&self.stream) { 2 } else { 0 };
-            let index = index.unwrap_or(without);
-            second.chosen.store(index, Ordering::Relaxed);
+    pub(crate) fn trusts_first(&self) -> bool {
+        !self.is_home(&self.stream)
+    }
+
+    /// Takes one of two addresses into use, or none. A first address away from home stays in use.
+    #[cfg(desktop)]
+    pub(crate) fn choose(&self, index: Option<usize>) {
+        if let (Some(second), Some(both)) = (&self.second, self.both()) {
+            *second.chosen() = index.map(|index| Chosen {
+                index,
+                heard: SystemTime::now(),
+                from: leads_to(both[index]),
+            });
         }
+    }
+
+    /// The connection to the address in use got something. Returns false once this computer
+    /// reaches that address in another way, because the Hub has to prove itself again then.
+    #[cfg(desktop)]
+    pub(crate) fn heard(&self) -> bool {
+        let (Some(second), Some(both)) = (&self.second, self.both()) else {
+            return true;
+        };
+        let mut chosen = second.chosen();
+        let Some(chosen) = chosen.as_mut() else {
+            return false;
+        };
+        chosen.heard = SystemTime::now();
+        chosen.from == leads_to(both[chosen.index])
+    }
+
+    #[cfg(all(test, desktop))]
+    pub(crate) fn change_chosen(&self, heard: SystemTime, from: Option<IpAddr>) {
+        let second = self.second.as_ref().unwrap();
+        let mut chosen = second.chosen();
+        let chosen = chosen.as_mut().unwrap();
+        (chosen.heard, chosen.from) = (heard, from);
     }
 
     /// The network in use, for a Hub with two addresses.
     #[cfg(desktop)]
     pub(crate) fn network_in_use(&self) -> Option<&'static str> {
-        let index = self.second.as_ref()?.chosen.load(Ordering::Relaxed);
-        let address = self.both()?.into_iter().nth(index.into())?;
+        let index = self.second.as_ref()?.chosen().as_ref()?.index;
+        let address = self.both()?[index];
         match Self::socket_of(address)?.ip() {
             _ if self.is_home(address) => Some("Home network"),
             IpAddr::V4(ip) if !ip.is_loopback() => Some("Tailscale"),

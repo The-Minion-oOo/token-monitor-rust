@@ -14,14 +14,14 @@ use std::time::Duration;
 /// at home, and to any second one, only after the Hub there has proven that it knows it.
 pub(super) async fn find(client: &Client, endpoint: &Endpoint) -> Option<Failure> {
     let [first, second] = endpoint.both()?;
-    let trusted = !endpoint.is_home(first);
-    let [first, second] = [(first, trusted), (second, false)].map(async |(address, trusted)| {
-        match probe(client, endpoint, address).await {
-            Ok(proven) if proven || trusted => Ok(()),
-            Ok(_) => Err(Failure::Unproven),
-            Err(failure) => Err(failure),
-        }
-    });
+    let [first, second] =
+        [(first, endpoint.trusts_first()), (second, false)].map(async |(address, trusted)| {
+            match probe(client, endpoint, address).await {
+                Ok(proven) if proven || trusted => Ok(()),
+                Ok(_) => Err(Failure::Unproven),
+                Err(failure) => Err(failure),
+            }
+        });
     tokio::pin!(first, second);
     let (index, other) = tokio::select! {
         result = &mut first => match result {
@@ -142,6 +142,21 @@ mod tests {
         let copy = endpoint.clone();
         endpoint.choose(None);
         assert_eq!(copy.resource(&["stats"]).host_str(), Some("127.0.0.1"));
+        // So does silence, and another way to the same address, as in another network.
+        let now = std::time::SystemTime::now();
+        let this = Some([127, 0, 0, 1].into());
+        for (ago, from, allowed) in [(0, this, true), (41, this, false), (0, None, false)] {
+            endpoint.choose(Some(1));
+            let real = endpoint.heard();
+            assert!(real);
+            endpoint.change_chosen(now - Duration::from_secs(ago), from);
+            assert_eq!(
+                copy.resource(&["stats"]).port() != Some(0),
+                allowed,
+                "{ago}"
+            );
+            assert_eq!(endpoint.heard(), from == this);
+        }
         assert_eq!(
             found(&both(
                 closed(),
