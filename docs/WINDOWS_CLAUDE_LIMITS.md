@@ -13,7 +13,8 @@ With **Settings → AI Tool Limits → Claude → Ask Claude Code for its limits
 - The command starts no conversation and saves no session. It runs without tools, hooks, MCP servers and project settings, in an empty folder of the app.
 - While the status line has a reading that is newer than the refresh interval, or than five minutes, Claude Code isn’t started.
 - A check ends after 43 seconds at the latest, together with everything it started.
-- A reading of the command has no plan and isn’t added to the quota history, because it doesn’t say which account it belongs to.
+- A reading of the command goes into the quota history of the account that `.claude.json` names before and after it. When the two differ, it stays out. The app reads the account and organization IDs and the address there. The address is shown above the history and stays on this computer.
+- The command says nothing about saved resets. They show up with a [claude.ai account](#add-a-claudeai-account).
 
 The arguments and the text rules are those of the Claude CLI fallback in Javis v0.114.0. Javis also has a way for older versions, which types into an interactive session. I left that out. [Reference source](https://github.com/Javis603/token-monitor/blob/v0.114.0/src/shared/providers/claude/limits.js)
 

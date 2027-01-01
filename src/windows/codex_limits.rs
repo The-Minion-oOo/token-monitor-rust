@@ -192,7 +192,7 @@ impl rpc::Snapshot {
             }),
             reset_credits: self.reset_credits.map(NonZeroU64::get),
             reset_ends: self.reset_ends.clone(),
-            name: None,
+            name: key.and_then(|account| account.email.clone()),
             origin: None,
         }];
         quota

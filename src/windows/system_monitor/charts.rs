@@ -2,7 +2,7 @@
 //! the newest part of a line comes in at the edge instead of jumping there.
 
 use super::{Metric, amount, clock, cut, put, second_ink};
-use crate::desktop_locale::Language;
+use crate::desktop_locale::{Language, language};
 use crate::desktop_look::{Look, font};
 use crate::system_monitor::{Field, Reading};
 use eframe::egui::{Align2, Color32, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
@@ -160,7 +160,7 @@ impl Chart<'_> {
         Plot {
             lines: lines.collect(),
             most: amount(field, Some(most), false),
-            start: clock(start),
+            start: clock(language, start),
             end: language.phrase("Now").to_owned(),
         }
     }
@@ -259,7 +259,7 @@ impl Chart<'_> {
                 put(ui, at, align, text);
             };
             write(
-                &clock(end - range),
+                &clock(language(ui), end - range),
                 pos2(rect.left(), below),
                 Align2::LEFT_TOP,
             );
@@ -267,7 +267,7 @@ impl Chart<'_> {
             let last = if self.own && self.moves {
                 now.to_owned()
             } else {
-                clock(end)
+                clock(language(ui), end)
             };
             write(&last, pos2(rect.right(), below), Align2::RIGHT_TOP);
         }
@@ -297,7 +297,7 @@ impl Chart<'_> {
         let (field, second) = metric.fields();
         let mut words = format!(
             "{} · {}",
-            clock(near.at),
+            clock(language(ui), near.at),
             amount(field, near.get(field), false)
         );
         if let Some((second, _)) = second {

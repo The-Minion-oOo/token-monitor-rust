@@ -10,7 +10,7 @@ use super::system;
 use super::tool_limits::read_cli_version;
 use super::{BenchmarkEvent, TrayApp, emit_benchmark};
 use crate::collection::Cadence;
-use crate::desktop_locale::{self, Language, Text};
+use crate::desktop_locale::{self, Text};
 use crate::desktop_look::{bold, icons, rows};
 use crate::hub::Hub;
 use crate::hub_client::{State, Status as HubStatus};
@@ -563,13 +563,10 @@ impl Panel {
             }
             Status::Idle => {}
             Status::Generated(at) => {
-                let time = at.format(match language {
-                    Language::English => "%I:%M:%S %p",
-                    _ => "%H:%M:%S",
-                });
+                let time = language.clock(at, true, true);
                 let status = language
                     .text(Text::SupportGenerated)
-                    .replace("{time}", &time.to_string());
+                    .replace("{time}", &time);
                 ui.label(RichText::new(status).small().color(palette.accent));
             }
             Status::Copied => {
@@ -643,6 +640,7 @@ impl TrayApp {
 pub(super) mod tests {
     use super::super::{codex_limits, hub_receiver};
     use super::*;
+    use crate::desktop_locale::Language;
     use crate::hub::HubSettings;
     use crate::usage::{ModelUsage, Session, Tokens};
     use chrono::TimeZone;
