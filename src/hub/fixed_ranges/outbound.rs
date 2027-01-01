@@ -1,9 +1,10 @@
 use super::{
-    MAX_DAILY_PAGES, MAX_PAGES, PAGE_BYTES, REQUEST_BYTES,
+    INLINE_BYTES, MAX_DAILY_PAGES, MAX_PAGES, PAGE_BYTES, REQUEST_BYTES, latest_within,
     schema::{Index, Key, Kind, Range, RangeEntry, Row, day_keys},
 };
 use crate::history::{SessionDay, SessionFacts};
 use crate::hub::projects::{Project, ProjectReport, shared_model};
+use crate::session_activity::State;
 use crate::transcripts::SharedCodexTitles;
 use crate::usage::{ByTool, Tool, empty_tool_counts};
 use axum::body::Bytes;
@@ -45,6 +46,94 @@ pub(crate) struct Choices<'a> {
     pub details: bool,
     /// Names of projects, with the usage of each.
     pub projects: bool,
+}
+
+/// What a session says about its turn, when that is known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TurnState {
+    pub state: State,
+    pub finished: bool,
+    /// When its app said so. Without it, its log did.
+    pub seen_ms: Option<i64>,
+}
+
+pub(crate) type TurnStates = BTreeMap<(Tool, [u8; 32]), TurnState>;
+
+impl TurnState {
+    fn add_to(self, row: &mut Value, tool: Tool) {
+        if self.finished {
+            row["turnEnded"] = true.into();
+        } else if self.state != State::Idle {
+            row["turnEnded"] = false.into();
+        }
+        if tool == Tool::Codex && self.state == State::Waiting {
+            row["waitingForInput"] = true.into();
+        }
+        if let Some(at) = self.seen_ms.and_then(DateTime::from_timestamp_millis) {
+            let state = match self.state {
+                State::Idle => "idle",
+                State::Running => "running",
+                State::Waiting => "waiting",
+            };
+            let at = at.to_rfc3339_opts(SecondsFormat::Millis, true);
+            row["liveActivity"] = json!({"state": state, "observedAt": at});
+        }
+    }
+}
+
+/// Adds the sessions and the projects of today and this month to the totals of a device. Returns
+/// how many sessions are left out of each, or `None` where they aren't known.
+pub(crate) fn add_to_totals(
+    summary: &mut Value,
+    device: &str,
+    today: &SessionDay,
+    prior: &[SessionDay],
+    states: &TurnStates,
+    choices: Choices<'_>,
+) -> [Option<u64>; 2] {
+    let encoder = Encoder {
+        device,
+        titles: TitlesByIdentity::new(),
+        details: choices.details,
+        projects: choices.projects,
+    };
+    let date = today.totals.day;
+    let states = states.iter().filter(|_| choices.details);
+    let states: BTreeMap<_, _> = states
+        .map(|((tool, identity), state)| {
+            let id = encoder.session_id(*tool, identity);
+            (format!("{}:{id}", tool.id()), (*tool, *state))
+        })
+        .collect();
+    let mut room = INLINE_BYTES;
+    [("today", date), ("month", date.with_day(1).unwrap_or(date))].map(|(period, start)| {
+        let days = prior.iter().filter(|day| day.totals.day >= start);
+        if !summary["periods"][period].is_object()
+            || days.clone().count() as i64 != (date - start).num_days()
+        {
+            return None;
+        }
+        let (_, rows, _) = encoder.encode(Key::Date(date), days.chain([today])).ok()?;
+        let mut sessions = Vec::new();
+        let mut projects = ProjectReport::default();
+        for Row(_, kind, key, mut row) in rows {
+            match kind {
+                Kind::Sessions => {
+                    if let Some((tool, state)) = states.get(&key) {
+                        state.add_to(&mut row, *tool);
+                    }
+                    sessions.push((key, row));
+                }
+                Kind::Projects => projects.add_rows([(key.as_str(), &row)]),
+            }
+        }
+        if choices.projects {
+            crate::hub_wire::add_recent_projects(summary, period, &projects, choices.details);
+        }
+        let (rows, omitted) = latest_within(sessions, &mut room);
+        summary["periods"][period]["sessions"] = rows.into();
+        Some(omitted)
+    })
 }
 
 struct Encoder<'a> {

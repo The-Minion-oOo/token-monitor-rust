@@ -2655,6 +2655,7 @@ struct TrayApp {
     /// The sessions, details and projects that the last summary could have.
     /// What the connected and the own Hub get.
     hub_choices: [(SessionSharing, bool); 2],
+    hub_turns: outgoing::Turns,
     hub_stale: bool,
     /// For the Hub in this app and for the connected one. An agent can send to one of them.
     usage_senders: [crate::this_computer::Sender; 2],
@@ -2977,6 +2978,7 @@ impl TrayApp {
             snapshot_partial: false,
             snapshot_sequence: None,
             hub_choices: Default::default(),
+            hub_turns: outgoing::Turns::default(),
             hub_stale: false,
             usage_senders: [&state_root; 2].map(|folder| {
                 crate::this_computer::Sender::new(crate::this_computer::shared(folder))
@@ -3740,7 +3742,13 @@ impl TrayApp {
         };
         // Each provider has a card of the dock with its own latest ones.
         let dock = self.edge_dock.wants_sessions();
-        let rows = if dock { HOME_MAX_ROWS } else { preview_rows };
+        // Other devices show which sessions run while this window is closed.
+        let shared = self.hub_choices.iter().any(|(_, details)| *details);
+        let rows = match (dock, shared) {
+            (true, _) => HOME_MAX_ROWS,
+            (false, true) => preview_rows.max(HOME_DEFAULT_ROWS),
+            (false, false) => preview_rows,
+        };
         self.collector.watch_home_sessions(rows, preview_rows == 0);
         let live_rate = self.home_settings.show_live_rate()
             || self.dashboard_window.show_velocity()
@@ -4608,7 +4616,15 @@ impl TrayApp {
             .watch_hub_session_days(sharing.max(own.sharing()));
         let details = self.hub_receiver.shares_details();
         let sharing_sessions = sharing != SessionSharing::Off;
-        let choices = [(sharing, details), (own.sharing(), own.details)];
+        let choices = [
+            (sharing, details && sharing != SessionSharing::Off),
+            (own.sharing(), own.details),
+        ];
+        if choices.iter().any(|(_, details)| *details) {
+            self.hub_turns.follow(&self.home_sessions, Utc::now());
+        } else {
+            self.hub_turns = outgoing::Turns::default();
+        }
         let earlier = std::mem::replace(&mut self.hub_choices, choices);
         if (choices.iter().zip(&earlier))
             .any(|(now, before)| now.0 < before.0 || (before.1 && !now.1))
@@ -4696,6 +4712,7 @@ impl TrayApp {
                     lifetime_history,
                     connection,
                     interval: upload_interval,
+                    states: Arc::clone(&self.hub_turns.states),
                     titles: self
                         .hub_title_owner
                         .clone()
@@ -4717,6 +4734,7 @@ impl TrayApp {
             own,
             view.as_ref().map(|view| own_hub::Observed {
                 version: self.hub_usage_version,
+                turns: self.hub_turns.version,
                 day: view.usage.snapshot.day,
                 ready: days_known,
             }),
@@ -4729,6 +4747,7 @@ impl TrayApp {
                     lifetime_history: own.lifetime_history,
                     connection,
                     interval: std::time::Duration::ZERO,
+                    states: Arc::clone(&self.hub_turns.states),
                     titles: None,
                     // The Hub has them from this app already.
                     limits: None,

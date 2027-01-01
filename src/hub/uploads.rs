@@ -561,6 +561,8 @@ fn commit_reply(
         if options.fixed_ranges {
             ack["fixedRanges"] = 1.into();
             ack["dailySessionRanges"] = 1.into();
+            // The titles of the pages are added to the sessions beside the totals.
+            ack["liveSessionTitles"] = 1.into();
             let revision = ack["deviceId"]
                 .as_str()
                 .and_then(|id| uploads.fixed_ranges.revision(id));

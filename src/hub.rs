@@ -342,18 +342,13 @@ impl LatestSnapshot {
                     .is_some_and(|revisions| !revisions.is_empty())
                 {
                     wire.stats["fixedRangeRevisions"] = fixed;
-                    let omitted = uploads
-                        .fixed_ranges()
-                        .decorate_devices(&mut wire.stats["devices"]);
-                    uploads
-                        .fixed_ranges()
-                        .decorate_devices(&mut wire.devices["devices"]);
-                    for (period, count) in ["today", "month"].into_iter().zip(omitted) {
-                        if count > 0 {
-                            wire.stats["sessionDetailsOmitted"][period] = count.into();
-                        }
-                    }
                 }
+                for devices in [&mut wire.stats, &mut wire.devices] {
+                    let ranges = uploads.fixed_ranges();
+                    ranges.decorate_devices(&mut devices["devices"]);
+                }
+                devices::add_sessions(&mut wire.stats);
+                devices::fit_sessions(&mut wire.devices["devices"]);
                 Arc::new(wire)
             }
         };
@@ -2269,6 +2264,94 @@ mod tests {
             hub.settle();
             assert!(!hub.removing());
         }
+    }
+
+    #[test]
+    fn live_sessions_have_their_titles_only_while_the_device_shares_them() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let profile = tempfile::tempdir().unwrap();
+        let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
+        let settings = settings.in_profile(profile.path());
+        let hub = Hub::start(settings.with_session_titles(true)).unwrap();
+        let accepted = |method: &str, path: &str, body: &Value| {
+            let answer = send(&hub, method, path, &auth, body);
+            assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer}");
+        };
+        accepted(
+            "PUT",
+            "/api/sync/titles/peer",
+            &json!({"enabled":true,"owner":"00000000-0000-4000-8000-000000000001","claim":true}),
+        );
+        let now = Utc::now();
+        let today = now.date_naive();
+        let stamp = |step: i64| {
+            let at = now + TimeDelta::milliseconds(step);
+            at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
+        let upload = |step: i64, ends: i64, titles: bool| {
+            let row = json!({"client":"codex","sessionId":"one","totalTokens":7,
+                "title":"Never from here"});
+            let body = json!({"deviceId":"peer","updatedAt":stamp(step),"sessionTitlesShared":titles,
+                "periodWindows":{"today":{"key":today,"endsAt":now + TimeDelta::hours(ends)}},
+                "periods":{"today":{"totalTokens":7,"sessions":{"codex:one":row}}}});
+            accepted("POST", "/api/ingest", &body);
+        };
+        let pages = |step: i64, revision: u32| {
+            let days = (0..31).rev().map(|back| {
+                let day = today - chrono::Days::new(back);
+                let used = u64::from(back == 0);
+                let entry = json!({"start":day,"end":day,"totals":{"totalTokens":7 * used},
+                    "sessions":used,"projects":0,"firstPage":0,"pageCount":used});
+                (day.to_string(), entry)
+            });
+            let days: serde_json::Map<_, _> = days.collect();
+            let body = json!({"observedAt":stamp(step),"page":0,"totalPages":1,
+                "revision":format!("{revision:08}-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+                "sessionTitleSyncGeneration":1,"ranges":days,
+                "rows":[[today,"sessions","codex:one",{"client":"codex","sessionId":"one",
+                    "totalTokens":7,"title":"Generated title"}]]});
+            accepted("PUT", "/api/fixed-ranges?deviceId=peer", &body);
+        };
+        let device = || {
+            let (_, stats) = json_reply(&response(&hub, "GET", "/api/stats", &auth));
+            assert!(!stats.to_string().contains("Never from here"));
+            let peers = stats["devices"].as_array().unwrap();
+            let peer = peers
+                .iter()
+                .find(|peer| peer["deviceId"] == "peer")
+                .unwrap();
+            assert!(peer.get("sessionDetailsOmitted").is_none(), "{peer}");
+            peer.clone()
+        };
+        let titled = || {
+            let row = &device()["periods"]["today"]["sessions"]["codex:one"];
+            assert_eq!(row["totalTokens"], 7);
+            row["title"] == "Generated title"
+        };
+
+        upload(0, 1, true);
+        assert!(!titled());
+        pages(0, 1);
+        assert!(titled());
+        // The next upload comes before its pages.
+        upload(1, 1, true);
+        assert!(titled());
+        upload(2, 1, true);
+        assert!(titled());
+        upload(3, 1, false);
+        assert!(!titled());
+        upload(4, 1, true);
+        assert!(!titled());
+        pages(4, 2);
+        assert!(titled());
+        upload(5, 1, true);
+        hub.accept_session_titles(false);
+        hub.settle();
+        assert!(!titled());
+
+        // A day that has ended isn't there at all, and its pages don't bring it back.
+        upload(6, -1, false);
+        assert!(device()["periods"].get("today").is_none());
     }
 
     #[test]

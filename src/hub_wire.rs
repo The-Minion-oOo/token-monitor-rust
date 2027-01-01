@@ -225,9 +225,35 @@ impl UploadLimit {
     }
 }
 
-/// An update with the recent days that fit, or without a history. A Hub then keeps the one it has.
+/// Takes the sessions out of the totals. A Hub has them in its pages too.
+pub(crate) fn leave_out_sessions(body: &mut Value) -> bool {
+    let mut any = false;
+    for period in ["today", "month"] {
+        let fields = body["periods"].get_mut(period);
+        let fields = fields.and_then(Value::as_object_mut);
+        let Some(rows) = fields.and_then(|fields| fields.remove("sessions")) else {
+            continue;
+        };
+        any = true;
+        let more = body["sessionDetailsOmitted"][period].as_u64().unwrap_or(0);
+        let count = more + rows.as_object().map_or(0, Map::len) as u64;
+        if count > 0 {
+            body["sessionDetailsOmitted"][period] = count.into();
+        }
+    }
+    any
+}
+
+/// An update without sessions and with the recent days that fit, or without a history. A Hub then
+/// keeps the one it has.
 fn with_fewer_days(bytes: &[u8], limit: usize) -> Option<Bytes> {
     let mut body: Value = serde_json::from_slice(bytes).ok()?;
+    if leave_out_sessions(&mut body) {
+        let smaller = serde_json::to_vec(&body).ok()?;
+        if smaller.len() <= limit {
+            return Some(smaller.into());
+        }
+    }
     let fields = body.as_object_mut()?;
     let history = fields.remove("history")?;
     fields.remove("historyAvailable");
@@ -1006,9 +1032,8 @@ pub(crate) fn name_tracked(device: &mut Value, tracks: impl Fn(Tool) -> bool) {
 #[cfg(desktop)]
 const MAX_PROJECT_BYTES: usize = 192 * 1024;
 
-/// Adds the projects of all time, with the most used first if not all of them fit. The Hub works
-/// out those of today and the month from the sessions. Without the details of sessions, only the
-/// tokens are sent.
+/// Adds the projects of all time, with the most used first if not all of them fit. Those of today
+/// and the month come with the sessions. Without the details of sessions, only the tokens are sent.
 #[cfg(desktop)]
 pub(crate) fn add_projects(
     device: &mut Value,
@@ -1016,6 +1041,23 @@ pub(crate) fn add_projects(
     details: bool,
 ) {
     add_project_period(device, "allTime", projects, details, MAX_PROJECT_BYTES);
+}
+
+/// The same for today or this month.
+#[cfg(desktop)]
+pub(crate) fn add_recent_projects(
+    device: &mut Value,
+    period: &str,
+    projects: &crate::hub::projects::ProjectReport,
+    details: bool,
+) {
+    add_project_period(
+        device,
+        period,
+        Some(projects),
+        details,
+        MAX_PROJECT_BYTES / 2,
+    );
 }
 
 #[cfg(windows)]
@@ -1283,6 +1325,24 @@ mod tests {
         assert_eq!(limit.fit_at(payload.clone(), later(1)), shorter);
         assert_eq!(other_hub.fit_at(payload.clone(), later(1)), payload);
         assert_eq!(limit.fit_at(payload.clone(), later(3_600)), payload);
+    }
+
+    #[test]
+    fn a_hub_with_a_small_limit_loses_the_sessions_before_the_history() {
+        let sessions: Map<_, _> = (0..50)
+            .map(|id| (format!("codex:{id}"), json!({})))
+            .collect();
+        let body = json!({
+            "history": {"daily":[{"date":"2026-12-28","tokens":500}],"monthly":[]},
+            "periods": {"today": {"totalTokens": 9, "sessions": sessions}},
+            "sessionDetailsOmitted": {"today": 2},
+        });
+        let bytes = serde_json::to_vec(&body).unwrap();
+        let smaller = with_fewer_days(&bytes, bytes.len() / 2).unwrap();
+        let smaller: Value = serde_json::from_slice(&smaller).unwrap();
+        assert_eq!(smaller["history"], body["history"]);
+        assert_eq!(smaller["periods"]["today"], json!({"totalTokens": 9}));
+        assert_eq!(smaller["sessionDetailsOmitted"]["today"], 52);
     }
 
     #[test]

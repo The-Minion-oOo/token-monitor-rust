@@ -314,10 +314,12 @@ fn untitled(sessions: &Map<String, Value>) -> BTreeMap<String, Value> {
 pub(crate) mod tests {
     use super::*;
     use crate::history::{DailyTotal, SessionCount, SessionDay, SessionFacts, SharedDays};
+    use crate::hub::fixed_ranges::outbound::TurnState;
     use crate::hub::{Hub, HubSettings};
     use crate::hub_client::{Connection, Offer, SessionSource, Sessions, Status, UploadStatus};
+    use crate::session_activity::State;
     use crate::usage::{DevicesWork, Snapshot, Tool, core_counts};
-    use chrono::{Days, Local, SecondsFormat, TimeDelta};
+    use chrono::{Datelike, Days, Local, SecondsFormat, TimeDelta};
     use serde_json::json;
     use std::time::Instant;
 
@@ -383,6 +385,11 @@ pub(crate) mod tests {
             crate::hub_wire::add_projects(&mut summary, Some(&all), details);
         }
         let prior = (1..=30).rev().map(|back| day(today - Days::new(back), now));
+        let turn = TurnState {
+            state: State::Running,
+            finished: false,
+            seen_ms: Some(now.timestamp_millis()),
+        };
         let source = SessionSource {
             today: day(today, now),
             days: Arc::new(SharedDays {
@@ -390,6 +397,7 @@ pub(crate) mod tests {
                 ..SharedDays::default()
             }),
             connection: uuid::Uuid::new_v4(),
+            states: Arc::new([((Tool::Codex, [200; 32]), turn)].into()),
             titles: None,
             details,
             projects,
@@ -456,14 +464,35 @@ pub(crate) mod tests {
                 let device = devices.iter().find(|row| row["deviceId"] == "laptop")?;
                 let stamp = now.to_rfc3339_opts(SecondsFormat::Millis, true);
                 let current = device["updatedAt"] == *stamp
-                    && device["sessionDetailsOmitted"]["today"] == 2
+                    && device["periods"]["today"]["sessions"].as_object()?.len() == 2
                     && laptop.upload_status() == UploadStatus::DailySessionsShared;
                 current.then_some(())
             });
         };
 
+        // What a phone reads, which doesn't ask for the pages.
+        let live = |period: &str| {
+            let stats = hub.dashboard_inventory().unwrap().stats.clone();
+            assert!(stats.get("sessionDetailsOmitted").is_none(), "{stats}");
+            let of_device = &stats["devices"][0]["periods"][period];
+            let all = stats["periods"][period].clone();
+            assert_eq!(all["sessions"], of_device["sessions"]);
+            assert_eq!(all["projects"], of_device["projects"]);
+            all
+        };
+        let month_days = u64::from(today.day());
+
         // Only the number of tokens of each session.
         share([false, false]);
+        let month = live("month");
+        assert_eq!(
+            month["sessions"].as_object().unwrap().len() as u64,
+            1 + month_days
+        );
+        for row in month["sessions"].as_object().unwrap().values() {
+            assert_eq!(row.as_object().unwrap().len(), 4, "{row}");
+        }
+        assert!(month["projects"].is_null());
         let works = read(ProjectRange::Yesterday);
         assert_eq!(works[0].sessions.len(), 2);
         let before = ["client", "sessionId", "totalTokens", "unpricedTokens"];
@@ -487,6 +516,26 @@ pub(crate) mod tests {
         assert_eq!(shown.report.sessions.len(), 2);
 
         share([true, true]);
+        for (period, days) in [("today", 1), ("month", month_days)] {
+            let shown = live(period);
+            let rows = shown["sessions"].as_object().unwrap();
+            let (parent, main) = rows
+                .iter()
+                .find(|(_, row)| row["projectLabel"] == "Shop")
+                .unwrap();
+            assert_eq!(main["totalTokens"], 100 * days);
+            assert_eq!(main["turnEnded"], false);
+            assert_eq!(main["liveActivity"]["state"], "running");
+            for row in rows.values().filter(|row| row["projectLabel"] == "docs") {
+                assert!(row["lastUsedAt"].is_string() && row.get("turnEnded").is_none());
+                let started_by = row["parentSessionId"].as_str().unwrap();
+                assert_eq!(*parent, format!("codex:{started_by}"));
+            }
+            for project in ["shop", "docs"] {
+                assert_eq!(shown["projects"][project]["tokens"], 100 * days, "{shown}");
+            }
+            assert!(!shown.to_string().contains("private"));
+        }
         for (range, days) in [
             (ProjectRange::Today, 1),
             (ProjectRange::Yesterday, 1),

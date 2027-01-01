@@ -10,9 +10,11 @@ use crate::device_kind::Kind;
 use crate::usage::{ByTool, ModelTotal, Tool};
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const PERIODS: [&str; 3] = ["today", "month", "allTime"];
+/// What a session says about its turn.
+const TURN: [&str; 3] = ["turnEnded", "waitingForInput", "liveActivity"];
 const MAX_TOTAL: u64 = i64::MAX as u64;
 pub(super) const DEFAULT_STALE_MS: i64 = 10 * 60 * 1000;
 const COMPONENTS: &[(&str, &str)] = &[
@@ -65,6 +67,9 @@ pub(super) struct Device {
     time_zone: Option<String>,
     periods: [Option<Map<String, Value>>; 3],
     period_bytes: usize,
+    /// The sessions of today and this month that aren't among the periods.
+    omitted_sessions: [u64; 2],
+    shares_titles: bool,
     history: HistoryUpdate,
     history_day: Option<NaiveDate>,
     history_cutoff: Option<NaiveDate>,
@@ -78,6 +83,17 @@ pub(super) struct Device {
     limits: Option<limits::Summary>,
 }
 
+/// The size of the totals. Their sessions aren't counted, because all devices share one limit.
+fn periods_size(periods: &[Option<Map<String, Value>>; 3]) -> usize {
+    let rows = periods
+        .iter()
+        .flatten()
+        .filter_map(|period| period.get("sessions"));
+    let sessions: usize = rows.map(|rows| rows.to_string().len()).sum();
+    let all = serde_json::to_vec(periods).expect("JSON periods serialize");
+    all.len() - sessions
+}
+
 impl Device {
     pub(super) fn new(id: &str, raw: &Value, now: DateTime<Utc>) -> Self {
         let intervals = [0, 600_000, 1_200_000, 1_800_000];
@@ -87,6 +103,10 @@ impl Device {
             .unwrap_or(0);
         let limits_only = raw["limitsOnly"] == true;
         let mut project_info = ProjectInfo::read(raw);
+        let mut omitted_sessions = std::array::from_fn(|idx| {
+            count(&raw["sessionDetailsOmitted"][PERIODS[idx]]).unwrap_or(0)
+        });
+        let mut room = super::fixed_ranges::INLINE_BYTES;
         let periods = std::array::from_fn(|idx| {
             let key = PERIODS[idx];
             let data = raw
@@ -97,12 +117,21 @@ impl Device {
             if project_info.enabled() && projects::add_to_period(&mut fields, data) {
                 project_info.withhold(idx);
             }
+            if let Some(omitted) = omitted_sessions.get_mut(idx) {
+                let (rows, more) = super::fixed_ranges::schema::inline_sessions(
+                    &data["sessions"],
+                    project_info.enabled(),
+                    &mut room,
+                );
+                *omitted = omitted.saturating_add(more).min(MAX_TOTAL);
+                if !rows.is_empty() {
+                    fields.insert("sessions".into(), rows.into());
+                }
+            }
             Some(fields)
         });
         project_info.check_overlap(&periods);
-        let period_bytes = serde_json::to_vec(&periods)
-            .expect("JSON periods serialize")
-            .len();
+        let period_bytes = periods_size(&periods);
         let updated = time(&raw["updatedAt"]);
         Self {
             id: id.to_owned(),
@@ -127,6 +156,8 @@ impl Device {
                 .map(str::to_owned),
             periods,
             period_bytes,
+            omitted_sessions,
+            shares_titles: raw["sessionTitlesShared"] == true,
             history: HistoryUpdate::read(raw),
             history_day: raw["periodWindows"]["today"]["key"]
                 .as_str()
@@ -182,6 +213,8 @@ impl Device {
             self.time_zone.clone_from(&previous.time_zone);
             self.periods.clone_from(&previous.periods);
             self.period_bytes = previous.period_bytes;
+            self.omitted_sessions = previous.omitted_sessions;
+            self.shares_titles = previous.shares_titles;
             self.usage_unknown = previous.usage_unknown;
             self.history_day = previous.history_day;
             if self.project_info.enabled() {
@@ -204,6 +237,15 @@ impl Device {
         if !self.project_info.enabled() {
             for period in self.periods.iter_mut().flatten() {
                 period.remove("projects");
+                let sessions = period.get_mut("sessions").and_then(Value::as_object_mut);
+                for row in sessions
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(_, row)| row.as_object_mut())
+                {
+                    row.remove("projectId");
+                    row.remove("projectLabel");
+                }
             }
         }
         if let Some(cutoff) = self.check_history_day() {
@@ -234,9 +276,7 @@ impl Device {
             }
         }
         if kept {
-            self.period_bytes = serde_json::to_vec(&self.periods)
-                .expect("JSON periods serialize")
-                .len();
+            self.period_bytes = periods_size(&self.periods);
         }
     }
 
@@ -323,6 +363,11 @@ impl Device {
                 .is_some_and(|limits| limits.aged(self.interval_ms, [earlier, now]))
     }
 
+    /// Whether the pages that follow have titles again.
+    pub(super) fn shares_titles(&self) -> bool {
+        self.shares_titles
+    }
+
     pub(super) fn projection_size(&self) -> usize {
         // Include inactive periods, since an explicit producer window can use a
         // different time zone and a corrected clock may make a period visible.
@@ -380,6 +425,17 @@ impl Device {
             .filter_map(|(key, data)| Some((key.to_owned(), Value::Object(data.clone()?))))
             .collect();
         let mut record = self.wire_with_periods(self.received, periods);
+        // Whether a session runs is old by the time that this is read again.
+        for key in &PERIODS[..2] {
+            let period = record["periods"].get_mut(key);
+            let rows = period.and_then(|period| period.get_mut("sessions"));
+            let rows = rows.and_then(Value::as_object_mut);
+            for row in rows.into_iter().flat_map(Map::values_mut) {
+                if let Some(row) = row.as_object_mut() {
+                    row.retain(|field, _| !TURN.contains(&field.as_str()));
+                }
+            }
+        }
         if let Some(stamp) = &self.fixed_stamp {
             record["updatedAt"] = json!(stamp);
         }
@@ -445,6 +501,11 @@ impl Device {
         }
         if let Some(tracked) = &self.tracked {
             object["trackedClients"] = json!(tracked);
+        }
+        for (key, omitted) in PERIODS.iter().zip(self.omitted_sessions) {
+            if omitted > 0 && object["periods"][key].is_object() {
+                object["sessionDetailsOmitted"][key] = omitted.into();
+            }
         }
         self.project_info.write(&mut object);
         object
@@ -1129,6 +1190,8 @@ fn aggregate_periods<'a>(
                     if let Some(rows) = val.as_object() {
                         projects.add_rows(rows.iter().map(|(label, row)| (label.as_str(), row)));
                     }
+                } else if key == "sessions" {
+                    // These are added once they have their titles.
                 } else if merge_field(&mut merged, key, val).is_none() {
                     valid = false;
                     break;
@@ -1146,6 +1209,79 @@ fn aggregate_periods<'a>(
         }
     }
     Value::Object(aggregate)
+}
+
+/// Leaves out the oldest sessions that devices together show, so that a phone can read the answer.
+pub(super) fn fit_sessions(devices: &mut Value) {
+    let size = |device: &Value| -> usize {
+        let periods = PERIODS[..2].iter();
+        let rows = periods.filter_map(|key| device["periods"][key].get("sessions"));
+        rows.map(|rows| rows.to_string().len()).sum()
+    };
+    let Some(devices) = devices.as_array_mut() else {
+        return;
+    };
+    // The smaller ones leave their room to the others.
+    let mut devices: Vec<_> = devices
+        .iter_mut()
+        .map(|device| (size(device), device))
+        .collect();
+    devices.sort_by_key(|(size, _)| *size);
+    let mut room = super::fixed_ranges::INLINE_BYTES;
+    let mut left = devices.len();
+    for (size, device) in devices {
+        let share = room / left;
+        left -= 1;
+        if size <= share {
+            room -= size;
+            continue;
+        }
+        room -= share;
+        let mut share = share;
+        for key in &PERIODS[..2] {
+            let fields = device["periods"].get_mut(key);
+            let Some(rows) = fields.and_then(|fields| fields.get_mut("sessions")) else {
+                continue;
+            };
+            let Value::Object(all) = rows.take() else {
+                continue;
+            };
+            let (kept, more) =
+                super::fixed_ranges::latest_within(all.into_iter().collect(), &mut share);
+            *rows = kept.into();
+            let more = more + count(&device["sessionDetailsOmitted"][key]).unwrap_or(0);
+            super::fixed_ranges::say_omitted(device, key, more);
+        }
+    }
+}
+
+/// Adds the sessions of every device to the totals of all.
+pub(super) fn add_sessions(stats: &mut Value) {
+    fit_sessions(&mut stats["devices"]);
+    for key in &PERIODS[..2] {
+        let mut all = BTreeMap::<&String, Value>::new();
+        let mut omitted = 0_u64;
+        for device in stats["devices"].as_array().into_iter().flatten() {
+            let more = count(&device["sessionDetailsOmitted"][key]).unwrap_or(0);
+            omitted = omitted.saturating_add(more).min(MAX_TOTAL);
+            let rows = device["periods"][key]["sessions"].as_object();
+            for (id, row) in rows.into_iter().flatten() {
+                if let Some(known) = all.get_mut(id) {
+                    // Two devices can have the same session, each with its own part of the usage.
+                    let _ = super::fixed_ranges::daily::merge_session(known, row);
+                } else {
+                    all.insert(id, row.clone());
+                }
+            }
+        }
+        let all: Map<_, _> = all.into_iter().map(|(id, row)| (id.clone(), row)).collect();
+        if !all.is_empty() && stats["periods"][key].is_object() {
+            stats["periods"][key]["sessions"] = all.into();
+        }
+        if omitted > 0 {
+            stats["sessionDetailsOmitted"][key] = omitted.into();
+        }
+    }
 }
 
 pub(super) fn combined(
@@ -1451,6 +1587,99 @@ mod tests {
         let day = after_midnight.wire(next_day);
         assert_eq!(day["periodWindows"]["timeZone"], "UTC");
         assert_eq!(day["periodWindows"]["today"]["key"], "2027-01-01");
+    }
+
+    #[test]
+    fn sessions_in_a_report_reach_the_totals_without_text_and_within_a_limit() {
+        let now = instant("2027-01-01T12:00:00Z");
+        let row = |id: &str, tokens: u64, more: Value| {
+            let mut row = json!({"client":"claude", "sessionId":id, "totalTokens":tokens,
+                "lastUsedAt":"2027-01-01T11:00:00Z", "title":"Private title",
+                "projectPath":"C:/private", "projectLabel":"Shop"});
+            row.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            row
+        };
+        let device = |id: &str, sessions: Value, more: Value| {
+            let mut raw = json!({"periods":{"today":{"totalTokens":100, "sessions":sessions}}});
+            raw.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            Device::new(id, &raw, now)
+        };
+        let seen = |at: &str, state: &str| json!({"liveActivity":{"state":state,"observedAt":at}});
+        let one = device(
+            "a",
+            json!({
+                "claude:same": row("same", 10, seen("2027-01-01T11:59:50Z", "running")),
+                "claude:odd": row("odd", 1, seen("2027-01-01T11:59:50Z", "C:/private")),
+                "claude:other": row("else", 5, json!({})),
+            }),
+            json!({"sessionDetailsOmitted":{"today":3}}),
+        );
+        let two = device(
+            "b",
+            json!({"claude:same": row("same", 30, seen("2027-01-01T11:59:40Z", "idle"))}),
+            json!({"projectsEnabled":false}),
+        );
+        let mut stats = combined(None, vec![&one, &two], now, now.date_naive()).stats;
+        assert!(stats["periods"]["today"].get("sessions").is_none());
+        add_sessions(&mut stats);
+        let rows = stats["periods"]["today"]["sessions"].as_object().unwrap();
+        // The key of the third one belongs to another session.
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows["claude:same"]["totalTokens"], 40);
+        assert_eq!(rows["claude:same"]["liveActivity"]["state"], "running");
+        assert!(rows["claude:odd"].get("liveActivity").is_none());
+        assert_eq!(stats["sessionDetailsOmitted"], json!({"today":3}));
+        assert!(!stats.to_string().contains("rivate"), "{stats}");
+        let hidden = &stats["devices"][1]["periods"]["today"]["sessions"]["claude:same"];
+        assert!(hidden["totalTokens"] == 30 && hidden.get("projectLabel").is_none());
+
+        // The latest ones stay.
+        let many: Map<_, _> = (0..6000)
+            .map(|index| {
+                let id = format!("{index:04}");
+                let at = now - TimeDelta::seconds(index);
+                (
+                    format!("claude:{id}"),
+                    row(&id, 1, json!({"lastUsedAt": at})),
+                )
+            })
+            .collect();
+        let large = device("c", many.into(), json!({})).wire(now);
+        let rows = large["periods"]["today"]["sessions"].as_object().unwrap();
+        let left = large["sessionDetailsOmitted"]["today"].as_u64().unwrap();
+        assert!(left > 0 && rows.len() as u64 + left == 6000);
+        assert!(rows.contains_key("claude:0000") && !rows.contains_key("claude:5999"));
+        assert!(json!(rows).to_string().len() <= super::super::fixed_ranges::INLINE_BYTES);
+
+        // A phone reads 2 MiB, however many devices there are.
+        let all = |id: &str| device(id, rows.clone().into(), json!({}));
+        let (first, second, third) = (all("c"), all("d"), two);
+        let peers = vec![&first, &second, &third];
+        let mut stats = combined(None, peers, now, now.date_naive()).stats;
+        add_sessions(&mut stats);
+        assert!(stats.to_string().len() < 1024 * 1024);
+        let shown = |device: &Value| {
+            let rows = device["periods"]["today"]["sessions"].as_object();
+            rows.unwrap().len() as u64
+        };
+        let peers = stats["devices"].as_array().unwrap();
+        assert!(
+            peers.iter().any(|peer| shown(peer) == 1),
+            "the small one keeps its session"
+        );
+        let left = stats["sessionDetailsOmitted"]["today"].as_u64().unwrap();
+        let sent = peers.iter().map(shown).sum::<u64>();
+        assert_eq!(sent + left, 2 * rows.len() as u64 + 1);
+
+        // What is kept on the disk doesn't say who works.
+        assert!(one.wire(now).to_string().contains("liveActivity"));
+        let record = one.retained_record();
+        assert!(record["periods"]["today"]["sessions"].is_object());
+        assert!(!record.to_string().contains("liveActivity"));
     }
 
     fn report(updated: &str, tracked: Option<&[&str]>, periods: Value, windows: Value) -> Device {

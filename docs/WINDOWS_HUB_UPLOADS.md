@@ -20,7 +20,7 @@ When the upload acknowledgment includes `fixedRanges: 1`, the producer can send 
 
 A Hub with a saved profile keeps completed range pages and their device records after restart with the same secret. It saves a completed revision before acknowledging it, and incomplete uploads start again from the first page. If the file with these pages is damaged or comes from another version, the Hub renames it and starts a new one, and the devices send their ranges again. Each publication can use up to 32 MiB, with a 64 MiB budget for completed publications and a separate 32 MiB budget for uploads in progress.
 
-With `dailySessionRanges: 1`, a producer can upload 31 consecutive days through its current day as full pages. Add `daily=1` to read the original daily pages. The standard GET returns the four named windows under the same revision.
+With `dailySessionRanges: 1`, a producer can upload 31 consecutive days through its current day as full pages. Add `daily=1` to read the original daily pages. The standard GET returns the four named windows under the same revision. With `liveSessionTitles: 1`, the Hub adds the titles of these pages to the sessions of today and this month. An upload with `sessionTitlesShared: true` lets it keep the earlier titles until the new pages arrive.
 
 Revoking title consent clears unfinished uploads and retires any named publication that contained titles. Daily usage stays available under a fresh revision with the titles removed. [Fixed-range replay](../benchmarks/windows_hub_fixed_ranges.py)
 

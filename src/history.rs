@@ -116,7 +116,7 @@ pub(crate) struct SessionFacts {
     pub project: Option<String>,
 }
 
-fn session_identity(id: &str) -> [u8; 32] {
+pub(crate) fn session_identity(id: &str) -> [u8; 32] {
     Sha256::digest(id.as_bytes()).into()
 }
 

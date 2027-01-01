@@ -760,7 +760,7 @@ impl Receiver {
         });
         note(
             ui,
-            "Send the time, models and cost of each session and which one started it.",
+            "Send the time, models and cost of each session, which one started it and whether it is running.",
         );
         ui.add_enabled_ui(shares && sessions, |ui| {
             if switch_row(ui, "Project names", &mut projects) {

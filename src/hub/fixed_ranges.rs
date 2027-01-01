@@ -10,13 +10,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-mod daily;
+pub(super) mod daily;
 #[cfg(desktop)]
 pub(crate) mod outbound;
 mod persistence;
 #[cfg(desktop)]
 pub(crate) mod read;
-mod schema;
+pub(super) mod schema;
 use schema::{Index, Key, Kind, Page, RangeEntry, Row};
 
 const MAX_PAGES: usize = 32;
@@ -28,6 +28,10 @@ const STORE_BYTES: usize = 32 * 1024 * 1024;
 const PUBLISHED_BYTES: usize = 2 * STORE_BYTES;
 const REQUEST_BYTES: usize = 2 * 1024 * 1024;
 const LEASE: Duration = Duration::from_secs(300);
+/// The sessions of today and this month that one device sends beside its totals, and also those
+/// that all devices show together. A phone reads 2 MiB at most, with each session in it twice.
+/// The pages have all.
+pub(crate) const INLINE_BYTES: usize = 384 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -36,6 +40,43 @@ pub(super) struct Observation {
     pub instant: DateTime<Utc>,
     pub day: NaiveDate,
     pub projects: bool,
+}
+
+/// The rows that fit in `room`, the latest first, and how many don't.
+pub(crate) fn latest_within(
+    mut rows: Vec<(String, Value)>,
+    room: &mut usize,
+) -> (serde_json::Map<String, Value>, u64) {
+    rows.sort_by_cached_key(|(key, row)| {
+        let used = super::devices::time(&row["lastUsedAt"]);
+        (
+            std::cmp::Reverse((used, row["totalTokens"].as_u64())),
+            key.clone(),
+        )
+    });
+    let total = rows.len();
+    let fitting = rows.into_iter().map_while(|(key, row)| {
+        *room = room.checked_sub(key.len() + row.to_string().len() + 4)?;
+        Some((key, row))
+    });
+    let kept: serde_json::Map<_, _> = fitting.collect();
+    let omitted = total - kept.len();
+    (kept, omitted as u64)
+}
+
+/// Says how many sessions of a period are only in the pages.
+pub(super) fn say_omitted(device: &mut Value, period: &str, count: u64) {
+    if count > 0 {
+        device["sessionDetailsOmitted"][period] = count.into();
+    } else if let Some(fields) = device.as_object_mut()
+        && let Some(omitted) = fields.get_mut("sessionDetailsOmitted")
+        && let Some(periods) = omitted.as_object_mut()
+    {
+        periods.remove(period);
+        if periods.is_empty() {
+            fields.remove("sessionDetailsOmitted");
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -52,6 +93,8 @@ struct Snapshot {
 
 #[derive(Clone)]
 struct View {
+    /// The titles of the sessions of this month.
+    titles: Arc<BTreeMap<String, Value>>,
     index: Arc<Index>,
     pages: Vec<Arc<[Row]>>,
     bytes: usize,
@@ -78,6 +121,8 @@ pub(super) struct Store {
     current: BTreeMap<String, Snapshot>,
     retired: Retired,
     retained: BTreeMap<String, Arc<Value>>,
+    /// The titles of pages that were replaced, until the next ones are here.
+    titles: BTreeMap<String, Arc<BTreeMap<String, Value>>>,
     storage: Option<Arc<persistence::Storage>>,
     dirty: bool,
     unreadable: bool,
@@ -116,6 +161,7 @@ impl Store {
         self.current.remove(id);
         self.retired.remove(id);
         self.retained.remove(id);
+        self.titles.remove(id);
     }
 
     fn changes_observation(&self, id: &str, observation: Option<&Observation>) -> bool {
@@ -124,7 +170,15 @@ impl Store {
             .is_some_and(|published| Some(&published.observed) != observation)
     }
 
-    fn retain_observation(&mut self, id: &str, observation: Option<&Observation>) {
+    fn retain_observation(
+        &mut self,
+        id: &str,
+        observation: Option<&Observation>,
+        shares_titles: bool,
+    ) {
+        if !shares_titles {
+            self.titles.remove(id);
+        }
         if self
             .stages
             .get(id)
@@ -136,6 +190,12 @@ impl Store {
             && let Some(snapshot) = self.current.remove(id)
         {
             self.retained.remove(id);
+            if shares_titles
+                && snapshot.title_generation.is_some()
+                && let Some(view) = &snapshot.legacy
+            {
+                self.titles.insert(id.to_owned(), Arc::clone(&view.titles));
+            }
             self.retire(id, snapshot);
         }
         if let Some(observation) = observation
@@ -149,13 +209,14 @@ impl Store {
     }
 
     pub(super) fn revoke_titles(&mut self, id: &str) -> bool {
+        let kept = self.titles.remove(id).is_some();
         let revoked_stage = if let Some(stage) = self.stages.remove(id)
             && stage.snapshot.title_generation.is_some()
         {
             self.retire(id, stage.snapshot);
             true
         } else {
-            false
+            kept
         };
         if self
             .current
@@ -228,31 +289,36 @@ impl Store {
             .into()
     }
 
-    pub(super) fn decorate_devices(&self, devices: &mut Value) -> [usize; 2] {
-        let mut total = [0_usize; 2];
+    /// Adds the titles of the sessions, and says how many sessions are only in the pages.
+    pub(super) fn decorate_devices(&self, devices: &mut Value) {
         for device in devices.as_array_mut().into_iter().flatten() {
             let Some(id) = device["deviceId"].as_str() else {
                 continue;
             };
-            let Some(view) = self
-                .current
+            let view = self.current.get(id).and_then(|pages| pages.legacy.as_ref());
+            let kept = self
+                .titles
                 .get(id)
-                .and_then(|snapshot| snapshot.legacy.as_ref())
-            else {
-                continue;
-            };
-            for (index, (period, count)) in ["today", "month"]
-                .into_iter()
-                .zip(view.omitted_sessions)
-                .enumerate()
-            {
-                if count > 0 && device["periods"][period].is_object() {
-                    device["sessionDetailsOmitted"][period] = count.into();
-                    total[index] = total[index].saturating_add(count);
+                .filter(|_| !self.current.contains_key(id));
+            let titles = view.map(|view| &view.titles).or(kept);
+            for (index, period) in ["today", "month"].into_iter().enumerate() {
+                let fields = device["periods"].get_mut(period);
+                let Some(fields) = fields.and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                let rows = fields.get_mut("sessions").and_then(Value::as_object_mut);
+                let inline = rows.as_ref().map_or(0, |rows| rows.len());
+                for (key, row) in rows.into_iter().flatten() {
+                    if let Some(title) = titles.and_then(|titles| titles.get(key)) {
+                        row["title"] = title.clone();
+                    }
+                }
+                if let Some(view) = view {
+                    let count = view.omitted_sessions[index].saturating_sub(inline);
+                    say_omitted(device, period, count as u64);
                 }
             }
         }
-        total
     }
 
     fn stage(
@@ -392,6 +458,7 @@ impl Store {
                 next.retained.insert(id.to_owned(), record);
             }
             next.stages.remove(id);
+            next.titles.remove(id);
             if let Some(previous) = next.current.insert(id.to_owned(), snapshot) {
                 next.retire(id, previous);
             }

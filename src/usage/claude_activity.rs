@@ -19,7 +19,7 @@ const LEASE_MS: i64 = 30_000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Lease {
     pub(super) state: State,
-    observed_ms: i64,
+    pub(super) observed_ms: i64,
 }
 
 impl Lease {

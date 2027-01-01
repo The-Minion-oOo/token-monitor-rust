@@ -2,7 +2,7 @@ use super::{Fault, MAX_DAILY_PAGES, MAX_PAGES, Observation, PAGE_BYTES};
 use crate::hub::{devices, history, project_pages, titles};
 use chrono::{Datelike, Days, NaiveDate};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 pub(super) const RANGE_ORDER: [Range; 4] =
@@ -306,6 +306,28 @@ fn safe_totals(mut value: Value) -> Result<Value, Fault> {
         _ => false,
     });
     Ok(value)
+}
+
+/// The sessions a device sends along with its totals, the latest first while there is room, and
+/// how many are left out. Their titles only come with the pages, which know whether they may.
+pub(in crate::hub) fn inline_sessions(
+    source: &Value,
+    projects: bool,
+    room: &mut usize,
+) -> (Map<String, Value>, u64) {
+    let rows = source.as_object().into_iter().flatten();
+    let rows = rows.filter_map(|(key, row)| {
+        let mut safe = safe_session(key, row.clone(), projects, false).ok()?;
+        let activity = &row["liveActivity"];
+        if let (Some("running" | "waiting" | "idle" | "unknown"), Some(at)) = (
+            activity["state"].as_str(),
+            devices::time(&activity["observedAt"]),
+        ) {
+            safe["liveActivity"] = json!({"state": activity["state"], "observedAt": at});
+        }
+        Some((key.clone(), safe))
+    });
+    super::latest_within(rows.collect(), room)
 }
 
 fn safe_session(

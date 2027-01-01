@@ -31,6 +31,8 @@ impl Choices {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Observed {
     pub version: u64,
+    /// Changes when a session starts or ends its turn.
+    pub turns: u64,
     pub day: NaiveDate,
     /// Whether the sessions are known.
     pub ready: bool,
@@ -175,6 +177,7 @@ mod tests {
         let mut follow = |choices: Choices| {
             version += 1;
             let observed = Observed {
+                turns: 0,
                 version,
                 day,
                 ready: true,

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use super::project_roots::Project;
 use super::wsl::RunningDistributions;
 use super::{Config, Session, Snapshot, Tool, claude_activity, month_start};
+use crate::hub::fixed_ranges::outbound::TurnState;
 use crate::platform::local_directory;
 use crate::session_activity::{Context, Live, Reading, Setup, State, recent_rollouts};
 use crate::session_history::GroupKind;
@@ -275,6 +276,41 @@ impl HomeSession {
         } else {
             State::Idle
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seen_for_test(id: &str, state: State, used_ms: i64, seen_ms: i64) -> Self {
+        Self {
+            key: (Tool::Claude, id.into()),
+            tokens: 1,
+            last_active_ms: Some(used_ms),
+            models: Models::None,
+            title: None,
+            project: None,
+            parent: None,
+            setup: Setup::default(),
+            live: Live::default(),
+            lease: Some(claude_activity::Lease::new(state, seen_ms)),
+            by_use: false,
+            device: None,
+            device_name: None,
+        }
+    }
+
+    /// What another device may know about its turn. Without it, that device goes by the last use.
+    pub(crate) fn turn(&self, now: DateTime<Utc>) -> Option<((Tool, [u8; 32]), TurnState)> {
+        let now_ms = now.timestamp_millis();
+        let lease = self
+            .lease
+            .filter(|lease| lease.expires_after(now_ms).is_some());
+        let turn = TurnState {
+            state: self.state(now),
+            finished: self.finished(now),
+            seen_ms: lease.map(|lease| lease.observed_ms),
+        };
+        let known = !self.by_use && (turn.finished || turn.state != State::Idle);
+        let key = (self.key.0, crate::history::session_identity(&self.key.1));
+        (self.device.is_none() && (known || lease.is_some())).then_some((key, turn))
     }
 
     fn subagent_works(&self, now: DateTime<Utc>) -> bool {
@@ -1423,9 +1459,20 @@ mod tests {
             device_name: None,
         };
         assert_eq!(row.state(now), State::Idle);
+        let (key, turn) = row.turn(now).unwrap();
+        assert_eq!(
+            key,
+            (Tool::Claude, crate::history::session_identity("generated"))
+        );
+        assert_eq!(
+            (turn.state, turn.seen_ms),
+            (State::Idle, Some(now.timestamp_millis()))
+        );
         assert_eq!(row.expires_after(now), Some(Duration::from_secs(30)));
         let elapsed = now + chrono::TimeDelta::seconds(30);
         assert_eq!(row.state(elapsed), State::Running);
+        let (_, turn) = row.turn(elapsed).unwrap();
+        assert_eq!((turn.state, turn.seen_ms), (State::Running, None));
         row.lease = Some(claude_activity::Lease::new(
             State::Waiting,
             now.timestamp_millis(),

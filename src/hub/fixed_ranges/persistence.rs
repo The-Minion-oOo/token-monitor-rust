@@ -331,7 +331,7 @@ impl Store {
             if without_pages {
                 next.forget(id);
             } else {
-                next.retain_observation(id, observation.as_ref());
+                next.retain_observation(id, observation.as_ref(), device.shares_titles());
             }
             if let Some(updated) = updated {
                 next.retained.insert(id.to_owned(), updated);
