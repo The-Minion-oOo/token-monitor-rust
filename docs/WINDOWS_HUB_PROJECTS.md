@@ -23,7 +23,7 @@ I sent the same project reports to the Rust and Javis v0.108.0 Node Hubs and con
 | The second device disables project sharing | 100 | | Partial |
 | Remove the second device | 100 | | Complete |
 
-I verified that the unpublished page set was unavailable, the old revision was rejected after replacement, and a wrong Hub secret returned `401`. I added a local 350-token fixture and checked that the device response included its usage with no project name or workspace path. The Rust tests also check the digest, the page lease, and the upload baseline after sharing is disabled. The panel that this replay used is gone, because the Projects views show the same. [Raw results](../benchmarks/windows_hub_projects_results.json)
+I verified that the unpublished page set was unavailable, the old revision was rejected after replacement, and a wrong Hub secret returned `401`. I added a local 350-token fixture and checked that the device response included its usage with no project name or workspace path. The Rust tests also check the digest, the page lease, and the upload baseline after sharing is disabled. The panel that this replay used is gone, because the Projects views show the same. [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_hub_projects_results.json)
 
 ## Windows usage regression
 
@@ -38,4 +38,4 @@ I reran the 3,160-log Codex and Claude Code workload on Windows build 26300 with
 | Hidden private memory | 142.1 MiB | 5-second interval |
 | Hidden CPU | 30.2 CPU seconds per minute | 5-second interval, extrapolated |
 
-[Raw Windows benchmark](../benchmarks/windows_hub_projects_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
+[Raw Windows benchmark](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_hub_projects_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)

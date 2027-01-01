@@ -6,7 +6,7 @@ The comparison reads the authenticated `/api/stats` endpoint used by Hub clients
 
 Both apps reported 140 Codex tokens at $0.00085 and 420 Claude tokens at $0.00135. The Rust Hub attributed all 210 unpriced tokens to Claude. Javis omitted the aggregate and per-client unpriced fields. On the empty fixture, both apps returned an explicit All Time period with zero tokens and $0. Rust also returned zero unpriced tokens.
 
-These cost comparisons cover All Time. Today and Month use a separate aggregation path in Rust. The [recorded Hub fields and executable hashes](../benchmarks/windows_all_time_results.json) include each app’s responses for all three periods.
+These cost comparisons cover All Time. Today and Month use a separate aggregation path in Rust. The [recorded Hub fields and executable hashes](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_all_time_results.json) include each app’s responses for all three periods.
 
 ## Fixture
 

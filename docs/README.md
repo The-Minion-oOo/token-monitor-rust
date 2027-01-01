@@ -129,6 +129,7 @@ The sections are in the order of the Settings page.
 | [Android pairing guide](ANDROID_HUB.md) | Connecting the Android app step by step |
 | [How the app is built](ARCHITECTURE.md) | Parts, data flow and source folders |
 | [Tool coverage](PROVIDER_COVERAGE.md) | What is read from each of the 46 tools |
+| [Benchmarks and replays](../benchmarks/README.md) | Measuring the app with generated usage |
 | [Parity checklist](PARITY_CHECKLIST.md) · [Differences](DESKTOP_PARITY.md) · [Roadmap](ROADMAP.md) | How far the rewrite is |
 
-The pages in this folder that start with `WINDOWS_` hold test results, measurements and comparisons with the original. Each feature page links to its own under **More**.
+Most pages in this folder that start with `WINDOWS_` hold test results, measurements and comparisons with the original. Each feature page links to its own under **More**.

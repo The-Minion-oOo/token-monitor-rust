@@ -70,6 +70,6 @@ The copy of a shared list is in `billing.json` too, with the records that were s
 
 I ran generated plans, plan switches and top-ups through the rules of Javis v0.109.0 and this app. Their renewals, end dates, cycles, charges, monthly history and totals were the same.
 
-I also replayed a release build with generated records against the rules of Javis v0.109.0. It covered reading the older files, short months, leap years, moved renewals, end dates, invalid records, files changed or damaged by something else, and a restart. The dates and monthly totals matched in every case. [Replay script](../benchmarks/windows_subscriptions.py) · [Raw results](../benchmarks/windows_subscriptions_results.json)
+I also replayed a release build with generated records against the rules of Javis v0.109.0. It covered reading the older files, short months, leap years, moved renewals, end dates, invalid records, files changed or damaged by something else, and a restart. The dates and monthly totals matched in every case. [Replay script](../benchmarks/windows_subscriptions.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_subscriptions_results.json)
 
 [Javis renewal rules](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/subscriptionDisplay.js)

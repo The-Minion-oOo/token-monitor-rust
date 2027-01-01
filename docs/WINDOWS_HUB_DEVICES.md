@@ -59,7 +59,7 @@ I checked the Windows receiver, the authenticated device and stats routes, and t
 | Remove the first producer from the Windows receiver | 390 | 2 |
 | First producer returns with a full snapshot | 510 | 3 |
 
-I checked that the removed device’s old revision received `409` before the full snapshot returned it to the list. Both Hubs kept the legacy producer’s 40 tokens, including 13 output tokens and 27 unclassified tokens, and its $0.01 reported cost. The Javis fixed-clock replay and the Rust clock tests exercise the 40-minute stale threshold and the end of Today and This Month. Rust omits an expired period when no devices have current data for it. [Windows replay script](../benchmarks/windows_multi_device_hub.py) · [Raw results](../benchmarks/windows_multi_device_hub_results.json)
+I checked that the removed device’s old revision received `409` before the full snapshot returned it to the list. Both Hubs kept the legacy producer’s 40 tokens, including 13 output tokens and 27 unclassified tokens, and its $0.01 reported cost. The Javis fixed-clock replay and the Rust clock tests exercise the 40-minute stale threshold and the end of Today and This Month. Rust omits an expired period when no devices have current data for it. [Windows replay script](../benchmarks/windows_multi_device_hub.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_multi_device_hub_results.json)
 
 ## Windows usage regression
 
@@ -74,4 +74,4 @@ I reran the 3,160-log Codex and Claude Code workload on Windows build 26300 with
 | Hidden private memory | 142.3 MiB | 5-second interval |
 | Hidden CPU | 26.7 CPU seconds per minute | 5-second interval, extrapolated |
 
-[Raw Windows benchmark](../benchmarks/windows_multi_device_hub_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
+[Raw Windows benchmark](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_multi_device_hub_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)

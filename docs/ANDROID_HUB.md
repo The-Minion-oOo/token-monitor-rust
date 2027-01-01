@@ -51,7 +51,7 @@ I tested this with generated settings on this PC, not yet through a real proxy.
 
 For an Android emulator on this PC, choose the loopback address under **Advanced** and enter `http://10.0.2.2:17324` on Android, with your own port if you changed it.
 
-[Pairing comparison and preview 4 benchmark](WINDOWS_PREVIEW_4.md)
+[Pairing comparison and preview 4 benchmark](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_PREVIEW_4.md)
 
 ## Command-line setup
 
@@ -87,7 +87,7 @@ Android opens a fresh stream with a complete snapshot. After that, clients that 
 
 Reopening a connection loads the latest complete snapshot, including changes recorded while the phone was disconnected. If a subscriber falls behind, its next complete stats frame restores its baseline. At calendar rollover the old stream ends, and a new connection waits for verified usage from the new day. [Live sync issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/7)
 
-The Windows benchmark compares the two Hubs using the same synthetic logs and one stream subscriber. [Benchmark results and replay](WINDOWS_HUB_BENCHMARK.md)
+The Windows benchmark compares the two Hubs using the same synthetic logs and one stream subscriber. [Benchmark results and replay](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_HUB_BENCHMARK.md)
 
 ## When the computer gets a new address
 

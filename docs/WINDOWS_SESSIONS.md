@@ -1,6 +1,6 @@
 # Searchable session history on Windows
 
-The verification and benchmarks below come from the first session history release. [Current visual pass](WINDOWS_SESSIONS_VISUAL.md) · [Windows session details](WINDOWS_SESSION_DETAILS.md)
+The verification and benchmarks below come from the first session history release. [Current visual pass](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_SESSIONS_VISUAL.md) · [Windows session details](WINDOWS_SESSION_DETAILS.md)
 
 Choose **Sessions** in the view menu, or **Open View → Sessions** in the tray menu. Search by title, project, model, session ID, or local date. A search matches every word regardless of case. Pick a date range at the top and a tool at the bottom. Use **Newest** to switch to **Most tokens**. Open **Search sessions** next to the period cost. With the field focused, Escape clears a query and Escape on an empty field returns focus to the search button.
 
@@ -18,7 +18,7 @@ For Codex Work tasks with no Codex transcript, Sessions shows the recorded usage
 
 ![Sessions list with token totals and recorded activity for two generated sessions.](assets/windows-matched/sessions-rows-rust-light-wide.jpg)
 
-[Earlier window captures](assets/windows-sessions.jpg) · [Previous Sessions overview](assets/windows-final-sessions.jpg) · [Search controls comparison](WINDOWS_MATCHED_PARITY.md#windows-sessions-search-and-sort-controls)
+[Earlier window captures](assets/windows-sessions.jpg) · [Previous Sessions overview](assets/windows-final-sessions.jpg) · [Search controls comparison](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_MATCHED_PARITY.md#windows-sessions-search-and-sort-controls)
 
 [Original search benchmark graphic](assets/windows-session-history.svg)
 
@@ -42,7 +42,7 @@ Both Windows apps matched 1,580 sessions for each model query and zero for the u
 | Matching query after the list loaded | 123.2 ms | 13.6 ms |
 | No-match query after the list loaded | 32.0 ms | 12.5 ms |
 
-The opening measure starts once the app is showing Today and includes navigation to the session view and applying the first filter. The loaded measurements cover 18 matching and 18 unmatched queries across the three runs per app. The harness observes the result count through the released Electron renderer and the Rust view’s benchmark event. [Search run data](../benchmarks/windows_session_search_results.json)
+The opening measure starts once the app is showing Today and includes navigation to the session view and applying the first filter. The loaded measurements cover 18 matching and 18 unmatched queries across the three runs per app. The harness observes the result count through the released Electron renderer and the Rust view’s benchmark event. [Search run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_session_search_results.json)
 
 ```powershell
 foreach ($engine in 'electron', 'rust') {
@@ -64,4 +64,4 @@ I repeated the standard Windows workload with Sessions closed. Both builds used 
 | Private memory, open | 771 MiB | 121 MiB |
 | Private memory, hidden | 615 MiB | 124 MiB |
 
-Open memory covers the complete app process tree with the Javis dashboard or the Rust Today view visible. Median readiness for the additional Rust ranges was 10.46 s with an empty profile and 0.34 s with a saved profile. The slowest update took 2.91 s on Javis and 3.82 s on Rust. In the two 20-second hidden samples, Javis used 1.55 and 2.21 CPU-seconds per minute, and Rust used 5.32 and 12.19. These runs show the startup and memory gains alongside uneven update latency and higher background CPU in Rust. [Javis run data](../benchmarks/windows_session_history_electron_results.json) · [Rust run data](../benchmarks/windows_session_history_rust_results.json) · [Large replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+Open memory covers the complete app process tree with the Javis dashboard or the Rust Today view visible. Median readiness for the additional Rust ranges was 10.46 s with an empty profile and 0.34 s with a saved profile. The slowest update took 2.91 s on Javis and 3.82 s on Rust. In the two 20-second hidden samples, Javis used 1.55 and 2.21 CPU-seconds per minute, and Rust used 5.32 and 12.19. These runs show the startup and memory gains alongside uneven update latency and higher background CPU in Rust. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_session_history_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_session_history_rust_results.json) · [Large replay setup](../benchmarks/README.md#repeat-the-replay)

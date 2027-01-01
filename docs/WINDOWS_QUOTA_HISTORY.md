@@ -27,4 +27,4 @@ I used generated App Server replies and status line input to check 12 Windows tr
 | Claude Code personal profile after two different readings | 2 |
 | Claude Code work profile | 1 |
 
-Javis’s reference also saves quota observations by account and shows a 14-day view. This Windows step implements local sample history. The replay records renderer timings and the executable checksum. [Javis quota history](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/limits-history.md) · [Replay script](../benchmarks/windows_quota_history.py) · [Raw results](../benchmarks/windows_quota_history_results.json)
+Javis’s reference also saves quota observations by account and shows a 14-day view. This Windows step implements local sample history. The replay records renderer timings and the executable checksum. [Javis quota history](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/limits-history.md) · [Replay script](../benchmarks/windows_quota_history.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_quota_history_results.json)

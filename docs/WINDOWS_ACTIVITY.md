@@ -8,7 +8,7 @@ The current streak counts consecutive days with recorded tokens through today. I
 
 [Earlier window capture](assets/windows-activity-calendar.jpg)
 
-At wider window sizes the weeks fit on one row. At compact sizes the calendar wraps to two rows. [Windows visual pass](WINDOWS_VISUAL_PASS.md)
+At wider window sizes the weeks fit on one row. At compact sizes the calendar wraps to two rows. [Windows visual pass](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_VISUAL_PASS.md)
 
 ## Compare with Javis
 
@@ -22,7 +22,7 @@ I ran the packaged Windows build of Javis v0.108.0 and the Rust app on the same 
 | Oldest displayed day · Codex | 1,120 | 1,120 |
 | Oldest displayed day · Claude Code | 3,570 | 3,570 |
 
-The screenshot shows the selected Dec 7, 2025 record with 4,690 tokens. I removed all 293 fixture logs and restarted Rust. The live Today view reached zero. The activity calendar still showed all 181 daily breakdowns and both streaks from the saved history. [Activity replay data](../benchmarks/windows_activity_results.json)
+The screenshot shows the selected Dec 7, 2025 record with 4,690 tokens. I removed all 293 fixture logs and restarted Rust. The live Today view reached zero. The activity calendar still showed all 181 daily breakdowns and both streaks from the saved history. [Activity replay data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_activity_results.json)
 
 ```powershell
 foreach ($engine in 'electron', 'rust') {
@@ -44,4 +44,4 @@ On Dec 12 I repeated the 3,160-session benchmark on Windows 11 build 26300 with 
 | Private memory, open | 845 MiB | 120 MiB |
 | Private memory, hidden | 756 MiB | 125 MiB |
 
-The open sample compares the Javis dashboard with the Rust Today window and includes child processes. In two 20-second hidden samples, Javis used 1.41 and 1.22 CPU-seconds per minute. Rust used 6.44 and 3.49. [Javis run data](../benchmarks/windows_activity_electron_results.json) · [Rust run data](../benchmarks/windows_activity_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+The open sample compares the Javis dashboard with the Rust Today window and includes child processes. In two 20-second hidden samples, Javis used 1.41 and 1.22 CPU-seconds per minute. Rust used 6.44 and 3.49. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_activity_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_activity_rust_results.json) · [Replay setup](../benchmarks/README.md#repeat-the-replay)

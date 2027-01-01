@@ -14,7 +14,7 @@ I replayed a generated plan response in Rust and Javis v0.108.0 (`ef5387ae6b5f3f
 
 The fixture includes duplicate, unknown and unused rows. I checked that Windows keeps the last valid duplicate, keeps an explicit zero and skips rows without usage. Windows shows an unavailable reading when the account returns no plan and reports separate errors for rejected credentials and throttling.
 
-[Fixture input](../benchmarks/clinepass_quota_fixture.json) · [Javis replay](../benchmarks/clinepass_quota_reference.cjs) · [Javis results](../benchmarks/clinepass_quota_reference_results.json) · [Rust checks](../src/windows/tool_limits/coding_tests.rs)
+[Fixture input](../benchmarks/clinepass_quota_fixture.json) · [Javis replay](../benchmarks/clinepass_quota_reference.cjs) · [Javis results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/clinepass_quota_reference_results.json) · [Rust checks](../src/windows/tool_limits/coding_tests.rs)
 
 The route follows Javis’s ClinePass reader. The credit balance and the paid spend of the month came later. [PR #600](https://github.com/The-Minion-oOo/token-monitor-rust/pull/600) Live ClinePass accounts and local Cline sign-in remain open. [Reference provider notes](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/providers/cline.md) · [Tool quotas issue](https://github.com/The-Minion-oOo/token-monitor-rust/issues/104)
 
@@ -31,4 +31,4 @@ I reran the 3,160-log Codex and Claude Code workload on Windows build 26300 with
 | Hidden private memory | 141.5 MiB | 5-second interval |
 | Hidden CPU | 27.1 CPU seconds per minute | 5-second interval, extrapolated |
 
-[Raw Windows benchmark](../benchmarks/windows_clinepass_quotas_large_rust.json) · [Earlier matched Windows comparison](WINDOWS_CODING_PLAN_QUOTAS.md#large-windows-benchmark) · [Benchmark runner](../benchmarks/windows_baseline.py)
+[Raw Windows benchmark](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_clinepass_quotas_large_rust.json) · [Earlier matched Windows comparison](WINDOWS_CODING_PLAN_QUOTAS.md#large-windows-benchmark) · [Benchmark runner](../benchmarks/windows_baseline.py)

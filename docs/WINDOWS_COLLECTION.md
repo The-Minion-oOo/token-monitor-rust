@@ -1,6 +1,6 @@
 # Collection and retention on Windows
 
-Open **Settings → Collection**. The list at the top chooses which tools are collected, shown and pinned. Tools without data on this computer are folded under **Not found**. They stay tracked. [Tool list](WINDOWS_MATCHED_PARITY.md#windows-collection-settings)
+Open **Settings → Collection**. The list at the top chooses which tools are collected, shown and pinned. Tools without data on this computer are folded under **Not found**. They stay tracked. [Tool list](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_MATCHED_PARITY.md#windows-collection-settings)
 
 Every control saves as soon as it changes, and only the edited setting changes in the saved file. Under **Extra sources**, choose a tool, paste the full path to an extra log folder, and click **Add folder**. The menu lists the tools that support extra folders. Their default locations still count. A folder and its children count once, including when a link points to the same folder. Collection reads up to 16 extra folders per tool and 64 in all.
 
@@ -54,7 +54,7 @@ I ran the packaged Javis v0.108.0 build and the Rust build with the same generat
 | Yesterday’s calendar count after restart, preservation off | 210 tokens | 0 tokens |
 | Today after removing the extra folders | 350 tokens | 350 tokens |
 
-I removed the extra Codex folder from Windows Settings with the Rust app open. The Hub went from 700 to 560 tokens and used the new 15-minute schedule for freshness. [Javis collection settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Collection replay output](../benchmarks/windows_collection_results.json)
+I removed the extra Codex folder from Windows Settings with the Rust app open. The Hub went from 700 to 560 tokens and used the new 15-minute schedule for freshness. [Javis collection settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Collection replay output](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_collection_results.json)
 
 ```powershell
 foreach ($engine in 'electron', 'rust') {
@@ -78,4 +78,4 @@ I repeated the 3,160-session fixture on Windows 11 build 26300 with the pinned T
 | Private memory, open | 748 MiB | 122 MiB |
 | Private memory, hidden | 597 MiB | 123 MiB |
 
-Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. The slowest live update took 3.226 s on Javis and 2.016 s on Rust. In the two 20-second hidden samples, Javis used 1.127 and 1.177 CPU-seconds per minute and Rust used 6.116 and 6.955. [Javis run data](../benchmarks/windows_collection_electron_results.json) · [Rust run data](../benchmarks/windows_collection_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. The slowest live update took 3.226 s on Javis and 2.016 s on Rust. In the two 20-second hidden samples, Javis used 1.127 and 1.177 CPU-seconds per minute and Rust used 6.116 and 6.955. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_collection_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_collection_rust_results.json) · [Replay setup](../benchmarks/README.md#repeat-the-replay)

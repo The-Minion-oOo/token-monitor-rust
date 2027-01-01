@@ -10,7 +10,7 @@ The packaged Javis v0.108.0 Windows app and the Rust desktop Hub read identical 
 | This Month | 640 | $0.00355 | 30 |
 | All Time | 950 | $0.00420 | 240 |
 
-The December 1 Sonnet turn adds 210 tokens and $0.00135 to This Month. The November 30 turn appears only in All Time. For both Today and This Month, Rust explicitly prices 50 free tokens at $0 and attributes 30 unpriced tokens to the unknown Claude model. Javis omits cost entries for both models and omits the unpriced counts. The same distinctions appear in the per-client model rows. [Recorded period, client and model fields](../benchmarks/windows_period_models_results.json)
+The December 1 Sonnet turn adds 210 tokens and $0.00135 to This Month. The November 30 turn appears only in All Time. For both Today and This Month, Rust explicitly prices 50 free tokens at $0 and attributes 30 unpriced tokens to the unknown Claude model. Javis omits cost entries for both models and omits the unpriced counts. The same distinctions appear in the per-client model rows. [Recorded period, client and model fields](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_period_models_results.json)
 
 ## Fixture
 
