@@ -18,7 +18,7 @@ use crate::history::Claim;
 use crate::platform::{in_background, local_directory};
 use crate::transcripts::ordinary;
 
-use snapshots::{Guard, Halted, Home, LIMITS};
+use snapshots::{Guard, Halted, Home, LIMITS, Snapshot};
 pub(crate) mod detection;
 mod merge;
 mod minimax;
@@ -129,6 +129,9 @@ const COPIED_ROOTS: &[(Tool, &str)] = &[
 #[derive(Default)]
 pub(crate) struct Sources {
     state: Mutex<State>,
+    /// The copied homes of the last read. A read holds the state for as long as it takes and
+    /// lets Home look for titles meanwhile, on the same thread.
+    copied: Mutex<Vec<(PathBuf, Arc<Snapshot>)>>,
     /// Folders that stand in for running distributions.
     #[cfg(test)]
     fixture: Mutex<Option<Result<Vec<Mount>, NoAnswer>>>,
@@ -227,6 +230,12 @@ impl Sources {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
+    fn copied(&self) -> MutexGuard<'_, Vec<(PathBuf, Arc<Snapshot>)>> {
+        self.copied
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
     fn running(&self) -> Result<Vec<Mount>, NoAnswer> {
         #[cfg(test)]
         if let Some(mounts) = &*self.fixture.lock().unwrap() {
@@ -248,13 +257,8 @@ impl Sources {
         cancelled: &impl Fn() -> bool,
         mut read: impl FnMut(Tool, &Path),
     ) {
-        let snapshots: Vec<_> = self
-            .lock()
-            .homes
-            .iter()
-            .filter_map(|home| Some((home.path.clone(), Arc::clone(home.current.as_ref()?))))
-            .collect();
-        for (home, snapshot) in snapshots {
+        let copied = self.copied().clone();
+        for (home, snapshot) in copied {
             let paths = snapshot.title_databases().filter(|(tool, _)| wanted(*tool));
             for (tool, path) in paths {
                 if cancelled() {
@@ -273,6 +277,9 @@ impl Sources {
         let mut state = self.lock();
         let mut roots = self.read_homes(&mut state, cache, cancelled);
         roots.apart = (state.apart_since).is_some_and(|at| at.elapsed() < APART);
+        let homes = state.homes.iter();
+        let copied = homes.filter_map(|home| Some((home.path.clone(), home.current.clone()?)));
+        *self.copied() = copied.collect();
         roots
     }
 
