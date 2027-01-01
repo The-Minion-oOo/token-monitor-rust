@@ -1342,9 +1342,15 @@ fn process_chart(
         put(ui, plot.min, Align2::LEFT_TOP, words);
     }
     let middle = rect.bottom() - 6.0;
-    let from = cut(ui, &clock(end - span), font(ui, 10.0), quiet, 150.0);
+    let from = cut(
+        ui,
+        &clock(language(ui), end - span),
+        font(ui, 10.0),
+        quiet,
+        150.0,
+    );
     put(ui, pos2(rect.left(), middle), Align2::LEFT_CENTER, from);
-    let to = cut(ui, &clock(end), font(ui, 10.0), quiet, 150.0);
+    let to = cut(ui, &clock(language(ui), end), font(ui, 10.0), quiet, 150.0);
     put(ui, pos2(rect.right(), middle), Align2::RIGHT_CENTER, to);
 
     let area = ui.interact(rect, ui.scope_id().with("process-chart"), Sense::hover());
@@ -1355,7 +1361,11 @@ fn process_chart(
         if let Some((time, value)) =
             near.filter(|(time, value)| (time - at).abs() < 1700 && value.is_finite())
         {
-            let words = format!("{} · {}", clock(*time), share(field, Some(*value)));
+            let words = format!(
+                "{} · {}",
+                clock(language(ui), *time),
+                share(field, Some(*value))
+            );
             charts::tip(ui, rect, pointer.x, &words);
         }
     }

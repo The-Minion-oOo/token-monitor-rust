@@ -52,4 +52,4 @@ I compared the override environment with the pinned Javis v0.108.0 Windows helpe
 | Saved override | 4 |
 | Proxy returning a failure | 1 |
 
-The replay verifies the environment passed to the child and traffic to the local test endpoints. The installed Codex client’s bypass matching can depend on its version. [Replay script](../benchmarks/windows_proxy.py) · [Raw results](../benchmarks/windows_proxy_results.json)
+The replay verifies the environment passed to the child and traffic to the local test endpoints. The installed Codex client’s bypass matching can depend on its version. [Replay script](../benchmarks/windows_proxy.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_proxy_results.json)

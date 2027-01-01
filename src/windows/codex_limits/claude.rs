@@ -29,6 +29,9 @@ struct Saved {
     quota: DashboardQuota,
     #[serde(skip_serializing_if = "Option::is_none")]
     profile: Option<String>,
+    /// Who was signed in at that time, where no profile was chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -94,7 +97,7 @@ impl OwnKey {
             let first = self.read.replace(Instant::now()).is_none();
             let (home, key) = (home.to_owned(), Arc::clone(&self.key));
             let read = move || {
-                let own = account_key(&account_file(&home, env::home_dir()));
+                let own = signed_in(&home).map(|(key, _)| key);
                 *key.lock().unwrap_or_else(PoisonError::into_inner) = own;
             };
             // Only the first answer is waited for, so that no second card shows up.
@@ -123,8 +126,13 @@ fn account_file(home: &Path, user: Option<PathBuf>) -> PathBuf {
     }
 }
 
-/// Which account the file names, by the key its session of claude.ai has too.
-fn account_key(file: &Path) -> Option<String> {
+/// The account that Claude Code is signed in to, as its own settings name it.
+fn signed_in(home: &Path) -> Option<(String, Option<String>)> {
+    account_key(&account_file(home, env::home_dir()))
+}
+
+/// Which account the file names, by the key its session of claude.ai has too, and its address.
+fn account_key(file: &Path) -> Option<(String, Option<String>)> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Profile {
@@ -135,12 +143,18 @@ fn account_key(file: &Path) -> Option<String> {
     struct Names {
         account_uuid: String,
         organization_uuid: String,
+        #[serde(default)]
+        email_address: Option<String>,
     }
     let profile: Profile = profile_json::read_limited(file, PROFILE_LIMIT).ok()?;
     let own = profile.oauth_account;
     let (person, place) = (own.account_uuid, own.organization_uuid);
     let parts = format!("account:{person}:organization:{place}");
-    Some(AccountIdentity::from_verified_parts(AccountProvider::Claude, &[&parts]).key)
+    let key = AccountIdentity::from_verified_parts(AccountProvider::Claude, &[&parts]).key;
+    let email = own.email_address.filter(|email| {
+        !email.is_empty() && email.len() <= 254 && !email.chars().any(char::is_control)
+    });
+    Some((key, email))
 }
 
 pub(in crate::windows) fn dashboard_quota(home: &Path) -> Option<DashboardQuota> {
@@ -171,6 +185,10 @@ pub(in crate::windows) fn record(
             })
             .filter(|reading| reading.window(minutes).is_some())
     };
+    let account = match profile {
+        Some(_) => None,
+        None => signed_in(home).map(|(key, _)| key),
+    };
     let saved = Saved {
         quota: DashboardQuota {
             checked: Utc::now(),
@@ -178,11 +196,14 @@ pub(in crate::windows) fn record(
             seven_day: reading("seven_day", 10080),
         },
         profile,
+        account,
     };
     let has_reading = |quota: &DashboardQuota| quota.windows().next().is_some();
     if !has_reading(&saved.quota)
-        && profile_json::read_limited::<Saved>(&path(home), SNAPSHOT_LIMIT)
-            .is_ok_and(|last| last.profile == saved.profile && has_reading(&last.quota))
+        && profile_json::read_limited::<Saved>(&path(home), SNAPSHOT_LIMIT).is_ok_and(|last| {
+            (&last.profile, &last.account) == (&saved.profile, &saved.account)
+                && has_reading(&last.quota)
+        })
     {
         // Keep the last reading with its own check time, so it still expires.
         return Ok(());
@@ -213,28 +234,44 @@ pub(super) fn read(
     recent: Duration,
     cancel: &AtomicBool,
 ) -> Result<Snapshot, Error> {
+    let before = signed_in(home);
     let saved = status_line(home);
     let recent = |saved: &Snapshot| {
         let age = (Utc::now() - saved.checked).to_std();
         !saved.windows.is_empty() && age.is_ok_and(|age| age < recent)
     };
     let command = command.filter(|_| !saved.as_ref().is_ok_and(recent));
-    match command.map(|command| command.read(home, cancel)) {
+    let usage = match command.map(|command| command.read(home, cancel)) {
         // Without a Claude Code that knows the command, the status line is all there is.
-        None | Some(Err(Error::Missing)) => saved,
-        Some(usage) => {
-            let usage = usage?;
-            Ok(Snapshot {
-                checked: Utc::now(),
-                windows: usage.windows,
-                account: None,
-                plan: usage.plan,
-                credits: None,
-                reset_credits: None,
-                reset_ends: Vec::new(),
-            })
-        }
+        None | Some(Err(Error::Missing)) => None,
+        Some(usage) => Some(usage?),
+    };
+    // A reading during another sign-in belongs to neither account.
+    let own = before.filter(|own| Some(own) == signed_in(home).as_ref());
+    let (key, email) = own.unzip();
+    let account = key.and_then(|key| Account::claude_key(&key));
+    let mut snapshot = match usage {
+        None => saved?,
+        Some(usage) => Snapshot {
+            checked: Utc::now(),
+            windows: usage.windows,
+            // A profile that was chosen for the status line has its history under its own name.
+            account: match saved.ok().and_then(|saved| saved.account) {
+                Some(chosen) if chosen.profile => account.is_some().then_some(chosen),
+                _ => account.clone(),
+            },
+            plan: usage.plan,
+            credits: None,
+            reset_credits: None,
+            reset_ends: Vec::new(),
+        },
+    };
+    if let Some(shown) = &mut snapshot.account
+        && (shown.profile || Some(&*shown) == account.as_ref())
+    {
+        shown.email = email.flatten();
     }
+    Ok(snapshot)
 }
 
 fn status_line(home: &Path) -> Result<Snapshot, Error> {
@@ -250,10 +287,11 @@ fn status_line(home: &Path) -> Result<Snapshot, Error> {
     Ok(Snapshot {
         checked: saved.quota.checked,
         windows,
-        account: saved
-            .profile
-            .as_deref()
-            .and_then(|profile| Account::claude(home, profile)),
+        account: match (&saved.profile, &saved.account) {
+            (Some(profile), _) => Account::claude(home, profile),
+            (None, Some(key)) => Account::claude_key(key),
+            (None, None) => None,
+        },
         plan: None,
         credits: None,
         reset_credits: None,
@@ -369,6 +407,47 @@ mod tests {
         profile_json::write(&own(&chosen), &account).unwrap();
         assert!(key.current(&chosen).is_none());
         assert!(OwnKey::default().current(&chosen).is_some());
+    }
+
+    #[test]
+    fn a_reading_belongs_to_the_account_of_its_time() {
+        let home = tempfile::tempdir().unwrap();
+        let recent = std::time::Duration::from_secs(60);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let account = || read(home.path(), None, recent, &cancel).unwrap().account;
+        let sign_in = |person: &str| {
+            let own = json!({"oauthAccount": {"accountUuid": person, "organizationUuid": "o",
+                "emailAddress": format!("{person}@example.invalid")}});
+            profile_json::write(&account_file(home.path(), None), &own).unwrap();
+        };
+        let reset = (Utc::now() + TimeDelta::hours(2)).timestamp();
+        let window = json!({ "used_percentage": 12.0, "resets_at": reset });
+        let limits = json!({ "rate_limits": { "five_hour": window } }).to_string();
+        let line = |profile: Option<&str>, payload: &str| {
+            let profile = profile.map(Into::into);
+            record(home.path(), profile, payload.as_bytes(), Vec::new()).unwrap();
+        };
+
+        line(None, &limits);
+        assert_eq!(account(), None);
+        sign_in("a");
+        line(None, &limits);
+        let first = account().unwrap();
+        assert_eq!(first.email.as_deref(), Some("a@example.invalid"));
+        // The reading stays with the first account after another sign-in, without its address.
+        sign_in("b");
+        let kept = account().unwrap();
+        assert_eq!((kept.binding(), &kept.email), (first.binding(), &None));
+        line(None, "{}");
+        assert_eq!(
+            read(home.path(), None, recent, &cancel).unwrap().windows,
+            []
+        );
+        assert_ne!(account().unwrap().binding(), first.binding());
+
+        line(Some("work"), &limits);
+        let chosen = account().unwrap();
+        assert!(chosen.profile && chosen.email.as_deref() == Some("b@example.invalid"));
     }
 
     #[test]

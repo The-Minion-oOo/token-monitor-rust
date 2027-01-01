@@ -1,76 +1,135 @@
 # All features
 
-What Token Monitor Rust can do, where to find it, and the page that explains it. New here? Start with the [desktop guide](DESKTOP_GUIDE.md).
+Every feature of Token Monitor Rust, listed by the screen where you find it. Each link opens a page with a summary, the details, a diagram of how it works and the code behind it. New here? Start with the [desktop guide](DESKTOP_GUIDE.md).
 
-Windows came first, so many pages have Windows in their name. The app is the same on macOS and Linux. [What differs on a Mac](DESKTOP_GUIDE.md#build-the-macos-app) · [What differs on Linux](DESKTOP_GUIDE.md#build-the-linux-app)
+**Jump to:** [Main window](#main-window) · [Dashboard](#dashboard) · [Around your desktop](#around-your-desktop) · [Limits and accounts](#limits-and-accounts) · [What gets counted](#what-gets-counted) · [Phone and other computers](#phone-and-other-computers) · [Settings](#settings) · [Find a setting](#find-a-setting) · [Other documents](#other-documents)
 
-## See your usage
+The app is the same on Windows, macOS and Linux. Each page says where a system differs. For the whole picture, see [how the app is built](ARCHITECTURE.md).
 
-| Feature | Where | Page |
+## Main window
+
+Open it from the tray or menu bar. The button at the bottom switches between the pages.
+
+| Screen | What you see | Page |
 | --- | --- | --- |
-| Total, tools, models, trend and running sessions at a glance | Home | [Home](WINDOWS_HOME.md) |
-| Today, Yesterday, weeks, months and All Time | The date tabs of Home and Dashboard | [History](WINDOWS_HISTORY.md) · [All Time](WINDOWS_ALL_TIME.md) |
-| Sessions with their replies, tokens and cost | Home → Sessions | [Sessions](WINDOWS_SESSIONS.md) · [Details](WINDOWS_SESSION_DETAILS.md) |
-| Dashboard with Live Flow, the 3D year and every page in a large window | Dashboard | [Dashboard](WINDOWS_DASHBOARD.md) |
-| Trends by tool or model | Dashboard → Trends | [Trends](WINDOWS_MODEL_TRENDS.md) |
-| Activity calendar and streaks | Overview → Activity | [Activity](WINDOWS_ACTIVITY.md) |
-| Projects | Dashboard → Projects | [Projects](WINDOWS_DASHBOARD.md) |
-| Yearly recap with a card and a video | Dashboard → Recap | [Recap](WINDOWS_RECAP.md) |
-| Live token rate | Settings → Appearance | [Live rate](WINDOWS_LIVE_RATE.md) |
-| Community leaderboard, only to read | Settings → Main → Leaderboard | [Guide](DESKTOP_GUIDE.md#what-you-can-try) |
-| System monitor for processor, memory, graphics, network and disk | Settings → General → Experimental features | [System monitor](SYSTEM_MONITOR.md) |
+| Home | Today’s total, tools, models, trend, limits and running sessions | [Home](features/home.md) |
+| Tools and Models | Usage and cost of each tool and model | [Tools and models](features/tools-and-models.md) |
+| Projects | Usage of each folder you work in | [Projects](features/projects.md) |
+| Sessions | Every session, with search, filters and sorting | [Sessions](features/sessions.md) |
+| Sessions → a session | Its replies, models, tokens and cost | [Session details](features/session-details.md) |
+| Limits | What is left of each limit and when it resets | [Limits](features/limits.md) |
+| Devices | Usage of every computer on your Hub | [Devices](features/devices.md) |
+| Status | Whether a provider reports problems | [Provider status](features/provider-status.md) |
+| Leaderboard | The public community ranking, only to read | [Leaderboard](features/leaderboard.md) |
+| Overview, Trends, Subscriptions, Top-ups | Small versions of the Dashboard pages | [Dashboard](#dashboard) |
 
-## Limits and costs
+## Dashboard
 
-| Feature | Where | Page |
+A large window of its own. Choose **Dashboard** in the page list of the main window.
+
+| Screen | What you see | Page |
 | --- | --- | --- |
-| What is left of each limit and when it resets | Limits | [Codex](WINDOWS_CODEX_LIMITS.md) · [Claude Code](WINDOWS_CLAUDE_LIMITS.md) · [Other tools](WINDOWS_TOOL_QUOTAS.md) |
-| Several accounts, and switching the one of Codex | Settings → AI Tool Limits | [Codex accounts](WINDOWS_CODEX_PROFILES.md) |
-| Limit history | Point at a meter | [Limit history](WINDOWS_QUOTA_HISTORY.md) |
-| Subscriptions, top-ups and what the usage would have cost | Subscriptions | [Subscriptions](WINDOWS_SUBSCRIPTIONS.md) · [Top-ups](WINDOWS_TOP_UPS.md) |
-| Own model prices and names | Settings → Collection → Models | [Model pricing](WINDOWS_MODEL_PRICING.md) |
-| Display currency | Settings → Main → Stats & currency | [Currency](WINDOWS_DISPLAY_CURRENCY.md) |
-| Alerts, OpenAI API credits and model scores | Settings → Plugins | [Plugins](PLUGIN_COMPATIBILITY.md) |
+| Overview | Totals with devices, projects and sessions, and a drawer with details | [Dashboard](features/dashboard.md) |
+| Overview → Live Flow | Usage on its way from devices to projects and sessions | [Live Flow](features/live-flow.md) |
+| Trends | Daily use by tool or model | [Trends](features/trends.md) |
+| Activity | Calendar, streaks and the year in 3D | [Activity](features/activity.md) |
+| Recap | A year as an animation, with a card and a video to save | [Yearly recap](features/recap.md) |
+| Subscriptions | Plans, top-ups, and what the usage would have cost | [Subscriptions](features/subscriptions.md) |
+| System | Processor, memory, graphics, network and disk | [System monitor](features/system-monitor.md) |
+| Model Intelligence | Models compared by score and price | [Model Intelligence](features/model-intelligence.md) |
 
 ## Around your desktop
 
-| Feature | Where | Page |
+| Where | What you see | Page |
 | --- | --- | --- |
-| Edge Dock at the side of the screen | Settings → Window → Edge Dock | [Edge Dock](WINDOWS_EDGE_DOCK.md) |
-| Floating bubble | Settings → Window → Bubble | [Bubble](WINDOWS_FLOATING_BUBBLE.md) |
-| Numbers and an own icon in the tray or menu bar | Settings → Window → Tray | [Tray](WINDOWS_TRAY_READOUTS.md) |
-| Shortcut and launch at sign-in | Settings → Window → Main Window | [Shortcuts](WINDOWS_SHORTCUTS.md) |
-| Themes, colors, fonts, glass and text size | Settings → Appearance | [Appearance](WINDOWS_APPEARANCE.md) |
-| Notch Panel and widgets on a Mac | Settings → Window | [macOS](DESKTOP_GUIDE.md#build-the-macos-app) |
-| Provider status, Discord and a network proxy | Settings → General | [Guide](DESKTOP_GUIDE.md#what-you-can-try) · [Proxy](WINDOWS_CODEX_PROXY.md) |
+| Edge of the screen | A rail with usage, limits and sessions, and a card for each | [Edge Dock](features/edge-dock.md) |
+| Anywhere on the screen | A small bubble with the numbers you choose | [Floating bubble](features/floating-bubble.md) |
+| Tray or menu bar | An icon with numbers and a menu | [Tray](features/tray.md) |
+| The window itself | Its place, pin, shortcut and launch at sign-in | [Main window](features/main-window.md) |
+| Notch and widgets, on a Mac | Running sessions at the notch, usage in widgets | [Notch and widgets](features/notch-and-widgets.md) |
 
-## Phone and other computers
+## Limits and accounts
 
-| Feature | Where | Page |
+| Feature | What it does | Page |
 | --- | --- | --- |
-| Pair the Android app, by QR code or by hand | Settings → Multi-device Sync → Host hub on this device | [Android](ANDROID_HUB.md#pair-from-windows-settings) |
-| Let a phone recognize this Hub at a new address | Always on with a secret from the app | [New address](ANDROID_HUB.md#when-the-computer-gets-a-new-address) |
-| Choose what the Hub shares | Settings → Multi-device Sync → Additional sync | [What a phone gets](ANDROID_HUB.md#data-shared) |
-| Connect to a Hub, and save several | Settings → Multi-device Sync → Connect to a hub | [Hub client](WINDOWS_DESKTOP_HUB_CLIENT.md) · [Saved Hubs](WINDOWS_SAVED_HUBS.md) |
-| Usage, limits and subscriptions of every device | Devices | [Devices](WINDOWS_HUB_DEVICES.md) |
-| Share model names, prices and account labels with a Hub | Settings → Multi-device Sync → Additional sync | [Shared settings](WINDOWS_HUB_SHARED_SETTINGS.md) |
-| Hub behind an HTTPS address | Settings → Multi-device Sync → HTTPS reverse proxy | [Reverse proxy](ANDROID_HUB.md#behind-an-https-reverse-proxy) |
-| Hub without a desktop | Command line | [Standalone Hub](STANDALONE_HUB.md) |
-| Collect on a server, with a terminal dashboard | Command line | [Headless agent](HEADLESS_AGENT.md) |
+| Checks and saved keys | When limits are read, and how keys are kept | [Limit checks](features/limit-checks.md) |
+| Codex | Limits of several accounts, and switching between them | [Codex accounts](features/codex-accounts.md) |
+| Claude Code | Where its limits come from | [Claude Code limits](features/claude-limits.md) |
+| Every other provider | How each one signs in and what it shows | [Other tool limits](features/tool-limits.md) |
+| Limit history | The last days of a meter, and the reset forecast | [Limit history](features/limit-history.md) |
 
 ## What gets counted
 
-| Feature | Where | Page |
+| Feature | What it does | Page |
 | --- | --- | --- |
-| The 46 supported tools | Settings → Collection | [Tool coverage](PROVIDER_COVERAGE.md) |
-| Folders, retention and ChatGPT tasks | Settings → Collection | [Collection](WINDOWS_COLLECTION.md) |
-| Cursor, from export files or a saved session | Settings → Collection | [Cursor](WINDOWS_CURSOR_EXPORTS.md) |
-| The Antigravity editor | Settings → Collection → Antigravity usage | [Antigravity](WINDOWS_IDE_SOURCES.md#sessions-from-the-antigravity-editor) |
-| Tools inside WSL, on Windows | Settings → Collection | [WSL](WINDOWS_WSL_USAGE.md) |
-| CSV and JSON exports, by hand or on a schedule | Settings → Collection → Sources and export | [Exports](WINDOWS_MANUAL_EXPORTS.md) · [Schedule](WINDOWS_SCHEDULED_EXPORTS.md) |
+| Collection | Finds and reads the logs of your tools | [Collection](features/collection.md) |
+| History and date ranges | Keeps daily totals after logs are gone, up to All Time | [History](features/history.md) |
+| Live rate | Tokens per second or minute while a tool works | [Live rate](features/live-rate.md) |
+| WSL | Counts tools inside Windows Subsystem for Linux | [WSL](features/wsl.md) |
+| Cursor | Reads export files or syncs with a saved session | [Cursor](features/cursor.md) |
+| Antigravity | Reads sessions of the open editor | [Antigravity](features/antigravity.md) |
+| ChatGPT tasks | Counts ChatGPT and Codex cloud tasks | [ChatGPT tasks](features/chatgpt-tasks.md) |
+| Exports | Saves CSV and JSON, by hand or on a schedule | [Exports](features/exports.md) |
 
-## How far the rewrite is
+Is your tool supported? [Tool coverage](PROVIDER_COVERAGE.md)
 
-[Parity checklist](PARITY_CHECKLIST.md) · [Differences from Token Monitor](DESKTOP_PARITY.md) · [Roadmap](ROADMAP.md) · [Desktop packages](DESKTOP_PACKAGES.md)
+## Phone and other computers
 
-The other pages in this folder hold test results, measurements and details of single tools. The pages above link to them.
+| Feature | What it does | Page |
+| --- | --- | --- |
+| Host a Hub | Lets a phone and other computers read this computer’s usage | [Host a Hub](features/host-a-hub.md) |
+| Pair a phone | QR code, manual entry and a new home address | [Pair a phone](features/pair-a-phone.md) |
+| Connect to a Hub | Joins this computer to a Hub, and saves several | [Connect to a Hub](features/connect-to-a-hub.md) |
+| What is shared | Each kind of data, its switch and its default | [Shared data](features/shared-data.md) |
+| iCloud Drive | Totals and subscriptions between Macs, without a Hub | [iCloud sync](features/icloud-sync.md) |
+| Hub without a desktop | A Hub for a server | [Standalone Hub](features/standalone-hub.md) |
+| Agent for a server | Collects without a window, with a terminal dashboard | [Headless agent](features/headless-agent.md) |
+
+## Settings
+
+| Feature | What it does | Page |
+| --- | --- | --- |
+| First setup | Four steps on a new installation | [First setup](features/first-setup.md) |
+| Appearance | Theme, colors, fonts, glass and motion | [Appearance](features/appearance.md) |
+| Language | Seven languages and titles in any script | [Language](features/language.md) |
+| Display currency | Shows costs in your currency | [Display currency](features/display-currency.md) |
+| Model prices and names | Your own prices and names for models | [Model pricing](features/model-pricing.md) |
+| Plugins | Quota alerts and OpenAI API credits | [Plugins](features/plugins.md) |
+| Discord | Shows today’s usage on your profile | [Discord](features/discord.md) |
+| Network proxy | The way requests leave the computer | [Network proxy](features/network-proxy.md) |
+| Updates and support | New releases and a report for a bug | [Updates and support](features/updates-and-support.md) |
+| Import | Brings settings and history from Token Monitor | [Import](features/import.md) |
+
+## Find a setting
+
+The sections are in the order of the Settings page.
+
+| Settings section | Pages |
+| --- | --- |
+| General | [Language](features/language.md) · [Launch at sign-in](features/main-window.md) · [App updates](features/updates-and-support.md) · [Discord](features/discord.md) · [System monitor](features/system-monitor.md) |
+| General → Advanced | [Network proxy](features/network-proxy.md) · [Replay setup](features/first-setup.md) · [Support report](features/updates-and-support.md) |
+| Main | [Home layout](features/home.md) · [Session titles](features/sessions.md) · [Provider status](features/provider-status.md) · [Leaderboard](features/leaderboard.md) |
+| Main → Stats & currency | [Date tabs and start range](features/history.md) · [Display currency](features/display-currency.md) |
+| Window | [Main window](features/main-window.md) · [Edge Dock](features/edge-dock.md) · [Floating bubble](features/floating-bubble.md) · [Tray](features/tray.md) · [Notch and widgets](features/notch-and-widgets.md) |
+| Appearance | [Appearance](features/appearance.md) · [Live rate](features/live-rate.md) |
+| Collection | [Collection](features/collection.md) · [WSL](features/wsl.md) · [Cursor](features/cursor.md) · [Antigravity](features/antigravity.md) · [ChatGPT tasks](features/chatgpt-tasks.md) · [Exports](features/exports.md) |
+| Collection → Models and pricing | [Model pricing](features/model-pricing.md) |
+| AI Tool Limits | [Limit checks](features/limit-checks.md) · [Codex](features/codex-accounts.md) · [Claude Code](features/claude-limits.md) · [Other tools](features/tool-limits.md) |
+| Subscriptions | [Subscriptions](features/subscriptions.md) |
+| Multi-device Sync | [Host a Hub](features/host-a-hub.md) · [Pair a phone](features/pair-a-phone.md) · [Connect to a Hub](features/connect-to-a-hub.md) · [Shared data](features/shared-data.md) · [iCloud sync](features/icloud-sync.md) |
+| Plugins | [Plugins](features/plugins.md) · [Model Intelligence](features/model-intelligence.md) |
+| Import | [Import](features/import.md) |
+
+## Other documents
+
+| Document | What it is for |
+| --- | --- |
+| [Desktop guide](DESKTOP_GUIDE.md) | Install, build and first steps on each system |
+| [Windows package](WINDOWS_PORTABLE.md) · [All packages](DESKTOP_PACKAGES.md) | What is in a download, and its checksum |
+| [Android pairing guide](ANDROID_HUB.md) | Connecting the Android app step by step |
+| [How the app is built](ARCHITECTURE.md) | Parts, data flow and source folders |
+| [Tool coverage](PROVIDER_COVERAGE.md) | What is read from each of the 46 tools |
+| [Benchmarks and replays](../benchmarks/README.md) | Measuring the app with generated usage |
+| [Parity checklist](PARITY_CHECKLIST.md) · [Differences](DESKTOP_PARITY.md) · [Roadmap](ROADMAP.md) | How far the rewrite is |
+
+Most pages in this folder that start with `WINDOWS_` hold test results, measurements and comparisons with the original. Each feature page links to its own under **More**.

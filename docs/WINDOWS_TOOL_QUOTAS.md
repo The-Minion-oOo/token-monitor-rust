@@ -168,4 +168,4 @@ I reran the large history benchmark using build 32fe898e136f6f4704c4e48eb9095a34
 | Hidden private memory | 142.6 MiB | 5-second interval |
 | Hidden CPU | 26.0 CPU seconds per minute | 5-second interval, extrapolated |
 
-The release-mode fixture timing parsed 10,000 batches of the six quota responses in 116.542 ms and produced 180,000 rows in one run. It measures local parsing only. [Raw Windows results](../benchmarks/windows_tool_quotas_legacy_rust_results.json) · [Windows runner](../benchmarks/windows_baseline.py)
+The release-mode fixture timing parsed 10,000 batches of the six quota responses in 116.542 ms and produced 180,000 rows in one run. It measures local parsing only. [Raw Windows results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_tool_quotas_legacy_rust_results.json) · [Windows runner](../benchmarks/windows_baseline.py)

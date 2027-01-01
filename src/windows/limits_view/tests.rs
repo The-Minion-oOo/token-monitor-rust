@@ -1531,7 +1531,12 @@ fn accounts_follow_the_hub_and_checks_of_one_provider_have_names() {
 
 #[test]
 fn a_meter_shows_its_history_under_the_pointer() {
-    let quota = crate::windows::limit_history::tests::weekly(Utc::now());
+    let mut quota = crate::windows::limit_history::tests::weekly(Utc::now());
+    quota.accounts = vec![limit_readings::Account {
+        plan: Some("Plus".into()),
+        name: Some("person@example.invalid".into()),
+        ..Default::default()
+    }];
     let past = State {
         provider: quota.provider,
         status: Status::Ready,
@@ -1554,6 +1559,9 @@ fn a_meter_shows_its_history_under_the_pointer() {
             screen.frame(Vec::new(), draw);
         }
         assert!(screen.text.contains(text), "{}", screen.text);
+        // Above it is whose quota it is, and its times are those of the language.
+        assert!(screen.text.contains("person@example.invalid"));
+        assert!(screen.text.contains("AM") || screen.text.contains("PM"));
         // The reading of now is the first one.
         assert!(!screen.text.contains("History starts"));
     }

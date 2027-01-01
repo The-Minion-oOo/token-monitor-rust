@@ -37,4 +37,4 @@ The picture only draws while something moves. It comes to rest about half a minu
 
 If the graphics driver can't run the particle renderer, Recap uses a lighter 2D view. Playback, chapter changes, and saving and copying the card still work.
 
-[Comparison with Javis](WINDOWS_MATCHED_PARITY.md#yearly-recap)
+[Comparison with Javis](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_MATCHED_PARITY.md#yearly-recap)

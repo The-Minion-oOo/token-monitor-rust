@@ -462,7 +462,6 @@ fn account(value: &Value) -> Option<Account> {
     let workspace_id = value
         .pointer("/workspaceRouting/chatgptAccountId")?
         .as_str()?;
-    let mut account = Account::codex(value.get("userId")?.as_str()?, workspace_id)?;
     let clean = |pointer| {
         value
             .pointer(pointer)
@@ -471,6 +470,11 @@ fn account(value: &Value) -> Option<Account> {
             .filter(|s| !s.is_empty() && s.len() <= 254 && !s.chars().any(char::is_control))
     };
     let email = clean("/account/email");
+    let mut account = match value.get("userId").and_then(Value::as_str) {
+        Some(user) => Account::codex(user, workspace_id)?,
+        None => Account::codex_email(email?, workspace_id)?,
+    };
+    account.email = email.map(str::to_owned);
     if let Some(email) = email {
         let mut digest = Sha256::new();
         digest.update(b"codex\0");
@@ -847,6 +851,21 @@ mod tests {
         );
         assert!(replay(first.clone(), other_workspace).is_none());
         assert!(replay(first, other_user).is_none());
+        // Codex 0.164 gives no ID of the user.
+        let by_email = |email: &str, workspace: &str| {
+            json!({"account": {"type": "chatgpt", "email": email, "planType": "pro"},
+                   "workspaceRouting": {"chatgptAccountId": workspace}})
+        };
+        let own = by_email("same@example.invalid", "org-one");
+        let account = replay(own.clone(), own.clone()).unwrap();
+        assert_eq!(account.email.as_deref(), Some("same@example.invalid"));
+        for other in [
+            by_email("other@example.invalid", "org-one"),
+            by_email("same@example.invalid", "org-two"),
+        ] {
+            assert!(replay(own.clone(), other.clone()).is_none());
+            assert_ne!(account, replay(other.clone(), other).unwrap());
+        }
         let no_workspace = json!({"userId":"user-one", "account":{"type":"chatgpt"}});
         assert!(replay(no_workspace.clone(), no_workspace).is_none());
     }

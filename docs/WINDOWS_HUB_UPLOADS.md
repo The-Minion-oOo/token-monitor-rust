@@ -55,7 +55,7 @@ I ran the pinned Javis v0.108.0 producer against the Rust and Javis Node Hubs on
 | Update with the old revision | 1,758 | 409 |
 | Full snapshot retry | 94,050 | 200 |
 
-Both Hubs returned 400 for a failed patch or a changed device ID, 409 for a different device’s revision or the replayed revision, 401 for a wrong secret and 413 for an oversized request. The Rust tests also check credential rotation during an upload, unsuccessful commits, session-text stripping, and an oversized reconstructed snapshot. [Replay script](../benchmarks/windows_hub_uploads.py) · [Raw results](../benchmarks/windows_hub_uploads_results.json)
+Both Hubs returned 400 for a failed patch or a changed device ID, 409 for a different device’s revision or the replayed revision, 401 for a wrong secret and 413 for an oversized request. The Rust tests also check credential rotation during an upload, unsuccessful commits, session-text stripping, and an oversized reconstructed snapshot. [Replay script](../benchmarks/windows_hub_uploads.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_hub_uploads_results.json)
 
 ## Windows usage regression
 
@@ -70,4 +70,4 @@ I reran the 3,160-log Codex and Claude Code workload on Windows build 26300 with
 | Hidden private memory | 141.1 MiB | 5-second interval |
 | Hidden CPU | 22.1 CPU seconds per minute | 5-second interval, extrapolated |
 
-[Raw Windows benchmark](../benchmarks/windows_hub_uploads_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
+[Raw Windows benchmark](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_hub_uploads_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)

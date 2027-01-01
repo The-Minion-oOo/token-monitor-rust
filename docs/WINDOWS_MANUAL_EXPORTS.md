@@ -1,6 +1,6 @@
 # Manual usage exports on Windows
 
-Open **Settings → Collection → Sources and export** and go to **Data export**. Choose a range, click **Manual export…**, and pick a folder. Files there with the same names are replaced. The button shows **Exported ✓** or **Export failed** for a moment.
+Open **Settings → Collection → Data export**. Choose a range, click **Manual export…**, and pick a folder. Files there with the same names are replaced. The button shows **Exported ✓** or **Export failed** for a moment.
 
 ![Current Data export controls showing 290 generated tokens.](assets/windows-settings-export.jpg)
 
@@ -45,7 +45,7 @@ I saved real exports from both Windows apps using the same generated Codex and C
 | This Month | 660 | $0.00476 |
 | All Time | 660 | $0.00476 |
 
-Rust’s CSV and JSON agreed across all seven Home ranges. I checked the native **Save As** dialogs of that build with EUR selected on Home, and they produced matching This Month files. The folder picker has since replaced them. After deleting yesterday’s log, the month export kept all 660 tokens and omitted the unavailable cost. A failed save left an existing locked file intact, and retrying after unlocking it wrote the export. [Export replay output](../benchmarks/windows_exports_results.json)
+Rust’s CSV and JSON agreed across all seven Home ranges. I checked the native **Save As** dialogs of that build with EUR selected on Home, and they produced matching This Month files. The folder picker has since replaced them. After deleting yesterday’s log, the month export kept all 660 tokens and omitted the unavailable cost. A failed save left an existing locked file intact, and retrying after unlocking it wrote the export. [Export replay output](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_exports_results.json)
 
 ```powershell
 foreach ($engine in 'electron', 'rust') {
@@ -73,4 +73,4 @@ I repeated the 3,160-session fixture on Windows 11 build 26300 with the pinned T
 | Private memory, open | 772 MiB | 124 MiB |
 | Private memory, hidden | 603 MiB | 125 MiB |
 
-Open memory includes the entire app process tree with the Javis dashboard or Rust Home visible. The slowest live update took 2.657 s on Javis and 1.979 s on Rust. In the two 20-second hidden samples, Javis used 1.130 and 0.754 CPU-seconds per minute and Rust used 5.787 and 4.883. [Javis run data](../benchmarks/windows_exports_electron_results.json) · [Rust run data](../benchmarks/windows_exports_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+Open memory includes the entire app process tree with the Javis dashboard or Rust Home visible. The slowest live update took 2.657 s on Javis and 1.979 s on Rust. In the two 20-second hidden samples, Javis used 1.130 and 0.754 CPU-seconds per minute and Rust used 5.787 and 4.883. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_exports_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_exports_rust_results.json) · [Replay setup](../benchmarks/README.md#repeat-the-replay)

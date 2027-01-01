@@ -23,7 +23,7 @@ I ran Javis v0.108.0 and the Rust build with the same generated Codex and Claude
 | Manual 0.90 EUR per USD, with 0.75 cached | €2.70 | €2.70 EUR |
 | Cached 155.50 JPY per USD | JP¥467 | JP¥467 JPY |
 
-I also opened Rust with no cached rates and watched Windows download all 14 supported rates. I saved the manual EUR rate from Settings and checked Home and the authenticated Hub again. The refresh tests cover a failed download and an older response to verify that the last good rate survives restart. [Javis currency formatting](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/currency.js) · [Currency replay output](../benchmarks/windows_currency_results.json)
+I also opened Rust with no cached rates and watched Windows download all 14 supported rates. I saved the manual EUR rate from Settings and checked Home and the authenticated Hub again. The refresh tests cover a failed download and an older response to verify that the last good rate survives restart. [Javis currency formatting](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/currency.js) · [Currency replay output](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_currency_results.json)
 
 ```powershell
 foreach ($engine in 'electron', 'rust') {
@@ -45,4 +45,4 @@ I repeated the 3,160-session benchmark on Windows 11 build 26300 using the pinne
 | Private memory, open | 755 MiB | 124 MiB |
 | Private memory, hidden | 590 MiB | 125 MiB |
 
-Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. The slowest live update took 2.815 s on Javis and 1.960 s on Rust. In the two 20-second hidden samples, Javis used 1.27 and 1.36 CPU-seconds per minute and Rust used 6.35 and 10.42. [Javis run data](../benchmarks/windows_currency_electron_results.json) · [Rust run data](../benchmarks/windows_currency_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. The slowest live update took 2.815 s on Javis and 1.960 s on Rust. In the two 20-second hidden samples, Javis used 1.27 and 1.36 CPU-seconds per minute and Rust used 6.35 and 10.42. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_currency_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_currency_rust_results.json) · [Replay setup](../benchmarks/README.md#repeat-the-replay)

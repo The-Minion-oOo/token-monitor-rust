@@ -60,7 +60,7 @@ The automated replay covered the default icon and a saved position on the second
 
 I used the same Windows desktop with two 2560 × 1440 panels at 100% scaling. I dragged the bubble within the primary display in both setups. The scripted replay also placed it on the second display and checked that the saved choice survived when that display was unavailable. The actual dragged position was restored on restart.
 
-With two displays, the bubble stayed hidden when I moved focus to the other display while the first remained fullscreen. Fullscreen on the other display and a normal maximized window left it visible. I restored the original extended layout and reran all four Edge Dock placement checks after sharing the native window code. [Focused replay and Windows event data](../benchmarks/windows_floating_bubble_results.json)
+With two displays, the bubble stayed hidden when I moved focus to the other display while the first remained fullscreen. Fullscreen on the other display and a normal maximized window left it visible. I restored the original extended layout and reran all four Edge Dock placement checks after sharing the native window code. [Focused replay and Windows event data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_floating_bubble_results.json)
 
 ```powershell
 uv run --with psutil==7.2.2 --with websocket-client==1.9.2 python -B benchmarks/windows_floating_bubble.py --display-count 2 --output "$env:TEMP\floating-bubble.json"
@@ -88,7 +88,7 @@ I repeated the 3,160-session replay on Windows build 26300 using the same pinned
 | Open CPU, both 20-second samples | 0.470 / 0.235 CPU-s/min | 0.141 / 0.094 CPU-s/min |
 | Hidden CPU, both 20-second samples | 1.128 / 1.130 CPU-s/min | 4.472 / 5.833 CPU-s/min |
 
-Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. Rust used more CPU in both hidden-window samples. [Javis run data](../benchmarks/windows_floating_bubble_electron_results.json) · [Rust run data](../benchmarks/windows_floating_bubble_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. Rust used more CPU in both hidden-window samples. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_floating_bubble_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_floating_bubble_rust_results.json) · [Replay setup](../benchmarks/README.md#repeat-the-replay)
 
 ## Token periods
 

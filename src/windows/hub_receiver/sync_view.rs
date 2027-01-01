@@ -970,8 +970,8 @@ fn device_row(
                 });
                 let shown = shown.inner;
                 if let Some(at) = device.received_at {
-                    let at = at.with_timezone(&Local).format("%b %e, %H:%M");
-                    shown.on_hover_text(at.to_string());
+                    let language = desktop_locale::language(ui);
+                    shown.on_hover_text(language.numeric_moment(at.with_timezone(&Local), true));
                 }
                 if !removable {
                     return;

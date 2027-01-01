@@ -8,7 +8,7 @@ pub(super) mod home;
 mod panel;
 mod settings;
 
-use crate::desktop_locale::{Text, language, phrase};
+use crate::desktop_locale::{Language, Text, language, phrase};
 use crate::desktop_look::{Look, bold_font, bordered, font, icons, marks};
 use crate::device_kind::Kind;
 use crate::live_rate::{Rate, RateUnit};
@@ -19,7 +19,7 @@ use crate::vendors::model_vendor;
 use crate::windows::dashboard_window::{DeviceMode, DeviceState};
 use crate::windows::{device_icons, motion};
 use charts::{Chart, Line};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     Align2, Color32, Context, FontId, Galley, Margin, Mesh, Popup, PopupCloseBehavior, Pos2, Rect,
@@ -181,11 +181,10 @@ fn percent(metric: Metric, reading: &Reading) -> Option<f64> {
 }
 
 /// The time of day of a reading.
-fn clock(at: i64) -> String {
-    let at = chrono::DateTime::from_timestamp_millis(at).unwrap_or_default();
-    at.with_timezone(&chrono::Local)
-        .format("%H:%M:%S")
-        .to_string()
+fn clock(language: Language, at: i64) -> String {
+    let at = DateTime::from_timestamp_millis(at).unwrap_or_default();
+    let wide = matches!(language, Language::SimplifiedChinese | Language::Portuguese);
+    language.clock(at.with_timezone(&Local), wide, true)
 }
 
 /// One line of text, cut short where the room ends.
@@ -598,7 +597,7 @@ impl Page {
             let words = if shown.device == shown.own {
                 phrase(ui, "This device").to_owned()
             } else {
-                clock(last.at)
+                clock(language(ui), last.at)
             };
             let words = cut(ui, &words, font(ui, 12.0), quiet, room - at.x);
             at.x = put(ui, at, Align2::LEFT_CENTER, words).right() + 15.0;

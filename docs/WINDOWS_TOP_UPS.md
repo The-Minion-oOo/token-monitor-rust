@@ -20,6 +20,6 @@ In a generated example, a $40 monthly plan and a $20 top-up add up to $60. With 
 
 ## Windows replay
 
-I replayed a release build with generated usage. Its ledger total, monthly top-ups, usage multiple and Codex credits matched the rules of Javis v0.109.0. The replay also covered a zero balance, several currencies, the next month, incomplete pricing, a failed scan, a restart, and Codex balances of 12.5 credits and Unlimited. [Replay script](../benchmarks/windows_top_ups.py) · [Raw results](../benchmarks/windows_top_ups_results.json)
+I replayed a release build with generated usage. Its ledger total, monthly top-ups, usage multiple and Codex credits matched the rules of Javis v0.109.0. The replay also covered a zero balance, several currencies, the next month, incomplete pricing, a failed scan, a restart, and Codex balances of 12.5 credits and Unlimited. [Replay script](../benchmarks/windows_top_ups.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_top_ups_results.json)
 
 [Javis reference calculations](https://github.com/Javis603/token-monitor/blob/v0.109.0/src/shared/subscriptionDisplay.js)

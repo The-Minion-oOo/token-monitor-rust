@@ -1065,9 +1065,9 @@ fn reset_dates(
 ) -> String {
     let dates = coming(account, now).map(|end| {
         let at = end.with_timezone(&Local);
-        let (day, left) = (language.numeric_day(at.date_naive()), countdown(end - now));
+        let left = countdown(end - now);
         let left = language.fill("Expires {value}", &[("value", &left)]);
-        format!("{day} {} · {left}", at.format("%H:%M"))
+        format!("{} · {left}", language.numeric_moment(at, false))
     });
     dates.collect::<Vec<_>>().join("\n")
 }

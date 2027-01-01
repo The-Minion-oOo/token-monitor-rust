@@ -14,7 +14,7 @@ On Windows 11, manual Light also sets a matching title bar. Earlier builds use t
 
 The order and visibility of tool rows are under **Settings → Collection**. A choice saved here in an earlier build is copied there once. The headline total still includes all tracked tools. Exports and Android Hub reports also keep complete usage.
 
-Turn on **Compact detail tokens** to use shorter token counts in Tools, Models, Projects, and Sessions. Click any detail count or press Enter or Space to switch the detail counts back to exact numbers for the current run. [Comparison](WINDOWS_MATCHED_PARITY.md#compact-detail-token-counts)
+Turn on **Compact detail tokens** to use shorter token counts in Tools, Models, Projects, and Sessions. Click any detail count or press Enter or Space to switch the detail counts back to exact numbers for the current run. [Comparison](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_MATCHED_PARITY.md#compact-detail-token-counts)
 
 ![Earlier Appearance section with Light and Largest saved.](assets/windows-settings-appearance.jpg)
 
@@ -24,7 +24,7 @@ Turn on **Compact detail tokens** to use shorter token counts in Tools, Models, 
 
 I tested Light, Largest text, and saved tool order and visibility in Javis v0.108.0 and Rust. Javis applies tool order and visibility to its Tools list. Rust applied the choices to the per-tool rows in its usage summaries, and the saved order now applies to **Tools**. [Javis appearance and tool settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md#widget-gui)
 
-Both apps kept 400 tokens in the full Today total when I hid Codex from the tool rows. The Rust replay checked both rows hidden and confirmed that the export and Hub still included 140 Codex tokens and 260 Claude Code tokens. I saved Light, Largest, and Claude Code first through Windows Settings in the original capture, then checked the order in Home and Dashboard. [Focused replay data](../benchmarks/windows_appearance_results.json)
+Both apps kept 400 tokens in the full Today total when I hid Codex from the tool rows. The Rust replay checked both rows hidden and confirmed that the export and Hub still included 140 Codex tokens and 260 Claude Code tokens. I saved Light, Largest, and Claude Code first through Windows Settings in the original capture, then checked the order in Home and Dashboard. [Focused replay data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_appearance_results.json)
 
 ```powershell
 foreach ($engine in 'electron', 'rust') {
@@ -50,4 +50,4 @@ I repeated the 3,160-session replay on Windows build 26300 with the same pinned 
 | Private memory, open | 757 MiB | 124 MiB |
 | Private memory, hidden | 599 MiB | 126 MiB |
 
-Open memory covers the whole app process tree with the Javis dashboard or Rust Home visible. The two hidden samples used 1.035 and 1.221 CPU-seconds per minute on Javis and 5.929 and 4.708 on Rust. [Javis run data](../benchmarks/windows_appearance_electron_results.json) · [Rust run data](../benchmarks/windows_appearance_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+Open memory covers the whole app process tree with the Javis dashboard or Rust Home visible. The two hidden samples used 1.035 and 1.221 CPU-seconds per minute on Javis and 5.929 and 4.708 on Rust. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_appearance_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_appearance_rust_results.json) · [Replay setup](../benchmarks/README.md#repeat-the-replay)

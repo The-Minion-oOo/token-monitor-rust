@@ -1,6 +1,6 @@
 # Custom model pricing on Windows
 
-Open **Settings → Collection → Models** and choose a model or enter its exact ID and click **Load model**. Enter a display name and click **Save name** to recognize it in Windows usage, trends, project and session views. Session search accepts the display name and the original ID.
+Open **Settings → Collection → Models and pricing** and choose a model or enter its exact ID and click **Load model**. Enter a display name and click **Save name** to recognize it in Windows usage, trends, project and session views. Session search accepts the display name and the original ID.
 
 ![Current Models settings showing the saved synthetic alias and rates.](assets/windows-settings-models.jpg)
 
@@ -24,7 +24,7 @@ I changed the Codex input rate from $6 to $8 in Windows Settings with the app ru
 
 After deleting yesterday's fixture log, the daily archive retained 260 tokens. This Month still showed 660 tokens with cost unavailable. All Time reflected the remaining logs with 400 tokens and $0.00300. The daily archive stores token totals, so it cannot reprice a session whose log is gone.
 
-[Javis pricing configuration](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/tokscaleCustomPricing.js) · [Pricing replay output](../benchmarks/windows_model_pricing_results.json)
+[Javis pricing configuration](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/shared/tokscaleCustomPricing.js) · [Pricing replay output](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_model_pricing_results.json)
 
 ```powershell
 foreach ($engine in 'electron', 'rust') {
@@ -46,4 +46,4 @@ I repeated the 3,160-session benchmark on Windows 11 build 26300 with the pinned
 | Private memory, open | 763 MiB | 123 MiB |
 | Private memory, hidden | 654 MiB | 125 MiB |
 
-Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. The slowest live update took 3.06 s on Javis and 2.06 s on Rust. In the two 20-second hidden samples, Javis used 0.61 and 0.99 CPU-seconds per minute, and Rust used 5.55 and 6.30. [Javis run data](../benchmarks/windows_model_pricing_electron_results.json) · [Rust run data](../benchmarks/windows_model_pricing_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. The slowest live update took 3.06 s on Javis and 2.06 s on Rust. In the two 20-second hidden samples, Javis used 0.61 and 0.99 CPU-seconds per minute, and Rust used 5.55 and 6.30. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_model_pricing_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_model_pricing_rust_results.json) · [Replay setup](../benchmarks/README.md#repeat-the-replay)

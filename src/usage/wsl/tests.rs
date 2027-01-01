@@ -2324,3 +2324,38 @@ fn copied_database_titles_require_live_wsl_and_skip_ambiguous_sessions() {
         Some("Second generated title")
     );
 }
+
+#[test]
+fn home_can_look_for_titles_while_the_homes_are_read() {
+    let fixture = Fixture::new();
+    let source = opencode(&fixture);
+    source.run("CREATE TABLE session_v2 (id TEXT, title TEXT); INSERT INTO session_v2 VALUES ('one', 'First generated title')");
+    fixture.read();
+    fixture.config.wsl_sources.invalidate();
+
+    let config = fixture.config.clone();
+    let (send, looked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let title = || {
+            let catalog = crate::transcripts::TitleCache::default().scan_home(
+                &config,
+                [(Tool::OpenCode, "one".to_owned())].into_iter(),
+                &RunningDistributions::default(),
+                || false,
+            );
+            catalog.sources[&(Tool::OpenCode, "one".into())]
+                .title
+                .clone()
+        };
+        let found = std::cell::OnceCell::new();
+        // A read asks whether to go on, and the worker looks after Home at that time.
+        config.wsl_sources.read(&config.cache, &|| {
+            found.get_or_init(title);
+            false
+        });
+        send.send(found.into_inner()).unwrap();
+    });
+    let found = looked.recv_timeout(Duration::from_secs(20));
+    let found = found.expect("the read waits for itself");
+    assert_eq!(found.flatten().as_deref(), Some("First generated title"));
+}
