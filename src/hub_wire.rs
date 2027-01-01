@@ -1175,9 +1175,13 @@ fn local_report(id: &str, usage: Usage<'_>, observed: DateTime<Utc>) -> LocalRep
         .map(Tool::id)
         .collect();
     let (system, version) = os();
-    // The name of the computer stays here. One chosen in Settings is meant for others.
+    // One chosen in Settings stands for the name of the computer.
     let own = id == LOCAL_DEVICE_ID || crate::this_computer::random_id(id);
-    let name = if own { "Token Monitor Rust" } else { id };
+    let name = if own {
+        crate::windows::devices::computer_name()
+    } else {
+        id
+    };
     let kind = crate::device_kind::host().id();
     let device = json!({
         "deviceId": id, "hostname": name,

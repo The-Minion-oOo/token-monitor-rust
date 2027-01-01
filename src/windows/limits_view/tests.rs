@@ -138,6 +138,7 @@ struct Profile {
     providers: Providers,
     credentials: Credentials,
     reports: Reports,
+    agy: crate::windows::agy_accounts::Accounts,
     hub: Receiver,
     shared: Shared,
     history_closed: bool,
@@ -172,6 +173,7 @@ impl Profile {
             providers: Providers::start(root.path(), Default::default(), None, found),
             credentials: Credentials::open(root.path()),
             reports: Reports::default(),
+            agy: crate::windows::agy_accounts::Accounts::open(root.path()),
             hub: Receiver::open(root.path(), &Default::default()),
             shared: Shared::default(),
             history_closed: false,
@@ -195,6 +197,7 @@ impl Profile {
             providers: &mut self.providers,
             credentials: &mut self.credentials,
             reports: &mut self.reports,
+            agy: &mut self.agy,
             hub: &mut self.hub,
             accounts,
             shared: &self.shared,
@@ -406,7 +409,7 @@ fn the_page_names_each_account_and_says_which_way_a_percentage_counts() {
     assert!(days.len() == 2 && days[0].ends_with(" · Expires 3d 0h"));
     assert!(days[1].ends_with(" · Expires 12d 0h"), "{days:?}");
     let shown = resets(Language::English, accounts[0].details(), Utc::now()).unwrap();
-    assert_eq!(shown.1, "Expires 3d 0h · 12d 0h");
+    assert_eq!(shown.1, "3d 0h · 12d 0h");
     assert!(asked.is_empty());
     // The countdowns are drawn again within a minute and nothing sooner.
     assert!(
@@ -1410,6 +1413,8 @@ fn the_settings_say_what_other_devices_read_and_which_items_are_hidden() {
     profile.providers.trim(&mut read);
     let accounts = accounts(read, |_, _| (None, None));
     screen.frame(Vec::new(), |ui| profile.ui(ui, &accounts));
+    // The account that Codex itself is signed in to.
+    assert!(screen.text.contains("Connected"), "{}", screen.text);
     for name in ["Session", "Weekly", "Gone (not reported now)"] {
         assert!(screen.find(name).is_some(), "{name}");
     }
@@ -1430,14 +1435,14 @@ fn every_language_fits_a_narrow_window() {
         crate::desktop_locale::Settings::open(profile_root.path(), &screen.ctx, false);
         let all: Vec<_> = CATALOG.iter().map(|entry| entry.id).collect();
         let mut profile = Profile::new(&all);
-        profile.list.open = Some("deepseek");
         let accounts = sample();
         let mut widest = 0.0_f32;
-        for _ in 0..2 {
+        for open in ["deepseek", "codex", "codex"] {
+            profile.list.open = Some(open);
             screen.frame(Vec::new(), |ui| {
                 profile.ui(ui, &accounts);
                 compact::home(ui, &accounts, compact::Options::DASHBOARD);
-                widest = ui.min_rect().right();
+                widest = widest.max(ui.min_rect().right());
                 page(ui, &accounts, Beside::default());
             });
         }
@@ -1894,7 +1899,7 @@ fn the_card_over_a_name_shows_the_saved_plan_and_what_the_usage_was_worth() {
 
 #[test]
 fn an_added_codex_account_has_the_button_that_codex_gets_it_with() {
-    use crate::windows::codex_limits::account_switch::Button;
+    use crate::windows::codex_limits::account_switch::{Button, Cli};
 
     let window = Window::timed(300, 40.0, Some(Utc::now() + TimeDelta::hours(2)));
     let own = |slot, signed_in| limit_readings::State {
@@ -1909,6 +1914,10 @@ fn an_added_codex_account_has_the_button_that_codex_gets_it_with() {
     let accounts = accounts(vec![own(1, true), own(2, false), own(3, false)], names);
     let mut screen = Screen::new(420.0);
     let mut shown = |buttons: Vec<(u64, Button)>, name: &str| {
+        let buttons = buttons.into_iter();
+        let buttons = buttons
+            .map(|(slot, button)| (Cli::Codex, slot, button))
+            .collect();
         let switches = switch::Switches::new(buttons);
         let beside = Beside {
             switches: Some(&switches),
@@ -1918,7 +1927,7 @@ fn an_added_codex_account_has_the_button_that_codex_gets_it_with() {
         screen.frame(Vec::new(), &mut draw);
         let text = screen.text.clone();
         screen.click(name, &mut draw);
-        (text, switches.clicked.take())
+        (text, switches.clicked.take().map(|(_, slot)| slot))
     };
     let work = "Use Work as this device’s Codex account";
     let both = |state| vec![(2, state), (3, Button::Switch)];

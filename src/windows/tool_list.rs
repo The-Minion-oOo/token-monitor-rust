@@ -557,9 +557,13 @@ fn group(ui: &mut Ui, name: &str, tools: &[Tool], open: &mut bool) {
     paint(painter, icon, chevron, look.muted);
     let right = chevron.left() - 8.0 - action.size().x;
     let left = rect.left() + title.size().x + 17.0;
+    // Beside a long name the arrow says enough.
+    let fits = rect.left() + title.size().x + 8.0 <= right;
     let top = |galley: &egui::Galley| middle - galley.size().y / 2.0;
     painter.galley(pos2(rect.left(), top(&title)), title, look.text);
-    painter.galley(pos2(right, top(&action)), action, look.muted);
+    if fits {
+        painter.galley(pos2(right, top(&action)), action, look.muted);
+    }
     if open {
         return;
     }

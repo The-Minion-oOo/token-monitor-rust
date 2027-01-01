@@ -258,6 +258,7 @@ pub(super) fn parse(
         }
         Source::OpenRouterCredits => cloud::openrouter_credits(&body)?,
         Source::Ollama => cloud::ollama(&body, &mut notices)?,
+        Source::Vercel => cloud::vercel(&body)?,
         Source::Ark => cloud::ark(&body, &mut notices)?,
         Source::AlibabaToken(_) | Source::AlibabaCoding => {
             cloud::alibaba(&body, source == Source::AlibabaCoding)?

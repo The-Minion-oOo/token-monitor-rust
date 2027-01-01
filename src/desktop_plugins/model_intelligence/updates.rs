@@ -10,6 +10,7 @@ use crate::profile_json;
 use chrono::{DateTime, TimeDelta, Utc};
 use eframe::egui::{Context, ViewportId};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,10 +32,14 @@ const KEPT_LIMIT: u64 = 2 * SCORES_LIMIT;
 
 const LOCK: &str = "model-intelligence.lock";
 
+/// The scores that come with the app. Javis publishes them with the plugin.
+const PACKAGED: &str = include_str!("snapshot.mjs");
+
 /// The files of the plugin.
 #[derive(Clone)]
 pub(super) struct Files {
     profile: PathBuf,
+    pub(super) packaged: Cow<'static, str>,
 }
 
 /// The last publication that was read, and when the address was asked.
@@ -55,12 +60,10 @@ struct History {
 
 impl Files {
     pub(super) fn new(profile: &Path) -> Self {
-        let profile = profile.to_owned();
-        Self { profile }
-    }
-
-    fn package(&self) -> PathBuf {
-        self.profile.join("model-intelligence-package.json")
+        Self {
+            profile: profile.to_owned(),
+            packaged: PACKAGED.into(),
+        }
     }
 
     fn kept(&self) -> PathBuf {
@@ -83,19 +86,12 @@ impl Files {
         }
     }
 
-    pub(super) fn install(&self, scores: &Scores) -> io::Result<()> {
-        profile_json::write_limited(&self.package(), scores, SCORES_LIMIT)
-    }
-
-    /// Deletes the scores of the package, and everything else unless it should stay.
-    pub(super) fn uninstall(&self, keep_data: bool) -> io::Result<()> {
+    pub(super) fn forget(&self) -> io::Result<()> {
         let lock = self.lock()?;
-        let mut files = vec![self.package()];
-        if !keep_data {
-            files.extend([self.kept(), self.history()]);
-            files.extend(self.set_aside()?);
-        }
-        for file in files {
+        // Earlier versions kept the scores of the package here.
+        let package = self.profile.join("model-intelligence-package.json");
+        let files = [package, self.kept(), self.history()];
+        for file in files.into_iter().chain(self.set_aside()?) {
             remove(&file)?;
         }
         drop(lock);
@@ -110,11 +106,6 @@ impl Files {
             self.kept().with_extension(name)
         });
         Ok(names.take_while(|name| *name != next).collect())
-    }
-
-    fn read_package(&self) -> Option<Scores> {
-        let scores = profile_json::read_limited(&self.package(), SCORES_LIMIT);
-        scores.ok().filter(Scores::valid)
     }
 
     /// The last publication. Only a missing file is an empty one. `InvalidData` is damage. After
@@ -163,7 +154,7 @@ struct State {
 impl State {
     fn load(files: Files) -> Option<Self> {
         Some(Self {
-            package: Arc::new(files.read_package()?),
+            package: Arc::new(Scores::packaged(&files.packaged)?),
             // The next attempt reads it again.
             kept: files.read_kept().unwrap_or_default(),
             history: files.read_history(),
@@ -171,7 +162,7 @@ impl State {
         })
     }
 
-    /// The scores of the package replace an older publication. That one becomes history.
+    /// The scores of the app replace an older publication. That one becomes history.
     fn current(&self) -> &Scores {
         let kept = self.kept.scores.as_ref();
         kept.filter(|kept| !kept.older_than(&self.package))
@@ -435,7 +426,7 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop_plugins::model_intelligence::tests::scores;
+    use crate::desktop_plugins::model_intelligence::tests::{scores, source};
     use chrono::NaiveDate;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -457,8 +448,8 @@ mod tests {
 
     fn installed(package: &str) -> (tempfile::TempDir, Files) {
         let profile = tempfile::tempdir().unwrap();
-        let files = Files::new(profile.path());
-        files.install(&scores(package)).unwrap();
+        let mut files = Files::new(profile.path());
+        files.packaged = source(package).into();
         (profile, files)
     }
 
@@ -544,9 +535,8 @@ mod tests {
             let later = State::load(files.clone()).unwrap();
             assert_eq!(*later.status(true, false).scores, next);
         }
-        files.uninstall(true).unwrap();
         assert!(aside(1).exists() && aside(2).exists());
-        files.uninstall(false).unwrap();
+        files.forget().unwrap();
         assert_eq!(std::fs::read_dir(profile.path()).unwrap().count(), 0);
     }
 
@@ -657,17 +647,17 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_package_keeps_the_earlier_publications() {
-        let (_profile, files) = installed("2026-12-01");
+    fn a_newer_app_keeps_the_earlier_publications() {
+        let (_profile, mut files) = installed("2026-12-01");
         let mut state = State::load(files.clone()).unwrap();
         for day in ["2026-12-04", "2026-12-05"] {
             state.finish(body(&publication(day)), at(day), || true);
         }
-        files.install(&scores("2026-12-20")).unwrap();
+        files.packaged = source("2026-12-20").into();
         let mut state = State::load(files.clone()).unwrap();
         assert!(state.status(true, false).scores.published().is_none());
         assert_eq!(days(&state), ["2026-12-04", "2026-12-05", "2026-12-20"]);
-        // Older scores than those of the package are not taken.
+        // Older scores than those of the app are not taken.
         state.finish(body(&publication("2026-12-19")), at("2026-12-19"), || true);
         assert!(state.kept.failed);
         state.finish(body(&publication("2026-12-21")), at("2026-12-21"), || true);
@@ -687,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_that_closed_saves_nothing_and_uninstalling_can_keep_the_data() {
+    fn a_page_that_closed_saves_nothing_and_the_data_can_be_deleted() {
         let (profile, files) = installed("2026-12-01");
         let mut state = State::load(files.clone()).unwrap();
         state.finish(body(&publication("2026-12-04")), at("2026-12-04"), || false);
@@ -695,9 +685,10 @@ mod tests {
         for day in ["2026-12-04", "2026-12-05"] {
             state.finish(body(&publication(day)), at(day), || true);
         }
-        files.uninstall(true).unwrap();
-        assert!(!files.package().exists() && files.kept().exists() && files.history().exists());
-        files.uninstall(false).unwrap();
+        assert!(files.kept().exists() && files.history().exists());
+        // An earlier version saved the scores of the package.
+        std::fs::write(profile.path().join("model-intelligence-package.json"), "{}").unwrap();
+        files.forget().unwrap();
         // An answer that comes after that brings no file back either.
         state.finish(body(&publication("2026-12-06")), at("2026-12-06"), || false);
         assert_eq!(std::fs::read_dir(profile.path()).unwrap().count(), 0);
@@ -761,10 +752,6 @@ mod tests {
         // The thread is gone and left no trace of an attempt.
         assert!(worker.statuses.recv_timeout(TIMEOUT).is_err());
         assert!(!files.kept().exists());
-
-        std::fs::write(files.package(), "{}").unwrap();
-        let worker = Worker::start(files, None, Context::default()).unwrap();
-        assert!(worker.statuses.recv_timeout(TIMEOUT).unwrap().is_none());
     }
 
     #[tokio::test]

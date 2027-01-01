@@ -1,8 +1,6 @@
 mod account_sync;
-mod history_view;
 mod name_removal;
 mod profiles;
-mod projects_view;
 mod sessions_view;
 mod shared_automatic;
 mod shared_form;
@@ -13,18 +11,13 @@ mod title_sharing;
 use crate::hub::limits::SharedLimits;
 use crate::hub::subscriptions::Exchange;
 use crate::hub::{DeviceSummary, LOCAL_DEVICE_ID};
-use crate::hub_client::{
-    Connection, Endpoint, NamedRange, Offer, ProjectRange, State, Status, UploadStatus,
-};
+use crate::hub_client::{Connection, Endpoint, NamedRange, Offer, State, Status, UploadStatus};
 use crate::usage::SessionSharing;
 use account_sync::AccountSync;
 pub(super) use account_sync::{Identity as AccountIdentity, Provider as AccountProvider};
-use chrono::NaiveDate;
 use eframe::egui::{Context, Ui};
-use history_view::HistoryView;
 use name_removal::NameRemoval;
 use profiles::Profiles;
-use projects_view::ProjectsView;
 use serde::Deserialize;
 use sessions_view::SessionsView;
 pub(super) use shared_settings_view::Command as SharedCommand;
@@ -104,6 +97,8 @@ pub(super) struct Receiver {
     name: String,
     editing: Option<u64>,
     adding: bool,
+    /// The choice in the form to send the usage of this computer, on for a new Hub.
+    share: bool,
     managed: Option<u64>,
     active: Option<u64>,
     error: Option<&'static str>,
@@ -116,9 +111,7 @@ pub(super) struct Receiver {
     remote_removal: Option<(String, Instant)>,
     hosted_removal: Option<(String, Instant)>,
     confirm_titles: bool,
-    history: HistoryView,
     dashboard_history: DashboardHistory,
-    projects: ProjectsView,
     sessions: SessionsView,
     shared: SharedSettingsView,
     automatic: shared_automatic::Automatic,
@@ -198,6 +191,7 @@ impl Receiver {
             name: String::new(),
             editing: None,
             adding: false,
+            share: true,
             active: None,
             error: None,
             connection: None,
@@ -209,9 +203,7 @@ impl Receiver {
             remote_removal: None,
             hosted_removal: None,
             confirm_titles: false,
-            history: HistoryView::default(),
             dashboard_history: DashboardHistory::default(),
-            projects: ProjectsView::default(),
             sessions: SessionsView::default(),
             shared: SharedSettingsView::default(),
             automatic: shared_automatic::Automatic::open(root),
@@ -775,8 +767,6 @@ impl Receiver {
             if self.state.status == Status::Connected && was != Status::Connected {
                 self.name_removal.retry();
             }
-            self.history.poll(connection, &self.state, benchmark);
-            self.projects.poll(connection, &self.state, benchmark);
             if self.state.status == Status::Reconnecting {
                 self.accounts.reconnecting();
                 self.automatic.reconnect();
@@ -930,14 +920,6 @@ impl Receiver {
         self.connect_once(ctx);
     }
 
-    pub(super) fn benchmark_history(&mut self, first: NaiveDate, through: NaiveDate) {
-        self.history.benchmark(first, through);
-    }
-
-    pub(super) fn benchmark_projects(&mut self, range: ProjectRange) {
-        self.projects.select(range);
-    }
-
     pub(super) fn remote_sessions(&self) -> bool {
         self.sessions.remote()
     }
@@ -991,6 +973,8 @@ impl Receiver {
                 self.editing = id;
                 self.name = name;
                 self.address = address;
+                let shares = |id| self.profiles.usage_device(id).is_some();
+                self.share = secret.is_empty() && id.is_some_and(shares);
                 self.secret = Zeroizing::new(secret);
                 self.save(ctx);
             }
@@ -1059,6 +1043,7 @@ impl Receiver {
         self.adding = id.is_none();
         if let Some(hub) = self.profiles.hubs().iter().find(|hub| Some(hub.id) == id) {
             self.editing = id;
+            self.share = self.profiles.usage_device(hub.id).is_some();
             self.name.clone_from(&hub.name);
             self.address.clone_from(&hub.address);
         }
@@ -1067,6 +1052,7 @@ impl Receiver {
     fn clear_form(&mut self) {
         self.editing = None;
         self.adding = false;
+        self.share = true;
         self.name.clear();
         self.address.clear();
         self.secret.zeroize();
@@ -1090,8 +1076,6 @@ impl Receiver {
         self.build = sync_view::BuildCheck::default();
         self.error = None;
         self.remote_removal = None;
-        self.history = HistoryView::default();
-        self.projects = ProjectsView::default();
         self.outbound = None;
         self.uploaded = None;
         self.totals_due = None;
@@ -1131,9 +1115,13 @@ impl Receiver {
             .save(self.editing, &self.name, &self.address, self.secret.trim())
         {
             Ok((id, endpoint)) => {
+                let share = self.share;
                 self.clear_form();
                 self.managed = Some(id);
                 self.start(endpoint, Some(id), ctx);
+                if share != self.profiles.usage_device(id).is_some() {
+                    self.share_usage(share);
+                }
             }
             Err(error) => self.error = Some(error),
         }

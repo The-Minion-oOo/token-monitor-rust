@@ -24,9 +24,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use std::{path::Path, process::Command};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 use zeroize::{Zeroize, Zeroizing};
 
+use super::agy_accounts;
 use super::http;
 use super::hub_receiver::{AccountIdentity, AccountProvider};
 use super::limit_checks::{Failure, Job, Origin};
@@ -51,6 +55,7 @@ enum Source {
     OpenRouterKey,
     OpenRouterCredits,
     Ollama,
+    Vercel,
     Ark,
     AlibabaToken(BailianSite),
     AlibabaCoding,
@@ -203,6 +208,7 @@ pub(super) fn check_in_background(job: &Job, renewals: &Renewals) -> Result<Quot
         Origin::Cli if source == Source::OpenCodeLocal => opencode_local::check(&job.cancelled)?,
         Origin::Cli if source.local_command().is_none() => return Err(Status::NotSetUp.into()),
         Origin::Cli => read(&Credential::default())?,
+        Origin::Agy(account) => check_agy(cli::executable("agy"), account, &job.cancelled)?,
         Origin::Saved(record) => {
             let credential = renewals.open(record).map_err(|error| match error.kind() {
                 std::io::ErrorKind::InvalidData => Status::Rejected,
@@ -429,6 +435,7 @@ const PROVIDERS: &[Provider] = &[
         "Custom balance API",
         Source::ThirdParty(third_party::Mode::Custom),
     ),
+    Provider::new("vercel", "Vercel AI Gateway", Source::Vercel),
     Provider::new("volcengine", "Volcengine Ark", Source::Ark),
     Provider::new(
         "workbuddy",
@@ -657,6 +664,7 @@ impl Source {
                 "OpenRouter Management key",
             ),
             Self::Ollama => ("ollama.com", "/api/balance", "Ollama Cloud API key"),
+            Self::Vercel => (http::VERCEL, "/v1/credits", "AI Gateway API key"),
             _ => return None,
         })
     }
@@ -1129,11 +1137,9 @@ fn check(source: Source, credential: &Credential, cancel: &AtomicBool) -> Result
         return check_grok(sign_in::grok_account, read);
     }
     if source == Source::Antigravity {
-        let mut snapshot = readings::parse(source, &cli::check(source, cancel)?, Utc::now())?;
-        let account = cli::antigravity_account(cancel).unzip();
-        snapshot.name = account.1;
-        snapshot.rows = readings::identify(snapshot.rows, account.0);
-        return Ok(snapshot);
+        let _login = agy_accounts::reading();
+        let exe = cli::executable("agy").ok_or(Error::MissingCli)?;
+        return antigravity(&exe, None, cancel);
     }
     check_api_with(source, credential, cancel, |host, route, headers| {
         if route == FACTORY_IDENTITY {
@@ -1167,6 +1173,47 @@ fn check(source: Source, credential: &Credential, cancel: &AtomicBool) -> Result
             http::RESPONSE_LIMIT,
         )
     })
+}
+
+fn antigravity(exe: &Path, home: Option<&Path>, cancel: &AtomicBool) -> Result<Snapshot, Error> {
+    let report = cli::agy_usage(exe, home, cancel)?;
+    let mut snapshot = readings::parse(Source::Antigravity, &report, Utc::now())?;
+    let account = cli::antigravity_account(exe, home, cancel).unzip();
+    snapshot.name = account.1;
+    snapshot.rows = readings::identify(snapshot.rows, account.0);
+    Ok(snapshot)
+}
+
+/// Reads one of several accounts of the Antigravity CLI. Without a folder of its own it is the
+/// account that the CLI uses.
+fn check_agy(
+    exe: Option<PathBuf>,
+    account: &agy_accounts::Profile,
+    cancel: &AtomicBool,
+) -> Result<Snapshot, Error> {
+    let _login = agy_accounts::reading();
+    let home = account.home.as_deref();
+    if !account.has_login() {
+        return Err(Error::Unauthorized);
+    }
+    let exe = exe.ok_or(Error::MissingCli)?;
+    let mut snapshot = antigravity(&exe, home, cancel)?;
+    match &snapshot.name {
+        Some(name) if *name != account.email => return Err(Error::Unavailable),
+        Some(_) => (),
+        // The CLI couldn't say whose it is. Only its own reading surely is of the known account.
+        None if home.is_some() => return Err(Error::Unavailable),
+        None => {
+            let own = cli::antigravity_identity(&account.email);
+            snapshot.rows = readings::identify(snapshot.rows, Some(own));
+            snapshot.name = Some(account.email.clone());
+        }
+    }
+    // The CLI takes a login away that Google doesn't accept any more.
+    if !account.has_login() {
+        return Err(Error::Unauthorized);
+    }
+    Ok(snapshot)
 }
 
 /// Grok can sign in to another account while its command runs. The report doesn't say whose

@@ -213,6 +213,10 @@ impl TrayApp {
                 let address = format!("http://{}", hub.address);
                 value(ui, &address, ui.available_width());
             }
+            // It stands with the connection, which stays closed once it works.
+            if !client || method == Method::Host || self.hub_receiver.changes_connection() {
+                renamed = self.hub_receiver.device_id_ui(ui, self.hub.as_ref());
+            }
             if let Some(hub) = &self.hub {
                 ui.push_id("hosted-hub", |ui| {
                     self.hub_receiver.devices_ui(ui, Devices::Hosted(hub), None);
@@ -223,7 +227,6 @@ impl TrayApp {
                     self.hub_receiver.devices_ui(ui, Devices::Connected, rail);
                 });
             }
-            renamed = self.hub_receiver.device_id_ui(ui, self.hub.as_ref());
         });
         #[cfg(target_os = "macos")]
         self.companions.icloud_ui(ui);
@@ -269,7 +272,8 @@ impl TrayApp {
             if !listed {
                 this_icon(ui);
             }
-            if client {
+            // The form has the switch itself, and saving it would overrule a second one.
+            if client && !self.hub_receiver.changes_connection() {
                 self.hub_receiver.this_device_ui(ui);
             }
             self.monitor_settings.share_ui(ui, target.as_deref());
@@ -296,9 +300,6 @@ impl TrayApp {
                     .withdraw_lifetime_history(hub, self.hub_receiver.computer());
             }
             self.publish_hub();
-        }
-        if client {
-            self.hub_receiver.remote_usage_ui(ui);
         }
         self.apply_model_settings_change(change);
     }

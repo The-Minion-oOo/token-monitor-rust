@@ -107,7 +107,7 @@ The agent downloads no prices. If the desktop app is on this computer, it copies
 
 ## Share how busy the computer is
 
-With `--system`, or `TOKEN_MONITOR_SYSTEM=1` in the environment as in Javis’s agent, the agent also sends the totals of the processor, memory, graphics, network and disk to the Hub. It is off by default. The names of programs are never sent. [System monitor](SYSTEM_MONITOR.md#other-computers)
+With `--system`, or `TOKEN_MONITOR_SYSTEM=1` in the environment as in Javis’s agent, the agent also sends the totals of the processor, memory, graphics, network, disk and storage to the Hub. It is off by default. The names of programs are never sent. [System monitor](SYSTEM_MONITOR.md#other-computers)
 
 ## Without setup
 

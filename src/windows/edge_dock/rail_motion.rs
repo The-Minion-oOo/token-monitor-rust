@@ -28,9 +28,9 @@ impl Value {
             Unit::Count => (value.round() as u128).to_string(),
             Unit::Rate => compact.rate(value),
             Unit::LabelledRate => format!("{} tok/s", compact.rate(value)),
-            Unit::Percent => format!("{value:.0}%"),
+            Unit::Percent => format!("{:.0}%", value.round()),
             Unit::CachePercent if value > 0.0 && value < 1.0 => "<1%".into(),
-            Unit::CachePercent => format!("{value:.0}%"),
+            Unit::CachePercent => format!("{:.0}%", value.round()),
             Unit::Cost { partial } => {
                 let amount = currency.short_cost(value, compact);
                 if partial {

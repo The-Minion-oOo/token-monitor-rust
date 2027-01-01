@@ -320,7 +320,7 @@ impl Rows {
         if let Some(wait) = item.and_then(|item| item.changes_after(data.now)) {
             ui.ctx().request_repaint_after(wait);
         }
-        let live = item.map(|item| RowLive::of(item, data.now));
+        let live = self.row_live(data, head);
         let latest = live.and_then(|live| live.setup);
         let latest = latest.filter(|setup| **setup != Setup::default());
         let setup = latest.unwrap_or(&report.setups[head]);
@@ -342,6 +342,18 @@ impl Rows {
         let setup = latest.unwrap_or(&report.setups[session]);
         let usage = &report.sessions[session].session;
         model_text(desktop_locale::language(ui), usage, setup, data.aliases)
+    }
+
+    /// What a row shows of its session while it is live, also on another device.
+    pub(super) fn row_live<'a>(&self, data: &Data<'a>, session: usize) -> Option<RowLive<'a>> {
+        if let Some(item) = self.live(data, session) {
+            return Some(RowLive::of(item, data.now));
+        }
+        let source = self.source.as_ref()?;
+        let &(state, finished) = source.remote_states.get(&session)?;
+        let context = source.report.remote_activity.get(&session)?.context;
+        let shown = state != State::Idle || finished;
+        Some(RowLive::shared(state, context.filter(|_| shown)))
     }
 
     pub(super) fn live<'a>(&self, data: &Data<'a>, session: usize) -> Option<&'a HomeSession> {
@@ -585,7 +597,7 @@ impl View {
             .entry_device(entry)
             .flatten()
             .and_then(|id| data.device_name(Some(id)));
-        let sub = [report.project(entry), Some(model.as_str()), owner];
+        let sub = [owner, report.project(entry), Some(model.as_str())];
         let sub: Vec<_> = sub
             .into_iter()
             .flatten()

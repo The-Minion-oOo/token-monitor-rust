@@ -2,7 +2,7 @@
 //! No other folder is touched.
 
 use super::accounts::{Choice, Profiles};
-use super::login::{SIGNED_IN, wait};
+use super::login::{FAILED, SIGNED_IN, wait};
 use super::rpc;
 use crate::desktop_locale::{fill, phrase};
 use crate::platform::in_background;
@@ -98,7 +98,7 @@ pub(super) fn logout(
             route.apply(&mut command);
         }
         let child = in_background(&mut command).spawn();
-        child.is_ok_and(|mut child| wait(&mut child, TIME_LIMIT, cancelled).is_ok())
+        child.is_ok_and(|mut child| wait(&mut child, TIME_LIMIT, cancelled, FAILED).is_ok())
     }))
 }
 

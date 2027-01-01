@@ -1727,6 +1727,16 @@ impl<'a> RowLive<'a> {
         }
     }
 
+    /// A session of another device, which shares its state and its context.
+    pub(super) fn shared(state: State, context: Option<Context>) -> Self {
+        Self {
+            state,
+            context,
+            size: context,
+            ..Self::default()
+        }
+    }
+
     fn name(self) -> Option<&'static str> {
         match self.state {
             State::Idle => None,

@@ -321,6 +321,7 @@ fn shows_amount(provider: &str, window: &Window) -> bool {
         "notion",
         "qoder",
         "openrouter",
+        "vercel",
     ];
     match provider {
         "commandcode" => matches!(window.label.as_str(), "Monthly credits" | "Monthly"),
@@ -655,6 +656,14 @@ pub(super) fn codex_plan(name: &str) -> Option<String> {
     })
 }
 
+/// Credits with two decimals. Other texts stay as they are.
+pub(super) fn credits_text(credits: &str) -> String {
+    match credits.parse::<f64>() {
+        Ok(credits) if credits.is_finite() => format!("{credits:.2}"),
+        _ => credits.to_owned(),
+    }
+}
+
 /// A percentage with the word that says which way it counts, or an amount.
 pub(super) fn reading(language: Language, window: &Window, show_used: bool) -> String {
     let value = window.value(language, show_used);
@@ -808,6 +817,9 @@ impl Window {
 
     /// The same, with nothing left of a balance that is used up.
     pub(super) fn left_or_empty(&self) -> Option<f64> {
+        if self.note_only && self.credit_balance.is_none() {
+            return None;
+        }
         self.left().or_else(|| {
             let amount = match (&self.money, self.credit_balance) {
                 (Some((_, total)), _) => total.parse().ok()?,
@@ -908,7 +920,7 @@ impl Window {
     /// The reading without its label, such as `64%` or `$12.50`.
     pub(super) fn value(&self, language: Language, show_used: bool) -> String {
         match (self.used, &self.amount) {
-            (Some(used), _) => format!("{:.0}%", limit_settings::shown(used, show_used).0),
+            (Some(used), _) => format!("{:.0}%", limit_settings::shown(used, show_used).0.round()),
             (None, Some(amount)) => language.refill(&["Credits {amount}", ENDED], amount),
             (None, None) => "--".into(),
         }

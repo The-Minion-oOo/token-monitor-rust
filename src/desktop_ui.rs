@@ -104,7 +104,14 @@ pub(crate) struct Compact {
 impl Compact {
     pub(crate) fn count(self, tokens: impl Into<u128>) -> String {
         let tokens = tokens.into();
-        self.short(tokens as f64, false, None)
+        self.short(tokens as f64, false, false, None)
+            .unwrap_or_else(|| tokens.to_string())
+    }
+
+    /// A count that keeps its last zero, so numbers of a list line up.
+    pub(crate) fn steady_count(self, tokens: impl Into<u128>) -> String {
+        let tokens = tokens.into();
+        self.short(tokens as f64, false, true, None)
             .unwrap_or_else(|| tokens.to_string())
     }
 
@@ -113,7 +120,7 @@ impl Compact {
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub(crate) fn tray_count(self, tokens: impl Into<u128>) -> String {
         let tokens = tokens.into();
-        self.short(tokens as f64, true, None)
+        self.short(tokens as f64, true, false, None)
             .unwrap_or_else(|| tokens.to_string())
     }
 
@@ -134,15 +141,15 @@ impl Compact {
 
     /// `None` for an amount that is too small for a unit.
     pub(crate) fn amount(self, amount: f64) -> Option<String> {
-        self.short(amount, false, None)
+        self.short(amount, false, false, None)
     }
 
     /// Like `amount`, with exactly this many decimals.
     pub(crate) fn amount_to(self, amount: f64, decimals: u8) -> Option<String> {
-        self.short(amount, false, Some(decimals))
+        self.short(amount, false, true, Some(decimals))
     }
 
-    fn short(self, amount: f64, tray: bool, decimals: Option<u8>) -> Option<String> {
+    fn short(self, amount: f64, tray: bool, keep: bool, decimals: Option<u8>) -> Option<String> {
         if !amount.is_finite() {
             return None;
         }
@@ -167,6 +174,7 @@ impl Compact {
             .iter()
             .rposition(|&(divisor, _)| amount >= divisor as f64)?;
         let tray = tray && localized.is_none();
+        let keep = keep || tray;
         let promotion = if localized.is_some() { 10_000 } else { 1_000 };
         loop {
             let (divisor, suffix) = table[index];
@@ -178,12 +186,11 @@ impl Compact {
             if rounded < promotion * power || index + 1 == table.len() {
                 let whole = rounded / power;
                 let fraction = rounded % power;
-                let exact = tray || decimals.is_some();
-                if digits == 0 || fraction == 0 && !exact {
+                if digits == 0 || fraction == 0 && !keep {
                     return Some(format!("{whole}{suffix}"));
                 }
                 let fraction = format!("{fraction:0width$}", width = digits as usize);
-                let shown = if exact {
+                let shown = if keep {
                     &fraction
                 } else {
                     fraction.trim_end_matches('0')
@@ -219,6 +226,13 @@ mod tests {
         ] {
             assert_eq!(western.count(tokens), short, "{tokens}");
             assert_eq!(western.tray_count(tokens), tray, "{tokens}");
+        }
+        for (tokens, steady) in [
+            (999_u128, "999"),
+            (60_000_000, "60.0M"),
+            (1_254_000_000, "1.3B"),
+        ] {
+            assert_eq!(western.steady_count(tokens), steady, "{tokens}");
         }
         for (language, thousands, millions) in [
             (Language::SimplifiedChinese, "1.23万", "1亿"),

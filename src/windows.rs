@@ -3,6 +3,7 @@ mod activity_home;
 mod activity_stage;
 mod advanced_settings;
 pub(crate) mod agent_limits;
+mod agy_accounts;
 mod all_devices;
 mod amp_sync;
 mod android_sync;
@@ -51,7 +52,7 @@ mod date_control;
 mod detail_tokens;
 mod device_icons;
 mod device_work;
-mod devices;
+pub(crate) mod devices;
 mod display_options;
 mod edge_dock;
 mod export;
@@ -154,9 +155,7 @@ mod wsl_panel;
 use crate::desktop_import;
 use crate::desktop_locale::{self, Language, Text};
 use crate::desktop_look::{Look, icons, paint};
-use crate::desktop_plugins::{
-    self, DashboardPage, PageAction as PluginPageAction, Plugin, QuotaKind,
-};
+use crate::desktop_plugins::{self, DashboardPage, Plugin, QuotaKind};
 use crate::desktop_ui::Compact;
 use crate::history::{History, SessionDayError};
 use crate::hub::{self, Hub, HubSettings, history::dashboard::DerivedRange};
@@ -175,6 +174,7 @@ use appearance::{Palette, TextSize, muted};
 #[cfg(test)]
 use chrono::Days;
 use chrono::{DateTime, Local, NaiveDate, Utc};
+use codex_limits::account_switch::Cli;
 use codex_limits::history::archive::Archive;
 use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
 use limit_readings::Quota;
@@ -182,7 +182,7 @@ use model_settings::{Aliases, label as model_label};
 pub(crate) use native::HWND;
 use raw_window_handle::HasWindowHandle;
 use search_field::SearchField;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
@@ -224,7 +224,7 @@ enum Action {
     TrayDisplay(tray::Layout),
     TrayDock(edge_dock::Shortcut),
     /// The account at this place of the menu becomes the one of Codex.
-    TrayCodex(usize),
+    TrayAccount(Cli, usize),
     Dock(edge_dock::Event),
     Setup(setup::Event),
     TrayWindow(Option<chrome::WindowMode>),
@@ -238,8 +238,6 @@ enum Action {
     DisconnectHub,
     SavedHub(hub_receiver::Command),
     RemoveHubDevice(String),
-    HubHistory(NaiveDate, NaiveDate),
-    HubProjects(crate::hub_client::ProjectRange),
     HubSessions(hub_receiver::SessionSelection),
     HubSharedSettings(hub_receiver::SharedCommand),
     HubCodexLabel(String),
@@ -946,9 +944,6 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 #[cfg(not(windows))]
                 "login-off" => Action::StartAtLogin(false),
                 "disconnect-hub" => Action::DisconnectHub,
-                "hub-projects-today" => Action::HubProjects(crate::hub_client::ProjectRange::Today),
-                "hub-projects-month" => Action::HubProjects(crate::hub_client::ProjectRange::Month),
-                "hub-projects-all" => Action::HubProjects(crate::hub_client::ProjectRange::AllTime),
                 "refresh" => Action::Refresh,
                 "quit" => Action::Quit,
                 line if line.starts_with("connect-hub ") => {
@@ -966,19 +961,6 @@ fn listen_for_benchmark(captures: captures::Captures, sender: Sender<Action>, ct
                 }
                 line if line.starts_with("remove-hub-device ") => {
                     Action::RemoveHubDevice(line["remove-hub-device ".len()..].to_owned())
-                }
-                line if line.starts_with("hub-history ") => {
-                    let Some((first, through)) = line["hub-history ".len()..].split_once(' ')
-                    else {
-                        continue;
-                    };
-                    let (Some(first), Some(through)) = (
-                        crate::hub::history::parse_date(first),
-                        crate::hub::history::parse_date(through),
-                    ) else {
-                        continue;
-                    };
-                    Action::HubHistory(first, through)
                 }
                 line if line.starts_with("hub-codex-label ") => {
                     let Ok(label) = serde_json::from_str(&line["hub-codex-label ".len()..]) else {
@@ -1230,15 +1212,6 @@ enum BenchmarkEvent {
         ids: Vec<u64>,
         status: &'static str,
         error: bool,
-    },
-    HubHistory {
-        from: NaiveDate,
-        through: NaiveDate,
-        total: Option<crate::hub::history::RangeTotal>,
-    },
-    HubProjects {
-        range: crate::hub_client::ProjectRange,
-        result: Option<serde_json::Value>,
     },
     HubSessions {
         range: crate::hub_client::NamedRange,
@@ -1902,7 +1875,6 @@ enum Page {
     Limits,
     Leaderboard,
     ProviderStatus,
-    Plugins,
     Subscriptions,
     TopUps,
     Dashboard,
@@ -1939,8 +1911,6 @@ struct ProjectView {
     search: SearchField,
     reset_scroll: bool,
     matches: Vec<usize>,
-    /// The names more than one project has.
-    shared_names: BTreeSet<String>,
     selected: Option<(ProjectRange, Option<String>)>,
     selected_row: Option<usize>,
     pending_project_focus: Option<Option<String>>,
@@ -2038,10 +2008,6 @@ impl ProjectView {
     }
 
     fn show(&mut self, report: Option<Arc<ProjectReport>>) {
-        let mut names = BTreeSet::new();
-        let rows = report.iter().flat_map(|report| &report.rows);
-        let repeated = rows.filter(|row| !names.insert(row.name.clone()));
-        self.shared_names = repeated.map(|row| row.name.clone()).collect();
         self.report = report;
         self.dirty = true;
     }
@@ -2230,17 +2196,6 @@ impl ProjectView {
                         .as_ref()
                         .is_some_and(|(open, _, _)| *open == position);
                     let path = project.key.as_deref().filter(|key| *key != project.name);
-                    // The folder around it tells two projects with one name apart.
-                    let parent = path
-                        .filter(|_| self.shared_names.contains(&project.name))
-                        .map(std::path::Path::new)
-                        .and_then(std::path::Path::parent)
-                        .and_then(std::path::Path::file_name)
-                        .map(|name| name.to_string_lossy());
-                    let title = parent.map_or_else(
-                        || std::borrow::Cow::Borrowed(project.name.as_str()),
-                        |parent| std::borrow::Cow::Owned(format!("{} · {parent}", project.name)),
-                    );
                     let estimate = Self::cost_text(project, currency, language);
                     let generated;
                     let shares = if let Some((open, _, shares)) = &expanded
@@ -2258,15 +2213,8 @@ impl ProjectView {
                             .max_rect(rect),
                     );
                     row_ui.set_clip_rect(ui.clip_rect().intersect(rect));
-                    let row = project_rows::show(
-                        &mut row_ui,
-                        project,
-                        &title,
-                        &estimate,
-                        selected,
-                        peak,
-                        shares,
-                    );
+                    let row =
+                        project_rows::show(&mut row_ui, project, &estimate, selected, peak, shares);
                     if row.clicked() {
                         row.request_focus();
                         self.selected = (!selected).then(|| (self.range, project.key.clone()));
@@ -2558,6 +2506,19 @@ impl SessionView {
 }
 
 /// What the costs in the Subscriptions section were worked out from.
+/// The window is higher than this when it has the footer.
+const FOOTER_FROM: f32 = 280.0;
+
+impl Page {
+    /// The window is higher than this when it shows more of a page than the total.
+    fn shown_from(self) -> f32 {
+        match self {
+            Self::Tools | Self::Models | Self::Projects | Self::Devices | Self::Sessions => 200.0,
+            _ => 240.0,
+        }
+    }
+}
+
 #[derive(PartialEq)]
 struct HomeBillingKey {
     usage: u64,
@@ -2598,6 +2559,7 @@ struct TrayApp {
     limit_history: Arc<Archive>,
     limit_checks: limit_checks::Checks,
     codex_limits: codex_limits::Limits,
+    agy_accounts: agy_accounts::Accounts,
     claude_limits: codex_limits::Limits,
     limit_reports: tool_limits::Reports,
     reset_forecast: reset_forecast::Client,
@@ -2771,7 +2733,11 @@ impl TrayApp {
         let bubble = bubble::Bubble::open(&state_root, sender.clone(), options.benchmark);
         let shortcuts =
             shortcuts::Settings::open(&state_root, sender.clone(), ctx.clone(), options.benchmark);
-        let startup = startup::Settings::new(options.benchmark, options.isolated_profile);
+        let mut startup = startup::Settings::new(options.benchmark, options.isolated_profile);
+        // An entry of an earlier version is brought up to date.
+        if !cfg!(test) {
+            startup.refresh();
+        }
         if !cfg!(test)
             && let Some(captures) = captures::Captures::new(options.benchmark)
         {
@@ -2921,6 +2887,7 @@ impl TrayApp {
             limit_history,
             limit_checks,
             codex_limits,
+            agy_accounts: agy_accounts::Accounts::open(&state_root),
             claude_limits,
             limit_reports: Default::default(),
             limit_list: Default::default(),
@@ -3130,7 +3097,7 @@ impl TrayApp {
         );
         let month = fresh
             .covers(Period::Month)
-            .then(|| usage.selected_range(Period::Month).1.pricing)
+            .then(|| self.all_usage().for_period(Period::Month).pricing)
             .flatten();
         let year =
             dashboard::verified_lifetime_overview(usage, fresh, self.lifetime_overview.as_deref())
@@ -4003,12 +3970,18 @@ impl TrayApp {
                 } else {
                     (dashboard_window::DeviceUsage::default(), None)
                 };
+                // The most used model of all devices, counted together.
+                let model = self.dashboard_window.every_device().then(|| {
+                    let models = self.read_model_totals(Period::AllTime, ctx);
+                    usage_query::top_model(&models, &self.model_settings.aliases)
+                });
                 let summary = self.dashboard_window.prepare_scoped_summary(
                     &scope,
                     histories.clone(),
                     lifetime,
                     now,
                     &self.model_settings.aliases,
+                    model.flatten(),
                 );
                 let (own_usage, own_models) = self.dashboard_device_accounting(period, derived);
                 let (local, local_models) = if scope.local_usage() {
@@ -4227,7 +4200,7 @@ impl TrayApp {
                 share,
             }));
         let frame = if self.dashboard_window.showing_system() {
-            self.monitor_frame(device)
+            self.monitor_frame(device, ctx)
         } else {
             system_monitor::Frame::default()
         };
@@ -4244,7 +4217,7 @@ impl TrayApp {
     }
 
     /// The devices with what their sessions do, for the page of the monitor.
-    fn monitor_frame(&mut self, device: String) -> system_monitor::Frame {
+    fn monitor_frame(&mut self, device: String, ctx: &Context) -> system_monitor::Frame {
         let scope = self.dashboard_window.devices();
         let (now, tick) = (Utc::now(), Instant::now());
         let velocity = self.live_rate.velocity(tick, |model| model);
@@ -4272,7 +4245,15 @@ impl TrayApp {
             rate: rate.map(|(rate, _)| rate.value(unit)),
             models,
         };
-        system_monitor::Frame::new(own, &scope, &rates.peers)
+        let mut frame = system_monitor::Frame::new(own, &scope, &rates.peers);
+        let range = crate::projects::ProjectRange::Today;
+        if let Some(Ok(works)) = self.device_works(&scope, range, ctx) {
+            let today = Local::now().date_naive();
+            let work = self.device_desk.together(&works, None, range, today);
+            let sessions = work.report.home_sessions(usize::MAX);
+            frame.count_sessions(&sessions, now);
+        }
+        frame
     }
 
     /// What the other devices share of their sessions and projects.
@@ -4837,17 +4818,6 @@ impl TrayApp {
                 self.provider_status.icons = display_options::Options::of(ui.ctx()).tool_icons;
                 self.provider_status.page(ui);
             }
-            Page::Plugins => match self.plugins.page(ui) {
-                Some(PluginPageAction::Settings) => self.open_plugin_settings(ui.ctx()),
-                Some(PluginPageAction::Choose) => {
-                    if let Some(path) =
-                        desktop_plugins::choose_windows(frame_window(frame).unwrap_or_default())
-                    {
-                        self.plugins.review(path, ui.ctx());
-                    }
-                }
-                None => {}
-            },
             Page::Devices => {
                 self.devices_ui(ui);
             }
@@ -4887,12 +4857,6 @@ impl TrayApp {
             .shows(home::Section::Subscriptions)
             .then(|| self.home_billing_frame())
             .flatten();
-        if let Some(hub) = &self.hub {
-            let address = [("address", &hub.address as &dyn std::fmt::Display)];
-            let text = desktop_locale::fill(ui, "Hub address  {address}", &address);
-            ui.label(RichText::new(text).color(muted(ui)));
-        }
-
         let today = Local::now().date_naive();
         let data = UsageView::current(
             today,
@@ -5347,6 +5311,7 @@ impl TrayApp {
             !self.benchmark && !self.quitting && !self.setup.is_due(),
             self.limit_settings.saved(),
             &self.limit_credentials,
+            Some(&self.agy_accounts),
             &mut self.limit_checks,
             [&mut self.codex_limits, &mut self.claude_limits],
         );
@@ -5969,10 +5934,10 @@ impl eframe::App for TrayApp {
                     self.set_page(page, ctx);
                     self.set_visible(ctx, true);
                 }
-                Action::TrayCodex(place) => {
-                    if let Some(slot) = self.tray.codex_slot(place) {
-                        self.codex_limits.switch_account(slot, ctx);
-                        self.tray.asked_codex = true;
+                Action::TrayAccount(cli, place) => {
+                    if let Some(slot) = self.tray.account_slot(cli, place) {
+                        self.switch_account(cli, slot, ctx);
+                        self.tray.asked_switch[cli as usize] = true;
                     }
                 }
                 Action::TrayDock(shortcut) => {
@@ -5987,9 +5952,9 @@ impl eframe::App for TrayApp {
                     }
                     self.tray.sync_dock(&self.edge_dock);
                 }
-                Action::Dock(edge_dock::Event::Codex(slot)) => {
-                    self.codex_limits.switch_account(slot, ctx);
-                    self.tray.asked_codex = true;
+                Action::Dock(edge_dock::Event::Account(cli, slot)) => {
+                    self.switch_account(cli, slot, ctx);
+                    self.tray.asked_switch[cli as usize] = true;
                 }
                 Action::Dock(event) => {
                     if self.edge_dock.handle(event) {
@@ -6057,7 +6022,7 @@ impl eframe::App for TrayApp {
                 }
                 Action::DiscordSharing(enabled) => self.discord.fixture_sharing(enabled),
                 Action::Plugins => {
-                    self.set_page(Page::Plugins, ctx);
+                    self.open_plugin_settings(ctx);
                     self.set_visible(ctx, true);
                     self.report_plugins_after_draw = true;
                 }
@@ -6076,15 +6041,10 @@ impl eframe::App for TrayApp {
                 Action::Language(_) => {}
                 Action::PluginCommand(command)
                     if self.visible
-                        && if command.edits_settings() {
-                            self.page == Page::Settings && self.settings.is_plugins()
-                        } else {
-                            self.page == Page::Plugins
-                        } =>
+                        && self.page == Page::Settings
+                        && self.settings.is_plugins() =>
                 {
-                    if let Some(PluginPageAction::Settings) = self.plugins.command(command, ctx) {
-                        self.open_plugin_settings(ctx);
-                    }
+                    self.plugins.command(command);
                     self.report_plugins_after_draw = true;
                 }
                 Action::PluginCommand(_) => {}
@@ -6138,10 +6098,6 @@ impl eframe::App for TrayApp {
                 Action::DisconnectHub => self.hub_receiver.disconnect(),
                 Action::SavedHub(command) => self.hub_receiver.benchmark_profiles(command, ctx),
                 Action::RemoveHubDevice(device) => self.hub_receiver.remove_remote(device),
-                Action::HubHistory(first, through) => {
-                    self.hub_receiver.benchmark_history(first, through)
-                }
-                Action::HubProjects(range) => self.hub_receiver.benchmark_projects(range),
                 Action::HubSessions(selection) => {
                     self.hub_receiver.benchmark_sessions(selection);
                     self.set_page(Page::Sessions, ctx);
@@ -6384,9 +6340,6 @@ impl eframe::App for TrayApp {
                 status: self.provider_status.evidence(),
             });
         }
-        if self.plugins.poll(ctx) {
-            self.report_plugins_after_draw = true;
-        }
         let settings = self.hub_receiver.poll_with_models(
             ctx,
             self.visible && self.page == Page::Sessions,
@@ -6471,6 +6424,8 @@ impl eframe::App for TrayApp {
             // Another profile can be the active one now.
             self.configure_limits();
         }
+        let settings = self.page == Page::Settings && visible;
+        self.follow_agy_accounts(ctx, open || settings);
         let changed = updated || checked || self.claude_quota != claude_quota;
         self.claude_quota = claude_quota;
         let due = self.readings_due(changed, ctx);
@@ -6631,7 +6586,7 @@ impl eframe::App for TrayApp {
             self.chrome.keeps_above_taskbar(),
             facts,
         );
-        self.edge_dock.set_codex(self.codex_limits.switch_buttons());
+        self.edge_dock.set_switches(self.switch_buttons());
         let monitor = self.monitor_settings.enabled().then_some(&self.monitor);
         self.edge_dock
             .follow_system(ctx, monitor, devices::computer_name(), || {
@@ -6652,14 +6607,17 @@ impl eframe::App for TrayApp {
         self.edge_dock
             .update(ctx, currency, self.appearance.text_size(), facts);
         let language = desktop_locale::language_of(ctx);
-        self.tray.sync_codex(self.codex_limits.menu(ctx), language);
-        if self.tray.asked_codex
-            && let Some(failed) = self.codex_limits.switch_ended()
-        {
-            self.tray.asked_codex = false;
-            if let Some(why) = failed.filter(|_| !self.benchmark) {
-                let title = language.phrase("Codex account switch failed");
-                self.tray.notify(title, language.phrase(why), true);
+        for cli in Cli::ALL {
+            let (menu, ended) = self.account_menu(cli, ctx);
+            self.tray.sync_accounts(cli, menu, language);
+            let asked = &mut self.tray.asked_switch[cli as usize];
+            if let Some(failed) = ended.filter(|_| *asked) {
+                *asked = false;
+                if let Some(why) = failed.filter(|_| !self.benchmark) {
+                    let provider = [("provider", &cli.label() as &dyn std::fmt::Display)];
+                    let title = language.fill("{provider} account switch failed", &provider);
+                    self.tray.notify(&title, language.phrase(why), true);
+                }
             }
         }
         if due {
@@ -6716,18 +6674,25 @@ impl eframe::App for TrayApp {
                 self.title_bar(ui);
                 let view = self.shown_view();
                 let page = self.page;
-                self.workspace_navigation(ui, view);
+                // A short window keeps the total: the footer goes first, then what is below it.
+                let height = background_rect.height();
+                let settings = page == Page::Settings;
+                if settings || height > FOOTER_FROM {
+                    self.workspace_navigation(ui, view);
+                }
                 if self.page != page {
                     return;
                 }
                 if page == Page::Devices {
                     self.read_devices(ui.ctx());
                 }
-                if page != Page::Settings {
-                    self.invite_to_recap(ui);
+                if !settings {
+                    if height > FOOTER_FROM {
+                        self.invite_to_recap(ui);
+                    }
                     self.headline_ui(ui, view);
                     chrome::Chrome::end_handle(ui);
-                    if self.back_row(ui) {
+                    if height <= page.shown_from() || self.back_row(ui) {
                         return;
                     }
                 }
@@ -7412,37 +7377,6 @@ mod tests {
             rests(&mut app, false, &rarely).is_some(),
             "the hidden window"
         );
-    }
-
-    #[test]
-    fn only_projects_with_the_same_name_show_the_folder_around_them() {
-        let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let currency = currency::Settings::open(root.path()).display();
-        let ctx = Context::default();
-        let mut view = ProjectView::default();
-        let projects = ["C:/work/api", "C:/spare/api", "C:/work/site"].map(|path| {
-            let name = path.rsplit('/').next().unwrap();
-            let mut project = crate::projects::Project::new(Some(path.into()), name.into());
-            project.tokens.input = 10;
-            project
-        });
-        view.update(Ok(Box::new(ProjectReport::new(
-            today,
-            ProjectRange::Month,
-            projects.into(),
-            crate::usage::core_counts(30, 0),
-        ))));
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            view.results_ui(ui, today, &Aliases::default(), currency);
-        });
-        output.textures_delta.clear();
-        let shown = |name: &str| {
-            output.shapes.iter().any(
-                |draw| matches!(&draw.shape, egui::Shape::Text(text) if text.galley.text() == name),
-            )
-        };
-        assert!(shown("api · work") && shown("api · spare") && shown("site"));
     }
 
     #[test]

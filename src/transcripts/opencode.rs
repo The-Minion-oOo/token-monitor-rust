@@ -50,6 +50,10 @@ pub(super) fn add_sources(
                 db.prepare(c"SELECT title FROM session_v2 WHERE id = ?1"),
                 db.prepare(c"SELECT title FROM session WHERE id = ?1"),
             ];
+            let mut parents = [
+                db.prepare(c"SELECT parent_id FROM session_v2 WHERE id = ?1"),
+                db.prepare(c"SELECT parent_id FROM session WHERE id = ?1"),
+            ];
             let mut messages = [
                 db.prepare(c"SELECT 1 FROM session_message WHERE session_id = ?1 LIMIT 1"),
                 db.prepare(c"SELECT 1 FROM message WHERE session_id = ?1 LIMIT 1"),
@@ -71,6 +75,17 @@ pub(super) fn add_sources(
                             break;
                         }
                     }
+                }
+                for stmt in parents.iter_mut().flatten() {
+                    if source.parent.is_some() {
+                        break;
+                    }
+                    stmt.scan(&session.id, |row| {
+                        let parent = row.text(0).map(str::trim);
+                        let parent = parent.filter(|id| !id.is_empty() && *id != session.id);
+                        source.parent = parent.map(str::to_owned);
+                        false
+                    });
                 }
                 if source.transcript.is_none()
                     && messages.iter_mut().flatten().any(|stmt| {

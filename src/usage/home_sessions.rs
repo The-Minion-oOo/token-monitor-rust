@@ -220,6 +220,7 @@ impl HomeSession {
             live: Live {
                 state: activity.map_or(State::Idle, |activity| activity.state),
                 finished: activity.is_some_and(|activity| activity.finished),
+                context: activity.and_then(|activity| activity.context),
                 ..Live::default()
             },
             by_use: activity.is_none() && !cloud(&row.session),
@@ -286,9 +287,10 @@ impl HomeSession {
         self.live.finished
             && !self.live.subagent
             && self.recently_active(now)
-            && self
-                .lease
-                .is_none_or(|lease| lease.expires_after(now_ms).is_none())
+            // An open app is idle after each turn, which takes nothing back.
+            && self.lease.is_none_or(|lease| {
+                lease.state == State::Idle || lease.expires_after(now_ms).is_none()
+            })
     }
 
     /// The context window's use, until the session goes quiet.
@@ -757,10 +759,8 @@ impl HomeSessions {
                         None
                     } else {
                         let mut reading = transcript.live(now, known.as_ref()).ok();
-                        if let Some(reading) = &reading
-                            && reading.live.state != State::Idle
-                        {
-                            let written = reading.written_ms().filter(|at| *at <= now_ms);
+                        if let Some(reading) = &reading {
+                            let written = reading.written_ms.filter(|at| *at <= now_ms);
                             row.last_active_ms = row.last_active_ms.max(written);
                         }
                         if let Some(Reading { live, .. }) = &mut reading {
@@ -1490,6 +1490,8 @@ mod tests {
 
         row.lease = Some(claude_activity::Lease::new(State::Running, now_ms));
         assert!(!row.finished(now), "a running process is not finished");
+        row.lease = Some(claude_activity::Lease::new(State::Idle, now_ms));
+        assert!(row.finished(now), "an idle one leaves the turn finished");
     }
 
     #[test]
@@ -1590,8 +1592,8 @@ mod tests {
             let rows = home.update(&config, now, 5, &running, projects, || false);
             let row = &rows.unwrap().recorded[0];
             assert_eq!(row.state(now), expected, "{event} after {minutes} minutes");
-            let known = row.last_active_ms == Some(paused.timestamp_millis());
-            assert_eq!(known, expected == State::Idle);
+            // Its log says when it was active last, whatever it does now.
+            assert!(row.last_active_ms > Some(paused.timestamp_millis()));
         }
     }
 

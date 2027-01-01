@@ -27,9 +27,25 @@ fn only_a_reading_that_can_be_true_is_taken() {
         ("ram", Value::Null),
         ("total", json!(0)),
         ("write", json!(1e300)),
+        ("storage", json!(5)),
+        ("storage", json!({"total": 0, "free": 0})),
+        ("storage", json!({"total": 5, "free": 6})),
+        ("storage", json!({"total": 5})),
     ] {
         assert!(with(name, value.clone()).is_none(), "{name}: {value}");
     }
+}
+
+#[test]
+fn a_hub_passes_on_how_full_a_disk_is_and_nothing_else_about_it() {
+    let row = json!({
+        "deviceId": "laptop", "ram": 4, "total": 8,
+        "storage": {"total": 2_000, "free": 500, "name": "C:"},
+    });
+    let (device, reading) = Reading::parse(&row).unwrap();
+    assert_eq!(reading.get(Field::Storage), Some(75.0));
+    let shared = reading.shared(&device).unwrap();
+    assert_eq!(shared["storage"], json!({"total": 2_000.0, "free": 500.0}));
 }
 
 #[test]

@@ -32,7 +32,7 @@ pub(super) fn write_all_if_changed(files: &[(PathBuf, Vec<u8>)]) -> io::Result<b
     }
     // Detect locks on every output before replacing any.
     for (path, _) in &changed {
-        check_replaceable(path)?;
+        crate::replace_file::retried(|| check_replaceable(path))?;
     }
     let any = !changed.is_empty();
     let mut installed: Vec<&PathBuf> = Vec::new();
@@ -93,7 +93,7 @@ struct Staged(PathBuf);
 
 impl Staged {
     fn install(mut self, target: &Path) -> io::Result<()> {
-        fs::rename(&self.0, target)?;
+        crate::replace_file::replace(&self.0, target)?;
         self.0.clear();
         Ok(())
     }

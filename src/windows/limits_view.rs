@@ -13,6 +13,7 @@ mod switch;
 use super::TrayApp;
 use super::appearance::Palette;
 use super::billing_services;
+use super::codex_limits::account_switch::{Buttons, Cli};
 use super::dashboard_window::{DeviceSource, DeviceState};
 use super::home::{fading_line, text_column};
 use super::hub_receiver::AccountIdentity;
@@ -26,6 +27,7 @@ use super::reset_forecast;
 use super::shared_limits::{Notice, own_key};
 use super::subscriptions::Binding;
 use super::tool_limits;
+use super::tray::AccountMenu;
 use crate::desktop_locale::{Language, fill, language, language_of, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons, paint};
@@ -37,6 +39,8 @@ use plan::{Line, Plans};
 use refresh::Refresh;
 use std::cmp::Ordering;
 use std::time::Duration;
+
+type SwitchEnded = Option<Option<&'static str>>;
 
 impl TrayApp {
     pub(super) fn limits_page(&mut self, ui: &mut Ui) {
@@ -52,7 +56,7 @@ impl TrayApp {
             .into_iter()
             .filter(|notice| self.limit_providers.enabled(notice.provider))
             .collect();
-        let switches = switch::Switches::new(self.codex_limits.switch_buttons());
+        let switches = switch::Switches::new(self.switch_buttons());
         let mut billing = self.billing.lock().expect("Billing");
         let refresh = billing.with_data(&ui.ctx().clone(), frame, |data| {
             let plans = data.map(|data| plan::Plans { data, computer });
@@ -70,12 +74,63 @@ impl TrayApp {
             )
         });
         drop(billing);
-        if let Some(slot) = switches.clicked.take() {
-            self.codex_limits.switch_account(slot, ui.ctx());
+        if let Some((cli, slot)) = switches.clicked.take() {
+            self.switch_account(cli, slot, ui.ctx());
         }
         if let Some(index) = refresh {
             self.refresh_account(ui.ctx(), index);
         }
+    }
+
+    /// The accounts that Codex and the Antigravity CLI can be switched to.
+    pub(super) fn switch_buttons(&self) -> Buttons {
+        let codex = self.codex_limits.switch_buttons().into_iter();
+        let codex = codex.map(|(slot, button)| (Cli::Codex, slot, button));
+        let on = self.limit_providers.enabled("antigravity");
+        let paused = |slot| !on || self.limit_providers.is_paused(slot);
+        let agy = self.agy_accounts.buttons(paused).into_iter();
+        let agy = agy.map(|(slot, button)| (Cli::Antigravity, slot, button));
+        codex.chain(agy).collect()
+    }
+
+    /// The accounts of a CLI for the tray menu, and why the last switch failed once it has ended.
+    pub(super) fn account_menu(&self, cli: Cli, ctx: &egui::Context) -> (AccountMenu, SwitchEnded) {
+        match cli {
+            Cli::Codex => (
+                self.codex_limits.menu(ctx),
+                self.codex_limits.switch_ended(),
+            ),
+            Cli::Antigravity => {
+                let on = self.limit_providers.enabled("antigravity");
+                let paused = |slot| self.limit_providers.is_paused(slot);
+                let menu = on.then(|| self.agy_accounts.menu(ctx, paused));
+                (menu.unwrap_or_default(), self.agy_accounts.switch_ended())
+            }
+        }
+    }
+
+    pub(super) fn switch_account(&mut self, cli: Cli, slot: u64, ctx: &egui::Context) {
+        match cli {
+            Cli::Codex => self.codex_limits.switch_account(slot, ctx),
+            Cli::Antigravity => self.agy_accounts.switch(slot, ctx),
+        }
+    }
+
+    /// Follows the accounts of the Antigravity CLI. An account that was added again isn't paused.
+    pub(super) fn follow_agy_accounts(&mut self, ctx: &egui::Context, shown: bool) {
+        let on = self.limit_providers.enabled("antigravity") && !self.benchmark;
+        // Accounts can also be added and removed while the provider is off.
+        if !self.agy_accounts.poll(ctx, on.then_some(shown)) {
+            return;
+        }
+        if let Some(slot) = self.agy_accounts.take_fresh()
+            && self.limit_providers.is_paused(slot)
+        {
+            let _ = self.limit_providers.set_paused(slot, false);
+        }
+        self.configure_limits();
+        self.limit_checks.refresh(Some("antigravity"));
+        ctx.request_repaint();
     }
 
     /// Checks every enabled provider again. Returns false when there is none.
@@ -335,7 +390,7 @@ impl Account {
                 "Credits".into(),
                 None,
                 None,
-                Some(credits),
+                Some(limit_readings::credits_text(&credits)),
                 None,
             ));
         }
@@ -922,9 +977,7 @@ fn provider(ui: &mut Ui, own: &[Account], beside: Beside<'_>) -> Option<usize> {
             }
             if account.signed_in {
                 signed_in(ui, title, account);
-            } else if entry.id == CODEX
-                && let Some(switches) = beside.switches
-            {
+            } else if let Some(switches) = beside.switches {
                 switches.ui(ui, account, title);
             }
             let center = title.right_center() + vec2(12.0, 0.0);
@@ -943,8 +996,19 @@ fn provider(ui: &mut Ui, own: &[Account], beside: Beside<'_>) -> Option<usize> {
             let rect = line(ui, 12.0);
             let small = font(ui, 9.0);
             let texts = [&count, &expiry].map(|text| (text.as_str(), &small, look.muted));
-            ends(ui, rect, 0.0, texts);
             let dates = reset_dates(language(ui), account.details(), now);
+            let mark = if dates.is_empty() { 0.0 } else { 14.0 };
+            ends(ui, rect.with_max_x(rect.right() - mark), 0.0, texts);
+            if mark > 0.0 {
+                let center = rect.right_center() - vec2(5.0, 0.0);
+                let icon = Rect::from_center_size(center, vec2(10.0, 10.0));
+                icons::paint(
+                    ui.painter(),
+                    icons::INFO,
+                    icon,
+                    look.muted.gamma_multiply(0.6),
+                );
+            }
             let id = ui.scope_id().with(("resets", index));
             let line = ui.interact(rect, id, Sense::hover());
             line.widget_info(|| {
@@ -972,7 +1036,7 @@ fn provider(ui: &mut Ui, own: &[Account], beside: Beside<'_>) -> Option<usize> {
     again
 }
 
-/// How many resets an account has saved, and when the first of them expire.
+/// How many resets an account has saved, and how long the first of them last.
 pub(super) fn resets(
     language: Language,
     account: Option<&limit_readings::Account>,
@@ -990,12 +1054,7 @@ pub(super) fn resets(
     let more = ends.len().saturating_sub(3);
     ends.truncate(3);
     ends.extend((more > 0).then(|| format!("+{more}")));
-    let expiry = if ends.is_empty() {
-        String::new()
-    } else {
-        language.fill("Expires {value}", &[("value", &ends.join(" · "))])
-    };
-    Some((language.fill(text, &[("count", &count)]), expiry))
+    Some((language.fill(text, &[("count", &count)]), ends.join(" · ")))
 }
 
 /// The day and time each saved reset expires, one to a line.
@@ -1157,6 +1216,7 @@ fn window_title(
 fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     let colors = [limit_color(ui, account.provider), name_color(ui, account)];
     let mut windows = account.windows();
+    balances_last(account.entry().id, &mut windows);
     // What was spent has a row of its own at the end.
     let spends = windows.iter().filter_map(|window| window.spend.as_ref());
     let notes: Vec<_> = spends
@@ -1217,6 +1277,18 @@ fn windows(ui: &mut Ui, account: &Account, gap: f32) {
     }
 }
 
+/// These say what is left of a balance without a bar, below the windows with one.
+fn balances_last(provider: &str, windows: &mut [Window]) {
+    if !["claude", "codex", "factory", "opencode"].contains(&provider) {
+        return;
+    }
+    for window in windows.iter_mut() {
+        let balance = window.kind == Kind::Billing || window.money.is_some();
+        window.note_only |= window.used.is_none() && (balance || window.label == "Credits");
+    }
+    windows.sort_by_key(|window| window.note_only);
+}
+
 /// Whether a window has a line of its own, as in Token Monitor. The others stand two on a line.
 fn takes_a_line(provider: &str, window: &Window) -> bool {
     const LINES: [&str; 10] = [
@@ -1231,7 +1303,7 @@ fn takes_a_line(provider: &str, window: &Window) -> bool {
         "workbuddy",
         "zed",
     ];
-    let pairs = ["hark", "hermes", "manus", "notion", "volcengine"];
+    let pairs = ["hark", "hermes", "manus", "notion", "vercel", "volcengine"];
     LINES.contains(&provider)
         || window.note_only
         || window.kind == Kind::Billing && !pairs.contains(&provider)

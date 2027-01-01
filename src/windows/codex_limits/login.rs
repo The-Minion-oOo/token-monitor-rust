@@ -20,8 +20,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 /// The start of the name of a folder without a finished sign-in, and of one with it.
-const PENDING: &str = "pending-";
-pub(super) const SIGNED_IN: &str = "account-";
+pub(in crate::windows) const PENDING: &str = "pending-";
+pub(in crate::windows) const SIGNED_IN: &str = "account-";
 pub(super) const TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OUTPUT_LIMIT: usize = 8000;
 /// The only page of a sign-in that is offered as a link.
@@ -135,7 +135,9 @@ pub(super) const FAILED: &str = "Codex didn’t finish the sign-in.";
 
 /// Makes a folder for one account, which goes when it isn't kept. The second part holds its
 /// place until it is dropped.
-pub(super) fn new_home(root: &Path) -> std::io::Result<(PrivateFolder, Vec<fs::File>)> {
+pub(in crate::windows) fn new_folder(
+    root: &Path,
+) -> std::io::Result<(PrivateFolder, Vec<fs::File>)> {
     let parent = root.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     let _parent = private_folder::hold(parent)?;
     match fs::create_dir(root) {
@@ -145,6 +147,12 @@ pub(super) fn new_home(root: &Path) -> std::io::Result<(PrivateFolder, Vec<fs::F
     let folder = PrivateFolder::create(root, PENDING)?;
     private_folder::mark_owned(folder.path())?;
     let held = private_folder::hold(folder.path())?;
+    Ok((folder, held))
+}
+
+/// The same with the settings of Codex.
+pub(super) fn new_home(root: &Path) -> std::io::Result<(PrivateFolder, Vec<fs::File>)> {
+    let (folder, held) = new_folder(root)?;
     std::io::Write::write_all(
         &mut fs::OpenOptions::new()
             .write(true)
@@ -174,12 +182,26 @@ fn run(
     if let Some(route) = route {
         route.apply(&mut command);
     }
+    let offer = || {
+        let say = say.clone();
+        move |link| say(Event::Link(link))
+    };
     let child = in_background(&mut command).spawn();
     let mut child = child.map_err(|_| Error::Start.message(super::Source::Codex))?;
     let mut readers = Vec::new();
-    readers.extend(child.stdout.take().map(|pipe| pass_on(pipe, say.clone())));
-    readers.extend(child.stderr.take().map(|pipe| pass_on(pipe, say.clone())));
-    let ended = wait(&mut child, time_limit, cancelled);
+    readers.extend(
+        child
+            .stdout
+            .take()
+            .map(|pipe| pass_on(pipe, approved_link, offer())),
+    );
+    readers.extend(
+        child
+            .stderr
+            .take()
+            .map(|pipe| pass_on(pipe, approved_link, offer())),
+    );
+    let ended = wait(&mut child, time_limit, cancelled, FAILED);
     // A browser can keep the pipes open, so nothing waits for the readers for long.
     let last = Instant::now();
     while last.elapsed() < Duration::from_millis(500)
@@ -192,18 +214,19 @@ fn run(
     ended.map(|()| folder)
 }
 
-/// Waits for Codex, and ends it when it was cancelled or takes too long.
-pub(super) fn wait(
+/// Waits for the sign-in of a CLI, and ends it when it was cancelled or takes too long.
+pub(in crate::windows) fn wait(
     child: &mut Child,
     time_limit: Duration,
     cancelled: &AtomicBool,
+    failed: &'static str,
 ) -> Result<(), &'static str> {
     let started = Instant::now();
     let ended = loop {
         match child.try_wait() {
             Ok(None) => (),
             Ok(Some(status)) if status.success() => break Ok(()),
-            _ => break Err(FAILED),
+            _ => break Err(failed),
         }
         if cancelled.load(Ordering::Relaxed) {
             break Err("The sign-in was cancelled.");
@@ -213,15 +236,17 @@ pub(super) fn wait(
         }
         thread::sleep(Duration::from_millis(50));
     };
-    // Only Codex itself. The browser it opened stays.
+    // Only the CLI itself. The browser it opened stays.
     let _ = child.kill();
     let _ = child.wait();
     ended
 }
 
-fn pass_on(
+/// Reads what a CLI writes and offers the first link in it that `approved` lets through.
+pub(in crate::windows) fn pass_on(
     mut pipe: impl Read + Send + 'static,
-    say: impl Fn(Event) + Send + 'static,
+    approved: fn(&[u8]) -> Option<String>,
+    offer: impl Fn(String) + Send + 'static,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut buffer = [0; 1024];
@@ -234,8 +259,8 @@ fn pass_on(
             }
             for &byte in &buffer[..length] {
                 if byte.is_ascii_whitespace() {
-                    if !oversized && let Some(link) = approved_link(&word) {
-                        say(Event::Link(link));
+                    if !oversized && let Some(link) = approved(&word) {
+                        offer(link);
                         offered = true;
                         break;
                     }
@@ -601,15 +626,12 @@ mod tests {
             ),
         ] {
             let (send, events) = mpsc::channel();
-            pass_on(output.as_bytes(), move |event| {
-                let _ = send.send(event);
+            pass_on(output.as_bytes(), approved_link, move |link| {
+                let _ = send.send(link);
             })
             .join()
             .unwrap();
-            let mut seen = events.into_iter().map(|event| match event {
-                Event::Link(link) => link,
-                _ => panic!("unexpected output event"),
-            });
+            let mut seen = events.into_iter();
             assert_eq!(seen.next().as_deref(), link);
             assert!(seen.next().is_none());
         }

@@ -170,7 +170,7 @@ impl AgentLimits {
             let none = Credentials::open(&self.folder);
             let readers = [&mut *codex, &mut *claude];
             self.providers
-                .configure(true, self.settings, &none, checks, readers);
+                .configure(true, self.settings, &none, None, checks, readers);
         }
         // Nothing is drawn with it.
         codex_limits::refresh_due(

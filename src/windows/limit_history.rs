@@ -139,7 +139,7 @@ impl Chart {
     pub(super) fn amount(&self, used: f64) -> String {
         match &self.money {
             Some((currency, _)) => format!("{} {currency}", short(used)),
-            None => format!("{used:.0}%"),
+            None => format!("{:.0}%", used.round()),
         }
     }
 

@@ -59,14 +59,7 @@ fn run(
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let mut child = in_background(&mut command).spawn().map_err(|_| FAILED)?;
-    let ended = login::wait(&mut child, limit, cancelled);
-    ended.map_err(|message| {
-        if message == login::FAILED {
-            FAILED
-        } else {
-            message
-        }
-    })
+    login::wait(&mut child, limit, cancelled, FAILED)
 }
 
 impl Limits {

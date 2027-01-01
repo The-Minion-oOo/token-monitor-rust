@@ -20,6 +20,12 @@ const COMPONENTS: &[(&str, &str)] = &[
     ("cacheWriteTokens", "cache_write_tokens"),
     ("outputTokens", "output_tokens"),
 ];
+/// What the speed is made of. Only a device that times its replies sends all three.
+const TIMED: [(&str, &str); 3] = [
+    ("timedTokens", "timed_tokens"),
+    ("timedOutputTokens", "timed_output_tokens"),
+    ("timedDurationMs", "timed_duration_ms"),
+];
 const COUNT_MAPS: &[(&str, usize)] = &[
     ("clients", 1),
     ("clientCacheReads", 1),
@@ -864,7 +870,12 @@ impl DeviceSummary {
                 let period = |key| row["periods"].get(key).or_else(|| row.get(key));
                 let mut device = Self {
                     id: id.to_owned(),
-                    name: display_text(&row["hostname"], 120).unwrap_or_else(|| id.to_owned()),
+                    // Its owner chose the ID, unless it is a random one.
+                    name: Some(id)
+                        .filter(|id| !crate::this_computer::random_id(id))
+                        .map(str::to_owned)
+                        .or_else(|| display_text(&row["hostname"], 120))
+                        .unwrap_or_else(|| id.to_owned()),
                     system: system(row),
                     kind: kind(&row["deviceKind"]),
                     today: None,
@@ -1023,11 +1034,18 @@ fn period(source: &Value) -> Option<Map<String, Value>> {
             }
         }
     }
+    let timed = TIMED.map(|(key, alias)| Some((key, count(field(source, key, alias))?)));
+    let timed = timed.into_iter().collect::<Option<Vec<_>>>();
+    let timed = timed.filter(|_| source["capabilities"]["throughput"] != false);
+    let throughput = timed.is_some() || total == 0;
+    for (key, number) in timed.into_iter().flatten() {
+        fields.insert(key.into(), number.into());
+    }
     fields.insert(
         "capabilities".into(),
         json!({
             "tokenComponents": token_components,
-            "throughput": false,
+            "throughput": throughput,
         }),
     );
     Some(fields)
@@ -1061,14 +1079,15 @@ pub(super) fn add_value(total: &mut Value, added: &Value, decimal: bool) -> Opti
 
 fn merge_field(merged: &mut Map<String, Value>, key: &str, added: &Value) -> Option<()> {
     if key == "capabilities" {
-        let components = merged
-            .get(key)
-            .is_none_or(|value| value["tokenComponents"] == true)
-            && added["tokenComponents"] == true;
-        merged.insert(
-            key.to_owned(),
-            json!({"tokenComponents":components, "throughput":false}),
-        );
+        let both = |name| {
+            let known = merged.get(key).is_none_or(|value| value[name] == true);
+            known && added[name] == true
+        };
+        let known = json!({
+            "tokenComponents": both("tokenComponents"),
+            "throughput": both("throughput"),
+        });
+        merged.insert(key.to_owned(), known);
     } else if let Some(current) = merged.get_mut(key) {
         let decimal = key == "costUsd" || COST_MAPS.iter().any(|(name, _)| *name == key);
         add_value(current, added, decimal)?;
@@ -1380,6 +1399,7 @@ mod tests {
             "a",
             &json!({
                 "hostname":"Machine", "today":{"totalTokens":100,"clients":{"codex":100},
+                  "timedTokens":80,"timedOutputTokens":10,"timedDurationMs":500,
                   "sessions":{"codex:demo":{"title":"generated title"}}},
                 "periodWindows":{"timeZone":"UTC",
                   "today":{"key":"2027-01-01","endsAt":"2027-01-02T00:00:00Z"}},
@@ -1411,6 +1431,13 @@ mod tests {
         assert_eq!(merged.stats["devices"][0]["hostname"], "Machine");
         assert_eq!(merged.stats["devices"][1]["hostname"], "Machine");
         assert!(merged.stats["periods"]["today"].get("sessions").is_none());
+        // One of the two doesn't time its replies, so together they have no speed.
+        assert_eq!(
+            merged.stats["devices"][0]["periods"]["today"]["timedDurationMs"],
+            500
+        );
+        let today = &merged.stats["periods"]["today"];
+        assert_eq!(today["capabilities"]["throughput"], false);
         assert!(merged.stats["devices"][0].get("secret").is_none());
         assert_eq!(
             merged.stats["devices"][0]["periodWindows"]["timeZone"],

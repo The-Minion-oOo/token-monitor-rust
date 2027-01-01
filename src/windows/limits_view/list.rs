@@ -1,10 +1,13 @@
 //! The provider list of the AI Tool Limits settings, with the editor for saved credentials.
 
+mod agy;
+
 use super::{Account, status_text};
 use crate::desktop_locale::{self, Text, fill, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::rows::{self, Side, note};
 use crate::desktop_look::{Look, icons, outlined, paint, scaled};
+use crate::windows::agy_accounts::Accounts as Agy;
 use crate::windows::hub_receiver::{self, AccountProvider};
 use crate::windows::limit_credentials::Credentials;
 use crate::windows::limit_providers::{CATALOG, CLAUDE, CODEX, Entry, Place, Providers};
@@ -92,6 +95,7 @@ pub(in crate::windows) struct Parts<'a> {
     pub(in crate::windows) providers: &'a mut Providers,
     pub(in crate::windows) credentials: &'a mut Credentials,
     pub(in crate::windows) reports: &'a mut Reports,
+    pub(in crate::windows) agy: &'a mut Agy,
     pub(in crate::windows) hub: &'a mut hub_receiver::Receiver,
     pub(in crate::windows) accounts: &'a [Account],
     pub(in crate::windows) shared: &'a Shared,
@@ -400,6 +404,24 @@ impl List {
                 });
             });
             note(ui, connection(entry));
+            // The accounts that a tool on this computer is signed in to. Saved ones follow below.
+            let found = |own: &&Account| {
+                own.entry().id == entry.id && own.slot.is_none() && own.status == Status::Ready
+            };
+            let found = parts.accounts.iter().filter(found);
+            // The Antigravity CLI has its own list with the account in use.
+            for account in found.filter(|_| entry.id != "antigravity") {
+                rows::divider(ui);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(crate::desktop_look::bold(ui, account.title(ui)));
+                    let connected = phrase(ui, "Connected");
+                    let width = rows::text_width(ui, connected);
+                    rows::row_end(ui, width, |ui| {
+                        let color = Level::Good.color(ui);
+                        ui.label(RichText::new(connected).small().color(color))
+                    });
+                });
+            }
         });
         if entry.id == CODEX {
             rows::frame(ui, |ui| {
@@ -425,6 +447,8 @@ impl List {
                 }
             });
             changed |= self.saved(ui, entry, parts);
+        } else if entry.id == "antigravity" {
+            changed |= self.agy_accounts(ui, entry, parts);
         } else if tool_limits::report(entry.id).is_some() {
             rows::frame(ui, |ui| changed |= parts.reports.ui(ui, entry.id));
         } else {

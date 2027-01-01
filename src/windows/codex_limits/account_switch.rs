@@ -10,10 +10,11 @@ use super::rpc;
 use crate::atomic_file;
 use crate::desktop_locale::{fill, language_of, phrase};
 use crate::desktop_look::rows;
+use crate::windows::limit_readings::Provider;
 use crate::windows::limit_settings::account_label;
 use crate::windows::private_folder::{self, Place};
 use crate::windows::proxy;
-use crate::windows::tray::CodexMenu;
+use crate::windows::tray::AccountMenu;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use eframe::egui::{self, Context, Ui};
 use serde_json::Value;
@@ -257,6 +258,36 @@ impl Drop for Switch {
     }
 }
 
+/// A program on this computer that can be switched to another account.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::windows) enum Cli {
+    Codex,
+    Antigravity,
+}
+
+impl Cli {
+    pub(in crate::windows) const ALL: [Self; 2] = [Self::Codex, Self::Antigravity];
+
+    pub(in crate::windows) fn label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity CLI",
+        }
+    }
+
+    /// The one whose limits a provider has.
+    pub(in crate::windows) fn of(provider: Provider) -> Option<Self> {
+        match provider.entry().id {
+            "codex" => Some(Self::Codex),
+            "antigravity" => Some(Self::Antigravity),
+            _ => None,
+        }
+    }
+}
+
+/// The accounts that these programs can be switched to, each with its button.
+pub(in crate::windows) type Buttons = Vec<(Cli, u64, Button)>;
+
 /// What the button of an account says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::windows) enum Button {
@@ -325,7 +356,7 @@ impl Profiles {
         others.map(|slot| (slot, button(slot))).collect()
     }
 
-    pub(super) fn menu(&self, ctx: &Context) -> CodexMenu {
+    pub(super) fn menu(&self, ctx: &Context) -> AccountMenu {
         let current = self.current();
         let name = |choice| account_label(ctx, self.label(choice)).into_owned();
         let own = current.is_none().then(|| {
@@ -338,7 +369,7 @@ impl Profiles {
             let slot = self.slot(choice);
             (Some(slot), name(choice), current == Some(slot))
         });
-        CodexMenu {
+        AccountMenu {
             accounts: own.into_iter().chain(added).collect(),
             switching: self.switching(),
         }

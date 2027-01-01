@@ -124,7 +124,7 @@ fn day<'de, D: Deserializer<'de>>(deserializer: D) -> Result<NaiveDate, D::Error
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Scores {
     schema: u8,
-    /// Milliseconds since 1970, or 0 for the scores in the package.
+    /// Milliseconds since 1970, or 0 for the scores that come with the app.
     generated_at: i64,
     #[serde(deserialize_with = "day")]
     aa_date: NaiveDate,
@@ -136,7 +136,7 @@ pub(crate) struct Scores {
 }
 
 impl Scores {
-    /// Reads the scores in the package from the text of its `snapshot.mjs`.
+    /// Reads the scores that come with the app from the text of `snapshot.mjs`.
     pub(crate) fn packaged(source: &str) -> Option<Self> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -179,13 +179,13 @@ impl Scores {
             && Metric::ALL.iter().all(|&metric| self.count(metric) > 0)
     }
 
-    /// When the scores were published online. Missing for the scores of a package.
+    /// When the scores were published online. Missing for those of the app.
     pub(crate) fn published(&self) -> Option<DateTime<Utc>> {
         let time = DateTime::from_timestamp_millis(self.generated_at);
         time.filter(|_| self.generated_at > 0)
     }
 
-    /// The day of the publication, or that of the prices in a package.
+    /// The day of the publication, or that of the prices in the app.
     pub(crate) fn day(&self) -> NaiveDate {
         let published = self.published();
         published.map_or(self.price_date, |at| at.date_naive())
@@ -366,7 +366,7 @@ pub(crate) struct Status {
 #[derive(Clone)]
 pub(crate) enum Reading {
     Ready(Arc<Status>),
-    /// The scores of the package are missing or damaged.
+    /// The files of the plugin can't be read now.
     Unreadable,
 }
 
@@ -390,16 +390,10 @@ impl Monitor {
         }
     }
 
-    /// Saves the scores of a package before it is installed.
-    pub(super) fn install(&mut self, scores: Option<&Scores>) -> io::Result<()> {
-        let scores = scores.ok_or(io::ErrorKind::InvalidData)?;
+    /// Deletes the newer scores and their history.
+    pub(super) fn forget(&mut self) -> io::Result<()> {
         self.close();
-        self.files.install(scores)
-    }
-
-    pub(super) fn uninstall(&mut self, keep_data: bool) -> io::Result<()> {
-        self.close();
-        self.files.uninstall(keep_data)
+        self.files.forget()
     }
 
     /// What the open page shows, once its files were read. Newer scores are only looked for when
@@ -434,6 +428,13 @@ impl Monitor {
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    impl Monitor {
+        /// Takes other scores for those that come with the app.
+        pub(crate) fn replace_packaged(&mut self, source: String) {
+            self.files.packaged = source.into();
+        }
+    }
 
     pub(crate) fn models() -> Vec<Model> {
         let models = json!([
@@ -556,16 +557,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_scores_of_a_package_are_kept_for_the_page_only_while_it_is_open() {
+    fn the_scores_are_kept_for_the_page_only_while_it_is_open() {
         let directory = tempfile::tempdir().unwrap();
         let ctx = Context::default();
         let mut monitor = Monitor::new(directory.path());
         let read = |monitor: &mut Monitor| wait_for(|| monitor.open(false, &ctx));
+        monitor.replace_packaged("export const models = []".into());
         assert!(matches!(read(&mut monitor), Reading::Unreadable));
-        assert!(monitor.install(None).is_err());
-        assert!(Scores::packaged("export const models = []").is_none());
-        let packaged = Scores::packaged(&source("2026-12-10"));
-        monitor.install(packaged.as_ref()).unwrap();
+        monitor.close();
+        monitor.replace_packaged(source("2026-12-10"));
         let Reading::Ready(status) = read(&mut monitor) else {
             panic!("the scores can't be read")
         };

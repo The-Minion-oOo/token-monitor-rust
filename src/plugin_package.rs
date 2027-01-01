@@ -16,41 +16,6 @@ const PACKAGE_LIMIT: u64 = 64 * 1024 * 1024;
 const MANIFEST_LIMIT: usize = 256 * 1024;
 const MANIFEST_INPUT_LIMIT: usize = 4 * MANIFEST_LIMIT;
 const FILE_LIMIT: usize = 4096;
-/// The reviewed Quota alerts packages, oldest first. Their backend files are identical.
-pub const QUOTA_ALERTS: [Reviewed; 2] = [
-    Reviewed {
-        version: "0.1.0",
-        digest: "0f53ffeea052b42905a90bef482782c2afe3d23ae858ff1c90ab5016ecac8fe5",
-    },
-    Reviewed {
-        version: "0.1.1",
-        digest: "2d091f5d37c79dccafa1b16c22dba7125a8ccba2dbf3a42c1874a7d781add836",
-    },
-];
-
-/// The reviewed Model Intelligence packages, oldest first.
-pub const MODEL_INTELLIGENCE: [Reviewed; 1] = [Reviewed {
-    version: "0.1.0",
-    digest: "91889217db1b892324907215a8d35c171d5ca58c8832f9bd0fb133800352aa08",
-}];
-
-/// The reviewed OpenAI API Credits packages, oldest first.
-pub const OPENAI_CREDITS: [Reviewed; 2] = [
-    Reviewed {
-        version: "0.1.0",
-        digest: "603b436f91310a129e620d26b9ceab656c1821021a52672bb864d5003acd56be",
-    },
-    Reviewed {
-        version: "0.1.1",
-        digest: "60bd3e1344991421a5f91afb0ba96d9f524bc9aa29c47b7e65fc28637e0ee699",
-    },
-];
-
-/// A package revision whose behavior the app draws natively.
-pub struct Reviewed {
-    pub version: &'static str,
-    pub digest: &'static str,
-}
 
 struct PackageSlices<'a> {
     manifest: &'a [u8],
@@ -178,9 +143,6 @@ struct Manifest {
     description: Value,
     #[serde(default)]
     author: Value,
-    #[cfg(desktop)]
-    #[serde(default)]
-    identity_icon: Value,
     ui: Option<String>,
     backend: Option<String>,
     #[serde(default)]
@@ -318,10 +280,6 @@ pub struct Report {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) author: String,
-    /// The picture of the plugin as a data URL.
-    #[cfg(desktop)]
-    #[serde(skip)]
-    pub(crate) icon: Option<String>,
     tm_api: u8,
     ui: Option<String>,
     backend: Option<String>,
@@ -332,10 +290,6 @@ pub struct Report {
     background_default: bool,
     pub(crate) host_settings: bool,
     quota_alert_settings: Option<InternalSettings>,
-    /// The text with the model scores of Model Intelligence.
-    #[cfg(desktop)]
-    #[serde(skip)]
-    pub(crate) model_scores: Option<String>,
     pub(crate) limits_modules: usize,
     skins: usize,
     required_javis_version: Option<String>,
@@ -539,15 +493,6 @@ fn quota_alert_settings(
     .then_some(values)
 }
 
-/// The scores are data in a script, which is read and never run.
-#[cfg(desktop)]
-fn model_scores(id: &str, files: &BTreeMap<String, String>) -> Option<String> {
-    let encoded = files
-        .get("snapshot.mjs")
-        .filter(|encoded| id == "model-intelligence" && encoded.len() <= MANIFEST_LIMIT)?;
-    String::from_utf8(STANDARD.decode(encoded).ok()?).ok()
-}
-
 fn content_digest(manifest: &str, files: &BTreeMap<String, String>) -> String {
     let mut hash = Sha256::new();
     hash.update(b"[\"tmplugin-content-v2\",");
@@ -632,8 +577,6 @@ pub fn inspect(input: impl Read) -> io::Result<Report> {
         .ok_or_else(|| invalid("The plugin needs a usable name."))?;
     check_files(&manifest, &files)?;
     let quota_alert_settings = quota_alert_settings(&manifest, &files);
-    #[cfg(desktop)]
-    let model_scores = model_scores(&manifest.id, &files);
     let views = view_reports(manifest.views, &name, manifest.ui.is_some())?;
     Ok(Report {
         id: manifest.id,
@@ -641,8 +584,6 @@ pub fn inspect(input: impl Read) -> io::Result<Report> {
         name,
         description: shown(manifest.description, 240),
         author: shown(manifest.author, 80),
-        #[cfg(desktop)]
-        icon: manifest.identity_icon.as_str().map(ToOwned::to_owned),
         tm_api: 1,
         background_capable: manifest.background && manifest.backend.is_some(),
         background_default: manifest.defaults.background,
@@ -653,8 +594,6 @@ pub fn inspect(input: impl Read) -> io::Result<Report> {
         files: files.len(),
         views,
         quota_alert_settings,
-        #[cfg(desktop)]
-        model_scores,
         limits_modules: manifest.limits.len(),
         skins: manifest.skins.len(),
         required_javis_version: manifest.engines.token_monitor,

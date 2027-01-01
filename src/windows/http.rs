@@ -4,7 +4,7 @@ mod winhttp;
 use crate::outbound::{Policy, Route};
 use chrono::{DateTime, Utc};
 use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER, SET_COOKIE};
-use reqwest::{ClientBuilder, StatusCode, Url};
+use reqwest::{ClientBuilder, Url};
 use std::cell::RefCell;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -31,6 +31,14 @@ impl Error {
             None => Self::Status(status),
         }
     }
+}
+
+/// Its answer says how much is left, also when that is nothing.
+pub(super) const VERCEL: &str = "ai-gateway.vercel.sh";
+
+/// Whether an answer with this status is one to read.
+fn readable(host: &str, status: u32) -> bool {
+    status == 200 || status == 402 && host == VERCEL
 }
 
 /// `Retry-After` is a number of seconds or a date.
@@ -317,7 +325,7 @@ impl Call<'_> {
                         return Err(Error::Status(status));
                     }
                 }
-                if response.status() != StatusCode::OK {
+                if !readable(self.host, response.status().as_u16().into()) {
                     let after = response.headers().get(RETRY_AFTER);
                     return Err(Error::status(
                         response.status().as_u16().into(),

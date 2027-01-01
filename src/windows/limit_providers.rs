@@ -1,6 +1,7 @@
 //! Every AI tool with limits in Javis's order, and the saved choice of which
 //! ones are read and which comes first.
 
+use super::agy_accounts::Accounts as Agy;
 use super::codex_limits::Limits;
 use super::limit_checks::{Checks, Origin, Wanted};
 use super::limit_credentials::{Credentials, Record};
@@ -59,7 +60,7 @@ const fn cli(id: &'static str, label: &'static str, adapters: &'static [&'static
     }
 }
 
-pub(super) const CATALOG: [Entry; 38] = [
+pub(super) const CATALOG: [Entry; 39] = [
     entry(CLAUDE, "Claude", &["claude-web"]),
     entry(CODEX, "Codex", &[]),
     entry(
@@ -139,6 +140,7 @@ pub(super) const CATALOG: [Entry; 38] = [
     entry("manus", "Manus", &["manus"]),
     entry("hark", "Hark", &["hark"]),
     entry("opendesign", "OpenDesign", &["opendesign"]),
+    entry("vercel", "Vercel", &["vercel"]),
     entry(
         "thirdparty",
         "Third-party APIs",
@@ -626,9 +628,18 @@ impl Providers {
 
     /// The checks the background makes for the enabled tools: one for each saved account,
     /// or the sign-in on this computer without any. Nothing is opened or read here.
-    pub(super) fn background(&self, credentials: &Credentials) -> Vec<Wanted> {
+    pub(super) fn background(&self, credentials: &Credentials, agy: Option<&Agy>) -> Vec<Wanted> {
         let mut checks = Vec::new();
         for entry in CATALOG.iter().filter(|entry| self.enabled(entry.id)) {
+            let own = agy.filter(|_| entry.id == "antigravity");
+            if let Some(own) = own.and_then(|agy| agy.checks(|slot| self.is_paused(slot))) {
+                checks.extend(own.into_iter().map(|origin| Wanted {
+                    tool: entry.id,
+                    check: entry.adapters[0],
+                    origin,
+                }));
+                continue;
+            }
             let wanted = |check, origin| Wanted {
                 tool: entry.id,
                 check,
@@ -745,11 +756,12 @@ impl Providers {
         background: bool,
         saved: limit_settings::Saved,
         credentials: &Credentials,
+        agy: Option<&Agy>,
         checks: &mut Checks,
         [codex, claude]: [&mut Limits; 2],
     ) {
         let wanted = if background {
-            let mut wanted = self.background(credentials);
+            let mut wanted = self.background(credentials, agy);
             let beside = self.enabled(CODEX).then(|| codex.beside());
             wanted.extend(beside.into_iter().flatten().map(|profile| Wanted {
                 tool: CODEX,
@@ -963,9 +975,9 @@ mod tests {
     /// The enabled checks as `check` for a CLI, `check?` for a sign-in on this computer
     /// and `check#slot` for a saved account.
     fn checks(providers: &Providers, credentials: &Credentials) -> Vec<String> {
-        let checks = providers.background(credentials).into_iter();
+        let checks = providers.background(credentials, None).into_iter();
         let name = |wanted: Wanted| match wanted.origin {
-            Origin::Cli | Origin::Codex(_) => wanted.check.into(),
+            Origin::Cli | Origin::Codex(_) | Origin::Agy(_) => wanted.check.into(),
             Origin::SignIn => format!("{}?", wanted.check),
             Origin::Saved(record) => format!("{}#{}", wanted.check, record.id),
         };
@@ -1025,7 +1037,7 @@ mod tests {
         assert!(!providers.offers(OPENAI) && providers.offers("zai"));
         assert!(providers.set_credits(Some(false)) && !providers.set_credits(Some(false)));
         providers.set_enabled(OPENAI, true).unwrap();
-        assert_eq!(providers.background(&credentials).len(), 1);
+        assert_eq!(providers.background(&credentials, None).len(), 1);
 
         let mut window = Window::named("API credits".into(), None, Some(60.0), None, None);
         window.amount = Some("$8.00".into());
@@ -1049,7 +1061,7 @@ mod tests {
 
         // Nothing is asked without the plugin, also when the tool is still turned on.
         providers.set_credits(None);
-        assert!(!providers.enabled(OPENAI) && providers.background(&credentials).is_empty());
+        assert!(!providers.enabled(OPENAI) && providers.background(&credentials, None).is_empty());
         providers.forget_openai(&mut credentials).unwrap();
         assert_eq!(credentials.accounts("openai-credits").count(), 0);
         providers.set_credits(Some(false));
@@ -1064,7 +1076,7 @@ mod tests {
             "claude codex opencode hermes cursor antigravity cline factory kimi grok copilot zed \
              commandcode mimo muse zai zaiteam kiro workbuddy qoder deepseek devin minimax \
              mistral gemini typesafe openrouter volcengine ollama trae alibaba stepfun notion manus \
-             hark opendesign thirdparty openai"
+             hark opendesign vercel thirdparty openai"
         );
         let labels: Vec<_> = ["claude", "zai", "factory", "minimax"]
             .into_iter()
@@ -1131,7 +1143,7 @@ mod tests {
             let first = providers.shown_in(Place::Dashboard);
             assert_eq!(first.first().map_or("", |entry| entry.id), dashboard);
             let credentials = Credentials::open(root.path());
-            assert!(providers.background(&credentials).is_empty());
+            assert!(providers.background(&credentials, None).is_empty());
             assert!(!providers.codex_in_background());
             // Reading the older settings writes nothing.
             assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);

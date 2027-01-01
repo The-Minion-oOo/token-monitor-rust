@@ -49,12 +49,10 @@ def replay(image, scanner, backend, root):
     moved = image.with_name('Moved Token Monitor Rust.AppImage')
     image.rename(moved)
     with running(moved, None, runtime_env('moved'), root / 'moved.log', launch_args=prefix) as (command, wait):
-        wait(event='desktop', backend=backend, visible=True)
-        wait(event='render', tokens=490)
-        # Settings look at the entry when they open, and this follows the file to its new place.
-        command('settings-general')
-        wait(event='desktop', start_at_login=True)
+        # The app looks at the entry when it starts, and this follows the file to its new place.
+        wait(event='desktop', backend=backend, visible=True, start_at_login=True)
         verify_launch_entry(entry, moved)
+        wait(event='render', tokens=490)
         command('login-off')
         wait(event='desktop', start_at_login=False)
         assert not entry.exists()

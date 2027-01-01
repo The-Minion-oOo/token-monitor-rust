@@ -2,6 +2,7 @@
 //! keep it so. Nothing runs before someone looks at it or shares it with a Hub.
 
 pub(crate) mod service;
+mod storage;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -118,6 +119,8 @@ pub(crate) enum Field {
     Sent,
     Read,
     Written,
+    /// The share of the disk with the user's files that is in use.
+    Storage,
 }
 
 /// How busy a computer is at one moment. What a system doesn't tell is missing.
@@ -133,6 +136,7 @@ pub(crate) struct Reading {
     pub sent: Option<f64>,
     pub read: Option<f64>,
     pub written: Option<f64>,
+    pub storage: Option<storage::Room>,
     pub gpus: Vec<Gpu>,
 }
 
@@ -146,12 +150,16 @@ impl Reading {
             Field::Sent => self.sent,
             Field::Read => self.read,
             Field::Written => self.written,
+            Field::Storage => {
+                let [total, free] = self.storage?;
+                Some((total - free) / total * 100.0)
+            }
         }
     }
 
     /// What a Hub may know. It has no names of programs and none of the graphics cards.
     pub(crate) fn shared(&self, device: &str) -> Option<Value> {
-        let row = json!({
+        let mut row = json!({
             "deviceId": device,
             "cpu": self.cpu,
             "ram": self.ram,
@@ -162,6 +170,9 @@ impl Reading {
             "write": self.written,
             "total": self.total,
         });
+        if let Some([total, free]) = self.storage {
+            row["storage"] = json!({ "total": total, "free": free });
+        }
         Self::parse(&row).map(|_| row)
     }
 
@@ -186,6 +197,15 @@ impl Reading {
         if total == 0.0 || ram > total {
             return None;
         }
+        let storage = match row.get("storage") {
+            None | Some(Value::Null) => None,
+            Some(room) => {
+                let bytes = |name: &str| room.get(name)?.as_f64();
+                Some([bytes("total")?, bytes("free")?])
+                    .filter(|room| storage::holds(*room))?
+                    .into()
+            }
+        };
         let reading = Self {
             at: 0,
             cpu: value("cpu", 100.0)?,
@@ -196,6 +216,7 @@ impl Reading {
             sent: value("tx", MOST)?,
             read: value("read", MOST)?,
             written: value("write", MOST)?,
+            storage,
             gpus: Vec::new(),
         };
         Some((device.to_owned(), reading))
@@ -225,7 +246,7 @@ impl Process {
             Field::Gpu => self.gpu,
             Field::Read => self.read,
             Field::Written => self.written,
-            Field::Received | Field::Sent => None,
+            Field::Received | Field::Sent | Field::Storage => None,
         }
     }
 }
@@ -241,6 +262,7 @@ pub(crate) struct Sampler {
     /// What the last look at the disks and the graphics cards said.
     kept: (Option<f64>, Vec<Gpu>, Option<f64>, Option<f64>),
     tasks: (f64, HashMap<u32, Task>),
+    volume: storage::Volume,
 }
 
 impl Sampler {
@@ -254,7 +276,13 @@ impl Sampler {
             io: None,
             kept: Default::default(),
             tasks: Default::default(),
+            volume: Default::default(),
         }
+    }
+
+    /// Whether the disk was asked how full it is.
+    fn knows_storage(&self) -> bool {
+        self.volume.known()
     }
 
     /// Takes a reading. Without `io` it says nothing about the disks and the graphics cards.
@@ -301,6 +329,7 @@ impl Sampler {
             sent,
             read,
             written,
+            storage: self.volume.room(),
             gpus,
         };
         self.ticks = counters.ticks;

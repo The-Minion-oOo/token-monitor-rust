@@ -156,7 +156,7 @@ pub(super) fn read_across<'de, D: Deserializer<'de>>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::geometry::Geometry;
+    use super::super::geometry::{Geometry, Grab};
     use super::*;
 
     const LEFT: &str = r"\\?\DISPLAY#LEFT";
@@ -351,31 +351,46 @@ mod tests {
         ] {
             let work = display.work;
             let rail = |place: Place| Geometry::new(work, place, display.dpi, false, &rings, None);
-            for edge in [Edge::Left, Edge::Right] {
+            let rails = [Edge::Left, Edge::Top].map(|edge| rail(edge.into()));
+            let hold = |dock: Geometry, along: i32| {
+                let (x, y) = (dock.window.width / 2, dock.window.height / 2);
+                let (x, y) = if dock.edge.horizontal() {
+                    (along, y)
+                } else {
+                    (x, along)
+                };
+                Grab::new(dock, x, y).carry(work, rails, (dock.window.x + x, dock.window.y + y))
+            };
+            for edge in Edge::ALL {
                 for offset in [0, 1, 3_000, 6_543, 10_000] {
-                    let dock = rail(place(edge, offset)).window;
-                    let at = (dock.x + dock.width / 2, dock.y + 40);
-                    let dropped = rail(edge.into()).dropped(work, at, (dock.width / 2, 40));
-                    assert_eq!(dropped.edge, edge);
-                    assert_eq!(rail(dropped).window, dock, "{edge:?} {offset}");
+                    let dock = rail(place(edge, offset));
+                    let length = dock.turned().window.height;
+                    for along in [40, length / 2, length - 40] {
+                        let dropped = hold(dock, along);
+                        assert_eq!((dropped.edge, dropped.across), (edge, None));
+                        assert_eq!(rail(dropped).window, dock.window, "{edge:?} {offset}");
+                    }
                 }
             }
             // Past the ends it stops at the margin.
             let hung = rail(Edge::Left.into());
-            let ends = [work.y - 500, work.y + work.height + 500];
-            let ends = ends.map(|y| hung.dropped(work, (work.x, y), (0, 0)));
-            assert_eq!(ends, [place(Edge::Left, 0), place(Edge::Left, 10_000)]);
-            let far = work.x + work.width - hung.rail.width;
-            let right = hung.dropped(work, (far, work.y), (0, 0));
-            assert_eq!((right.edge, right.across), (Edge::Right, None));
+            for (end, held, offset) in [
+                (work.y - 500, 0, 0),
+                (work.y + work.height + 500, hung.window.height, 10_000),
+            ] {
+                let dropped = Grab::new(hung, 0, held).carry(work, rails, (work.x, end));
+                assert_eq!(dropped, place(Edge::Left, offset));
+            }
         }
         // A rail that fills the screen can't move, so it keeps the usual place.
         let short = Rect {
             height: 120,
             ..Rect::default()
         };
-        let rail = Geometry::new(short, Edge::Left, 96, false, &rings, None);
-        assert_eq!(rail.dropped(short, (0, 90), (0, 0)).offset, OFFSET);
+        let rails =
+            [Edge::Left, Edge::Top].map(|edge| Geometry::new(short, edge, 96, false, &rings, None));
+        let dropped = Grab::new(rails[0], 0, 60).carry(short, rails, (0, 60));
+        assert_eq!(dropped.offset, OFFSET);
     }
 
     #[test]
@@ -394,12 +409,13 @@ mod tests {
     fn odd_places_are_skipped_and_the_rest_stay() {
         let layout: Layout = serde_json::from_value(serde_json::json!({
             "allDisplays": true,
-            "allDisplaysEdge": "top",
+            "allDisplaysEdge": "corner",
             "offset": -4,
             "places": {
                 "a": {"edge": "left", "offset": 20_000},
-                "b": {"edge": "top"},
-                "c": 7
+                "b": {"edge": "corner"},
+                "c": 7,
+                "d": {"edge": "bottom", "offset": 8_500}
             }
         }))
         .unwrap();
@@ -407,6 +423,7 @@ mod tests {
         let places = BTreeMap::from([
             ("a".into(), place(Edge::Left, 10_000)),
             ("b".into(), place(Edge::Right, OFFSET)),
+            ("d".into(), place(Edge::Bottom, 8_500)),
         ]);
         assert_eq!(layout.places, places);
         // A layout from before this version has one dock at the usual height.

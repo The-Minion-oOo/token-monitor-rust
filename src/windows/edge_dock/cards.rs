@@ -10,7 +10,7 @@ use crate::transcripts::process_tool;
 use crate::usage::{
     ByTool, HOME_MAX_ROWS, HomeSession, ModelReport, Session, Tokens, Tool, minutes_left,
 };
-use crate::windows::codex_limits::account_switch::Button;
+use crate::windows::codex_limits::account_switch::{Button, Cli};
 use crate::windows::{
     Palette,
     home::{
@@ -68,8 +68,8 @@ pub(in crate::windows) struct Line {
     pub(in crate::windows) opens: Option<String>,
     /// The group that has to be open to show this row.
     pub(in crate::windows) within: Option<String>,
-    /// Whether Codex on this computer uses the account that this row names, or can.
-    pub(in crate::windows) codex: Option<InCodex>,
+    /// Whether a CLI on this computer uses the account that this row names, or can.
+    pub(in crate::windows) in_use: Option<InUse>,
     /// The icon of a program, in place of a logo.
     pub(in crate::windows) icon: Option<Arc<ColorImage>>,
     /// How busy this computer was.
@@ -81,10 +81,10 @@ pub(in crate::windows) struct Line {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::windows) enum InCodex {
+pub(in crate::windows) enum InUse {
     Current,
-    /// The button that Codex gets the account of this slot with.
-    Switch(u64, Button),
+    /// The button that the CLI gets the account of this slot with.
+    Switch(Cli, u64, Button),
 }
 
 /// It is written when the row is drawn, so nothing has to follow it while the card is closed.
@@ -116,6 +116,8 @@ pub(in crate::windows) enum Kind {
     Tile,
     /// The live rate with its unit, the other unit below it and its curve beside it.
     Rate,
+    /// A bar alone.
+    Bar,
     /// A dot with a name above an amount, beside another one.
     Reading,
     /// The line of a part of the computer, with its scale and its time.
@@ -662,7 +664,7 @@ pub(super) fn cache(facts: &Facts<'_>, read: Tokens, rate: &str) -> Vec<Line> {
         let text = language.phrase(name).to_owned();
         rows.push(Line {
             kind: Kind::Reading,
-            value: facts.compact.count(count),
+            value: facts.compact.steady_count(count),
             // The dot of the hits has the color of the bar.
             gauge: (name == "Hit").then_some((100, None)),
             ..text.into()

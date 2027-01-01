@@ -1,6 +1,6 @@
 # Windows Edge Dock
 
-Open **Settings → Window → Edge Dock**, enable the dock, and pick a screen edge and display. Each change is saved right away. Drag the open rail to move it up or down, to the other side or to another display. Click Sessions for Session history, or any other item for Home.
+Open **Settings → Window → Edge Dock**, enable the dock, and pick a screen edge and display. Each change is saved right away. The dock goes to the left, right, top or bottom edge. Drag the open rail to move it along its edge, to another edge or to another display. Click Sessions for Session history, or any other item for Home.
 
 | Visibility | What the dock does |
 | --- | --- |
@@ -26,11 +26,11 @@ Visible rail numbers follow **Token number animation** in Appearance. **Reduce m
 
 I compared against Javis v0.108.0 on the same Windows desktop and synthetic logs. Both rails showed 400 Today tokens. The Javis rail showed `$0.00` at its usual precision. The Rust card showed the full small estimate of `$0.003 USD`, with 140 Codex tokens and 260 Claude Code tokens. I checked Javis's left and right rails and used its hover and hide timings as the reference for Rust. [Javis Edge Dock settings](https://github.com/Javis603/token-monitor/blob/v0.108.0/docs/configuration.md) · [Javis placement and timing](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/edgeDock/geometry.js)
 
-Drag the rail to the left or right edge and it docks there. Dropped farther inside, it floats where I left it, with round corners on both sides, and stays on that spot after a restart. A floating rail is always shown. Javis moves between the two shapes with a short animation and Rust changes them at once.
+Drag the rail to any edge and it docks there. Along the top and bottom its items stand side by side, and the cards open below or above it. Near a corner the rail goes on to the next edge once half of it is past the corner. Beside a taskbar on the same edge it keeps a small gap. Dropped farther inside, it floats where I left it, with round corners on both sides, and stays on that spot after a restart. A floating rail is always shown. Javis moves between the shapes with a short animation, bends the rail around a corner and shows where it would land. Rust changes the shape at once.
 
 The placement tests cover a display that goes and comes back, a changed main display, mixed scaling and mirrored displays without a second monitor. I also compared the docks on two real displays with Javis. [Edge Dock on two displays](WINDOWS_MATCHED_PARITY.md#edge-dock-on-two-displays) Dragging with a pointer on real displays still needs a check.
 
-The Rust dock covers the configurable rail, left, right and floating placement, the three visibility modes, and sizes. It doesn't offer plugin items.
+The Rust dock covers the configurable rail, placement on all four edges, floating placement, the three visibility modes, and sizes. It doesn't offer plugin items.
 
 On Windows 11 the dock has blurred glass behind it, tinted by the **Glass** value of Appearance. **Glass style** in the settings of the dock follows the widget, or turns the blur on or off for the dock. Without the blur, and on Windows 10, the background covers at least 90%. While Windows shows no transparency or uses high contrast, it is solid.
 
@@ -99,7 +99,7 @@ Click **Tools** or **Models** in a usage card to switch its list. Each dock keep
 
 Percentages follow the Used or Remaining choice in AI Tool Limits, and the card says which one it is. The ring always shows what is left. A thin arc turns inside it while a session of that tool is running. An orange circle that fades and comes back takes its place while one waits for an answer. For tools whose logs do not say what a session does, a session counts as running for ten minutes after its last use, as in the Sessions list. Both rest while the computer is locked or the displays are off. The arc makes ten steps a second and the circle about three, only while the rail is on the screen. They stand still when animations are off in Windows. **Rail value** chooses between the current Codex account and the one with the least left. Only the selected Codex profile is read, so both show the same number for now. Other providers show the one with the least left. Adding a limits item never starts a provider request. It shows `--` until the app has a reading.
 
-A quota row takes 70 DIPs and any other row 56. They shrink to 54 and 48 to fit a long rail. After that the rail scrolls with the mouse wheel, and dots mark the end with more items. Beside a rail longer than three rows, the card sits next to its item.
+A quota row takes 70 DIPs and any other row 56. They shrink to 54 and 48 to fit a long rail. After that the rail scrolls with the mouse wheel, and dots mark the end with more items. Along the top and bottom the rail is 78 DIPs high. Beside a rail longer than three rows, the card sits next to its item.
 
 **Quota history** opens the history of a quota in its card on hover, on click, or never. [Saved history](WINDOWS_QUOTA_HISTORY.md)
 

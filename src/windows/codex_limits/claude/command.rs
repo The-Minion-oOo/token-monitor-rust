@@ -297,8 +297,9 @@ fn used(line: &str) -> Option<f64> {
     }
 }
 
-/// The time in a line such as `Resets 7:30pm`, `resets Dec 28 at 7pm (Europe/Paris)` or
-/// `Resets Jun 19`. Claude Code writes it in the time zone of this computer and without a year.
+/// The time in a line such as `Resets 7:30pm`, `resets Dec 28 at 7pm (Europe/Paris)`,
+/// `Resets Jun 19` or `resets Jan 7, 2027, 4am`. Claude Code writes it in the time zone of this
+/// computer, and the year only when it is another one.
 fn reset_with_shape(line: &str, now: DateTime<Local>) -> Option<(DateTime<Utc>, bool)> {
     let line = line.to_ascii_lowercase();
     let (_, text) = line.split_once("resets")?;
@@ -338,6 +339,9 @@ fn reset_with_shape(line: &str, now: DateTime<Local>) -> Option<(DateTime<Utc>, 
         const MONTHS: &str = "janfebmaraprmayjunjulaugsepoctnovdec";
         let (month, rest) = words.split_first()?;
         let (day, rest) = rest.split_first()?;
+        let year = rest.first().filter(|word| word.len() == 4);
+        let year = year.and_then(|word| word.parse().ok());
+        let rest = &rest[usize::from(year.is_some())..];
         let month = MONTHS.find(month.get(..3)?).filter(|at| at % 3 == 0)? as u32 / 3 + 1;
         let time = if rest.is_empty() {
             NaiveTime::MIN
@@ -346,9 +350,12 @@ fn reset_with_shape(line: &str, now: DateTime<Local>) -> Option<(DateTime<Utc>, 
         };
         let day = day.parse().ok()?;
         let on = |year| local(NaiveDate::from_ymd_opt(year, month, day)?, time);
-        on(now.year())
-            .filter(later)
-            .or_else(|| on(now.year() + 1))?
+        match year {
+            Some(year) => on(year)?,
+            None => on(now.year())
+                .filter(later)
+                .or_else(|| on(now.year() + 1))?,
+        }
     };
     Some(at.to_utc())
         .filter(plausible)
@@ -436,6 +443,19 @@ mod tests {
                     (300, 4.5, at("2026-06-14 05:59")),
                     (10080, 20.0, at("2027-01-02 00:00")),
                 ],
+            ),
+            // The last week of a year names the next one.
+            (
+                "Current session: 3% used · resets 6pm\nCurrent week (all models): 2% used · resets Jan 7, 2027, 4am (America/Chicago)\nCurrent week (Fable): 0% used · resets Jan 7, 2027, 4:30am (America/Chicago)",
+                vec![
+                    (300, 3.0, at("2026-06-13 18:00")),
+                    (10080, 2.0, at("2027-01-07 04:00")),
+                    (10080, 0.0, at("2027-01-07 04:30")),
+                ],
+            ),
+            (
+                "Current week\n2% used\nResets Jan 7, 2027",
+                vec![(10080, 2.0, at("2027-01-07 00:00"))],
             ),
             // A model has a week of its own, which is not the account's.
             (

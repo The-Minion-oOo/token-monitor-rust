@@ -236,7 +236,7 @@ impl Source<'_> {
 
     async fn projects(&self, key: &str, period: &Value) -> ProjectReport {
         let source = (self.id, self.device);
-        projects::of_device(self.client, self.endpoint, source, (key, period), |_| true).await
+        projects::of_device(self.client, self.endpoint, source, (key, period)).await
     }
 
     /// Today or the month, in the report of the device or on the pages that it left out of it.

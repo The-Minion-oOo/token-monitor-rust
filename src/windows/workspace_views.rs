@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 /// The views in the order a new profile shows them. A new view needs one line here.
 #[rustfmt::skip]
-const VIEWS: [View; 14] = [
+const VIEWS: [View; 13] = [
     View::shown(Page::Usage, Text::Home, icons::HOME),
     View::shown(Page::Limits, Text::Limits, icons::LIMITS),
     View::shown(Page::Tools, Text::Tools, icons::TOOLS),
@@ -23,7 +23,6 @@ const VIEWS: [View; 14] = [
     View::shown(Page::Subscriptions, Text::Subscriptions, icons::SUBSCRIPTIONS),
     View::hidden(Page::Leaderboard, Text::Leaderboard, icons::LEADERBOARD),
     View::hidden(Page::ProviderStatus, Text::Status, icons::STATUS),
-    View::shown(Page::Plugins, Text::Plugins, icons::PLUGINS),
     View::shown(Page::TopUps, Text::TopUps, icons::SUBSCRIPTIONS),
 ];
 
@@ -465,7 +464,7 @@ impl Settings {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let enabled = !visible || shown.len() > 1;
                     ui.add_enabled_ui(enabled, |ui| {
-                        rows::switch(ui, "Show in switcher", &mut visible)
+                        rows::switch(ui, "Show in view switcher", &mut visible)
                     })
                     .inner
                 })
@@ -476,7 +475,7 @@ impl Settings {
             return Some(Edit::Show(view, visible));
         }
         if visible && shown.len() == 1 {
-            rows::note(ui, "Keep one view in the switcher.");
+            rows::note(ui, "The switcher needs at least one view");
         }
         if view == Page::Models {
             models.ranking_ui(ui);
@@ -585,7 +584,6 @@ mod tests {
             Page::Subscriptions,
             Page::Leaderboard,
             Page::ProviderStatus,
-            Page::Plugins,
             Page::TopUps,
         ];
         assert_eq!(earlier.saved.order, order);
