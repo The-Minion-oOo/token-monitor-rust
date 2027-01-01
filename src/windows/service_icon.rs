@@ -164,7 +164,8 @@ fn read_png(bytes: &[u8]) -> io::Result<RgbaImage> {
 fn draw_svg(bytes: &[u8]) -> io::Result<RgbaImage> {
     use resvg::{tiny_skia, usvg};
     let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
-    let tree = usvg::Tree::from_str(text, &usvg::Options::default()).map_err(io::Error::other)?;
+    let tree = usvg::Tree::from_str(text, &usvg::Options::default(), &usvg::Resolvers::default())
+        .map_err(io::Error::other)?;
     let size = tree.size();
     let scale = SIZE as f32 / size.width().max(size.height());
     let edge = |length: f32| (SIZE as f32 - length * scale) / 2.0;
