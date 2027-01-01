@@ -160,12 +160,15 @@ fn read_png(bytes: &[u8]) -> io::Result<RgbaImage> {
 }
 
 /// Draws the shapes of an SVG. The library knows no scripts, and it is built without fonts and
-/// without pictures inside a drawing, so the file can't name anything outside itself.
+/// without pictures inside a drawing. It gets no file that a drawing names, so the drawing can't
+/// reach anything outside itself.
 fn draw_svg(bytes: &[u8]) -> io::Result<RgbaImage> {
     use resvg::{tiny_skia, usvg};
     let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
-    let tree = usvg::Tree::from_str(text, &usvg::Options::default(), &usvg::Resolvers::default())
-        .map_err(io::Error::other)?;
+    let mut inside = usvg::Resolvers::default();
+    inside.image_href.resolve_string = Box::new(|_, _, _| None);
+    let tree =
+        usvg::Tree::from_str(text, &usvg::Options::default(), &inside).map_err(io::Error::other)?;
     let size = tree.size();
     let scale = SIZE as f32 / size.width().max(size.height());
     let edge = |length: f32| (SIZE as f32 - length * scale) / 2.0;
@@ -357,7 +360,13 @@ mod tests {
         let red = RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
         red.save(&other).unwrap();
         let link = other.display().to_string().replace('\\', "/");
+        // The library opens other drawings itself, even when it is built without pictures.
+        let drawing = folder.path().join("other.svg");
+        let shape = r##"<rect width="32" height="16" fill="#f00"/>"##;
+        let text = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{shape}</svg>"#);
+        std::fs::write(&drawing, text).unwrap();
         for link in [
+            drawing.display().to_string(),
             link.clone(),
             format!("file:///{link}"),
             "http://127.0.0.1:9/a.png".into(),
