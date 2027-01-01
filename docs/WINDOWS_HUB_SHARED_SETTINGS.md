@@ -70,7 +70,7 @@ I ran two Windows clients against both the Rust and Javis v0.108.0 Node Hubs. Fo
 | Custom pricing | 1 | 2 | 3 | 5 |
 | Account labels | 1 | 2 | 3 | 5 |
 
-I checked that wrong or missing secrets received `401`, malformed values kept the current revision, and shared values stayed out of usage stats. The Windows tests also cover explicit plan-label clears, Unicode account labels after restart, and copying model entries while keeping local tier rules. [Windows replay script](../benchmarks/windows_hub_shared_settings.py) · [Raw results](../benchmarks/windows_hub_shared_settings_results.json)
+I checked that wrong or missing secrets received `401`, malformed values kept the current revision, and shared values stayed out of usage stats. The Windows tests also cover explicit plan-label clears, Unicode account labels after restart, and copying model entries while keeping local tier rules. [Windows replay script](../benchmarks/windows_hub_shared_settings.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_hub_shared_settings_results.json)
 
 ## Windows usage regression
 
@@ -85,7 +85,7 @@ I reran the 3,160-log Codex and Claude Code workload on Windows build 26300 with
 | Hidden private memory | 142.3 MiB | 5-second interval |
 | Hidden CPU | 25.7 CPU seconds per minute | 5-second interval, extrapolated |
 
-[Raw Windows benchmark](../benchmarks/windows_hub_shared_settings_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
+[Raw Windows benchmark](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_hub_shared_settings_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
 
 ### Command Code account labels
 

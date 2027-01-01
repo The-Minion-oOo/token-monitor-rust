@@ -62,4 +62,4 @@ I sent the same generated percentages and reset times through the Rust status li
 | Five hours | 12% | 88% |
 | Weekly | 34.5% | 65.5% |
 
-I also checked the missing-file, weekly-only, passed-reset, stale, and empty states and read a separate profile’s output to verify isolation. The replay records the refresh-to-render times, window text, and executable checksum. It uses generated status line input. [Replay script](../benchmarks/windows_claude_limits.py) · [Raw results](../benchmarks/windows_claude_limits_results.json)
+I also checked the missing-file, weekly-only, passed-reset, stale, and empty states and read a separate profile’s output to verify isolation. The replay records the refresh-to-render times, window text, and executable checksum. It uses generated status line input. [Replay script](../benchmarks/windows_claude_limits.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_claude_limits_results.json)

@@ -74,4 +74,4 @@ I reran the 3,160-log Codex and Claude Code workload using build a44aa5a9571e3ce
 | Hidden private memory | 141.8 MiB | 5-second interval |
 | Hidden CPU | 20.2 CPU seconds per minute | 5-second interval, extrapolated |
 
-[Raw Windows benchmark](../benchmarks/windows_web_quotas_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
+[Raw Windows benchmark](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_web_quotas_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)

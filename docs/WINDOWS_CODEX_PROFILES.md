@@ -29,7 +29,7 @@ Restart Codex if it is open. A running Codex can keep the account it started wit
 
 Token Monitor doesn’t switch when Codex keeps its sign-in in the password store of the computer, when Codex uses an API key, or when the sign-in file is a link. An account that Codex uses can’t be removed until you switch to another one.
 
-I tested this with generated sign-ins and a stand-in for Codex, and not with real accounts. [Replay script](../benchmarks/windows_codex_switching.py) · [Raw results](../benchmarks/windows_codex_switching_results.json)
+I tested this with generated sign-ins and a stand-in for Codex, and not with real accounts. [Replay script](../benchmarks/windows_codex_switching.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_codex_switching_results.json)
 
 ## Remove an added account
 
@@ -65,4 +65,4 @@ Alerts and the switch confirmation still follow the selected profile.
 
 ## Windows replay
 
-I used generated Codex App Server replies in separately configured folders. The replay checks preview and cancellation, an identity change during confirmation, a signed-out profile, a rejected settings write, restart, and switching back to Default. It checks that a changed identity is rejected after either profile is confirmed and that the App Server does not inherit unrelated credential overrides. [Replay script](../benchmarks/windows_codex_switching.py) · [Raw results](../benchmarks/windows_codex_switching_results.json)
+I used generated Codex App Server replies in separately configured folders. The replay checks preview and cancellation, an identity change during confirmation, a signed-out profile, a rejected settings write, restart, and switching back to Default. It checks that a changed identity is rejected after either profile is confirmed and that the App Server does not inherit unrelated credential overrides. [Replay script](../benchmarks/windows_codex_switching.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_codex_switching_results.json)

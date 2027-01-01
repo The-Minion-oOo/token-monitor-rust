@@ -18,7 +18,7 @@ To use a proxy for quota checks, open **Settings → General → Advanced → Ne
 
 [Original test capture](assets/windows-codex-limits.jpg)
 
-[Light theme and current replay](WINDOWS_SETTINGS_LIMITS_VISUAL.md)
+[Light theme and current replay](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_SETTINGS_LIMITS_VISUAL.md)
 
 ## Reset forecast
 
@@ -38,7 +38,7 @@ I sent the same synthetic App Server replies to the Rust app and to Javis v0.108
 | 7 days | 20% | 80% |
 | Named model, 5 hours | 16% | 84% |
 
-I let the five-hour window reset while the page was open. Its old percentage disappeared, and the weekly row stayed visible. I quit while a test App Server was stuck and verified its process exited with the app. I also checked that the installed Codex accepted the request and returned a quota error from an isolated, signed-out profile. Javis also supports OAuth and managed accounts. Account history and switching have separate checklist entries. [Quota replay data](../benchmarks/windows_codex_limits_results.json)
+I let the five-hour window reset while the page was open. Its old percentage disappeared, and the weekly row stayed visible. I quit while a test App Server was stuck and verified its process exited with the app. I also checked that the installed Codex accepted the request and returned a quota error from an isolated, signed-out profile. Javis also supports OAuth and managed accounts. Account history and switching have separate checklist entries. [Quota replay data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_codex_limits_results.json)
 
 ## Large Windows replay
 
@@ -56,4 +56,4 @@ I ran the 3,160-session replay on Windows build 26300 with the same Tokscale exe
 | Open CPU, both 20-second samples | 0.376 / 0.611 CPU-s/min | 0.000 / 0.000 CPU-s/min |
 | Hidden CPU, both 20-second samples | 1.225 / 1.317 CPU-s/min | 5.270 / 5.405 CPU-s/min |
 
-Today readiness uses visible text in Javis and the corresponding render event in Rust. Private memory includes the app and its child processes. The CPU rows show each of the two 20-second samples, expressed in CPU-seconds per minute. [Javis run data](../benchmarks/windows_codex_limits_electron_results.json) · [Rust run data](../benchmarks/windows_codex_limits_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+Today readiness uses visible text in Javis and the corresponding render event in Rust. Private memory includes the app and its child processes. The CPU rows show each of the two 20-second samples, expressed in CPU-seconds per minute. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_codex_limits_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_codex_limits_rust_results.json) · [Replay setup](../benchmarks/README.md#repeat-the-replay)

@@ -94,7 +94,7 @@ The Windows tray can switch between **Tray Popover**, **Floating Above Apps**, *
 
 The menu choices and order match Javis. The Windows tests rebuild the native menu, check the saved selection after reopening, and check popover placement on each side of the taskbar. Clicking the tray icon, focus changes, and direct keyboard delivery on a real taskbar remain open.
 
-Use **Hide taskbar icon** in Window → Tray to keep Home on the desktop without its taskbar entry. The setting waits for the notification tray before applying. It isn't shown with the tray icon off or in tray-only mode. [Matched Windows settings](WINDOWS_MATCHED_PARITY.md#windows-taskbar-visibility)
+Use **Hide taskbar icon** in Window → Tray to keep Home on the desktop without its taskbar entry. The setting waits for the notification tray before applying. It isn't shown with the tray icon off or in tray-only mode. [Matched Windows settings](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_MATCHED_PARITY.md#windows-taskbar-visibility)
 
 ## Earlier comparison with Javis
 
@@ -105,7 +105,7 @@ I ran both Windows apps with the same generated Codex and Claude Code sessions a
 | Initial fixture | 400 | $0.00300 |
 | After a new Claude Code turn | 660 | $0.00476 |
 
-The Rust replay checks per-tool rows, This Month and All Time, startup with saved settings, and hidden-window updates. It also expires one quota window while leaving the other visible, receives a quota update from a resumed older rollout, and withholds old usage after a failed scan. I saved a separate layout through Windows Settings for the screenshot. The Rust replay reads the rows reported by the app after it updates its tray menu. [Focused replay data](../benchmarks/windows_tray_readouts_results.json)
+The Rust replay checks per-tool rows, This Month and All Time, startup with saved settings, and hidden-window updates. It also expires one quota window while leaving the other visible, receives a quota update from a resumed older rollout, and withholds old usage after a failed scan. I saved a separate layout through Windows Settings for the screenshot. The Rust replay reads the rows reported by the app after it updates its tray menu. [Focused replay data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_tray_readouts_results.json)
 
 ```powershell
 foreach ($engine in 'electron', 'rust') {
@@ -131,4 +131,4 @@ I repeated the 3,160-session replay on Windows build 26300 with the same pinned 
 | Private memory, open | 776 MiB | 125 MiB |
 | Private memory, hidden | 605 MiB | 125 MiB |
 
-Open memory covers the whole app process tree with the Javis dashboard or Rust Home visible. The two hidden samples used 0.894 and 1.175 CPU-seconds per minute on Javis and 4.573 and 5.159 on Rust. [Javis run data](../benchmarks/windows_tray_electron_results.json) · [Rust run data](../benchmarks/windows_tray_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+Open memory covers the whole app process tree with the Javis dashboard or Rust Home visible. The two hidden samples used 0.894 and 1.175 CPU-seconds per minute on Javis and 4.573 and 5.159 on Rust. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_tray_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_tray_rust_results.json) · [Replay setup](../benchmarks/README.md#repeat-the-replay)

@@ -41,4 +41,4 @@ I ran the same generated JSON and CSV files through the Windows build and Javis 
 | Today after replacing an export | 57 | $0.40 |
 | Today after restarting Rust | 57 | $0.40 |
 
-Rust retained the 12 prior-day tokens and found both Grok Bot sessions. The one live export write appeared in the Rust Hub in 4.64 seconds. The replay also checked pausing Cursor when a second export folder appears while the app is running and resuming after the test export is removed. [Replay script](../benchmarks/windows_cursor_exports.py) · [Raw results](../benchmarks/windows_cursor_exports_results.json)
+Rust retained the 12 prior-day tokens and found both Grok Bot sessions. The one live export write appeared in the Rust Hub in 4.64 seconds. The replay also checked pausing Cursor when a second export folder appears while the app is running and resuming after the test export is removed. [Replay script](../benchmarks/windows_cursor_exports.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_cursor_exports_results.json)

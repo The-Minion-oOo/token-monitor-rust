@@ -7,9 +7,9 @@ I use Javis’s v0.108.0 as the reference for the Rust desktop rewrite. The rele
 | Area | What I checked |
 | --- | --- |
 | Windows usage and history | Local collection, date ranges, usage and costs by model, projects, activity, session search, and per-turn details. [History](WINDOWS_HISTORY.md) · [Dashboard](WINDOWS_DASHBOARD.md) · [Session details](WINDOWS_SESSION_DETAILS.md) |
-| Windows settings and surfaces | Source selection, pricing and aliases, currency, manual and scheduled exports, tray, shortcuts, Edge Dock, floating bubble, and desktop acceptance. [Collection](WINDOWS_COLLECTION.md) · [Exports](WINDOWS_MANUAL_EXPORTS.md) · [Scheduled exports](WINDOWS_SCHEDULED_EXPORTS.md) · [Desktop acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md) |
+| Windows settings and surfaces | Source selection, pricing and aliases, currency, manual and scheduled exports, tray, shortcuts, Edge Dock, floating bubble, and desktop acceptance. [Collection](WINDOWS_COLLECTION.md) · [Exports](WINDOWS_MANUAL_EXPORTS.md) · [Scheduled exports](WINDOWS_SCHEDULED_EXPORTS.md) · [Desktop acceptance](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_DESKTOP_ACCEPTANCE.md) |
 | Quotas and provider coverage | One **Limits** page shows every provider that is turned on, including Codex and Claude Code. The Windows fixture matrix covers the 44 usage rows, 34 quota rows, and 10 session-detail rows of the reference. Raven, Augment Code, the Gemini app and Hermes limits came with later releases. Each row links the evidence and any missing host or sign-in path. [Codex](WINDOWS_CODEX_LIMITS.md) · [Claude Code](WINDOWS_CLAUDE_LIMITS.md) · [Provider coverage](PROVIDER_COVERAGE.md) |
-| Yearly recap | Every scene and the card, side by side with Javis v0.114.0 on the same generated year. [Recap](WINDOWS_RECAP.md) · [Comparison](WINDOWS_MATCHED_PARITY.md#yearly-recap) |
+| Yearly recap | Every scene and the card, side by side with Javis v0.114.0 on the same generated year. [Recap](WINDOWS_RECAP.md) · [Comparison](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_MATCHED_PARITY.md#yearly-recap) |
 | Hub and Android | Desktop Hub connections, shared history and sessions, usage and limits of every device, one list of subscriptions, a Hub build check, standalone collection, Node and Cloudflare Worker compatibility, and Android emulator pairing and reconnect. [Hub client](WINDOWS_DESKTOP_HUB_CLIENT.md) · [Limits of every device](WINDOWS_HUB_DEVICES.md#limits-of-every-device) · [Subscriptions](WINDOWS_SUBSCRIPTIONS.md#one-list-on-every-device) · [Hub interoperability](WINDOWS_HUB_UPLOADS.md) · [Android](ANDROID_HUB.md) · [PR #573](https://github.com/The-Minion-oOo/token-monitor-rust/pull/573) · [PR #608](https://github.com/The-Minion-oOo/token-monitor-rust/pull/608) |
 | macOS | Hosted Apple silicon and Intel builds opened Home, Dashboard, menu bar, Settings, and overlay controls. The acceptance issue tracks physical use. [macOS checks](PARITY_CHECKLIST.md#14-macos-desktop) |
 | Linux | The x64 AppImage ran in hosted X11 and Wayland desktops. The replays checked usage, tray behavior, Settings, keyring, and launch entry changes. [Linux checks](PARITY_CHECKLIST.md#15-linux-desktop) |
@@ -60,7 +60,7 @@ The setup follows Javis v0.114.0: the same four steps, choices, wording and firs
 - The accents have tooltips and translated names for screen readers.
 - If a choice can't be saved, the window stays open and says so.
 
-My tests check that every step fits the window in every language, that a finished or skipped setup stays away, and that an earlier profile never opens it. I also compared every step with Javis v0.114.0 on screen. [First setup side by side](WINDOWS_MATCHED_PARITY.md#first-setup) On macOS it offers the frosted glass and a transparent window, and on Linux a transparent and a solid one.
+My tests check that every step fits the window in every language, that a finished or skipped setup stays away, and that an earlier profile never opens it. I also compared every step with Javis v0.114.0 on screen. [First setup side by side](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_MATCHED_PARITY.md#first-setup) On macOS it offers the frosted glass and a transparent window, and on Linux a transparent and a solid one.
 
 ## In the terminal
 
@@ -77,7 +77,7 @@ My tests check that every step fits the window in every language, that a finishe
 - It has no reasoning effort and no context left, because the agent doesn’t collect them. It doesn’t update itself.
 - It counts a computer once. If the app or another agent already sends the usage of this computer to the same Hub, it says so and doesn’t start. With both roles, the Hub starts and the agent waits for its turn.
 
-My tests draw every size from 12 to 200 columns in every language into a buffer. On Windows I also ran it in a pseudo console with generated logs. I haven’t looked at it in Windows Terminal, the old console, or a terminal on Linux or macOS yet. [How to use it](HEADLESS_AGENT.md) · [Side by side](WINDOWS_MATCHED_PARITY.md#terminal-dashboard-and-setup)
+My tests draw every size from 12 to 200 columns in every language into a buffer. On Windows I also ran it in a pseudo console with generated logs. I haven’t looked at it in Windows Terminal, the old console, or a terminal on Linux or macOS yet. [How to use it](HEADLESS_AGENT.md) · [Side by side](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_MATCHED_PARITY.md#terminal-dashboard-and-setup)
 
 ## Notch and iCloud on macOS
 

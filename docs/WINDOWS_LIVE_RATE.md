@@ -27,7 +27,7 @@ I ran the packaged Javis v0.108.0 build and the Rust build against the same time
 
 I reopened both apps without writing any new logs. Rust stayed idle through the first fresh scan. Javis briefly published about 16.67 tok/s and 3,500 tok/min from the existing records, then settled back to idle.
 
-[Javis live rate calculation](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/renderer/tokenRatePresentation.js) · [Timed replay output](../benchmarks/windows_live_rate_results.json)
+[Javis live rate calculation](https://github.com/Javis603/token-monitor/blob/v0.108.0/src/electron/renderer/tokenRatePresentation.js) · [Timed replay output](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_live_rate_results.json)
 
 ```powershell
 foreach ($engine in 'electron', 'rust') {
@@ -49,4 +49,4 @@ I repeated the 3,160-session benchmark on Windows 11 build 26300 with the same p
 | Private memory, open | 758 MiB | 124 MiB |
 | Private memory, hidden | 631 MiB | 125 MiB |
 
-Open memory includes child processes with the Javis dashboard or Rust Home visible. The slowest update took 2.78 s on Javis and 2.30 s on Rust. Javis used 0.99 and 0.89 CPU-seconds per minute in the two 20-second hidden samples. Rust used 6.65 and 6.21. [Javis run data](../benchmarks/windows_live_rate_electron_results.json) · [Rust run data](../benchmarks/windows_live_rate_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+Open memory includes child processes with the Javis dashboard or Rust Home visible. The slowest update took 2.78 s on Javis and 2.30 s on Rust. Javis used 0.99 and 0.89 CPU-seconds per minute in the two 20-second hidden samples. Rust used 6.65 and 6.21. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_live_rate_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_live_rate_rust_results.json) · [Replay setup](../benchmarks/README.md#repeat-the-replay)

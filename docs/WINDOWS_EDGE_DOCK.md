@@ -14,7 +14,7 @@ Visible rail numbers follow **Token number animation** in Appearance. **Reduce m
 
 **Show on all displays** is off by default. It puts a dock with the same items on every display. I can drag each one within its display, and it goes back to that place when the display is connected again, also as the main display or with another scaling. **Screen edge** moves the docks I never dragged. Turning the setting off brings the single dock back to its own place. [Javis displays](https://github.com/Javis603/token-monitor/blob/v0.113.0/docs/architecture.md)
 
-**Hide during fullscreen** is on by default. Turn it off in Edge Dock settings to keep the dock visible during fullscreen on its display. Fullscreen auto-hide replaces this setting. The same settings page shows the latest Codex quota with screen-reader labels. [Windows desktop acceptance](WINDOWS_DESKTOP_ACCEPTANCE.md)
+**Hide during fullscreen** is on by default. Turn it off in Edge Dock settings to keep the dock visible during fullscreen on its display. Fullscreen auto-hide replaces this setting. The same settings page shows the latest Codex quota with screen-reader labels. [Windows desktop acceptance](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_DESKTOP_ACCEPTANCE.md)
 
 ![Windows Edge Dock with the Today usage card open.](assets/windows-edge-dock.jpg)
 
@@ -28,7 +28,7 @@ I compared against Javis v0.108.0 on the same Windows desktop and synthetic logs
 
 Drag the rail to any edge and it docks there. Along the top and bottom its items stand side by side, and the cards open below or above it. Near a corner the rail goes on to the next edge once half of it is past the corner. Beside a taskbar on the same edge it keeps a small gap. Dropped farther inside, it floats where I left it, with round corners on both sides, and stays on that spot after a restart. A floating rail is always shown. Javis moves between the shapes with a short animation, bends the rail around a corner and shows where it would land. Rust changes the shape at once.
 
-The placement tests cover a display that goes and comes back, a changed main display, mixed scaling and mirrored displays without a second monitor. I also compared the docks on two real displays with Javis. [Edge Dock on two displays](WINDOWS_MATCHED_PARITY.md#edge-dock-on-two-displays) Dragging with a pointer on real displays still needs a check.
+The placement tests cover a display that goes and comes back, a changed main display, mixed scaling and mirrored displays without a second monitor. I also compared the docks on two real displays with Javis. [Edge Dock on two displays](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_MATCHED_PARITY.md#edge-dock-on-two-displays) Dragging with a pointer on real displays still needs a check.
 
 The Rust dock covers the configurable rail, placement on all four edges, floating placement, the three visibility modes, and sizes. It doesn't offer plugin items.
 
@@ -118,7 +118,7 @@ I tested one active display and two extended displays on the same Windows deskto
 | One active display | 3/3 | 131 ms | 323 ms |
 | Two extended displays | 4/4 | 142 ms | 327 ms |
 
-I took one pointer timing sample per setup, from the native pointer event to the dock window placement. Javis configures 140 ms to reveal and 320 ms to collapse. I also saved the second display in Settings, switched Windows to one active display, and verified the dock moved to the primary display. When I restored the original extended layout, the dock returned to the saved display. [Focused replay and pointer data](../benchmarks/windows_edge_dock_results.json)
+I took one pointer timing sample per setup, from the native pointer event to the dock window placement. Javis configures 140 ms to reveal and 320 ms to collapse. I also saved the second display in Settings, switched Windows to one active display, and verified the dock moved to the primary display. When I restored the original extended layout, the dock returned to the saved display. [Focused replay and pointer data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_edge_dock_results.json)
 
 ```powershell
 uv run --with psutil==7.2.2 --with websocket-client==1.9.2 python -B benchmarks/windows_edge_dock.py electron --output "$env:TEMP\edge-dock-javis.json"
@@ -147,4 +147,4 @@ I repeated the 3,160-session replay on Windows build 26300 using the same pinned
 | Open CPU, both 20-second samples | 0.188 / 0.188 CPU-s/min | 0.141 / 0.141 CPU-s/min |
 | Hidden CPU, both 20-second samples | 0.941 / 1.129 CPU-s/min | 5.035 / 5.610 CPU-s/min |
 
-Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. [Javis run data](../benchmarks/windows_edge_dock_electron_results.json) · [Rust run data](../benchmarks/windows_edge_dock_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+Open memory includes the whole app process tree with the Javis dashboard or Rust Home visible. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_edge_dock_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_edge_dock_rust_results.json) · [Replay setup](../benchmarks/README.md#repeat-the-replay)

@@ -25,7 +25,7 @@ I used separate loopback Hubs and an isolated Windows client. The Rust Hub colle
 | Rust | 350 | 560 | 770 | 980 |
 | Javis v0.108.0 | 100 | 210 | 390 | 450 |
 
-Both tested routes recovered after the server process stopped and delivered another update. A user disconnect cleared the displayed remote snapshot and both servers rejected the wrong secret. The loopback update times include a file append and scan with the Rust Hub and a direct upload with the Javis Hub. [Replay script](../benchmarks/windows_desktop_hub_client.py) · [Raw results](../benchmarks/windows_desktop_hub_client_results.json)
+Both tested routes recovered after the server process stopped and delivered another update. A user disconnect cleared the displayed remote snapshot and both servers rejected the wrong secret. The loopback update times include a file append and scan with the Rust Hub and a direct upload with the Javis Hub. [Replay script](../benchmarks/windows_desktop_hub_client.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_desktop_hub_client_results.json)
 
 ## Windows usage regression
 
@@ -40,4 +40,4 @@ I reran the 3,160-log Codex and Claude Code workload on Windows build 26300 with
 | Hidden private memory | 142.6 MiB | 5-second interval |
 | Hidden CPU | 19.4 CPU seconds per minute | 5-second interval, extrapolated |
 
-[Raw Windows benchmark](../benchmarks/windows_desktop_hub_client_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
+[Raw Windows benchmark](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_desktop_hub_client_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)

@@ -36,7 +36,7 @@ Turn off title sharing to remove these titles from that Hub. Turning off its ses
 
 I used separate loopback Rust and Javis v0.108.0 Hubs with different credentials. The saved Rust Hub reported 350 and 560 Today tokens. The Javis Hub reported 100, 210 and 390. The local Windows Hub stayed at 770 tokens while the remote profile changed.
 
-I switched to Javis while the receiver was retrying the Rust Hub, restarted into the saved Javis connection and checked that an explicit disconnect survived restart. Both cross-used secrets were rejected. A rejected saved secret stayed paused after a new launch. After removing the saved profiles, the list stayed empty on restart. The Windows tests also check that a failed save keeps the existing selection and that a profile rejects a protected credential copied from another profile. [Replay script](../benchmarks/windows_saved_hubs.py) · [Raw results](../benchmarks/windows_saved_hubs_results.json)
+I switched to Javis while the receiver was retrying the Rust Hub, restarted into the saved Javis connection and checked that an explicit disconnect survived restart. Both cross-used secrets were rejected. A rejected saved secret stayed paused after a new launch. After removing the saved profiles, the list stayed empty on restart. The Windows tests also check that a failed save keeps the existing selection and that a profile rejects a protected credential copied from another profile. [Replay script](../benchmarks/windows_saved_hubs.py) · [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_saved_hubs_results.json)
 
 ## Windows usage regression
 
@@ -51,4 +51,4 @@ I reran the 3,160-log Codex and Claude Code workload on Windows build 26300 with
 | Hidden private memory | 140.8 MiB | 5-second interval |
 | Hidden CPU | 18.9 CPU seconds per minute | 5-second interval, extrapolated |
 
-[Raw Windows benchmark](../benchmarks/windows_saved_hubs_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
+[Raw Windows benchmark](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_saved_hubs_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)

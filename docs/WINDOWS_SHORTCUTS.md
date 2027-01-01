@@ -27,7 +27,7 @@ In Javis v0.108.0 tray mode, I pressed Ctrl+Alt+F10 from the second display. It 
 | Shortcut opened the hidden window | 1/1 | 2/2 |
 | Shortcut hid the focused window | 1/1 | 2/2 |
 
-On two extended displays I opened the app from a foreground window on each screen. I also tested a visible but unfocused window and a conflict with a combination held by a separate test app. The old shortcut continued to work after the failed edit. The focus and conflict checks are in the earlier replay recorded separately in the results. I confirmed the final build’s show and hide paths, then restored the original display arrangement. [Focused Windows results](../benchmarks/windows_shortcuts_results.json)
+On two extended displays I opened the app from a foreground window on each screen. I also tested a visible but unfocused window and a conflict with a combination held by a separate test app. The old shortcut continued to work after the failed edit. The focus and conflict checks are in the earlier replay recorded separately in the results. I confirmed the final build’s show and hide paths, then restored the original display arrangement. [Focused Windows results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_shortcuts_results.json)
 
 I launched the final portable copy from a folder with spaces using the same arguments as its sign-in entry. That version still started in the tray, so Home stayed hidden until I used the shortcut. I recorded and saved a new combination, hid the window, restarted the app, and used the saved combination to open it again.
 
@@ -61,4 +61,4 @@ I repeated the 3,160-session replay on Windows build 26300 using the same pinned
 | Open CPU, both 20-second samples | 0.377 / 0.705 CPU-s/min | 0.235 / 0.047 CPU-s/min |
 | Hidden CPU, both 20-second samples | 0.939 / 1.502 CPU-s/min | 5.786 / 7.148 CPU-s/min |
 
-Open memory includes the app and child processes while the Javis dashboard or Rust Home is visible. Timing uses visible Today text in Javis and a render event in Rust. Rust used more CPU in both hidden-window samples. [Javis run data](../benchmarks/windows_shortcuts_electron_results.json) · [Rust run data](../benchmarks/windows_shortcuts_rust_results.json) · [Replay setup](WINDOWS_PORTABLE_BENCHMARK.md#repeat-the-replay)
+Open memory includes the app and child processes while the Javis dashboard or Rust Home is visible. Timing uses visible Today text in Javis and a render event in Rust. Rust used more CPU in both hidden-window samples. [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_shortcuts_electron_results.json) · [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_shortcuts_rust_results.json) · [Replay setup](../benchmarks/README.md#repeat-the-replay)

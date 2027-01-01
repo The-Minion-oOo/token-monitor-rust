@@ -25,7 +25,7 @@ I replayed the same five generated responses through Windows and Javis v0.108.0 
 
 The Kimi monthly fixture uses 125% of the shared allowance. The meter stops at 100%, with 87.5% from Kimi and 37.5% from Code shown in the breakdown. I also checked that Windows keeps a declared weekly period separate from a five-hour period, shows a single meter for duplicate GLM five-hour periods, and treats a negative reading as unavailable.
 
-[Fixture inputs](../benchmarks/coding_plan_quota_fixtures.json) · [Javis replay](../benchmarks/coding_plan_quota_reference.cjs) · [Javis results](../benchmarks/coding_plan_quota_reference_results.json) · [Rust checks](../src/windows/tool_limits/coding_tests.rs)
+[Fixture inputs](../benchmarks/coding_plan_quota_fixtures.json) · [Javis replay](../benchmarks/coding_plan_quota_reference.cjs) · [Javis results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/coding_plan_quota_reference_results.json) · [Rust checks](../src/windows/tool_limits/coding_tests.rs)
 
 Run the reference replay with Node against a checkout of v0.108.0 and its locked dependencies. On Windows, run `cargo test --locked tool_limits` for the Rust fixture and request checks.
 
@@ -46,4 +46,4 @@ I reran both apps on Windows build 26300 with a Ryzen 7 9800X3D, the same Toksca
 | Hidden private memory | 141.9 MiB | 705.6 MiB | 5-second interval each |
 | Hidden CPU | 21.7 CPU seconds per minute | 3.6 CPU seconds per minute | 5-second interval each, extrapolated |
 
-Memory includes the app and its child processes. The raw Rust runs also record when the three history ranges were ready. The short sample reports the CPU cost of this replay, which includes work after the dashboard is hidden. [Rust run data](../benchmarks/windows_coding_plan_quotas_legacy_rust_results.json) · [Javis run data](../benchmarks/windows_coding_plan_quotas_large_javis.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
+Memory includes the app and its child processes. The raw Rust runs also record when the three history ranges were ready. The short sample reports the CPU cost of this replay, which includes work after the dashboard is hidden. [Rust run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_coding_plan_quotas_legacy_rust_results.json) · [Javis run data](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_coding_plan_quotas_large_javis.json) · [Benchmark runner](../benchmarks/windows_baseline.py)

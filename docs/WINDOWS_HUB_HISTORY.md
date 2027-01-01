@@ -20,7 +20,7 @@ I connected Windows to the Rust and Javis v0.108.0 Node Hubs with the same two g
 | Restore that history | 606 | $1.05 | Yes |
 | Remove that device | 579 | $0.35 | Yes |
 
-I checked that the receiver loads the selected Hub’s history after a switch. The same range showed 665 tokens after switching from Javis to the updated Rust Hub. Both Hubs deny missing or wrong secrets. The Rust device response strips fixture text from the history rows. The panel that this replay used is gone, because the views of all devices show the same. [Raw results](../benchmarks/windows_hub_history_results.json)
+I checked that the receiver loads the selected Hub’s history after a switch. The same range showed 665 tokens after switching from Javis to the updated Rust Hub. Both Hubs deny missing or wrong secrets. The Rust device response strips fixture text from the history rows. The panel that this replay used is gone, because the views of all devices show the same. [Raw results](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_hub_history_results.json)
 
 ## Windows usage regression
 
@@ -35,4 +35,4 @@ I reran the 3,160-log Codex and Claude Code workload on Windows build 26300 with
 | Hidden private memory | 140.7 MiB | 5-second interval |
 | Hidden CPU | 23.4 CPU seconds per minute | 5-second interval, extrapolated |
 
-[Raw Windows benchmark](../benchmarks/windows_hub_history_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)
+[Raw Windows benchmark](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_hub_history_legacy_rust_results.json) · [Benchmark runner](../benchmarks/windows_baseline.py)

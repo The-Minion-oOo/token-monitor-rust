@@ -66,7 +66,7 @@ Sessions without an ID and Reasonix sessions are kept only when you stop trackin
 
 ## Large fixture comparison
 
-I reused the 3,160-session Windows fixture, pinned Tokscale scanner, and process-tree sampler from the [desktop baseline](WINDOWS_BASELINE.md) and the [tray prototype](WINDOWS_PROTOTYPE.md). The history build also verifies Yesterday, This Month, and Last 30 Days at startup and after every scripted turn.
+I reused the 3,160-session Windows fixture, pinned Tokscale scanner, and process-tree sampler from the [desktop baseline](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_BASELINE.md) and the [tray prototype](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/docs/WINDOWS_PROTOTYPE.md). The history build also verifies Yesterday, This Month, and Last 30 Days at startup and after every scripted turn.
 
 The benchmark times the expected Today total in the visible window and separately timestamps when the app has data for all three ranges. An existing profile can serve verified saved data before the first live rescan finishes. Earlier runs did not record range readiness. The idle measurements use the desktop app’s dashboard and the Rust Today window. The history build waits for the range data before measuring open idle.
 

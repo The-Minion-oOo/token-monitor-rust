@@ -12,7 +12,7 @@ This comparison uses the authenticated Hub response (`GET /api/stats`) from the 
 
 Both Hubs returned the same counts in `models` and `clientModels`, and the same known costs to five decimal places in `modelCosts` and `clientModelCosts`. The three rows account for all 560 tokens and $0.00220 in known cost.
 
-Rust identified 210 tokens on `fixture-unknown-6172` in `modelUnpricedTokens` and under `claude` in `clientModelUnpricedTokens`. Javis omitted both unpriced maps. With an empty fixture, both apps emitted empty model token and cost maps, and Rust emitted empty unpriced maps. Rust publishes the model breakdown for All Time. [Recorded Hub fields and executable hashes](../benchmarks/windows_model_usage_results.json)
+Rust identified 210 tokens on `fixture-unknown-6172` in `modelUnpricedTokens` and under `claude` in `clientModelUnpricedTokens`. Javis omitted both unpriced maps. With an empty fixture, both apps emitted empty model token and cost maps, and Rust emitted empty unpriced maps. Rust publishes the model breakdown for All Time. [Recorded Hub fields and executable hashes](https://github.com/The-Minion-oOo/token-monitor-rust/blob/fc0d73fbdb56ea99b1a6f850a7acfc36f89e2f22/benchmarks/windows_model_usage_results.json)
 
 ## Reproduce
 
