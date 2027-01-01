@@ -997,6 +997,7 @@ systemFreeMemoryMb: 16000.0
                 id: None,
                 name: "private-hub-name".into(),
                 address: format!("http://{}", hub.address),
+                second: String::new(),
                 secret: SECRET.into(),
             },
             &ctx,

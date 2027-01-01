@@ -26,6 +26,7 @@ const RETRY_START: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(15);
 const MAX_FRAME: usize = 32 * 1024 * 1024;
 
+mod find;
 pub(crate) mod names;
 mod offer;
 pub(crate) use offer::{Offer, PriorDays, SessionSource, Sessions};
@@ -77,6 +78,8 @@ pub enum Failure {
     Unreachable,
     Server(Option<u16>),
     Dropped,
+    /// None of two addresses could prove that the Hub is there.
+    Unproven,
     Network,
 }
 
@@ -111,6 +114,9 @@ impl Failure {
             Self::Server(Some(status)) => return format!("Hub returned an error ({status})"),
             Self::Server(None) => "Hub returned an error",
             Self::Dropped => "Connection dropped, reconnecting",
+            Self::Unproven => {
+                "The Hub could not prove who it is. Check the secret, or use only one URL"
+            }
             Self::Network => "Connection failed",
         }
         .to_owned()
@@ -209,14 +215,19 @@ pub struct Connection {
     subscriptions: mpsc::Sender<Exchange>,
     usage_offers: watch::Sender<Option<Arc<Offer>>>,
     upload_status: watch::Receiver<UploadStatus>,
-    socket: Option<SocketAddr>,
+    sockets: Vec<SocketAddr>,
     hub_name: String,
     _cancel: oneshot::Sender<()>,
 }
 
 impl Connection {
     pub fn start(settings: Endpoint, wake: impl Fn() + Send + 'static) -> io::Result<Self> {
-        let (socket, hub_name) = (settings.socket(), settings.hub_name());
+        let both = settings.both().map(Vec::from);
+        let sockets = both.map_or_else(
+            || settings.socket().into_iter().collect(),
+            |both| both.into_iter().filter_map(Endpoint::socket_of).collect(),
+        );
+        let hub_name = settings.hub_name();
         let (send, updates) = watch::channel(State {
             status: Status::Connecting,
             ..State::default()
@@ -278,7 +289,7 @@ impl Connection {
             subscriptions,
             usage_offers,
             upload_status,
-            socket,
+            sockets,
             hub_name,
             _cancel: cancel,
         })
@@ -339,7 +350,7 @@ impl Connection {
     }
 
     pub(crate) fn sends_to(&self, address: SocketAddr) -> bool {
-        self.socket == Some(address)
+        self.sockets.contains(&address)
     }
 
     pub(crate) fn hub_name(&self) -> &str {
@@ -618,17 +629,24 @@ async fn connect(
     let mut epoch = 0_u64;
     loop {
         epoch = epoch.wrapping_add(1);
-        let stream = read_stream(client, settings, |mut snapshot| {
-            snapshot.connection_epoch = epoch;
-            last = Some(snapshot.clone());
-            retry = RETRY_START;
-            report(send, Status::Connected, Some(snapshot), None, wake);
-        });
+        let stream = async {
+            if let Some(failure) = find::find(client, settings).await {
+                return Some(failure);
+            }
+            read_stream(client, settings, |mut snapshot| {
+                snapshot.connection_epoch = epoch;
+                last = Some(snapshot.clone());
+                retry = RETRY_START;
+                report(send, Status::Connected, Some(snapshot), None, wake);
+            })
+            .await
+        };
         // A new stream starts with all the numbers, and the last ones stay until then.
         let failure = tokio::select! {
             failure = stream => failure,
             () = refresh.notified() => continue,
         };
+        settings.choose(None);
         if failure.is_none() {
             report(send, Status::Unauthorized, None, None, wake);
             return;
@@ -649,7 +667,7 @@ async fn read_stream(
 ) -> Option<Failure> {
     let deadline = Instant::now() + INITIAL_WAIT;
     let request = client
-        .get(endpoint.stream.clone())
+        .get(endpoint.resource(&["stats", "stream"]))
         .header(AUTHORIZATION, endpoint.authorization.clone())
         .header(ACCEPT, "text/event-stream");
     let mut response = match timeout_at(deadline, request.send()).await {

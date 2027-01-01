@@ -22,6 +22,9 @@ pub(super) struct HubProfile {
     pub id: u64,
     pub name: String,
     pub address: String,
+    /// The other address of the same Hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<String>,
     protected_secret: Vec<u8>,
     #[serde(default)]
     share_usage: bool,
@@ -58,6 +61,9 @@ pub(super) struct TitleGrant {
 struct TitleCleanup {
     id: u64,
     address: String,
+    /// The other address of the same Hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    second: Option<String>,
     protected_secret: Vec<u8>,
     /// The random ID, because earlier versions read no file with another one here.
     device: String,
@@ -74,6 +80,9 @@ struct NameCleanup {
     key: String,
     id: u64,
     address: String,
+    /// The other address of the same Hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    second: Option<String>,
     protected_secret: Vec<u8>,
     device: String,
     /// The last totals of this computer, from when the sharing ended.
@@ -189,13 +198,24 @@ fn scope(id: u64, address: &str) -> String {
     format!("token-monitor-rust/hub/{id}/{address}")
 }
 
-fn endpoint(id: u64, address: &str, protected_secret: &[u8]) -> Result<Endpoint, &'static str> {
+/// The secret stays bound to the first address.
+fn endpoint(
+    id: u64,
+    address: &str,
+    second: Option<&str>,
+    protected_secret: &[u8],
+) -> Result<Endpoint, &'static str> {
     let scope = scope(id, address);
     let secret = Zeroizing::new(
         secrets::unprotect(protected_secret, Some(scope.as_bytes())).map_err(|_| SECRET_ERROR)?,
     );
     let secret = std::str::from_utf8(&secret).map_err(|_| SECRET_ERROR)?;
-    Endpoint::new(address, secret).map_err(|_| SECRET_ERROR)
+    let endpoint = Endpoint::new(address, secret).map_err(|_| SECRET_ERROR)?;
+    second.map_or(Ok(endpoint.clone()), |second| endpoint.with_second(second))
+}
+
+fn valid_address(address: &str) -> bool {
+    Endpoint::address(address).is_ok_and(|valid| valid.as_str() == address)
 }
 
 fn new_uuid() -> String {
@@ -216,7 +236,12 @@ impl HubProfile {
     }
 
     fn endpoint(&self) -> Result<Endpoint, &'static str> {
-        endpoint(self.id, &self.address, &self.protected_secret)
+        endpoint(
+            self.id,
+            &self.address,
+            self.second.as_deref(),
+            &self.protected_secret,
+        )
     }
 }
 
@@ -280,6 +305,7 @@ impl ProfileFile {
         self.title_cleanup.push(TitleCleanup {
             id: hub.id,
             address: hub.address.clone(),
+            second: hub.second.clone(),
             protected_secret: hub.protected_secret.clone(),
             device,
             chosen,
@@ -322,8 +348,8 @@ impl ProfileFile {
                 && valid_id(&job.device)
                 && job.chosen.as_deref().is_none_or(valid_id)
                 && owners.insert(job.owner.as_str())
-                && Endpoint::address(&job.address)
-                    .is_ok_and(|address| address.as_str() == job.address)
+                && valid_address(&job.address)
+                && job.second.as_deref().is_none_or(valid_address)
         }) {
             return false;
         }
@@ -334,8 +360,8 @@ impl ProfileFile {
                 && valid_uuid(&job.key)
                 && valid_id(&job.device)
                 && owners.insert(job.key.as_str())
-                && Endpoint::address(&job.address)
-                    .is_ok_and(|address| address.as_str() == job.address)
+                && valid_address(&job.address)
+                && job.second.as_deref().is_none_or(valid_address)
         }) {
             return false;
         }
@@ -358,8 +384,8 @@ impl ProfileFile {
                         && valid_uuid(&grant.owner)
                         && owners.insert(grant.owner.as_str())
                 })
-                && Endpoint::address(&hub.address)
-                    .is_ok_and(|address| address.as_str() == hub.address)
+                && valid_address(&hub.address)
+                && hub.second.as_deref().is_none_or(valid_address)
         }) && self.selected.is_none_or(|id| ids.contains(&id))
     }
 
@@ -406,6 +432,7 @@ impl ProfileFile {
             key: new_uuid(),
             id: hub.id,
             address: hub.address.clone(),
+            second: hub.second.clone(),
             protected_secret: hub.protected_secret.clone(),
             device,
             summary: None,
@@ -901,7 +928,12 @@ impl Profiles {
         let mut jobs = file.name_cleanup.iter();
         let job = jobs.find(|job| job.key == key).ok_or(FIND_ERROR)?;
         Ok(names::Job {
-            endpoint: endpoint(job.id, &job.address, &job.protected_secret)?,
+            endpoint: endpoint(
+                job.id,
+                &job.address,
+                job.second.as_deref(),
+                &job.protected_secret,
+            )?,
             key: job.key.clone(),
             device: job.device.clone(),
             removes: job.removes,
@@ -1003,7 +1035,12 @@ impl Profiles {
             .find(|job| job.owner == owner)
             .ok_or(FIND_ERROR)?;
         Ok(Job {
-            endpoint: endpoint(job.id, &job.address, &job.protected_secret)?,
+            endpoint: endpoint(
+                job.id,
+                &job.address,
+                job.second.as_deref(),
+                &job.protected_secret,
+            )?,
             profile: job.id,
             device: job.chosen.as_ref().unwrap_or(&job.device).clone(),
             owner: job.owner.clone(),
@@ -1063,6 +1100,7 @@ impl Profiles {
         Ok(Some((profile.id, profile.endpoint()?)))
     }
 
+    #[cfg(test)]
     pub fn save(
         &mut self,
         editing: Option<u64>,
@@ -1070,7 +1108,22 @@ impl Profiles {
         address: &str,
         secret: &str,
     ) -> Result<(u64, Endpoint), &'static str> {
+        self.save_both(editing, name, [address, ""], secret)
+    }
+
+    /// Saves a Hub. Its second address can be empty.
+    pub fn save_both(
+        &mut self,
+        editing: Option<u64>,
+        name: &str,
+        [address, second]: [&str; 2],
+        secret: &str,
+    ) -> Result<(u64, Endpoint), &'static str> {
         let address = Endpoint::address(address)?;
+        let second = match second.trim() {
+            "" => None,
+            second => Some(Endpoint::address(second)?.into()),
+        };
         let name = if name.trim().is_empty() {
             address.authority()
         } else {
@@ -1082,6 +1135,7 @@ impl Profiles {
             id: editing.unwrap_or(next.next_id),
             name,
             address: address.into(),
+            second,
             protected_secret: Vec::new(),
             share_usage: false,
             download_history: false,
@@ -1117,7 +1171,10 @@ impl Profiles {
             record.title_grant.clone_from(&saved.title_grant);
             record.endpoint()?
         } else {
-            let endpoint = Endpoint::new(&record.address, secret)?;
+            let mut endpoint = Endpoint::new(&record.address, secret)?;
+            if let Some(second) = &record.second {
+                endpoint = endpoint.with_second(second)?;
+            }
             let scope = record.scope();
             record.protected_secret = secrets::protect(secret.as_bytes(), Some(scope.as_bytes()))
                 .map_err(|_| SAVE_ERROR)?;
@@ -1251,6 +1308,37 @@ mod tests {
             .save(Some(id), "Renamed", SECOND, "fixture-rotated-secret")
             .unwrap();
         assert_ne!(profiles.presentation_scope(id).unwrap(), rotated);
+    }
+
+    #[test]
+    fn a_second_address_keeps_the_secret_and_the_choices() {
+        let root = TempRoot::new();
+        let mut profiles = Profiles::open(&root.0);
+        let (id, _) = profiles
+            .save(None, "First", FIRST, "fixture-first-secret")
+            .unwrap();
+        profiles.share_usage(id, true).unwrap();
+        profiles.share_sessions(id, true).unwrap();
+        let both = [FIRST, "http://100.64.0.1:17321"];
+        profiles.save_both(Some(id), "First", both, "").unwrap();
+        let mut profiles = Profiles::open(&root.0);
+        assert!(profiles.shares_sessions(id));
+        let saved = profiles.hubs()[0].endpoint().unwrap();
+        assert!(saved.both().is_some());
+        // What the Hub has to give back can use both addresses too.
+        profiles.share_sessions(id, false).unwrap();
+        let key = profiles.name_jobs().next().unwrap().0.to_owned();
+        assert!(profiles.name_job(&key).unwrap().endpoint.both().is_some());
+        for (second, allowed) in [
+            ("", true),
+            ("https://hub.example", false),
+            ("http://8.8.8.8:17321", false),
+            (FIRST, false),
+        ] {
+            let result = profiles.save_both(Some(id), "First", [FIRST, second], "");
+            assert_eq!(result.is_ok(), allowed, "{second}");
+        }
+        assert!(Profiles::open(&root.0).hubs()[0].second.is_none());
     }
 
     #[test]

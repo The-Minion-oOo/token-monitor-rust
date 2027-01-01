@@ -414,7 +414,12 @@ pub(super) fn closed_ui(ui: &mut Ui, open: bool) -> bool {
 }
 
 /// The phone that has this Hub, instead of a way to pair it. Returns whether to pair another one.
-pub(super) fn phone_ui(ui: &mut Ui, network: Option<&str>, last: Option<&str>) -> bool {
+pub(super) fn phone_ui(
+    ui: &mut Ui,
+    count: usize,
+    network: Option<&str>,
+    last: Option<&str>,
+) -> bool {
     let look = Look::of(ui);
     let color = if last.is_some() {
         look.muted
@@ -425,6 +430,7 @@ pub(super) fn phone_ui(ui: &mut Ui, network: Option<&str>, last: Option<&str>) -
     rows::node(ui, icons::PHONE, Some(color), |ui| {
         let words = match last {
             Some(age) => fill(ui, "Phone last seen {age}", &[("age", &age)]),
+            None if count > 1 => fill(ui, "{count} phones connected", &[("count", &count)]),
             None => phrase(ui, "Phone connected").to_owned(),
         };
         ui.label(rows::heading(ui, words));

@@ -439,6 +439,7 @@ impl AndroidSync {
             let at = self.saved.as_ref()?.phone;
             Some(hub::Phone {
                 connected: false,
+                count: 0,
                 at: DateTime::from_timestamp(at, 0).filter(|_| at != 0)?,
                 called: None,
                 joined: 0,
@@ -590,7 +591,7 @@ impl AndroidSync {
         };
         let at = *hub.more_addresses().first().unwrap_or(&hub.address);
         std::thread::spawn(move || -> io::Result<u64> {
-            let mut stream = read_as_phone(at, &secret)?;
+            let mut stream = read_as_phone(at, &secret, "")?;
             io::copy(&mut stream, &mut io::sink())
         });
     }
@@ -957,14 +958,16 @@ impl AndroidSync {
         let joined = phone.as_ref().map(|phone| phone.joined);
         if let Some(phone) = phone.filter(|phone| !self.pair.another(phone.joined)) {
             self.pair.close();
-            let network = phone.called.and_then(|called| match called {
+            // Several phones can be in different networks.
+            let called = phone.called.filter(|_| phone.count < 2);
+            let network = called.and_then(|called| match called {
                 IpAddr::V4(ip) if self.in_tailscale(ip) => Some("Tailscale"),
                 IpAddr::V4(ip) if ip != Ipv4Addr::LOCALHOST => Some("Home network"),
                 _ => None,
             });
             let age = desktop_locale::language(ui).age(phone.at, Utc::now());
             let last = (!phone.connected).then_some(age.as_str());
-            if pair_phone::phone_ui(ui, network, last) {
+            if pair_phone::phone_ui(ui, phone.count, network, last) {
                 self.pair.pair_another(joined);
             }
         } else if let Some(reach) = &reach {
@@ -1288,11 +1291,11 @@ impl AndroidSync {
 const UNREADABLE_SECRET: &str = "Windows could not read this secret. Regenerate it to pair again.";
 
 /// Opens the stream of a Hub with the name of the Android app.
-fn read_as_phone(at: SocketAddr, secret: &str) -> io::Result<std::net::TcpStream> {
+fn read_as_phone(at: SocketAddr, secret: &str, label: &str) -> io::Result<std::net::TcpStream> {
     let mut stream = std::net::TcpStream::connect(at)?;
     write!(
         stream,
-        "GET /api/stats/stream HTTP/1.1\r\nHost: {at}\r\nUser-Agent: Token-Monitor-Android/0\r\nAuthorization: Bearer {secret}\r\n\r\n"
+        "GET /api/stats/stream HTTP/1.1\r\nHost: {at}\r\nUser-Agent: Token-Monitor-Android/0\r\nx-token-monitor-phone: {label}\r\nAuthorization: Bearer {secret}\r\n\r\n"
     )?;
     Ok(stream)
 }
@@ -1658,7 +1661,7 @@ mod tests {
         let reads = |hub: &Option<Hub>, last, secret: &str| {
             let port = hub.as_ref().unwrap().address.port();
             let at = SocketAddr::from(([127, 0, 0, last], port));
-            let mut stream = read_as_phone(at, secret).unwrap();
+            let mut stream = read_as_phone(at, secret, "").unwrap();
             let mut start = [0; 12];
             stream.read_exact(&mut start).unwrap();
             (stream, start)
@@ -1685,6 +1688,32 @@ mod tests {
         let phone = hub.as_ref().unwrap().phone().unwrap();
         assert_eq!(phone.called, Some(Ipv4Addr::new(127, 0, 0, 3).into()));
         assert!(phone.connected && phone.joined == 1);
+
+        // One phone in two networks is still one, and another one counts.
+        drop(stream);
+        let at = |last| SocketAddr::from(([127, 0, 0, last], hub.as_ref().unwrap().address.port()));
+        let read = |last, label: char| {
+            let label = label.to_string().repeat(32);
+            let mut stream = read_as_phone(at(last), &secret(&sync), &label).unwrap();
+            stream.read_exact(&mut [0; 12]).unwrap();
+            stream
+        };
+        let count = || hub.as_ref().unwrap().phone().unwrap().count;
+        let mut streams = vec![read(2, 'a'), read(3, 'a')];
+        while count() != 1 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        streams.push(read(3, 'b'));
+        assert_eq!(count(), 2);
+        // Without a proper label it is some other phone.
+        streams.push(read(3, 'X'));
+        assert_eq!(count(), 3);
+        assert!(shown(&mut sync, &mut hub)["3 phones connected"]);
+        drop(streams);
+        while hub.as_ref().unwrap().phone().unwrap().connected {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (stream, _) = reads(&hub, 3, &secret(&sync));
 
         click("Pair another phone", &mut sync, &mut hub);
         assert!(shown(&mut sync, &mut hub)["QR code"]);

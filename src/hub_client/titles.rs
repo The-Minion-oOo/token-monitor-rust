@@ -112,6 +112,9 @@ pub(crate) async fn policy(
     owner: &str,
     intent: Intent,
 ) -> Outcome {
+    if super::find::find(client, endpoint).await.is_some() {
+        return Outcome::Waiting;
+    }
     let enabled = match capability(client, endpoint).await {
         Ok(enabled) => enabled,
         Err(error) => return error,

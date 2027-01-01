@@ -37,7 +37,7 @@ mod device_report;
 mod devices;
 pub(crate) mod fixed_ranges;
 pub(crate) mod history;
-mod identity;
+pub(crate) mod identity;
 pub(crate) mod limits;
 mod listener;
 #[cfg(desktop)]

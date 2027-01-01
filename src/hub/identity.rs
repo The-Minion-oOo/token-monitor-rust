@@ -3,6 +3,8 @@
 use axum::http::Uri;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
+#[cfg(desktop)]
+use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 
@@ -26,11 +28,51 @@ pub(super) fn prove(secret: &[u8], uri: &Uri, called: Option<SocketAddr>) -> Opt
     if !proper || secret.len() < STRONG {
         return None;
     }
-    let called = called?;
-    let address = SocketAddr::new(called.ip().to_canonical(), called.port());
-    let text = format!("token-monitor-hub-identity-v1\n{challenge}\n{address}");
-    let proof = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, secret), text.as_bytes());
+    let proof = hmac::sign(&key(secret), signed(challenge, called?).as_bytes());
     Some(json!({"version": 1, "proof": URL_SAFE_NO_PAD.encode(proof)}))
+}
+
+fn key(secret: &[u8]) -> hmac::Key {
+    hmac::Key::new(hmac::HMAC_SHA256, secret)
+}
+
+fn signed(challenge: &str, called: SocketAddr) -> String {
+    let address = SocketAddr::new(called.ip().to_canonical(), called.port());
+    format!("token-monitor-hub-identity-v1\n{challenge}\n{address}")
+}
+
+/// The answer to a health request is small.
+#[cfg(desktop)]
+pub(crate) const LIMIT: usize = 8 * 1024;
+
+/// What another computer asks a Hub to sign. It is good for one answer.
+#[cfg(desktop)]
+pub(crate) struct Challenge(String);
+
+#[cfg(desktop)]
+impl Challenge {
+    pub(crate) fn new() -> Option<Self> {
+        let mut bytes = [0; 32];
+        SystemRandom::new().fill(&mut bytes).ok()?;
+        Some(Self(URL_SAFE_NO_PAD.encode(bytes)))
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether the health of the Hub called at an address proves that it knows the secret.
+    pub(crate) fn proves(&self, secret: &[u8], called: SocketAddr, health: &Value) -> bool {
+        let identity = &health["identity"];
+        let proof = identity["proof"]
+            .as_str()
+            .filter(|_| identity["version"] == 1);
+        let proof = proof.and_then(|proof| URL_SAFE_NO_PAD.decode(proof).ok());
+        secret.len() >= STRONG
+            && proof.is_some_and(|proof| {
+                hmac::verify(&key(secret), signed(&self.0, called).as_bytes(), &proof).is_ok()
+            })
+    }
 }
 
 #[cfg(test)]

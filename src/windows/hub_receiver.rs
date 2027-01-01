@@ -43,6 +43,8 @@ pub(super) enum Command {
         id: Option<u64>,
         name: String,
         address: String,
+        #[serde(default)]
+        second: String,
         secret: String,
     },
     Select {
@@ -93,6 +95,8 @@ pub(super) struct SessionSelection {
 pub(super) struct Receiver {
     profiles: Profiles,
     address: String,
+    /// The other address of the same Hub.
+    second: String,
     secret: Zeroizing<String>,
     name: String,
     editing: Option<u64>,
@@ -187,6 +191,7 @@ impl Receiver {
             managed: profiles.selected(),
             profiles,
             address: String::new(),
+            second: String::new(),
             secret: Zeroizing::new(String::new()),
             name: String::new(),
             editing: None,
@@ -968,11 +973,13 @@ impl Receiver {
                 id,
                 name,
                 address,
+                second,
                 secret,
             } => {
                 self.editing = id;
                 self.name = name;
                 self.address = address;
+                self.second = second;
                 let shares = |id| self.profiles.usage_device(id).is_some();
                 self.share = secret.is_empty() && id.is_some_and(shares);
                 self.secret = Zeroizing::new(secret);
@@ -1046,6 +1053,7 @@ impl Receiver {
             self.share = self.profiles.usage_device(hub.id).is_some();
             self.name.clone_from(&hub.name);
             self.address.clone_from(&hub.address);
+            self.second = hub.second.clone().unwrap_or_default();
         }
     }
 
@@ -1055,6 +1063,7 @@ impl Receiver {
         self.share = true;
         self.name.clear();
         self.address.clear();
+        self.second.clear();
         self.secret.zeroize();
     }
 
@@ -1110,10 +1119,12 @@ impl Receiver {
     }
 
     fn save_now(&mut self, ctx: &Context) {
-        match self
-            .profiles
-            .save(self.editing, &self.name, &self.address, self.secret.trim())
-        {
+        match self.profiles.save_both(
+            self.editing,
+            &self.name,
+            [&self.address, &self.second],
+            self.secret.trim(),
+        ) {
             Ok((id, endpoint)) => {
                 let share = self.share;
                 self.clear_form();

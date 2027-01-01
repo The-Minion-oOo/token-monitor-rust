@@ -4,17 +4,47 @@ use serde::de::DeserializeOwned;
 #[cfg(desktop)]
 use std::net::{IpAddr, SocketAddr};
 use std::net::{Ipv4Addr, Ipv6Addr};
+#[cfg(desktop)]
+use std::sync::Arc;
+#[cfg(desktop)]
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Clone)]
 pub(crate) struct Endpoint {
     pub(crate) stream: Url,
     pub(crate) authorization: HeaderValue,
     pub(crate) upload_limit: UploadLimit,
+    #[cfg(desktop)]
+    second: Option<Arc<Second>>,
+}
+
+/// The other address of a Hub, and which of the two is in use. Every copy of the endpoint follows.
+#[cfg(desktop)]
+struct Second {
+    stream: Url,
+    chosen: AtomicU8,
 }
 
 impl Endpoint {
     pub(crate) fn resource(&self, parts: &[&str]) -> Url {
-        let mut url = self.stream.clone();
+        #[cfg(desktop)]
+        if let Some(second) = &self.second {
+            return match second.chosen.load(Ordering::Relaxed) {
+                0 => Self::resource_at(&self.stream, parts),
+                1 => Self::resource_at(&second.stream, parts),
+                // Nothing may go out before an address has proven itself. Port 0 can't be reached.
+                _ => {
+                    let mut nowhere = self.stream.clone();
+                    let _ = nowhere.set_port(Some(0));
+                    Self::resource_at(&nowhere, parts)
+                }
+            };
+        }
+        Self::resource_at(&self.stream, parts)
+    }
+
+    pub(crate) fn resource_at(stream: &Url, parts: &[&str]) -> Url {
+        let mut url = stream.clone();
         url.path_segments_mut()
             .expect("a validated HTTP endpoint has a path")
             .pop()
@@ -25,18 +55,80 @@ impl Endpoint {
 
     /// What the programs on this computer call this Hub, whatever they connect to it for.
     pub(crate) fn hub_name(&self) -> String {
-        crate::this_computer::hub_name(&self.resource(&[]))
+        crate::this_computer::hub_name(&Self::resource_at(&self.stream, &[]))
     }
 
     #[cfg(desktop)]
     pub(crate) fn socket(&self) -> Option<SocketAddr> {
-        let host = self
-            .stream
-            .host_str()?
-            .trim_matches(['[', ']'])
-            .parse()
-            .ok()?;
-        Some(SocketAddr::new(host, self.stream.port_or_known_default()?))
+        Self::socket_of(&self.stream)
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn socket_of(url: &Url) -> Option<SocketAddr> {
+        let host = url.host_str()?.trim_matches(['[', ']']).parse().ok()?;
+        Some(SocketAddr::new(host, url.port_or_known_default()?))
+    }
+
+    /// Adds the other address of the same Hub.
+    #[cfg(desktop)]
+    pub(crate) fn with_second(mut self, address: &str) -> Result<Self, &'static str> {
+        let second = Self::new(
+            address,
+            std::str::from_utf8(self.secret()).unwrap_or_default(),
+        )?;
+        // One client serves both, and only plain HTTP always goes past a proxy.
+        if [&self.stream, &second.stream].map(Url::scheme) != ["http"; 2] {
+            return Err("A second address works only when both start with http://.");
+        }
+        if self.stream == second.stream {
+            return Err("Enter two different addresses, or only one.");
+        }
+        self.second = Some(Arc::new(Second {
+            stream: second.stream,
+            chosen: AtomicU8::new(0),
+        }));
+        self.choose(None);
+        Ok(self)
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn both(&self) -> Option<[&Url; 2]> {
+        Some([&self.stream, &self.second.as_ref()?.stream])
+    }
+
+    /// Whether an address is one that other networks use too.
+    #[cfg(desktop)]
+    pub(crate) fn is_home(&self, address: &Url) -> bool {
+        Self::socket_of(address).is_some_and(|address| network(address.ip()) == "lan")
+    }
+
+    /// Takes one of two addresses into use. Without a choice, only a first address away from home
+    /// stays in use, as for a Hub with one address.
+    #[cfg(desktop)]
+    pub(crate) fn choose(&self, index: Option<u8>) {
+        if let Some(second) = &self.second {
+            let without = if self.is_home(&self.stream) { 2 } else { 0 };
+            let index = index.unwrap_or(without);
+            second.chosen.store(index, Ordering::Relaxed);
+        }
+    }
+
+    /// The network in use, for a Hub with two addresses.
+    #[cfg(desktop)]
+    pub(crate) fn network_in_use(&self) -> Option<&'static str> {
+        let index = self.second.as_ref()?.chosen.load(Ordering::Relaxed);
+        let address = self.both()?.into_iter().nth(index.into())?;
+        match Self::socket_of(address)?.ip() {
+            _ if self.is_home(address) => Some("Home network"),
+            IpAddr::V4(ip) if !ip.is_loopback() => Some("Tailscale"),
+            _ => None,
+        }
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn secret(&self) -> &[u8] {
+        let value = self.authorization.as_bytes();
+        value.strip_prefix(b"Bearer ").unwrap_or_default()
     }
 
     /// The kind of network and transport, for support reports.
@@ -106,6 +198,8 @@ impl Endpoint {
             stream,
             authorization,
             upload_limit: UploadLimit::default(),
+            #[cfg(desktop)]
+            second: None,
         })
     }
 }
