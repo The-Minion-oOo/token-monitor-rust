@@ -50,7 +50,7 @@ vello_cpu = { version = "0.4", default-features = false, features = ["std", "u8_
 arboard = { version = "3.7", optional = true, default-features = false }
 aws-lc-rs = { version = "1", optional = true, default-features = false, features = ["aws-lc-sys"] }
 chrono-tz = { version = "0.10", optional = true }
-copilot-sdk = { version = "=2.0.16", optional = true, default-features = false }
+copilot-sdk = { version = "=2.0.12", optional = true, default-features = false }
 eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "clipboard", "glow", "links", "wayland", "x11"] }
 global-hotkey = { version = "0.11", optional = true }
 glutin = { version = "0.32", optional = true, default-features = false, features = ["egl"] }
