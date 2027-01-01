@@ -27,7 +27,7 @@ jobs:
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install Rust and display servers
@@ -107,7 +107,7 @@ jobs:
             python3 -B benchmarks/discord_presence_desktop.py \
             --exe target/release/token-monitor-rust --scanner "$RUNNER_TEMP/tokscale-linux-x64"
       - name: Check out the pinned plugin fixtures
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: Javis603/token-monitor
           ref: ef5387ae6b5f3fb0a00cbf2343cf9f18bdf1d7d4
@@ -236,7 +236,7 @@ jobs:
             --rust "$extracted" --javis "$reference/squashfs-root/token-monitor" --scanner "$scanner" \
             --rust-artifact "$LINUX_APPIMAGE" --javis-artifact "$reference/Javis.AppImage" \
             --output "$RUNNER_TEMP/desktop-benchmark.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-desktop-x86_64-appimage
           path: ${{ runner.temp }}/linux-dist/*
@@ -255,8 +255,8 @@ jobs:
       BACKEND: ${{ matrix.backend }}
       LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: linux-desktop-x86_64-appimage
           path: ${{ runner.temp }}/desktop-acceptance
