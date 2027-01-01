@@ -1,6 +1,6 @@
 # Android Hub snapshot
 
-The Windows app can share its usage totals and limits with the existing Token Monitor Android app. The Hub is off by default. [Android v0.108.0 r1](https://github.com/The-Minion-oOo/token-monitor-android/releases/tag/android-v0.108.0-r1)
+The Windows app can share its usage totals and limits with the existing Token Monitor Android app. The Hub is off by default. [Android v0.118.0 r1](https://github.com/The-Minion-oOo/token-monitor-android/releases/tag/android-v0.118.0-r1)
 
 [Current Windows settings](assets/windows-settings-sync.jpg)
 
@@ -8,7 +8,7 @@ The Windows app can share its usage totals and limits with the existing Token Mo
 
 1. Open **Settings** from the Windows tray, expand **Multi-device Sync**, and set **Sync method** to **Host hub on this device**. In Preview 5, select an address and choose **Start sharing** instead. In Preview 4 the tab is named **Android Sync**. The Hub starts on an address that only this PC can reach.
 2. Under **Pair phone**, choose **Allow my phone to connect**. The Hub then opens on the home network and on Tailscale together, on port 17324. Devices there still need the shared secret. Windows may ask to allow incoming connections the first time. In previews up to 7, select the Tailscale or private network address under **Address** instead.
-3. In the Android app, open **Settings → Connection → Add Hub**. Enter what **Manual entry** shows on the computer, or scan the code with a version that can. The fields have the same names in both apps. Without Tailscale, enter the home Wi-Fi address in the first field and turn on **Use Wi-Fi as the main Hub address**.
+3. In the Android app, open **Settings → Connection → Add Hub**. Enter what **Manual entry** shows on the computer, or scan the code. Scanning needs Android v0.118.0 r1 or newer. The fields have the same names in both apps. Without Tailscale, enter the home Wi-Fi address in the first field and turn on **Use Wi-Fi as the main Hub address**.
 
 **QR code** and **Manual entry** are two ways to the same Hub. The code is made on this computer and stays hidden until I choose **Show code**. It hides again after two minutes, and when the window loses the focus or the secret is regenerated. Keep it private, because anyone who photographs it can read the usage until the secret changes. The button beside the two looks for networks again and draws the code again. It never changes the secret.
 
@@ -102,4 +102,4 @@ The phone computes the same and compares. Only a Hub with the secret can answer,
 
 Without a proper challenge, the answer is the same as before. It also has no proof if the secret is shorter than the 26 characters that the app makes, because a short one could be guessed from it. The Hub of Token Monitor v0.117.0 doesn't know the challenge and gives its normal answer. Behind a proxy or a forwarded port, the Hub sees another address than the phone, and the proof doesn't match. In all these cases the phone has to ask before it uses a new address.
 
-The proof doesn't encrypt anything. Usage and the secret still travel over plain HTTP on a private network, as before. The released Android app doesn't ask for the proof yet. [Recovery in the Android app](https://github.com/The-Minion-oOo/token-monitor-android/issues/210)
+The proof doesn't encrypt anything. Usage and the secret still travel over plain HTTP on a private network, as before. The Android app asks for the proof since v0.118.0 r1. [Recovery in the Android app](https://github.com/The-Minion-oOo/token-monitor-android/issues/210)
