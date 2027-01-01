@@ -67,13 +67,13 @@ impl Worker {
                         .connect_timeout(Duration::from_secs(8))
                         .build();
                     let outcome = match (&runtime, &client) {
-                        (Ok(runtime), Ok(client)) => runtime.block_on(policy(
-                            client,
-                            &job.endpoint,
-                            &job.device,
-                            &job.owner,
-                            job.intent,
-                        )),
+                        (Ok(runtime), Ok(client)) => runtime.block_on(async {
+                            // Uploads have an address already, so only a job looks for one.
+                            if super::find::find(client, &job.endpoint).await.is_some() {
+                                return Outcome::Waiting;
+                            }
+                            policy(client, &job.endpoint, &job.device, &job.owner, job.intent).await
+                        }),
                         _ => Outcome::Waiting,
                     };
                     if replies

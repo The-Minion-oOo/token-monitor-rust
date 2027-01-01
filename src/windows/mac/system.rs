@@ -116,6 +116,21 @@ pub(super) fn memory() -> Option<[f64; 2]> {
 
 /// The IPv4 addresses of this computer.
 pub(super) fn addresses() -> io::Result<Vec<Ipv4Addr>> {
+    addresses_of(|_| true)
+}
+
+/// The addresses that can be from Tailscale. It has a tunnel, in a network of its own.
+pub(super) fn tailscale() -> io::Result<Vec<Ipv4Addr>> {
+    addresses_of(|entry| {
+        let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) };
+        let mask = entry.ifa_netmask.cast::<libc::sockaddr_in>();
+        name.to_bytes().starts_with(b"utun")
+            && !mask.is_null()
+            && unsafe { mask.read_unaligned() }.sin_addr.s_addr == u32::MAX
+    })
+}
+
+fn addresses_of(wanted: impl Fn(&libc::ifaddrs) -> bool) -> io::Result<Vec<Ipv4Addr>> {
     let mut first = std::ptr::null_mut();
     if unsafe { libc::getifaddrs(&mut first) } != 0 {
         return Err(io::Error::last_os_error());
@@ -128,7 +143,7 @@ pub(super) fn addresses() -> io::Result<Vec<Ipv4Addr>> {
         let Some(address) = (unsafe { entry.ifa_addr.as_ref() }) else {
             continue;
         };
-        if i32::from(address.sa_family) != libc::AF_INET {
+        if i32::from(address.sa_family) != libc::AF_INET || !wanted(entry) {
             continue;
         }
         let address = unsafe { entry.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned() };
@@ -139,6 +154,12 @@ pub(super) fn addresses() -> io::Result<Vec<Ipv4Addr>> {
     }
     unsafe { libc::freeifaddrs(first) };
     Ok(found)
+}
+
+/// This version doesn't look for the router on a Mac, so a Hub there stays with the address that
+/// was chosen.
+pub(super) fn routers() -> io::Result<Vec<(Ipv4Addr, [u8; 6])>> {
+    Ok(Vec::new())
 }
 
 #[cfg(test)]

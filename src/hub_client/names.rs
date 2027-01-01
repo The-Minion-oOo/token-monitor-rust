@@ -78,6 +78,9 @@ impl Worker {
 }
 
 async fn remove(client: &Client, job: &Job) -> Outcome {
+    if super::find::find(client, &job.endpoint).await.is_some() {
+        return Outcome::Waiting;
+    }
     let url = job.endpoint.resource(&["devices"]);
     let Ok(body) = get_json::<Value>(client, &job.endpoint, url, MAX_FRAME).await else {
         return Outcome::Waiting;

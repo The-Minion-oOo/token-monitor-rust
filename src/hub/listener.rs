@@ -3,6 +3,7 @@
 
 use axum::extract::connect_info::Connected;
 use axum::serve::{IncomingStream, Listener};
+use std::future::poll_fn;
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -11,7 +12,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::time::{Instant, Sleep};
 
 const MAX_CONNECTIONS: usize = 512;
@@ -20,18 +21,81 @@ const FIRST_BYTE_WAIT: Duration = Duration::from_secs(10);
 // Streams write a heartbeat every 30 seconds, so a healthy one never gets here.
 const PROGRESS_WAIT: Duration = Duration::from_secs(75);
 
+/// Opens or closes another address of a running Hub.
+#[cfg_attr(not(desktop), expect(dead_code))]
+pub(super) enum Change {
+    Open(std::net::TcpListener),
+    Close(SocketAddr),
+}
+
 pub(super) struct Bounded {
     inner: TcpListener,
+    /// The other addresses. All share the slots.
+    more: Vec<TcpListener>,
+    changes: mpsc::UnboundedReceiver<Change>,
+    /// Which address is asked first, so that a busy one doesn't hold up the others.
+    turn: usize,
     slots: Arc<Semaphore>,
     wait: Duration,
 }
 
 impl Bounded {
-    pub(super) fn new(inner: TcpListener) -> Self {
-        Self {
+    pub(super) fn new(inner: TcpListener) -> (Self, mpsc::UnboundedSender<Change>) {
+        let (sender, changes) = mpsc::unbounded_channel();
+        let listener = Self {
             inner,
+            more: Vec::new(),
+            changes,
+            turn: 0,
             slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             wait: PROGRESS_WAIT,
+        };
+        (listener, sender)
+    }
+
+    fn change(&mut self, change: Change) {
+        match change {
+            Change::Open(listener) => {
+                let ready = listener.set_nonblocking(true);
+                if let Ok(listener) = ready.and_then(|()| TcpListener::from_std(listener)) {
+                    self.more.push(listener);
+                }
+            }
+            Change::Close(address) => self
+                .more
+                .retain(|listener| listener.local_addr().is_ok_and(|open| open != address)),
+        }
+    }
+
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<(TcpStream, SocketAddr)>> {
+        while let Poll::Ready(Some(change)) = self.changes.poll_recv(cx) {
+            self.change(change);
+        }
+        let count = self.more.len() + 1;
+        for step in 0..count {
+            let index = (self.turn + step) % count;
+            let listener = self.more.get(index).unwrap_or(&self.inner);
+            if let Poll::Ready(result) = listener.poll_accept(cx) {
+                self.turn = index + 1;
+                return Poll::Ready(result);
+            }
+        }
+        Poll::Pending
+    }
+
+    /// The next connection on any address. Axum treats errors of one address in the same way.
+    async fn next(&mut self) -> (TcpStream, SocketAddr) {
+        use io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset};
+        loop {
+            match poll_fn(|cx| self.poll_next(cx)).await {
+                Ok(connection) => return connection,
+                Err(error) => {
+                    let kind = error.kind();
+                    if ![ConnectionAborted, ConnectionRefused, ConnectionReset].contains(&kind) {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
         }
     }
 }
@@ -46,7 +110,7 @@ impl Listener for Bounded {
             .acquire_owned()
             .await
             .expect("the connection semaphore is never closed");
-        let (socket, address) = Listener::accept(&mut self.inner).await;
+        let (socket, address) = self.next().await;
         // Linux can keep retrying unacknowledged heartbeats for 15 minutes.
         #[cfg(target_os = "linux")]
         let _ = socket2::SockRef::from(&socket).set_tcp_user_timeout(Some(self.wait));
@@ -65,13 +129,15 @@ impl Listener for Bounded {
     }
 }
 
-/// The address of this Hub that a client called.
+/// The address of this Hub that a client called, and the one of the client.
 #[derive(Clone)]
-pub(super) struct LocalAddress(pub(super) Option<SocketAddr>);
+#[cfg_attr(not(desktop), expect(dead_code))]
+pub(super) struct LocalAddress(pub(super) Option<SocketAddr>, pub(super) Option<SocketAddr>);
 
 impl Connected<IncomingStream<'_, Bounded>> for LocalAddress {
     fn connect_info(stream: IncomingStream<'_, Bounded>) -> Self {
-        Self(stream.io().socket.local_addr().ok())
+        let socket = &stream.io().socket;
+        Self(socket.local_addr().ok(), socket.peer_addr().ok())
     }
 }
 
@@ -176,11 +242,9 @@ mod tests {
         let inner = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = inner.local_addr().unwrap();
         let slots = Arc::new(Semaphore::new(connections));
-        let listener = Bounded {
-            inner,
-            slots: Arc::clone(&slots),
-            wait,
-        };
+        let (mut listener, _) = Bounded::new(inner);
+        listener.slots = Arc::clone(&slots);
+        listener.wait = wait;
         let flood = || async {
             let chunk = Ok::<_, Infallible>(vec![0u8; 64 * 1024]);
             Body::from_stream(tokio_stream::iter(std::iter::repeat(chunk)))

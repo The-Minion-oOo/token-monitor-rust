@@ -3,6 +3,8 @@
 use axum::http::Uri;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
+#[cfg(desktop)]
+use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 
@@ -26,11 +28,51 @@ pub(super) fn prove(secret: &[u8], uri: &Uri, called: Option<SocketAddr>) -> Opt
     if !proper || secret.len() < STRONG {
         return None;
     }
-    let called = called?;
-    let address = SocketAddr::new(called.ip().to_canonical(), called.port());
-    let text = format!("token-monitor-hub-identity-v1\n{challenge}\n{address}");
-    let proof = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, secret), text.as_bytes());
+    let proof = hmac::sign(&key(secret), signed(challenge, called?).as_bytes());
     Some(json!({"version": 1, "proof": URL_SAFE_NO_PAD.encode(proof)}))
+}
+
+fn key(secret: &[u8]) -> hmac::Key {
+    hmac::Key::new(hmac::HMAC_SHA256, secret)
+}
+
+fn signed(challenge: &str, called: SocketAddr) -> String {
+    let address = SocketAddr::new(called.ip().to_canonical(), called.port());
+    format!("token-monitor-hub-identity-v1\n{challenge}\n{address}")
+}
+
+/// The answer to a health request is small.
+#[cfg(desktop)]
+pub(crate) const LIMIT: usize = 8 * 1024;
+
+/// What another computer asks a Hub to sign. It is good for one answer.
+#[cfg(desktop)]
+pub(crate) struct Challenge(String);
+
+#[cfg(desktop)]
+impl Challenge {
+    pub(crate) fn new() -> Option<Self> {
+        let mut bytes = [0; 32];
+        SystemRandom::new().fill(&mut bytes).ok()?;
+        Some(Self(URL_SAFE_NO_PAD.encode(bytes)))
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether the health of the Hub called at an address proves that it knows the secret.
+    pub(crate) fn proves(&self, secret: &[u8], called: SocketAddr, health: &Value) -> bool {
+        let identity = &health["identity"];
+        let proof = identity["proof"]
+            .as_str()
+            .filter(|_| identity["version"] == 1);
+        let proof = proof.and_then(|proof| URL_SAFE_NO_PAD.decode(proof).ok());
+        secret.len() >= STRONG
+            && proof.is_some_and(|proof| {
+                hmac::verify(&key(secret), signed(&self.0, called).as_bytes(), &proof).is_ok()
+            })
+    }
 }
 
 #[cfg(test)]
@@ -82,6 +124,37 @@ mod tests {
         ] {
             assert_eq!(proof(SECRET, &bad, at), None, "{bad}");
         }
+    }
+
+    #[cfg(all(desktop, not(target_os = "macos")))]
+    #[test]
+    fn each_address_of_a_hub_has_its_own_proof() {
+        let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
+        let mut hub = super::super::Hub::start(settings).unwrap();
+        let second = (std::net::Ipv4Addr::new(127, 0, 0, 2), hub.address.port()).into();
+        hub.open_address(second).unwrap();
+        let ask = |address: SocketAddr| {
+            let mut socket = std::net::TcpStream::connect(address)?;
+            write!(
+                socket,
+                "GET /api/health?challenge={CHALLENGE} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+            )?;
+            let mut answer = String::new();
+            socket.read_to_string(&mut answer)?;
+            std::io::Result::Ok(answer)
+        };
+        let query = format!("?challenge={CHALLENGE}");
+        for address in [hub.address, second] {
+            let own = proof(SECRET, &query, &address.to_string()).unwrap();
+            assert!(ask(address).unwrap().contains(&own), "{address}");
+        }
+        hub.close_address(second);
+        assert!(hub.more_addresses().is_empty());
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::net::TcpStream::connect(second).is_ok() {
+            assert!(std::time::Instant::now() < end);
+        }
+        assert!(ask(hub.address).is_ok());
     }
 
     #[tokio::test]

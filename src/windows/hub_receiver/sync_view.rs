@@ -14,7 +14,7 @@ use crate::device_kind;
 use crate::hub::{DeviceSummary, Hub, LOCAL_DEVICE_ID};
 use crate::hub_build::{Build, Condition, Runtime};
 use crate::hub_client::{Connection, State, Status, UploadStatus};
-use crate::hub_endpoint::is_short_secret;
+use crate::hub_endpoint::{Endpoint, is_short_secret};
 use chrono::{DateTime, Local, Utc};
 use eframe::egui::{
     Align, Button, Color32, Label, Layout, RichText, Sense, Stroke, Ui, ViewportCommand, pos2, vec2,
@@ -173,6 +173,12 @@ impl Receiver {
                 });
                 ui.horizontal_wrapped(|ui| {
                     rows::pill(ui, phrase(ui, status), color, Look::of(ui).text);
+                    let endpoint = self.endpoint.as_ref();
+                    if self.state.status == Status::Connected
+                        && let Some(network) = endpoint.and_then(Endpoint::network_in_use)
+                    {
+                        note(ui, network);
+                    }
                     if self.connection.is_none()
                         && let Some(id) = self.managed
                         && ui.button(phrase(ui, "Connect")).clicked()
@@ -313,6 +319,7 @@ impl Receiver {
             && saved.is_none_or(|hub| {
                 hub.name != self.name.trim()
                     || hub.address != self.address.trim()
+                    || hub.second.as_deref().unwrap_or_default() != self.second.trim()
                     || !self.secret.is_empty()
             })
     }
@@ -325,6 +332,18 @@ impl Receiver {
             // A typed secret belongs to the address it was entered for.
             self.secret.zeroize();
         }
+        let second = text_edit(&mut self.second).char_limit(2048);
+        hint_field(
+            ui,
+            "Second URL (optional)",
+            "http://100.x.y.z:17321",
+            second,
+        );
+        note(
+            ui,
+            "With the home and Tailscale URLs of a Hub, this computer stays connected at home and away.",
+        );
+        ui.add_space(3.0);
         let secret = ui.label(phrase(ui, "Secret"));
         ui.horizontal(|ui| {
             let mut field = text_edit(&mut self.secret)
@@ -1147,6 +1166,67 @@ mod tests {
         assert!(
             labels.contains_key("Connection refused: hub not running or wrong port"),
             "{labels:?}"
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn a_hub_with_two_addresses_stays_connected_at_the_other_one() {
+        let secret = "synthetic-hub-secret-for-tests-0001";
+        let settings = HubSettings::new("127.0.0.1:0", secret.into()).unwrap();
+        let mut hub = start(settings);
+        let other = std::net::SocketAddr::from(([127, 0, 0, 2], hub.address.port()));
+        hub.open_address(other).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let (mut receiver, ctx) = open(root.path());
+        receiver.second = format!("http://{other}");
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let first = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        receiver.edit(None);
+        receiver.second = format!("http://{other}");
+        receiver.address.clone_from(&first);
+        receiver.secret.push_str(secret);
+        receiver.save(&ctx);
+        assert_eq!(receiver.error, None);
+        // The secret and the usage go to the address that answers.
+        wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
+        assert!(receiver.connection.as_ref().unwrap().sends_to(other));
+        // When the address in use is gone, the connection goes on at the other one.
+        let third = std::net::SocketAddr::from(([127, 0, 0, 3], hub.address.port()));
+        hub.open_address(third).unwrap();
+        receiver.edit(receiver.managed);
+        receiver.address = format!("http://{third}");
+        receiver.secret.push_str(secret);
+        receiver.save(&ctx);
+        wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
+        let used = |r: &Receiver| {
+            Endpoint::socket_of(&r.endpoint.as_ref().unwrap().resource(&["stats"])).unwrap()
+        };
+        let before = used(&receiver);
+        hub.close_address(before);
+        receiver.refresh();
+        wait(&mut receiver, &ctx, |r| used(r) != before);
+        wait(&mut receiver, &ctx, |r| r.state.status == Status::Connected);
+        assert!([other, third].contains(&used(&receiver)));
+        receiver.edit(receiver.managed);
+        receiver.address.clone_from(&first);
+        receiver.secret.push_str(secret);
+        receiver.save(&ctx);
+        // Without a new secret the second address can change or go.
+        receiver.edit(receiver.managed);
+        assert_eq!(receiver.second, format!("http://{other}/"));
+        assert!(!receiver.drafted());
+        receiver.second.clear();
+        assert!(receiver.drafted());
+        receiver.save(&ctx);
+        wait(&mut receiver, &ctx, |r| r.state.failure.is_some());
+        receiver.edit(receiver.managed);
+        receiver.second = first;
+        receiver.save(&ctx);
+        assert_eq!(
+            receiver.error,
+            Some("Enter two different addresses, or only one.")
         );
     }
 

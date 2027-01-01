@@ -58,9 +58,9 @@ pub(crate) struct Binding {
 }
 
 impl Binding {
-    fn target(&self) -> (&str, Option<(&str, &header::HeaderValue)>) {
+    fn target(&self) -> (&str, Option<(&str, &header::HeaderValue, usize)>) {
         let hub = self.hub.as_ref();
-        let hub = hub.map(|hub| (hub.stream.as_str(), &hub.authorization));
+        let hub = hub.map(|hub| (hub.stream.as_str(), &hub.authorization, hub.choice()));
         (&self.device, hub)
     }
 }
@@ -550,6 +550,29 @@ mod tests {
             hub: None,
             share: false,
         }
+    }
+
+    #[test]
+    #[cfg(desktop)]
+    fn the_monitor_follows_the_addresses_of_the_connection() {
+        let monitor = Monitor::default();
+        let one = Endpoint::new("http://192.168.1.23:17321", "generated-secret").unwrap();
+        let second = "http://100.64.0.1:17321";
+        let both = [one.clone(), one.clone()].map(|hub| hub.with_second(second).unwrap());
+        let bind = |hub: &Endpoint| {
+            monitor.bind(Some(Binding {
+                hub: Some(hub.clone()),
+                ..binding("own")
+            }));
+            let state = monitor.0.lock();
+            let bound = state.binding.as_ref().unwrap().hub.as_ref().unwrap();
+            (bound.choice() == hub.choice(), state.generation)
+        };
+        assert_eq!(bind(&one), (true, 1));
+        // A copy with one address would send the secret there without proof.
+        assert_eq!(bind(&both[0]), (true, 2));
+        assert_eq!(bind(&both[0].clone()), (true, 2));
+        assert_eq!(bind(&both[1]), (true, 3));
     }
 
     #[test]

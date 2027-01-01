@@ -1,23 +1,24 @@
 use super::appearance::Palette;
+use super::hub_networks::{self, Network, is_tailscale};
 use super::hub_receiver::{SPEND, lifetime_history_row, spend_row};
 use super::keyring_gate::Gate;
 use super::own_hub::Choices;
-use super::pair_phone::{self, PairPhone};
+use super::pair_phone::{self, PairPhone, Reach, State};
 use super::secret_clipboard;
-use super::system;
 use crate::desktop_locale::{self, Language, fill, phrase};
+use crate::desktop_look::icons;
 use crate::desktop_look::rows::{self, menu, note, rule, switch_row};
-use crate::desktop_look::{Look, icons};
 use crate::hub::{self, Hub, HubSettings};
 use crate::hub_client::Endpoint;
 use crate::profile_json;
 use crate::secrets;
+use chrono::{DateTime, Utc};
 use eframe::egui::{self, Color32, RichText, Ui};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{mem, str};
@@ -27,6 +28,8 @@ const SETTINGS_VERSION: u8 = 1;
 const DEFAULT_PORT: u16 = 17324;
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
 const RETRY_START: Duration = Duration::from_secs(5);
+/// How often a Hub that is open on networks looks at them while the panel is closed.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// How long a list of addresses counts while the panel is open.
 const LIST_AGAIN: Duration = Duration::from_secs(10);
 const RETRY_MAX: Duration = Duration::from_secs(60);
@@ -54,6 +57,16 @@ struct SavedPairing {
     share_details: bool,
     #[serde(default)]
     share_projects: bool,
+    /// Whether the Hub is open on the home network and Tailscale together. `address` is then the
+    /// one at home, which is also what an earlier version of this app opens.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    networks: bool,
+    /// Stands for the router of the home network. Empty if the system didn't tell.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    router: String,
+    /// When a phone read this Hub last, in seconds since 1970. Zero if none did with this secret.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    phone: i64,
     /// Where a reverse proxy on this PC serves the Hub, or empty. The Hub itself then only
     /// listens on this PC, whatever `address` says.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -119,21 +132,33 @@ impl SavedPairing {
         Ok(Zeroizing::new(secret.to_owned()))
     }
 
+    /// The address that is always open. On networks the Hub opens theirs besides this one, so it
+    /// also runs while there is none.
+    fn bind(&self) -> SocketAddrV4 {
+        let this_pc = self.networks || !self.https.is_empty();
+        let ip = if this_pc {
+            Ipv4Addr::LOCALHOST
+        } else {
+            *self.address.ip()
+        };
+        SocketAddrV4::new(ip, self.address.port())
+    }
+
     /// Opens the address without serving it, so a Hub that is running can stay
     /// up until this succeeds.
     fn listen(&self, profile: &Path) -> io::Result<(TcpListener, HubSettings)> {
         // A damaged HTTPS address must not open the plain HTTP port to the network instead.
-        let https = https_address(&self.https)
+        https_address(&self.https)
             .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
-        let mut address = self.address;
-        if !https.is_empty() {
-            address.set_ip(Ipv4Addr::LOCALHOST);
-        }
-        let settings = HubSettings::new(&address.to_string(), self.secret()?.to_string())?
+        let settings = HubSettings::new(&self.bind().to_string(), self.secret()?.to_string())?
             .in_profile(profile)
             .with_session_titles(self.accept_titles);
         Ok((settings.listen()?, settings))
     }
+}
+
+fn is_zero(time: &i64) -> bool {
+    *time == 0
 }
 
 fn invalid_settings() -> io::Error {
@@ -177,19 +202,6 @@ fn new_secret() -> io::Result<Zeroizing<String>> {
     Ok(secret)
 }
 
-fn is_tailscale(address: Ipv4Addr) -> bool {
-    let [first, second, ..] = address.octets();
-    first == 100 && (64..128).contains(&second)
-}
-
-fn local_addresses() -> io::Result<Vec<Ipv4Addr>> {
-    let mut addresses = system::addresses()?;
-    addresses.retain(|address| !address.is_loopback() && hub::allowed_bind(*address));
-    addresses.sort_unstable_by_key(|address| (!is_tailscale(*address), *address));
-    addresses.dedup();
-    Ok(addresses)
-}
-
 fn address_label(address: Ipv4Addr, language: Language) -> String {
     if address.is_loopback() {
         return language.fill("{address} (this PC only)", &[("address", &address)]);
@@ -218,14 +230,22 @@ pub struct AndroidSync {
     /// The saved file exists, but its first read failed.
     unreadable: bool,
     address: Option<Ipv4Addr>,
+    /// Whether the home network and Tailscale are chosen in the panel.
+    networks: bool,
+    /// The network this computer is in now becomes the one at home with the next save.
+    here: bool,
     port: String,
     /// The HTTPS address in the panel.
     https: String,
-    /// Opens the HTTPS section once, after an address was saved in it.
-    show_https: bool,
-    addresses: Vec<Ipv4Addr>,
-    /// When the addresses were listed.
+    /// Opens the advanced settings once, after an HTTPS address was saved in them.
+    show_advanced: bool,
+    /// The networks this computer is in, and how it finds them.
+    found: Vec<Network>,
+    find: fn() -> Vec<Network>,
+    /// When they were listed.
     listed: Instant,
+    /// Why the Hub isn't open on a network that is there.
+    closed: Option<&'static str>,
     message: Option<(bool, &'static str)>,
     /// The port a message is about.
     tried_port: u16,
@@ -262,11 +282,15 @@ impl AndroidSync {
             saved: loaded.ok(),
             unreadable: message.is_some(),
             address: None,
+            networks: false,
+            here: false,
             port: String::new(),
             https: String::new(),
-            show_https: false,
-            addresses: Vec::new(),
+            show_advanced: false,
+            found: Vec::new(),
+            find: hub_networks::current,
             listed: Instant::now(),
+            closed: None,
             message: message.map(|message| (true, message)),
             tried_port: 0,
             retry: None,
@@ -285,12 +309,14 @@ impl AndroidSync {
     fn reset_draft(&mut self) {
         let saved = self.saved.as_ref().map(|saved| saved.address);
         self.address = saved.map(|address| *address.ip());
+        self.networks = self.saved.as_ref().is_some_and(|saved| saved.networks);
+        self.here = false;
         self.port = saved
             .map_or(DEFAULT_PORT, |address| address.port())
             .to_string();
         let https = self.saved.as_ref().map(|saved| saved.https.clone());
         self.https = https.unwrap_or_default();
-        self.show_https = !self.https.is_empty();
+        self.show_advanced = !self.https.is_empty();
     }
 
     /// Reads settings that failed to load at startup. Only a damaged file is
@@ -329,7 +355,9 @@ impl AndroidSync {
         match opened.and_then(|(listener, settings)| Hub::start_on(listener, settings)) {
             Ok(hub) => {
                 self.message = None;
-                Some(hub)
+                let mut hub = Some(hub);
+                self.follow_networks(&mut hub);
+                hub
             }
             Err(error) => {
                 let message = if error.kind() == io::ErrorKind::AddrNotAvailable {
@@ -346,6 +374,7 @@ impl AndroidSync {
 
     /// Returns true when a waiting pairing starts sharing.
     pub fn poll(&mut self, ctx: &egui::Context, hub: &mut Option<Hub>) -> bool {
+        self.remember_phone(hub.as_ref());
         if let Some(waiting) = self.waiting
             && self.gate.answered(ctx, waiting != Waiting::Resume)
         {
@@ -359,6 +388,12 @@ impl AndroidSync {
             }
             self.waiting = None;
             return hub.is_some() != before;
+        }
+        if hub.is_some() && self.uses_networks() {
+            if self.listed.elapsed() >= LOOK_AGAIN {
+                self.follow_networks(hub);
+            }
+            ctx.request_repaint_after(LOOK_AGAIN.saturating_sub(self.listed.elapsed()));
         }
         let Some((due, wait)) = self.retry else {
             return false;
@@ -377,14 +412,99 @@ impl AndroidSync {
         hub.is_some()
     }
 
+    /// Saves when a phone read the Hub last, and nothing else about it.
+    fn remember_phone(&mut self, hub: Option<&Hub>) {
+        let (Some(phone), Some(saved)) = (hub.and_then(Hub::phone), &mut self.saved) else {
+            return;
+        };
+        let at = phone.at.timestamp();
+        // While it is connected, now and then is enough.
+        let wait = if phone.connected && saved.phone != 0 {
+            10 * 60
+        } else {
+            1
+        };
+        if at - saved.phone >= wait {
+            saved.phone = at;
+            let _ = saved.save(&self.path);
+        }
+    }
+
+    /// The phone that has this Hub.
+    fn phone(&self, hub: &Hub) -> Option<hub::Phone> {
+        hub.phone().or_else(|| {
+            let at = self.saved.as_ref()?.phone;
+            Some(hub::Phone {
+                connected: false,
+                count: 0,
+                at: DateTime::from_timestamp(at, 0).filter(|_| at != 0)?,
+                called: None,
+                joined: 0,
+            })
+        })
+    }
+
     fn profile(&self) -> &Path {
         self.path.parent().unwrap_or_else(|| Path::new("."))
     }
 
     pub fn refresh_addresses(&mut self) {
         self.listed = Instant::now();
-        self.addresses = local_addresses().unwrap_or_default();
-        self.addresses.push(Ipv4Addr::LOCALHOST);
+        self.found = (self.find)();
+    }
+
+    /// Whether the Hub that is saved is open on the home network and Tailscale.
+    fn uses_networks(&self) -> bool {
+        let saved = self.saved.as_ref();
+        saved.is_some_and(|saved| saved.networks && saved.https.is_empty())
+    }
+
+    /// Lists the networks for the page. The Hub follows what the page shows.
+    fn look_again(&mut self, hub: &mut Option<Hub>) {
+        self.refresh_addresses();
+        self.follow_networks(hub);
+    }
+
+    /// Opens the Hub on the chosen networks that are there now, and closes it on all others.
+    fn follow_networks(&mut self, hub: &mut Option<Hub>) {
+        let Some(hub) = hub else {
+            return;
+        };
+        self.closed = None;
+        let mut wanted = Vec::new();
+        if self.uses_networks()
+            && let Some(saved) = &mut self.saved
+        {
+            self.listed = Instant::now();
+            self.found = (self.find)();
+            let port = saved.address.port();
+            let at = |ip: Ipv4Addr| SocketAddr::from((ip, port));
+            let open = |ip| hub.more_addresses().contains(&at(ip));
+            let home = hub_networks::home(&self.found, *saved.address.ip(), &saved.router, open);
+            if let Some(home) = home.filter(|home| home != saved.address.ip()) {
+                if self.address == Some(*saved.address.ip()) {
+                    self.address = Some(home);
+                }
+                saved.address.set_ip(home);
+                // The Hub finds the address again after a restart if this can't be saved.
+                let _ = saved.save(&self.path);
+            }
+            let tailscale = hub_networks::tailscale(&self.found);
+            wanted.extend(home.into_iter().chain(tailscale).map(at));
+        }
+        for address in hub.more_addresses().to_vec() {
+            if !wanted.contains(&address) {
+                hub.close_address(address);
+            }
+        }
+        for address in wanted {
+            if !hub.more_addresses().contains(&address)
+                && let Err(error) = hub.open_address(address)
+            {
+                self.closed = Some(start_error(&error));
+                self.tried_port = address.port();
+            }
+        }
     }
 
     pub fn conceal(&mut self) {
@@ -398,7 +518,7 @@ impl AndroidSync {
         self.saved.as_ref().is_some_and(|saved| saved.enabled)
     }
 
-    /// Turns hosting on for this PC only. Any other address needs Save in the
+    /// Turns hosting on for this PC only. Any other address has to be chosen in the
     /// panel, even if an earlier session used it.
     pub fn host(&mut self, hub: &mut Option<Hub>) {
         if let Err(message) = self.recover() {
@@ -407,13 +527,65 @@ impl AndroidSync {
         }
         self.reset_draft();
         self.address = Some(Ipv4Addr::LOCALHOST);
+        self.networks = false;
+        self.save(hub);
+    }
+
+    /// Opens the Hub on the home network and Tailscale. `here` makes the network that this
+    /// computer is in now the one at home.
+    fn host_networks(&mut self, here: bool, hub: &mut Option<Hub>) {
+        self.refresh_addresses();
+        if here || !self.networks {
+            let last = self.address.filter(|_| !here);
+            let home = hub_networks::offered(&self.found, last).map(|network| network.address);
+            let tailscale = || hub_networks::tailscale(&self.found);
+            self.address = Some(home.or_else(tailscale).unwrap_or(Ipv4Addr::LOCALHOST));
+        }
+        self.networks = true;
+        self.here = here;
         self.save(hub);
     }
 
     pub fn benchmark_host(&mut self, port: u16, hub: &mut Option<Hub>) {
         self.address = Some(Ipv4Addr::LOCALHOST);
+        self.networks = false;
         self.port = port.to_string();
         self.save(hub);
+    }
+
+    /// Lets two loopback addresses stand for the networks of this computer.
+    pub fn benchmark_networks(&mut self) {
+        self.find = || {
+            let network = |last, tailscale| Network {
+                address: Ipv4Addr::new(127, 0, 0, last),
+                tailscale,
+                router: (!tailscale).then(|| "generated".to_owned()),
+            };
+            vec![network(3, true), network(2, false)]
+        };
+        self.refresh_addresses();
+    }
+
+    /// Opens the Hub on both networks, or shows a way to pair.
+    pub fn benchmark_pairing(&mut self, manual: Option<bool>, hub: &mut Option<Hub>) {
+        if let Some(manual) = manual {
+            self.pair.benchmark(manual);
+        } else {
+            self.host_networks(false, hub);
+        }
+    }
+
+    /// Reads the Hub as a phone does, until the app ends.
+    pub fn benchmark_phone(&self, hub: Option<&Hub>) {
+        let secret = self.saved.as_ref().and_then(|saved| saved.secret().ok());
+        let Some((hub, secret)) = hub.zip(secret) else {
+            return;
+        };
+        let at = *hub.more_addresses().first().unwrap_or(&hub.address);
+        std::thread::spawn(move || -> io::Result<u64> {
+            let mut stream = read_as_phone(at, &secret, "")?;
+            io::copy(&mut stream, &mut io::sink())
+        });
     }
 
     /// Hosts on the address and port in the panel.
@@ -459,6 +631,20 @@ impl AndroidSync {
                 .map_err(|_| "Windows could not protect the pairing secret.")?
         };
         self.tried_port = port;
+        // Another port or name keeps the network at home, also from somewhere else.
+        let kept = self
+            .saved
+            .as_ref()
+            .filter(|_| !self.here)
+            .filter(|saved| saved.networks && self.networks && *saved.address.ip() == address);
+        let router = if let Some(saved) = kept {
+            saved.router.clone()
+        } else {
+            let mut found = self.found.iter().filter(|_| self.networks);
+            let home = found.find(|network| network.address == address);
+            home.and_then(|network| network.router.clone())
+                .unwrap_or_default()
+        };
         let mut next = SavedPairing {
             version: SETTINGS_VERSION,
             enabled: true,
@@ -470,34 +656,54 @@ impl AndroidSync {
             share_sessions: false,
             share_details: false,
             share_projects: false,
+            networks: self.networks && https.is_empty(),
+            router,
+            phone: self.saved.as_ref().map_or(0, |saved| saved.phone),
             https,
         };
         next.choose(self.choices());
+        let bind = next.bind().into();
+        // Phones that are connected would stay, so a Hub that leaves the networks starts anew.
+        let leaves = |hub: &Hub| !next.networks && !hub.more_addresses().is_empty();
         // Only what devices are told changes, so the running Hub keeps its socket.
-        if hub
-            .as_ref()
-            .is_some_and(|hub| hub.address == next.address.into())
-        {
+        if (hub.as_ref()).is_some_and(|hub| hub.address == bind && !leaves(hub)) {
             next.save(&self.path)
                 .map_err(|_| "Could not save the Hub settings. Try again.")?;
             self.saved = Some(next);
             self.message = None;
             self.reset_draft();
+            self.follow_networks(hub);
             return Ok(());
+        }
+        let running = hub.is_some();
+        // The Hub itself can have the address already.
+        if hub
+            .as_ref()
+            .is_some_and(|hub| hub.address == bind || hub.more_addresses().contains(&bind))
+        {
+            *hub = None;
         }
         // The same port on another address is a separate socket, so both can be
         // open at once.
         let opened = next.listen(self.profile());
-        if hub.is_some()
-            && let Err(error) = &opened
-        {
-            return Err(start_error(error));
+        if running && let Err(error) = &opened {
+            let message = start_error(error);
+            if hub.is_none() {
+                *hub = self.resume(RETRY_START);
+            }
+            return Err(message);
         }
-        next.save(&self.path)
-            .map_err(|_| "Could not save the Hub settings. Try again.")?;
-        let previous = self.saved.replace(next).filter(|_| hub.is_some());
+        if next.save(&self.path).is_err() {
+            drop(opened);
+            if running && hub.is_none() {
+                *hub = self.resume(RETRY_START);
+            }
+            return Err("Could not save the Hub settings. Try again.");
+        }
+        let previous = self.saved.replace(next).filter(|_| running);
         // Both Hubs use the same title and settings files, so only one serves.
         *hub = None;
+        self.closed = None;
         *hub = self.serve(opened, RETRY_START);
         if hub.is_none()
             && let Some(previous) = previous
@@ -553,6 +759,7 @@ impl AndroidSync {
         let protected = secrets::protect(secret.as_bytes(), None)
             .map_err(|_| "Windows could not protect the pairing secret.")?;
         let previous = mem::replace(&mut saved.protected_secret, protected);
+        saved.phone = 0;
         if saved.save(&self.path).is_err() {
             saved.protected_secret = previous;
             return Err("Could not save the new secret. The existing pairing is still valid.");
@@ -561,6 +768,7 @@ impl AndroidSync {
             hub.replace_secret(&secret);
         }
         self.conceal();
+        self.pair.pair_another(None);
         Ok(())
     }
 
@@ -666,7 +874,8 @@ impl AndroidSync {
 
     fn changed(&self) -> bool {
         self.saved.as_ref().is_none_or(|saved| {
-            self.address != Some(*saved.address.ip())
+            self.networks != saved.networks
+                || !self.networks && self.address != Some(*saved.address.ip())
                 || self.port.trim() != saved.address.port().to_string()
                 || self.https.trim() != saved.https
         })
@@ -687,10 +896,15 @@ impl AndroidSync {
             None if failed => ui.visuals().error_fg_color,
             None => palette.secondary,
         };
-        let listening = if self.shared_https().is_empty() {
-            "Listening on port {port}"
-        } else {
+        let this_pc = hub
+            .as_ref()
+            .is_some_and(|hub| hub.address.ip() == Ipv4Addr::LOCALHOST);
+        let listening = if !self.shared_https().is_empty() {
             "Hub listening locally on port {port}"
+        } else if this_pc && !self.uses_networks() {
+            "Only this PC can connect"
+        } else {
+            "Listening on port {port}"
         };
         rows::node(ui, icons::HOST, Some(color), |ui| {
             match hub.as_ref() {
@@ -710,82 +924,288 @@ impl AndroidSync {
             );
         });
         rule(ui);
-        let language = desktop_locale::language(ui);
-        let label = |address| address_label(address, language);
-        // Behind a proxy the Hub only listens on this PC, so there is nothing to choose.
-        let direct = self.https.trim().is_empty();
-        if direct {
-            // A network that joined since then is there without asking for it.
-            if self.listed.elapsed() > LIST_AGAIN {
-                self.refresh_addresses();
-            }
-            let addresses = self.addresses.iter().copied().map(label);
-            let selected = self.address.map(label).unwrap_or_default();
-            if let Some(index) = menu(ui, "Address", &selected, addresses) {
-                self.address = self.addresses.get(index).copied();
-                self.save(hub);
-                started = hub.is_some();
-            }
-        }
-        if let Some(hub) = hub.as_ref() {
-            let chosen = address_ui(ui, hub, self.shared_https());
-            if let (Some(address), Some(saved)) = (chosen, &self.saved) {
-                match saved.secret() {
-                    Ok(secret) => {
-                        let ip = hub.address.ip();
-                        let lan = matches!(ip, std::net::IpAddr::V4(ip) if !ip.is_loopback() && !is_tailscale(ip));
-                        self.pair.open(address, &secret, lan);
-                    }
-                    Err(_) => self.message = Some((true, UNREADABLE_SECRET)),
-                }
-            }
-        }
-        let address = hub.as_ref();
-        let address = address.and_then(|hub| phone_address(hub, self.shared_https()));
-        self.pair.keep(address.as_deref());
-        self.pair.ui(ui);
-        self.secret_ui(ui, hub.as_ref());
-        rows::row(ui, "Port", None, 84.0, |ui, title| {
-            let port = rows::text_edit(&mut self.port)
-                .desired_width(68.0)
-                .align(egui::Align2::RIGHT_CENTER)
-                .char_limit(5);
-            ui.add(port).labelled_by(title);
-        });
-        self.https_ui(ui);
-        if direct {
-            note(
-                ui,
-                "Other devices connect using the URL above with the shared secret. Windows may prompt to allow incoming connections the first time. For cross-network use, run Tailscale or ZeroTier on both sides - the virtual IP works the same.",
-            );
-        }
+        started |= self.phone_ui(ui, hub);
+        started |= self.advanced_ui(ui, hub);
         ui.add_space(3.0);
         if hub.is_none() || self.changed() {
             rows::actions(ui, |ui| {
                 if ui.button(phrase(ui, "Save")).clicked() {
                     self.save(hub);
-                    started = hub.is_some();
+                    started |= hub.is_some();
                 }
             });
         }
         started
     }
 
-    fn https_ui(&mut self, ui: &mut Ui) {
-        let state = if self.shared_https().is_empty() {
-            "Optional"
-        } else {
-            "Enabled"
+    /// Where the Hub can be reached, and how a phone gets there.
+    fn phone_ui(&mut self, ui: &mut Ui, hub: &mut Option<Hub>) -> bool {
+        // A network that joined since then is there without asking for it.
+        if self.listed.elapsed() > LIST_AGAIN {
+            self.look_again(hub);
+        }
+        let Some(running) = hub.as_ref() else {
+            self.pair.close();
+            return false;
         };
-        let open = mem::take(&mut self.show_https).then_some(true);
-        rows::fold_row(ui, "HTTPS reverse proxy", state, open, |ui| {
+        let before = running.address;
+        let https = self.shared_https().to_owned();
+        let reach = self.reach(running);
+        // A phone can come or go at any time.
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        let phone = self.phone(running).filter(|_| reach.is_some());
+        let joined = phone.as_ref().map(|phone| phone.joined);
+        if let Some(phone) = phone.filter(|phone| !self.pair.another(phone.joined)) {
+            self.pair.close();
+            // Several phones can be in different networks.
+            let called = phone.called.filter(|_| phone.count < 2);
+            let network = called.and_then(|called| match called {
+                IpAddr::V4(ip) if self.in_tailscale(ip) => Some("Tailscale"),
+                IpAddr::V4(ip) if ip != Ipv4Addr::LOCALHOST => Some("Home network"),
+                _ => None,
+            });
+            let age = desktop_locale::language(ui).age(phone.at, Utc::now());
+            let last = (!phone.connected).then_some(age.as_str());
+            if pair_phone::phone_ui(ui, phone.count, network, last) {
+                self.pair.pair_another(joined);
+            }
+        } else if let Some(reach) = &reach {
+            if self.pair.tabs_ui(ui) {
+                self.look_again(hub);
+            }
+            // Both ways take the same room, so nothing moves when they change.
+            if self.pair.needs_height(ui, reach) {
+                let room = ui.available_rect_before_wrap();
+                let hidden = egui::UiBuilder::new().max_rect(room).invisible();
+                let mut hidden = ui.new_child(hidden);
+                self.manual_ui(&mut hidden, reach, None, 0.0);
+                self.pair.set_height(hidden.min_rect().height());
+            }
+            let height = self.pair.height(ui, reach);
+            let top = ui.next_widget_position().y;
+            if self.pair.is_manual() {
+                // The fields spread over the block.
+                let fields = if reach.home.is_some() { 3.0 } else { 2.0 };
+                let gap = (self.pair.spare(height) / fields).min(18.0);
+                self.manual_ui(ui, reach, hub.as_ref(), gap);
+            } else {
+                let secret = || self.saved.as_ref()?.secret().ok();
+                self.pair.code_ui(ui, reach, height, secret);
+            }
+            let used = ui.min_rect().bottom() - top;
+            if used < height {
+                ui.add_space(height - used);
+            }
+            let block = egui::Rect::from_min_max(
+                egui::pos2(ui.min_rect().left(), top),
+                ui.min_rect().right_bottom(),
+            );
+            self.pair.swipe(ui, block);
+            if joined.is_some() && ui.add(rows::link(icons::PHONE, "Back")).clicked() {
+                self.pair.pair_another(None);
+            }
+        } else if https.is_empty() {
+            self.pair.close();
+            ui.label(rows::heading(ui, phrase(ui, "Pair phone")));
+            let allow = pair_phone::closed_ui(ui, self.uses_networks());
+            if allow {
+                self.host_networks(false, hub);
+            }
+        } else {
+            // A phone can't use the name, but another computer can.
+            self.pair.close();
+            address_row(ui, &https);
+            self.secret_ui(ui, hub.as_ref());
+        }
+        if https.is_empty() {
+            rule(ui);
+            self.networks_ui(ui, hub);
+        }
+        hub.as_ref().is_some_and(|hub| hub.address != before)
+    }
+
+    /// The addresses a phone can use, if there are any.
+    fn reach(&self, hub: &Hub) -> Option<Reach> {
+        let https = self.shared_https();
+        if !https.is_empty() {
+            return pair_phone::is_public(https).then(|| Reach::new(https.to_owned()));
+        }
+        let (mut home, mut tailscale) = (None, None);
+        let own = [hub.address];
+        let open = if self.uses_networks() {
+            hub.more_addresses()
+        } else {
+            &own
+        };
+        for address in open {
+            let SocketAddr::V4(at) = address else {
+                continue;
+            };
+            let url = Some(format!("http://{address}"));
+            if self.in_tailscale(*at.ip()) {
+                tailscale = url;
+            } else if *at.ip() != Ipv4Addr::LOCALHOST {
+                home = url;
+            }
+        }
+        let (main, home, lan) = match (tailscale, home) {
+            (Some(main), home) => (main, home, false),
+            (None, Some(main)) => (main, None, true),
+            (None, None) => return None,
+        };
+        Some(Reach { main, home, lan })
+    }
+
+    fn in_tailscale(&self, address: Ipv4Addr) -> bool {
+        let known = self.found.iter().find(|found| found.address == address);
+        known.map_or_else(|| is_tailscale(address), |found| found.tailscale)
+    }
+
+    /// What a phone needs, to type it in.
+    fn manual_ui(&mut self, ui: &mut Ui, reach: &Reach, hub: Option<&Hub>, gap: f32) {
+        // The names of the fields in the Android app.
+        let main = if reach.lan {
+            "Home Wi-Fi address"
+        } else if pair_phone::is_public(&reach.main) {
+            "Hub address"
+        } else {
+            "Tailscale address"
+        };
+        note(ui, main);
+        address_row(ui, &reach.main);
+        ui.add_space(gap);
+        if let Some(home) = &reach.home {
+            note(ui, "Home Wi-Fi address");
+            address_row(ui, home);
+            ui.add_space(gap);
+        }
+        self.secret_ui(ui, hub);
+        ui.add_space(gap);
+        note(ui, "Type these into Token Monitor on your phone.");
+        if reach.lan {
+            note(ui, pair_phone::LAN);
+        }
+    }
+
+    /// The home network and Tailscale, and whether the Hub is open there.
+    fn networks_ui(&mut self, ui: &mut Ui, hub: &mut Option<Hub>) {
+        let Some(running) = hub.as_ref() else {
+            return;
+        };
+        let networks = self.uses_networks();
+        let open: Vec<Ipv4Addr> = running
+            .more_addresses()
+            .iter()
+            .chain((!networks).then_some(&running.address))
+            .filter_map(|address| match address.ip() {
+                std::net::IpAddr::V4(ip) if ip != Ipv4Addr::LOCALHOST => Some(ip),
+                _ => None,
+            })
+            .collect();
+        let shown = |tailscale: bool| {
+            let there = |ip: &&Ipv4Addr| self.in_tailscale(**ip) == tailscale;
+            if let Some(address) = open.iter().find(there) {
+                return (Some(*address), State::Ready);
+            }
+            let found = if tailscale {
+                hub_networks::tailscale(&self.found)
+            } else {
+                let last = self.address.filter(|_| !networks);
+                hub_networks::offered(&self.found, last).map(|network| network.address)
+            };
+            (
+                found,
+                if found.is_some() {
+                    State::Off
+                } else {
+                    State::Missing
+                },
+            )
+        };
+        let (home, home_state) = shown(false);
+        let (tailscale, tailscale_state) = shown(true);
+        // On networks the one at home is only closed when this computer is in another one.
+        let elsewhere = networks && home_state == State::Off && self.closed.is_none();
+        pair_phone::network_ui(ui, icons::HOME, "Home network", home, home_state);
+        let here = elsewhere && pair_phone::use_link(ui, "Use this network");
+        pair_phone::network_ui(ui, icons::GLOBE, "Tailscale", tailscale, tailscale_state);
+        if let Some(message) = self.closed {
+            note(ui, fill(ui, message, &[("port", &self.tried_port)]));
+        }
+        let one = !networks && !open.is_empty() && home.is_some() && tailscale.is_some();
+        let both = one && pair_phone::use_link(ui, "Use home network and Tailscale");
+        if here || both {
+            self.host_networks(here, hub);
+        }
+    }
+
+    /// The address, the port and a proxy, which most people never need.
+    fn advanced_ui(&mut self, ui: &mut Ui, hub: &mut Option<Hub>) -> bool {
+        const BOTH: &str = "Home network and Tailscale";
+        let failed = hub.is_none() && matches!(self.message, Some((true, _)));
+        let open = (mem::take(&mut self.show_advanced) || failed).then_some(true);
+        let mut started = false;
+        let detail = if self.shared_https().is_empty() {
+            ""
+        } else {
+            "HTTPS"
+        };
+        rows::fold_row(ui, "Advanced", detail, open, |ui| {
+            // Behind a proxy the Hub only listens on this PC, so there is nothing to choose.
+            if self.https.trim().is_empty() {
+                let language = desktop_locale::language(ui);
+                let mut addresses: Vec<_> = self.found.iter().map(|found| found.address).collect();
+                addresses.push(Ipv4Addr::LOCALHOST);
+                let label = |address: Ipv4Addr| address_label(address, language);
+                let selected = if self.networks {
+                    phrase(ui, BOTH).to_owned()
+                } else {
+                    self.address.map(label).unwrap_or_default()
+                };
+                let names = addresses.iter().copied().map(label);
+                let names = std::iter::once(phrase(ui, BOTH).to_owned()).chain(names);
+                match menu(ui, "Address", &selected, names) {
+                    Some(0) => {
+                        self.host_networks(false, hub);
+                        started = hub.is_some();
+                    }
+                    Some(index) => {
+                        self.networks = false;
+                        self.address = addresses.get(index - 1).copied();
+                        self.save(hub);
+                        started = hub.is_some();
+                    }
+                    None => {}
+                }
+                // Apps on this PC need these two. For a phone they are above.
+                if let Some(running) = hub.as_ref()
+                    && self.reach(running).is_none()
+                {
+                    address_row(ui, &format!("http://{}", running.address));
+                    self.secret_ui(ui, hub.as_ref());
+                }
+            }
+            rows::row(ui, "Port", None, 84.0, |ui, title| {
+                let port = rows::text_edit(&mut self.port)
+                    .desired_width(68.0)
+                    .align(egui::Align2::RIGHT_CENTER)
+                    .char_limit(5);
+                ui.add(port).labelled_by(title);
+            });
             let https = rows::text_edit(&mut self.https).char_limit(512);
-            rows::hint_field(ui, "HTTPS address", "https://hub.example.com", https);
+            rows::hint_field(ui, "HTTPS reverse proxy", "https://hub.example.com", https);
             note(
                 ui,
                 "Enter the HTTPS address of a reverse proxy on this computer. Forward it to the Hub’s local port. Leave this blank for direct LAN access.",
             );
+            if self.https.trim().is_empty() {
+                note(
+                    ui,
+                    "Windows may prompt to allow incoming connections the first time.",
+                );
+            }
         });
+        started
     }
 
     pub fn message_ui(&self, ui: &mut Ui) {
@@ -808,7 +1228,7 @@ impl AndroidSync {
         let Some(saved) = &self.saved else {
             return;
         };
-        note(ui, "Shared Secret");
+        note(ui, "Hub secret");
         ui.horizontal(|ui| {
             let secret = self.revealed_secret.as_ref();
             let secret = secret.map_or("••••••••", |secret| secret.as_str());
@@ -869,74 +1289,34 @@ impl AndroidSync {
 
 const UNREADABLE_SECRET: &str = "Windows could not read this secret. Regenerate it to pair again.";
 
-/// The address that a phone can use, if there is one.
-fn phone_address(hub: &Hub, https: &str) -> Option<String> {
-    if !https.is_empty() {
-        return pair_phone::is_public(https).then(|| https.to_owned());
-    }
-    (!hub.address.ip().is_loopback()).then(|| format!("http://{}", hub.address))
+/// Opens the stream of a Hub with the name of the Android app.
+fn read_as_phone(at: SocketAddr, secret: &str, label: &str) -> io::Result<std::net::TcpStream> {
+    let mut stream = std::net::TcpStream::connect(at)?;
+    write!(
+        stream,
+        "GET /api/stats/stream HTTP/1.1\r\nHost: {at}\r\nUser-Agent: Token-Monitor-Android/0\r\nx-token-monitor-phone: {label}\r\nAuthorization: Bearer {secret}\r\n\r\n"
+    )?;
+    Ok(stream)
 }
 
-/// Shows the addresses. Returns the one that a phone should be paired with.
-fn address_ui(ui: &mut Ui, hub: &Hub, https: &str) -> Option<String> {
-    let loopback = hub.address.ip().is_loopback();
-    if !https.is_empty() {
-        note(ui, "Other devices connect with:");
-    } else if loopback {
-        note(
-            ui,
-            "Only apps on this PC can connect. Choose a LAN or Tailscale address above for other devices.",
-        );
-    } else {
-        note(ui, "Other devices connect with:");
-    }
-    let look = Look::of(ui);
-    let phone = phone_address(hub, https);
-    let mut pair = None;
-    let mut row = |url: String| {
-        let frame = egui::Frame::new()
-            .fill(look.overlay(0.05))
-            .stroke(egui::Stroke::new(1.0, look.line(0.18)))
-            .corner_radius(7)
-            .inner_margin(egui::Margin::symmetric(7, 4));
-        frame.show(ui, |ui| {
-            ui.spacing_mut().interact_size.y = 22.0;
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let copy = rows::named_icon_button(ui, icons::COPY, "Copy");
-                    let copy = copy
-                        .on_hover_text(fill(ui, "Copy {url}", &[("url", &url)]))
-                        .clicked();
-                    if phone.as_ref() == Some(&url) {
-                        let label = fill(ui, "Pair phone at {url}", &[("url", &url)]);
-                        let code = rows::named_icon_button(ui, icons::QR_CODE, "Pair phone");
-                        if code.on_hover_text(label).clicked() {
-                            pair = Some(url.clone());
-                        }
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(&url).truncate());
-                    });
-                    if copy {
-                        ui.ctx().copy_text(url);
-                    }
-                });
-            });
-        });
-    };
-    if !https.is_empty() {
-        row(https.to_owned());
-        return pair;
-    }
-    row(format!("http://{}", hub.address));
-    pair
+/// An address with a button to copy it.
+fn address_row(ui: &mut Ui, url: &str) {
+    ui.horizontal(|ui| {
+        let button = 28.0 + ui.spacing().item_spacing.x;
+        rows::value(ui, url, (ui.available_width() - button).max(60.0));
+        let copy = rows::field_button(ui, icons::COPY, "Copy");
+        let label = fill(ui, "Copy {url}", &[("url", &url)]);
+        if copy.on_hover_text(label).clicked() {
+            ui.ctx().copy_text(url.to_owned());
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::system;
     use super::*;
     use std::fs;
-    use std::net::SocketAddr;
 
     struct Profile(PathBuf);
 
@@ -1025,7 +1405,8 @@ mod tests {
         let labels = drawn(|ui| {
             sync.ui(ui, &mut hub);
         });
-        assert!(labels.contains_key(&format!("Listening on port {port}")));
+        assert!(labels.contains_key("Only this PC can connect"));
+        assert!(labels["Allow my phone to connect"] && !labels.contains_key("QR code"));
         assert!(!labels.contains_key("Save"));
         assert!(!labels.contains_key(secret.as_str()));
         sync.turn_off(&mut hub);
@@ -1102,6 +1483,9 @@ mod tests {
             share_sessions: false,
             share_details: false,
             share_projects: false,
+            networks: false,
+            router: String::new(),
+            phone: 0,
             https: String::new(),
         }
     }
@@ -1200,7 +1584,15 @@ mod tests {
         };
         let lan = format!("http://{wider}:{port}");
         let labels = shown(&mut sync, &mut hub);
-        assert!(labels.contains_key(&lan) && labels.contains_key("Address"));
+        assert!(labels.contains_key(&format!("Listening on port {port}")));
+        assert!(labels["QR code"] && labels["Show code"] && !labels.contains_key(&lan));
+        let manual = |sync: &mut AndroidSync, hub: &mut Option<Hub>| {
+            rows::clicked(Some("Manual entry"), |ui| {
+                sync.ui(ui, hub);
+            });
+            shown(sync, hub)
+        };
+        assert!(manual(&mut sync, &mut hub).contains_key(&lan));
 
         // What can't be used is refused and leaves the running Hub as it is.
         sync.https = "https://hub.example.com/hunter2".to_owned();
@@ -1215,7 +1607,7 @@ mod tests {
         assert!(sync.message.is_none() && !sync.changed());
         let labels = shown(&mut sync, &mut hub);
         assert!(labels.contains_key("https://hub.example.com:443"));
-        assert!(labels.contains_key("Other devices connect with:"));
+        assert!(!labels.contains_key("Home network") && !labels.contains_key("Address"));
         assert!(
             !labels.keys().any(|label| label.contains("http://")),
             "{labels:?}"
@@ -1234,6 +1626,281 @@ mod tests {
         sync.save(&mut hub);
         assert_eq!(hub.as_ref().unwrap().address, this_pc.into());
         assert!(!fs::read_to_string(&path).unwrap().contains("example"));
+    }
+
+    thread_local! {
+        static NETWORKS: std::cell::RefCell<Vec<Network>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Other loopback addresses stand for the networks here too.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn the_page_shows_the_phone_that_has_the_hub() {
+        use crate::desktop_look::rows::{clicked, drawn};
+        use crate::usage::Snapshot;
+
+        let ctx = egui::Context::default();
+        let profile = profile();
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        sync.benchmark_networks();
+        sync.benchmark_host(free_port(), &mut hub);
+        sync.host_networks(false, &mut hub);
+        let publish = |hub: &Option<Hub>| {
+            let snapshot = Snapshot {
+                day: chrono::Local::now().date_naive(),
+                total: 0,
+                tools: std::collections::BTreeMap::new(),
+                sessions: Vec::new(),
+            };
+            let hub = hub.as_ref().unwrap();
+            hub.publish_and_wait(&snapshot, Utc::now(), false);
+        };
+        publish(&hub);
+        let secret = |sync: &AndroidSync| sync.saved.as_ref().unwrap().secret().unwrap();
+        let reads = |hub: &Option<Hub>, last, secret: &str| {
+            let port = hub.as_ref().unwrap().address.port();
+            let at = SocketAddr::from(([127, 0, 0, last], port));
+            let mut stream = read_as_phone(at, secret, "").unwrap();
+            let mut start = [0; 12];
+            stream.read_exact(&mut start).unwrap();
+            (stream, start)
+        };
+        let shown = |sync: &mut AndroidSync, hub: &mut Option<Hub>| {
+            drawn(|ui| {
+                sync.ui(ui, hub);
+            })
+        };
+        let click = |name: &str, sync: &mut AndroidSync, hub: &mut Option<Hub>| {
+            clicked(Some(name), |ui| {
+                sync.ui(ui, hub);
+            });
+        };
+
+        // Only the right secret makes a phone.
+        let (_, refused) = reads(&hub, 3, "wrong");
+        assert_eq!(&refused, b"HTTP/1.1 401");
+        assert!(shown(&mut sync, &mut hub)["QR code"]);
+        let (stream, accepted) = reads(&hub, 3, &secret(&sync));
+        assert_eq!(&accepted, b"HTTP/1.1 200");
+        let labels = shown(&mut sync, &mut hub);
+        assert!(labels["Phone connected"] && !labels.contains_key("QR code"));
+        let phone = hub.as_ref().unwrap().phone().unwrap();
+        assert_eq!(phone.called, Some(Ipv4Addr::new(127, 0, 0, 3).into()));
+        assert!(phone.connected && phone.joined == 1);
+
+        // One phone in two networks is still one, and another one counts.
+        drop(stream);
+        let at = |last| SocketAddr::from(([127, 0, 0, last], hub.as_ref().unwrap().address.port()));
+        let read = |last, label: char| {
+            let label = label.to_string().repeat(32);
+            let mut stream = read_as_phone(at(last), &secret(&sync), &label).unwrap();
+            stream.read_exact(&mut [0; 12]).unwrap();
+            stream
+        };
+        let count = || hub.as_ref().unwrap().phone().unwrap().count;
+        let mut streams = vec![read(2, 'a'), read(3, 'a')];
+        while count() != 1 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        streams.push(read(3, 'b'));
+        assert_eq!(count(), 2);
+        // Without a proper label it is some other phone.
+        streams.push(read(3, 'X'));
+        assert_eq!(count(), 3);
+        assert!(shown(&mut sync, &mut hub)["3 phones connected"]);
+        drop(streams);
+        while hub.as_ref().unwrap().phone().unwrap().connected {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (stream, _) = reads(&hub, 3, &secret(&sync));
+
+        click("Pair another phone", &mut sync, &mut hub);
+        assert!(shown(&mut sync, &mut hub)["QR code"]);
+        click("Back", &mut sync, &mut hub);
+        assert!(shown(&mut sync, &mut hub)["Phone connected"]);
+
+        // The time stays for the next start, and nothing about the phone itself.
+        assert!(!sync.poll(&ctx, &mut hub));
+        drop(stream);
+        while hub.as_ref().unwrap().phone().unwrap().connected {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(shown(&mut sync, &mut hub)["Phone last seen just now"]);
+        drop((sync, hub));
+        let (mut sync, mut hub) = AndroidSync::open(&profile.0);
+        sync.benchmark_networks();
+        sync.follow_networks(&mut hub);
+        assert!(shown(&mut sync, &mut hub)["Phone last seen just now"]);
+
+        // A new secret ends every pairing, also of a phone that is reading.
+        publish(&hub);
+        let (_stream, accepted) = reads(&hub, 2, &secret(&sync));
+        assert_eq!(&accepted, b"HTTP/1.1 200");
+        assert!(shown(&mut sync, &mut hub)["Phone connected"]);
+        sync.rotate(hub.as_ref()).unwrap();
+        assert!(hub.as_ref().unwrap().phone().is_none() && !sync.poll(&ctx, &mut hub));
+        assert!(shown(&mut sync, &mut hub)["QR code"]);
+        let saved = fs::read_to_string(profile.0.join("android-sync.json")).unwrap();
+        assert!(!saved.contains("\"phone\""));
+
+        // A phone that is reading doesn't stay when only this PC may.
+        let (mut stream, accepted) = reads(&hub, 3, &secret(&sync));
+        assert_eq!(&accepted, b"HTTP/1.1 200");
+        sync.host(&mut hub);
+        assert!(hub.as_ref().unwrap().more_addresses().is_empty());
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        // Windows can report the end as a reset.
+        let ended = stream.read_to_end(&mut Vec::new());
+        let waited = |error: &io::Error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            )
+        };
+        assert!(!ended.as_ref().is_err_and(waited), "{ended:?}");
+    }
+
+    /// Other loopback addresses stand for the networks. A Mac only has the first.
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn a_hub_on_networks_follows_the_one_at_home_and_keeps_out_of_others() {
+        use crate::desktop_look::rows::{clicked, drawn};
+
+        let network = |last, router: Option<&str>| Network {
+            address: Ipv4Addr::new(127, 0, 0, last),
+            tailscale: router.is_none(),
+            router: router.map(str::to_owned),
+        };
+        let tailscale = || network(3, None);
+        let join = |networks: Vec<Network>| NETWORKS.set(networks);
+        let open = |sync_path: &Path| {
+            let (mut sync, hub) = AndroidSync::open(sync_path);
+            drop(hub);
+            sync.find = || NETWORKS.with_borrow(Clone::clone);
+            let hub = sync.resume(RETRY_START);
+            (sync, hub)
+        };
+        let ctx = egui::Context::default();
+        let profile = profile();
+        let path = profile.0.join("android-sync.json");
+        let port = free_port();
+        let at = |last| SocketAddr::from(([127, 0, 0, last], port));
+        let answers = |last| std::net::TcpStream::connect(at(last)).is_ok();
+        let more = |hub: &Option<Hub>| {
+            let mut more = hub.as_ref().unwrap().more_addresses().to_vec();
+            more.sort_unstable();
+            more
+        };
+        let look = |sync: &mut AndroidSync, hub: &mut Option<Hub>| {
+            sync.listed = Instant::now().checked_sub(LOOK_AGAIN).unwrap();
+            assert!(!sync.poll(&ctx, hub));
+        };
+        let click = |name: &str, sync: &mut AndroidSync, hub: &mut Option<Hub>| {
+            clicked(Some(name), |ui| {
+                sync.ui(ui, hub);
+            });
+        };
+
+        join(vec![tailscale(), network(2, Some("home"))]);
+        let (mut sync, mut hub) = open(&profile.0);
+        sync.benchmark_host(port, &mut hub);
+        assert!(more(&hub).is_empty() && !answers(2) && !answers(3));
+        assert!(!fs::read_to_string(&path).unwrap().contains("networks"));
+        let secret = sync.saved.as_ref().unwrap().secret().unwrap();
+        click("Allow my phone to connect", &mut sync, &mut hub);
+        assert_eq!(more(&hub), [at(2), at(3)]);
+        assert_eq!(hub.as_ref().unwrap().address, at(1));
+        assert!(answers(1) && answers(2) && answers(3));
+        let reach = sync.reach(hub.as_ref().unwrap()).unwrap();
+        assert_eq!(reach.main, format!("http://{}", at(3)));
+        assert_eq!(reach.home, Some(format!("http://{}", at(2))));
+        let saved = SavedPairing::load(&path).unwrap();
+        assert!(saved.networks && saved.router == "home");
+        // What an earlier version opens.
+        assert_eq!(SocketAddr::from(saved.address), at(2));
+        assert_eq!(*saved.secret().unwrap(), *secret);
+
+        // The router gives this computer another address while the page is open. The page lists
+        // the networks more often than the Hub looks at them.
+        let draw = |sync: &mut AndroidSync, hub: &mut Option<Hub>| {
+            sync.listed = Instant::now()
+                .checked_sub(LIST_AGAIN + Duration::from_secs(1))
+                .unwrap();
+            drawn(|ui| {
+                sync.ui(ui, hub);
+            });
+            assert!(!sync.poll(&ctx, hub));
+        };
+        join(vec![tailscale(), network(4, Some("home"))]);
+        draw(&mut sync, &mut hub);
+        assert_eq!(more(&hub), [at(3), at(4)]);
+        assert!(answers(4) && !answers(2));
+        join(vec![tailscale(), network(2, Some("home"))]);
+        draw(&mut sync, &mut hub);
+        assert_eq!(more(&hub), [at(2), at(3)]);
+
+        // It does so without the page too.
+        join(vec![tailscale(), network(4, Some("home"))]);
+        look(&mut sync, &mut hub);
+        assert_eq!(more(&hub), [at(3), at(4)]);
+        assert!(answers(4) && !sync.changed());
+        let saved = || SavedPairing::load(&path).unwrap();
+        assert_eq!(SocketAddr::from(saved().address), at(4));
+
+        // The same address somewhere else stays closed until it is chosen, also after a restart.
+        join(vec![network(4, Some("café"))]);
+        look(&mut sync, &mut hub);
+        assert!(more(&hub).is_empty());
+        drop(hub);
+        let (mut sync, mut hub) = open(&profile.0);
+        assert!(hub.is_some() && more(&hub).is_empty() && !answers(4));
+        let labels = drawn(|ui| {
+            sync.ui(ui, &mut hub);
+        });
+        assert!(labels["Use this network"] && !labels.contains_key("QR code"));
+        // Another port doesn't choose it either.
+        sync.port = free_port().to_string();
+        sync.save(&mut hub);
+        assert!(more(&hub).is_empty() && saved().router == "home");
+        sync.port = port.to_string();
+        sync.save(&mut hub);
+        click("Use this network", &mut sync, &mut hub);
+        assert_eq!(more(&hub), [at(4)]);
+        assert_eq!(saved().router, "café");
+
+        // The Hub goes on without any network, and opens what comes back.
+        join(Vec::new());
+        look(&mut sync, &mut hub);
+        assert!(more(&hub).is_empty() && answers(1));
+        join(vec![tailscale(), network(2, Some("café"))]);
+        look(&mut sync, &mut hub);
+        assert_eq!(more(&hub), [at(2), at(3)]);
+
+        // One address of the two can also be the only one, and the other way around.
+        sync.networks = false;
+        sync.address = Some(Ipv4Addr::new(127, 0, 0, 2));
+        sync.save(&mut hub);
+        assert_eq!(hub.as_ref().unwrap().address, at(2));
+        assert!(more(&hub).is_empty() && !answers(3) && sync.message.is_none());
+        sync.host_networks(false, &mut hub);
+        assert_eq!(hub.as_ref().unwrap().address, at(1));
+        assert_eq!(more(&hub), [at(2), at(3)]);
+        sync.host(&mut hub);
+        assert!(more(&hub).is_empty() && !saved().networks);
+
+        // A port that is taken in one network leaves the other one.
+        while answers(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let taken = TcpListener::bind(at(2)).unwrap();
+        sync.host_networks(false, &mut hub);
+        assert_eq!(more(&hub), [at(3)]);
+        assert!(sync.closed.unwrap().contains("already in use"));
+        drop(taken);
+        look(&mut sync, &mut hub);
+        assert!(more(&hub) == [at(2), at(3)] && sync.closed.is_none());
     }
 
     #[test]
@@ -1352,7 +2019,7 @@ mod tests {
     #[test]
     fn saved_pairing_waits_for_its_address_until_it_changes_or_is_turned_off() {
         let profile = profile();
-        let taken = local_addresses().unwrap();
+        let taken = system::addresses().unwrap();
         let missing = (1..255)
             .map(|last| Ipv4Addr::new(100, 127, 254, last))
             .find(|address| !taken.contains(address))

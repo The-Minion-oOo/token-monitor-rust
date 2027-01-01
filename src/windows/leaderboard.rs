@@ -1231,12 +1231,14 @@ mod tests {
         size: egui::Vec2,
         mut show: impl FnMut(&mut Leaderboard, &mut Ui),
     ) -> Vec<String> {
+        // One clock for all pictures. An animation can't go on when time runs backwards.
+        static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
         let start = Instant::now();
         let mut still = 0;
         loop {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-                time: Some(start.elapsed().as_secs_f64()),
+                time: Some(START.elapsed().as_secs_f64()),
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| show(page, ui));

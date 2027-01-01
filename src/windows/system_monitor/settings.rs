@@ -24,7 +24,7 @@ pub(in crate::windows) struct Settings(Stored<Saved>);
 
 /// Stands for a Hub and the name of this device on it, without telling either.
 pub(in crate::windows) fn target(hub: &Endpoint, device: &str) -> String {
-    let text = serde_json::json!([hub.resource(&[]).as_str(), device]).to_string();
+    let text = serde_json::json!([hub.base().as_str(), device]).to_string();
     let hash = Sha256::digest(text);
     hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -114,6 +114,14 @@ mod tests {
         let first = target(&hub("https://hub.example"), "laptop");
         assert_eq!(first.len(), 64);
         assert_ne!(first, target(&hub("https://hub.example"), "tower"));
+        // The address in use doesn't change what was allowed.
+        let one = hub("http://192.168.1.23:17321");
+        let allowed = target(&one, "laptop");
+        let both = one.with_second("http://100.64.0.1:17321").unwrap();
+        for index in [None, Some(0), Some(1)] {
+            both.choose(index);
+            assert_eq!(target(&both, "laptop"), allowed);
+        }
         assert_ne!(first, target(&hub("https://other.example"), "laptop"));
         assert!(!settings.enabled() && !settings.shares(Some(&first)));
         settings.save(|saved| saved.enabled = true);
