@@ -4,6 +4,7 @@ use super::cards::{self, InUse, Kind, Line, Meter, Moment, breakdown};
 use super::rail_motion::{Unit, Value};
 use crate::desktop_locale::{Language, Text, language};
 use crate::desktop_look::rows::{choices, menu, note, switch_row};
+use crate::desktop_ui::Compact;
 use crate::hub::shared_settings::has_address;
 use crate::live_rate::RateUnit;
 use crate::session_activity::State;
@@ -429,6 +430,8 @@ pub(super) struct Cell {
     pub(super) provider: Option<Provider>,
     /// What remains of the quota on the rail.
     pub(super) left: Option<f64>,
+    /// What its colour warns about: the tightest window, unless one was chosen.
+    pub(super) tightest: Option<f64>,
     /// A session of this provider's tool is running.
     pub(super) running: bool,
     /// One of its sessions waits for an answer.
@@ -493,6 +496,9 @@ pub(super) struct Style {
     pub(super) hidden: Vec<u64>,
     /// The accounts that Codex on this computer can be switched to.
     pub(super) switches: Buttons,
+    pub(super) compact: Compact,
+    /// What the last refresh does.
+    pub(super) refresh: Option<&'static str>,
 }
 
 pub(super) fn cells(items: &[Item], facts: &Facts<'_>, style: &Style) -> Cells {
@@ -530,6 +536,7 @@ impl Item {
             working: None,
             provider: None,
             left: None,
+            tightest: None,
             running: false,
             waiting: false,
             stale: false,
@@ -703,7 +710,8 @@ impl Item {
                 cell.title = language.phrase("Refresh usage and limits").into();
                 cell.hint = language.phrase("Click to refresh");
                 cell.button = true;
-                cell.value = language.phrase("Refresh Now").into();
+                let told = style.refresh.unwrap_or("Refresh Now");
+                cell.value = language.phrase(told).into();
             }
             Self::Limits {
                 provider,
@@ -744,9 +752,16 @@ impl Item {
                         .unwrap_or(quota.until);
                     let wait = (until - now).to_std().unwrap_or_default();
                     expiry = Some(Instant::now() + wait);
+                    let automatic = window == Choice::Primary;
                     if let Some(window) = quota.headline(window) {
                         cell.value = window.value(language, style.show_used);
                         cell.left = window.left();
+                        let lefts = quota.account().filter_map(limit_readings::Window::left);
+                        cell.tightest = if automatic {
+                            lefts.chain(cell.left).min_by(f64::total_cmp)
+                        } else {
+                            cell.left
+                        };
                         cell.measures[0] = window.used.map(|used| {
                             Value(
                                 limit_settings::shown(used, style.show_used).0,
@@ -787,6 +802,15 @@ impl Item {
                             rows.push(read_at(quota));
                         }
                         rows.extend(windows);
+                        rows.extend(quota.windows.iter().take(most).filter_map(|window| {
+                            let text = limits_view::amount(
+                                language,
+                                style.compact,
+                                window,
+                                style.show_used,
+                            )?;
+                            Some(Line::caption(window.title(language, false), text))
+                        }));
                         let details = quota.accounts.first();
                         let credits = details.and_then(|account| account.credits.clone());
                         rows.extend(credits.map(|credits| Line {
@@ -1001,6 +1025,8 @@ pub(super) mod tests {
             mask_emails: false,
             hidden: Vec::new(),
             switches: Vec::new(),
+            compact: Compact::default(),
+            refresh: None,
             system: Arc::new(crate::windows::system_monitor::dock::tests::view()),
         }
     }

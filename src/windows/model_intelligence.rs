@@ -1342,6 +1342,9 @@ fn sync_line(ui: &mut Ui, page: &Page<'_>) {
         let (dot, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
         ui.painter().circle_filled(dot.center(), 3.0, color);
         text(ui, parts.join(" · "), 11.0, false, page.look.readable());
+        if status.online && !status.checking && ui.small_button(phrase(ui, "Refresh")).clicked() {
+            status.check.notify_one();
+        }
     });
 }
 
@@ -1384,6 +1387,7 @@ mod tests {
                     checking: false,
                     failed: false,
                     online: true,
+                    check: Arc::default(),
                 },
                 width,
                 answer: Answer::Checking,

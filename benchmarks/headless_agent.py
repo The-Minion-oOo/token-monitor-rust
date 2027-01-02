@@ -191,7 +191,7 @@ def check(root, agent, hub, scanner, hermes):
                 event(live)
                 stop(host, live)
         write_codex(home, at, 3, identity)
-        with service(hub, root / 'hub', secret, port) as (host, _, _, _):
+        with service(hub, root / 'hub', secret, port, expected_devices=1) as (host, _, _, _):
             assert wait_for(producer, lambda: check_tokens(3)) == device
             check_days(port, secret, at, 630 + (1650 if hermes else 0))
             other = argv.copy()
@@ -199,7 +199,7 @@ def check(root, agent, hub, scanner, hermes):
             second = subprocess.run([*other, '--once'], env=env, capture_output=True, timeout=30)
             assert second.returncode != 0 and b'already sends the usage' in second.stderr
             assert json.loads((state / 'identity.json').read_text())['id'] == device
-    with service(hub, root / 'hub', secret, port):
+    with service(hub, root / 'hub', secret, port, expected_devices=1):
         # Another state directory on this computer is still the same device.
         subprocess.run([*other, '--once'], env=env, check=True, timeout=30)
         assert check_tokens(3) == device

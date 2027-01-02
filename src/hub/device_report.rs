@@ -3,8 +3,7 @@
 
 use super::DeviceAccounting;
 use super::devices::{clean, cost, count, field};
-use crate::scanner_report::Counters;
-use crate::scanner_report::canonical_model_label;
+use crate::scanner_report::{Counters, Timing, canonical_model_label};
 use crate::usage::{ModelReport, ModelUsage, Tokens, Tool, Unsorted};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -117,7 +116,10 @@ impl DeviceReport {
             day,
             tools: self.tools,
             models: self.models,
-            timing: self.timing,
+            timing: self.timing.map(|all| Timing {
+                all,
+                models: self.model_timing,
+            }),
             unsorted: self.unsorted,
         }
     }
@@ -381,7 +383,7 @@ impl DeviceReport {
             tools: own.tools.clone(),
             models: own.models.clone(),
             unsorted: own.unsorted.clone(),
-            timing: own.timing,
+            timing: own.timing.as_ref().map(|timing| timing.all),
             model_timing: BTreeMap::new(),
             price: own.pricing_totals(),
             components,

@@ -258,6 +258,17 @@ pub(crate) fn process_start(pid: u32) -> Option<i64> {
     listing::start_ticks(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
+/// The same in milliseconds since 1970. The clock that Linux shows to programs has 100 ticks a
+/// second.
+#[cfg(target_os = "linux")]
+pub(crate) fn process_started_ms(pid: u32) -> Option<i64> {
+    let ticks = process_start(pid)?;
+    let system = fs::read_to_string("/proc/stat").unwrap_or_default();
+    let mut lines = system.lines();
+    let boot = lines.find_map(|line| line.strip_prefix("btime ")?.trim().parse::<i64>().ok());
+    Some(boot.unwrap_or_default() * 1000 + ticks * 10)
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn process_start(pid: u32) -> Option<i64> {
     let line = ps(&["-p", &pid.to_string(), "-o", "stat=,lstart="])?;

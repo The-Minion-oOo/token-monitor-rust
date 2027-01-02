@@ -1,10 +1,13 @@
 use super::{
-    MAX_DAILY_PAGES, MAX_PAGES, PAGE_BYTES, REQUEST_BYTES,
+    INLINE_BYTES, MAX_DAILY_PAGES, MAX_PAGES, PAGE_BYTES, REQUEST_BYTES, latest_within,
     schema::{Index, Key, Kind, Range, RangeEntry, Row, day_keys},
+    shared_session_id,
 };
 use crate::history::{SessionDay, SessionFacts};
 use crate::hub::projects::{Project, ProjectReport, shared_model};
-use crate::transcripts::SharedCodexTitles;
+use crate::scanner_report::{Counters, Tokens};
+use crate::session_activity::{Context, PromptCache, Setup, State};
+use crate::transcripts::SharedTitles;
 use crate::usage::{ByTool, Tool, empty_tool_counts};
 use axum::body::Bytes;
 use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat};
@@ -35,16 +38,128 @@ pub(crate) enum BuildError {
     TooLarge,
 }
 
-type TitlesByIdentity<'a> = BTreeMap<[u8; 32], &'a str>;
+type TitlesByIdentity<'a> = BTreeMap<(Tool, [u8; 32]), &'a str>;
 
 /// What the person chose to send with the usage of each session.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Choices<'a> {
-    pub titles: Option<&'a SharedCodexTitles>,
+    pub titles: Option<&'a SharedTitles>,
     /// Times, models, costs and the session that started another.
     pub details: bool,
     /// Names of projects, with the usage of each.
     pub projects: bool,
+}
+
+/// What a session says about its turn and its last request, as far as that is known.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct TurnState {
+    pub state: State,
+    pub finished: bool,
+    /// When its app said so. Without it, its log did.
+    pub seen_ms: Option<i64>,
+    pub context: Option<Context>,
+    pub setup: Setup,
+    pub cache: Option<PromptCache>,
+}
+
+pub(crate) type TurnStates = BTreeMap<(Tool, [u8; 32]), TurnState>;
+
+impl TurnState {
+    /// Whether it says that a turn runs, waits or is over.
+    pub(crate) fn has_turn(&self) -> bool {
+        self.finished || self.state != State::Idle || self.seen_ms.is_some()
+    }
+
+    fn add_to(&self, row: &mut Value, tool: Tool) {
+        if let Some(context) = self.context {
+            row["contextTokens"] = context.tokens.into();
+            row["contextWindow"] = context.window.into();
+        }
+        if let Some(model) = &self.setup.model {
+            row["latestModel"] = shared_model(model).into();
+        }
+        if let Some(effort) = &self.setup.effort {
+            row["reasoningEffort"] = effort.as_str().into();
+        }
+        if let Some(cache) = self.cache
+            && let Some(at) = DateTime::from_timestamp_millis(cache.used_ms)
+        {
+            let at = at.to_rfc3339_opts(SecondsFormat::Millis, true);
+            row["promptCache"] = json!({"observedAt": at, "ttlSeconds": cache.seconds});
+        }
+        if self.finished {
+            row["turnEnded"] = true.into();
+        } else if self.state != State::Idle {
+            row["turnEnded"] = false.into();
+        }
+        if tool == Tool::Codex && self.state == State::Waiting {
+            row["waitingForInput"] = true.into();
+        }
+        if let Some(at) = self.seen_ms.and_then(DateTime::from_timestamp_millis) {
+            let state = match self.state {
+                State::Idle => "idle",
+                State::Running => "running",
+                State::Waiting => "waiting",
+            };
+            let at = at.to_rfc3339_opts(SecondsFormat::Millis, true);
+            row["liveActivity"] = json!({"state": state, "observedAt": at});
+        }
+    }
+}
+
+/// Adds the sessions and the projects of today and this month to the totals of a device. Returns
+/// how many sessions are left out of each, or `None` where they aren't known.
+pub(crate) fn add_to_totals(
+    summary: &mut Value,
+    device: &str,
+    today: &SessionDay,
+    prior: &[SessionDay],
+    states: &TurnStates,
+    choices: Choices<'_>,
+) -> [Option<u64>; 2] {
+    let encoder = Encoder {
+        device,
+        titles: TitlesByIdentity::new(),
+        details: choices.details,
+        projects: choices.projects,
+    };
+    let date = today.totals.day;
+    let states = states.iter().filter(|_| choices.details);
+    let states: BTreeMap<_, _> = states
+        .map(|((tool, identity), state)| {
+            let id = encoder.session_id(*tool, identity);
+            (format!("{}:{id}", tool.id()), (*tool, state))
+        })
+        .collect();
+    let mut room = INLINE_BYTES;
+    [("today", date), ("month", date.with_day(1).unwrap_or(date))].map(|(period, start)| {
+        let days = prior.iter().filter(|day| day.totals.day >= start);
+        if !summary["periods"][period].is_object()
+            || days.clone().count() as i64 != (date - start).num_days()
+        {
+            return None;
+        }
+        let (_, rows, _) = encoder.encode(Key::Date(date), days.chain([today])).ok()?;
+        let mut sessions = Vec::new();
+        let mut projects = ProjectReport::default();
+        for Row(_, kind, key, mut row) in rows {
+            match kind {
+                Kind::Sessions => {
+                    if let Some((tool, state)) = states.get(&key) {
+                        state.add_to(&mut row, *tool);
+                    }
+                    sessions.push((key, row));
+                }
+                Kind::Projects => projects.add_rows([(key.as_str(), &row)]),
+            }
+        }
+        if choices.projects {
+            crate::hub_wire::add_recent_projects(summary, period, &projects, choices.details);
+        }
+        let (rows, omitted) = latest_within(sessions, &mut room);
+        summary["periods"][period]["sessions"] = rows.into();
+        Some(omitted)
+    })
 }
 
 struct Encoder<'a> {
@@ -252,21 +367,18 @@ impl RangeUpload {
 }
 
 fn titles_for_sessions<'a, 'day>(
-    names: &'a SharedCodexTitles,
+    names: &'a SharedTitles,
     days: impl Iterator<Item = &'day SessionDay>,
 ) -> TitlesByIdentity<'a> {
     let mut matched = BTreeMap::new();
-    for session in days
-        .flat_map(|day| &day.sessions)
-        .filter(|session| session.tool == Tool::Codex)
-    {
-        if let Some(key) = session.codex_title_key
+    for session in days.flat_map(|day| &day.sessions) {
+        if let Some(key) = session.title_key
             && let Some(name) = names.get(&key)
         {
             let record = matched
                 .entry(key)
-                .or_insert(Some((session.identity, name.as_str())));
-            if record.is_some_and(|(identity, _)| identity != session.identity) {
+                .or_insert(Some(((session.tool, session.identity), name.as_str())));
+            if record.is_some_and(|((_, identity), _)| identity != session.identity) {
                 *record = None;
             }
         }
@@ -283,6 +395,10 @@ struct SessionTotal<'a> {
     last: &'a SessionFacts,
     models: BTreeMap<String, u64>,
     project: Option<&'a str>,
+    /// Unless a day doesn't say which kinds its tokens are.
+    kinds: Option<Tokens>,
+    calls: Option<u64>,
+    timed: Counters,
 }
 
 impl<'a> SessionTotal<'a> {
@@ -295,6 +411,9 @@ impl<'a> SessionTotal<'a> {
             last: facts,
             models: BTreeMap::new(),
             project: None,
+            kinds: Some(Tokens::default()),
+            calls: None,
+            timed: Counters::default(),
         }
     }
 
@@ -311,6 +430,15 @@ impl<'a> SessionTotal<'a> {
         for (model, tokens) in &facts.models {
             add(self.models.entry(shared_model(model)).or_default(), *tokens)?;
         }
+        self.kinds = self.kinds.zip(facts.kinds).and_then(|(mut all, more)| {
+            all.add(more).ok()?;
+            Some(all)
+        });
+        self.calls = match (self.calls, facts.calls) {
+            (Some(calls), Some(more)) => calls.checked_add(more),
+            (calls, more) => calls.or(more),
+        };
+        self.timed.add(facts.timed);
         Ok(())
     }
 }
@@ -318,14 +446,7 @@ impl<'a> SessionTotal<'a> {
 impl Encoder<'_> {
     /// An ID that says nothing about the session, and stays the same for this device.
     fn session_id(&self, tool: Tool, identity: &[u8; 32]) -> String {
-        let mut digest = Sha256::new();
-        digest.update(b"token-monitor-rust/shared-session\0");
-        digest.update(self.device.as_bytes());
-        digest.update(b"\0");
-        digest.update(tool.id().as_bytes());
-        digest.update(b"\0");
-        digest.update(identity);
-        format!("{:x}", digest.finalize())
+        shared_session_id(self.device, tool, identity)
     }
 
     fn add_details(&self, row: &mut Value, tool: Tool, session: &SessionTotal<'_>) {
@@ -339,6 +460,29 @@ impl Encoder<'_> {
             if let Some(at) = ms.and_then(DateTime::from_timestamp_millis) {
                 row[field] = at.to_rfc3339_opts(SecondsFormat::Millis, true).into();
             }
+        }
+        if let Some(calls) = session.calls {
+            row["messageCount"] = calls.into();
+        }
+        if let Some(kinds) = session
+            .kinds
+            .filter(|kinds| kinds.total() == session.tokens)
+        {
+            row["inputTokens"] = kinds.input.into();
+            row["outputTokens"] = (kinds.output + kinds.reasoning).into();
+            row["cacheReadTokens"] = kinds.cache_read.into();
+            row["cacheWriteTokens"] = kinds.cache_write.into();
+            row["reasoningTokens"] = kinds.reasoning.into();
+        }
+        let timed = [
+            session.timed.timed_output_tokens,
+            session.timed.total_duration_ms,
+        ];
+        if let [Ok(tokens @ 1..=MAX_SAFE_COUNT), Ok(ms @ 1..=MAX_SAFE_COUNT)] =
+            timed.map(u64::try_from)
+        {
+            row["timedOutputTokens"] = tokens.into();
+            row["timedDurationMs"] = ms.into();
         }
         if let Some(parent) = &session.last.parent {
             row["parentClient"] = tool.id().into();
@@ -392,14 +536,13 @@ impl Encoder<'_> {
             if self.details {
                 self.add_details(&mut row, tool, &session);
             }
-            if tool == Tool::Codex
-                && let Some(&title) = self.titles.get(&source_id)
-            {
+            if let Some(&title) = self.titles.get(&(tool, source_id)) {
                 row["title"] = title.into();
             }
             if self.projects
                 && let Some(mut project) = session.project.and_then(Project::of)
             {
+                row["projectId"] = project.key().into();
                 row["projectLabel"] = project.label.as_str().into();
                 project.tokens = session.tokens;
                 project.unpriced_tokens = session.tokens;
@@ -512,7 +655,7 @@ mod tests {
                 .then_some(SessionCount {
                     tool: Tool::Claude,
                     identity: [7; 32],
-                    codex_title_key: None,
+                    title_key: None,
                     tokens,
                     facts: SessionFacts {
                         unpriced: tokens,

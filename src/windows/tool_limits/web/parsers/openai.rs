@@ -1,6 +1,7 @@
 //! What is left of the credits for the OpenAI API, from the billing page of its website.
 
 use super::{Amount, Error, Reading, meter, money, number, seconds, shown};
+use crate::windows::limit_readings::End;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -29,6 +30,7 @@ pub(in super::super) fn openai_credits(body: &Value, now: DateTime<Utc>) -> Resu
     let mut whole = !paid.is_null() && amount(paid)? == 0.0;
     let (mut total, mut usable) = (0.0, 0.0);
     let mut ends = BTreeMap::new();
+    let mut next = None;
     for grant in grants.ok_or(Error::Invalid)? {
         let granted = amount(&grant["grant_amount"])?;
         let rest = granted - amount(&grant["used_amount"])?;
@@ -44,6 +46,7 @@ pub(in super::super) fn openai_credits(body: &Value, now: DateTime<Utc>) -> Resu
         total += granted;
         usable += rest;
         if let Some(end) = end {
+            next = next.into_iter().chain([end]).min();
             *ends.entry(end.date_naive()).or_insert(0.0) += rest;
         }
     }
@@ -72,7 +75,8 @@ pub(in super::super) fn openai_credits(body: &Value, now: DateTime<Utc>) -> Resu
     };
     let ends = ends.iter().take(most);
     details.extend(ends.map(|(end, rest)| format!("{} expires {end}", written(*rest))));
-    let mut row = meter("API credits", amount, None);
+    let mut row = meter("API credits", amount, next);
+    row.end = End::Expiry;
     row.detail = (!details.is_empty()).then(|| details.join(" · "));
     Ok(row)
 }

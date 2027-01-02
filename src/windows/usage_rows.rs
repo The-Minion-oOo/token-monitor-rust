@@ -456,20 +456,30 @@ fn outline(ui: &mut Ui, reason: Option<&str>, animated: bool) {
 }
 
 /// The switch for what an open tool shows. Returns the option that was pressed.
-pub(super) fn switch(ui: &mut Ui, models: bool) -> Option<bool> {
+pub(super) fn switch(
+    ui: &mut Ui,
+    names: [&'static str; 2],
+    second: bool,
+    room: f32,
+) -> Option<bool> {
     let look = Look::of(ui);
     let size = TextStyle::Body.resolve(ui.style()).size / 1.1;
-    let names = [phrase(ui, "Tokens"), desktop_locale::text(ui, Text::Models)].map(|name| {
-        let text = egui::WidgetText::from(RichText::new(name).size(size));
-        let extend = Some(egui::TextWrapMode::Extend);
-        (
-            name,
-            text.into_galley(ui, extend, f32::INFINITY, TextStyle::Body),
-        )
-    });
-    let widths = names
+    let fit = |width: f32| {
+        names.map(|name| {
+            let text = egui::WidgetText::from(RichText::new(name).size(size));
+            let wrap = Some(egui::TextWrapMode::Truncate);
+            (name, text.into_galley(ui, wrap, width, TextStyle::Body))
+        })
+    };
+    let mut names = fit(f32::INFINITY);
+    let mut widths = names
         .each_ref()
         .map(|(_, text)| (text.size().x + 16.0).ceil().max(52.0));
+    if widths[0] + widths[1] > room {
+        let half = (room / 2.0).floor().max(16.0);
+        names = fit(half - 12.0);
+        widths = [half; 2];
+    }
     let size = vec2(widths[0] + widths[1], 30.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let middle = rect.left() + widths[0];
@@ -483,9 +493,9 @@ pub(super) fn switch(ui: &mut Ui, models: bool) -> Option<bool> {
         let id = ui.scope_id().with(("tool-detail", option));
         let response: Response = ui.interact(area, id, Sense::click());
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), models == option, name)
+            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), second == option, name)
         });
-        let selected = models == option;
+        let selected = second == option;
         let painter = ui.painter();
         let corners = egui::CornerRadius {
             nw: if option { 0 } else { 6 },
@@ -525,6 +535,28 @@ pub(super) fn switch(ui: &mut Ui, models: bool) -> Option<bool> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn the_switch_of_a_view_stays_one_line_high_and_inside_its_room() {
+        let ctx = egui::Context::default();
+        for (room, width) in [
+            (f32::INFINITY, None),
+            (110.0, Some(110.0)),
+            (84.0, Some(84.0)),
+        ] {
+            let mut rect = egui::Rect::NOTHING;
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                let place = ui.scope(|ui| switch(ui, ["Herramientas", "Modelos"], false, room));
+                rect = place.response.rect;
+            });
+            output.textures_delta.clear();
+            assert_eq!(rect.height(), 30.0);
+            match width {
+                Some(width) => assert_eq!(rect.width(), width),
+                None => assert!(rect.width() > 110.0),
+            }
+        }
+    }
     use crate::usage::Tool;
     use eframe::egui::{Context, Event, Modifiers, PointerButton, RawInput, epaint::Shape};
     use std::sync::Arc;

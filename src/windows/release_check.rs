@@ -387,14 +387,17 @@ impl Settings {
         }
     }
 
+    /// The newer release that has a button in the footer.
+    pub(super) fn noticed(&self) -> Option<&String> {
+        let tag = &self.newer().first()?.tag;
+        (self.choices.dismissed.as_ref() != Some(tag)).then_some(tag)
+    }
+
     /// The button in the footer for a newer release, until its notice is closed.
     pub(super) fn notice(&mut self, ui: &mut Ui) {
-        let Some(tag) = self.newer().first().map(|newest| newest.tag.clone()) else {
+        let Some(tag) = self.noticed().cloned() else {
             return;
         };
-        if self.choices.dismissed.as_ref() == Some(&tag) {
-            return;
-        }
         let label = fill(ui, "{tag} is available", &[("tag", &tag)]);
         let button = notice_button(ui, &label);
         let mut dismissed = false;

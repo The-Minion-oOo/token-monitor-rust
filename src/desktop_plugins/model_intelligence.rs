@@ -360,6 +360,8 @@ pub(crate) struct Status {
     pub failed: bool,
     /// The user allowed the checks.
     pub online: bool,
+    /// Asks for a check now.
+    pub check: Arc<tokio::sync::Notify>,
 }
 
 /// The scores of an open page.

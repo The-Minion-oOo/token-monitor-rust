@@ -8,7 +8,7 @@ use crate::hub::history::parse_date;
 use crate::hub::projects::{ProjectReport, active_period};
 use crate::projects::ProjectRange;
 use chrono::{DateTime, NaiveDate, Utc};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, mpsc};
@@ -40,6 +40,7 @@ impl Request {
 }
 
 /// The sessions and the projects that a device shared for a range.
+#[derive(Clone)]
 pub(crate) struct DeviceWork {
     pub device: String,
     pub sessions: BTreeMap<String, Value>,
@@ -255,7 +256,9 @@ impl Source<'_> {
             return self.pages(range, None, request.day, now).await;
         }
         let sessions = period["sessions"].as_object();
-        let rows = sessions.map(untitled).unwrap_or_default();
+        let rows = sessions
+            .map(|rows| rows.clone().into_iter().collect())
+            .unwrap_or_default();
         let mut work = self.work(rows, self.projects(key, period).await);
         work.incomplete = sessions.is_none() && period["totalTokens"].as_u64().unwrap_or(0) > 0;
         Some(work)
@@ -298,26 +301,18 @@ impl Source<'_> {
     }
 }
 
-/// Another device's titles are only shown where the reader asked for them.
-fn untitled(sessions: &Map<String, Value>) -> BTreeMap<String, Value> {
-    let rows = sessions.iter().map(|(key, row)| {
-        let mut row = row.clone();
-        if let Some(fields) = row.as_object_mut() {
-            fields.remove("title");
-        }
-        (key.clone(), row)
-    });
-    rows.collect()
-}
-
 #[cfg(all(test, desktop))]
 pub(crate) mod tests {
     use super::*;
     use crate::history::{DailyTotal, SessionCount, SessionDay, SessionFacts, SharedDays};
+    use crate::hub::fixed_ranges::outbound::TurnState;
     use crate::hub::{Hub, HubSettings};
-    use crate::hub_client::{Connection, Offer, SessionSource, Sessions, Status, UploadStatus};
+    use crate::hub_client::{
+        Connection, Offer, SessionSource, Sessions, Status, Titles, UploadStatus,
+    };
+    use crate::session_activity::{Context, PromptCache, Setup, State};
     use crate::usage::{DevicesWork, Snapshot, Tool, core_counts};
-    use chrono::{Days, Local, SecondsFormat, TimeDelta};
+    use chrono::{Datelike, Days, Local, SecondsFormat, TimeDelta};
     use serde_json::json;
     use std::time::Instant;
 
@@ -336,6 +331,7 @@ pub(crate) mod tests {
             ]
             .into(),
             project: Some(project.to_owned()),
+            ..SessionFacts::default()
         }
     }
 
@@ -345,7 +341,7 @@ pub(crate) mod tests {
         let session = |identity: u8, parent: Option<u8>| SessionCount {
             tool: Tool::Codex,
             identity: [identity; 32],
-            codex_title_key: None,
+            title_key: Some([identity; 32]),
             tokens: 100,
             facts: SessionFacts {
                 parent: parent.map(|parent| [parent; 32]),
@@ -359,7 +355,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn offer([details, projects]: [bool; 2], now: DateTime<Utc>) -> Offer {
+    pub(crate) fn offer([details, projects, titles]: [bool; 3], now: DateTime<Utc>) -> Offer {
         let today = Local::now().date_naive();
         let used = |tokens: u64| json!({"totalTokens": tokens, "costUsd": 1, "clients": {"codex": tokens}});
         let end = |days| (now + TimeDelta::days(days)).to_rfc3339();
@@ -383,6 +379,20 @@ pub(crate) mod tests {
             crate::hub_wire::add_projects(&mut summary, Some(&all), details);
         }
         let prior = (1..=30).rev().map(|back| day(today - Days::new(back), now));
+        let turn = TurnState {
+            state: State::Running,
+            finished: false,
+            seen_ms: Some(now.timestamp_millis()),
+            context: Context::new(50, 200),
+            setup: Setup {
+                model: Some("GPT-6".into()),
+                effort: Some("high".into()),
+            },
+            cache: Some(PromptCache {
+                used_ms: now.timestamp_millis(),
+                seconds: 3600,
+            }),
+        };
         let source = SessionSource {
             today: day(today, now),
             days: Arc::new(SharedDays {
@@ -390,7 +400,12 @@ pub(crate) mod tests {
                 ..SharedDays::default()
             }),
             connection: uuid::Uuid::new_v4(),
-            titles: None,
+            states: Arc::new([((Tool::Codex, [200; 32]), turn)].into()),
+            titles: titles.then(|| Titles {
+                owner: uuid::Uuid::new_v4().to_string().into(),
+                claims: true,
+                names: Arc::new([([200; 32], "Write the release notes".to_owned())].into()),
+            }),
             details,
             projects,
         };
@@ -456,14 +471,35 @@ pub(crate) mod tests {
                 let device = devices.iter().find(|row| row["deviceId"] == "laptop")?;
                 let stamp = now.to_rfc3339_opts(SecondsFormat::Millis, true);
                 let current = device["updatedAt"] == *stamp
-                    && device["sessionDetailsOmitted"]["today"] == 2
+                    && device["periods"]["today"]["sessions"].as_object()?.len() == 2
                     && laptop.upload_status() == UploadStatus::DailySessionsShared;
                 current.then_some(())
             });
         };
 
+        // What a phone reads, which doesn't ask for the pages.
+        let live = |period: &str| {
+            let stats = hub.dashboard_inventory().unwrap().stats.clone();
+            assert!(stats.get("sessionDetailsOmitted").is_none(), "{stats}");
+            let of_device = &stats["devices"][0]["periods"][period];
+            let all = stats["periods"][period].clone();
+            assert_eq!(all["sessions"], of_device["sessions"]);
+            assert_eq!(all["projects"], of_device["projects"]);
+            all
+        };
+        let month_days = u64::from(today.day());
+
         // Only the number of tokens of each session.
-        share([false, false]);
+        share([false; 3]);
+        let month = live("month");
+        assert_eq!(
+            month["sessions"].as_object().unwrap().len() as u64,
+            1 + month_days
+        );
+        for row in month["sessions"].as_object().unwrap().values() {
+            assert_eq!(row.as_object().unwrap().len(), 4, "{row}");
+        }
+        assert!(month["projects"].is_null());
         let works = read(ProjectRange::Yesterday);
         assert_eq!(works[0].sessions.len(), 2);
         let before = ["client", "sessionId", "totalTokens", "unpricedTokens"];
@@ -473,7 +509,7 @@ pub(crate) mod tests {
             assert_eq!(fields, before);
         }
 
-        share([true, false]);
+        share([true, false, false]);
         let works = read(ProjectRange::Yesterday);
         assert!(!works[0].incomplete && works[0].projects.incomplete);
         assert!(works[0].projects.rows.is_empty());
@@ -486,7 +522,27 @@ pub(crate) mod tests {
         assert!(shown.partial);
         assert_eq!(shown.report.sessions.len(), 2);
 
-        share([true, true]);
+        share([true, true, false]);
+        for (period, days) in [("today", 1), ("month", month_days)] {
+            let shown = live(period);
+            let rows = shown["sessions"].as_object().unwrap();
+            let (parent, main) = rows
+                .iter()
+                .find(|(_, row)| row["projectLabel"] == "Shop")
+                .unwrap();
+            assert_eq!(main["totalTokens"], 100 * days);
+            assert_eq!(main["turnEnded"], false);
+            assert_eq!(main["liveActivity"]["state"], "running");
+            for row in rows.values().filter(|row| row["projectLabel"] == "docs") {
+                assert!(row["lastUsedAt"].is_string() && row.get("turnEnded").is_none());
+                let started_by = row["parentSessionId"].as_str().unwrap();
+                assert_eq!(*parent, format!("codex:{started_by}"));
+            }
+            for project in ["shop", "docs"] {
+                assert_eq!(shown["projects"][project]["tokens"], 100 * days, "{shown}");
+            }
+            assert!(!shown.to_string().contains("private"));
+        }
         for (range, days) in [
             (ProjectRange::Today, 1),
             (ProjectRange::Yesterday, 1),
@@ -526,7 +582,7 @@ pub(crate) mod tests {
         assert!(shown.partial);
 
         // The next summary takes the names back.
-        share([true, false]);
+        share([true, false, false]);
         let devices = hub.dashboard_inventory().unwrap().devices.to_string();
         assert!(!devices.contains("Shop") && !devices.contains("docs"));
         let works = read(ProjectRange::Last7);
@@ -572,7 +628,7 @@ pub(crate) mod tests {
         let work = source.read(&request, now).await;
         assert!(!work.incomplete && !work.projects.incomplete);
         assert_eq!(work.projects.rows["shop"].tokens, 100);
-        assert!(!format!("{:?}", work.sessions).contains("Private title"));
+        assert!(format!("{:?}", work.sessions).contains("Private title"));
         let shown = DevicesWork::new(None, &[Arc::new(work)], request.range, request.day);
         // This app doesn't know the third tool.
         assert!(shown.partial);

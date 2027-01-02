@@ -1,6 +1,6 @@
-use super::{appearance::Palette, model_settings};
+use super::{appearance::Palette, model_settings, usage_rows};
 use crate::{desktop_locale, profile_json, projects::Project};
-use eframe::egui::{self, Color32, Ui};
+use eframe::egui::{Color32, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,56 +13,10 @@ pub(super) enum Mode {
     Models,
 }
 
-const SWITCHER_WIDTH: f32 = 72.0;
-const CHOICE_WIDTH: f32 = 48.0;
-const SETTINGS_WIDTH: f32 = 24.0;
-
-fn button_text_width(ui: &Ui, label: &str) -> f32 {
-    egui::WidgetText::from(label)
-        .into_galley(
-            ui,
-            Some(egui::TextWrapMode::Extend),
-            f32::INFINITY,
-            egui::TextStyle::Button,
-        )
-        .size()
-        .x
-}
-
-fn choices(language: desktop_locale::Language) -> [(Mode, &'static str); 2] {
-    use desktop_locale::Text;
-    [
-        (Mode::Tools, language.text(Text::Tools)),
-        (Mode::Models, language.text(Text::Models)),
-    ]
-}
-
-pub(super) fn picker_width(ui: &Ui) -> f32 {
-    choices(desktop_locale::language(ui))
-        .into_iter()
-        .map(|(_, label)| {
-            (button_text_width(ui, label) + ui.spacing().button_padding.x * 2.0).max(CHOICE_WIDTH)
-        })
-        .sum::<f32>()
-        + 6.0
-}
-
-pub(super) fn fits_workspace_footer(ui: &Ui, picker_width: f32) -> bool {
-    let gap = ui.spacing().item_spacing.x;
-    let toolbar_name = desktop_locale::text(ui, desktop_locale::Text::Projects);
-    let switcher = (button_text_width(ui, toolbar_name)
-        + button_text_width(ui, "    ")
-        + ui.spacing().button_padding.x * 2.0
-        + gap)
-        .max(SWITCHER_WIDTH);
-    ui.available_width() >= switcher + picker_width + SETTINGS_WIDTH + gap * 3.0
-}
-
 #[derive(Default)]
 pub(super) struct Preference {
     pub(super) mode: Mode,
     path: Option<PathBuf>,
-    save_failed: bool,
 }
 
 impl Preference {
@@ -71,63 +25,25 @@ impl Preference {
         Self {
             mode: profile_json::read(&path).unwrap_or_default(),
             path: Some(path),
-            save_failed: false,
         }
     }
 
     fn choose(&mut self, mode: Mode) {
         self.mode = mode;
-        self.save_failed = self
-            .path
-            .as_ref()
-            .is_some_and(|path| profile_json::write(path, &mode).is_err());
+        if let Some(path) = &self.path {
+            // Without the file the choice still counts for this run.
+            let _ = profile_json::write(path, &mode);
+        }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, width: f32) {
-        let palette = Palette::workspace(ui);
-        let scope = egui::Id::unique(("project-breakdown-footer", ui.ctx().viewport_id()));
-        let choices = choices(desktop_locale::language(ui));
-        let available = ui.available_width();
-        let wrapped = width > available;
-        let (height, layout) = if wrapped {
-            (54.0, egui::Layout::top_down(egui::Align::Max))
-        } else {
-            (28.0, egui::Layout::left_to_right(egui::Align::Center))
-        };
-        let (_, rect) = ui.allocate_space(egui::vec2(width.min(available), height));
-        let mut footer = ui.new_child(
-            egui::UiBuilder::new()
-                .scope_id(scope)
-                .max_rect(rect)
-                .layout(layout),
-        );
-        footer.set_clip_rect(ui.clip_rect().intersect(rect));
-        egui::Frame::new()
-            .stroke(egui::Stroke::new(
-                1.0,
-                palette.secondary.gamma_multiply(0.2),
-            ))
-            .corner_radius(5.0)
-            .inner_margin(1)
-            .show(&mut footer, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-                for (mode, label) in choices {
-                    let button = ui.add(
-                        egui::Button::selectable(self.mode == mode, label)
-                            .min_size(egui::vec2(CHOICE_WIDTH, 24.0)),
-                    );
-                    if button.clicked() && (self.mode != mode || self.save_failed) {
-                        self.choose(mode);
-                    }
-                    if self.save_failed && self.mode == mode {
-                        let message = "Could not save. Select this breakdown again to retry.";
-                        ui.ctx().accesskit_node_builder(button.id, |node| {
-                            node.set_description(message)
-                        });
-                        button.on_hover_text(message);
-                    }
-                }
-            });
+    /// The switch in the footer, no wider than `room`.
+    pub(super) fn show(&mut self, ui: &mut Ui, room: f32) {
+        use desktop_locale::Text;
+        let names = [Text::Tools, Text::Models].map(|name| desktop_locale::text(ui, name));
+        let models = self.mode == Mode::Models;
+        if let Some(models) = usage_rows::switch(ui, names, models, room) {
+            self.choose(if models { Mode::Models } else { Mode::Tools });
+        }
     }
 }
 
@@ -220,57 +136,6 @@ mod tests {
     use crate::usage::{Tokens, Tool};
 
     #[test]
-    fn compact_footer_reserves_space_for_large_localized_controls() {
-        let root = tempfile::tempdir().unwrap();
-        for language in [
-            desktop_locale::Language::Spanish,
-            desktop_locale::Language::Portuguese,
-        ] {
-            let ctx = egui::Context::default();
-            profile_json::write(
-                &root.path().join("desktop-language.json"),
-                &serde_json::json!({ "language": language }),
-            )
-            .unwrap();
-            let _locale = desktop_locale::Settings::open(root.path(), &ctx, false);
-            for width in [180.0, 310.0, 870.0] {
-                let viewport =
-                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 340.0));
-                let mut mode = Preference::default();
-                let mut output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(viewport),
-                        ..Default::default()
-                    },
-                    |ui| {
-                        for font in ui.style_mut().text_styles.values_mut() {
-                            font.size *= 1.2;
-                        }
-                        let picker = picker_width(ui);
-                        assert_eq!(fits_workspace_footer(ui, picker), width > 400.0);
-                        mode.show(ui, picker);
-                    },
-                );
-                output.textures_delta.clear();
-                for (_, label) in choices(language) {
-                    assert!(
-                        output.shapes.iter().any(|draw| {
-                            if let egui::epaint::Shape::Text(text) = &draw.shape {
-                                let rect = text.galley.rect.translate(text.pos.to_vec2());
-                                text.galley.text() == label
-                                    && viewport.intersect(draw.clip_rect).contains_rect(rect)
-                            } else {
-                                false
-                            }
-                        }),
-                        "{label} was clipped at {width} in {language:?}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn model_markers_follow_known_claude_and_openai_families() {
         let aliases = Default::default();
         let palette = Palette::for_dark(false);
@@ -296,10 +161,8 @@ mod tests {
 
         std::fs::create_dir(&path).unwrap();
         settings.choose(Mode::Models);
-        assert!(settings.save_failed);
         std::fs::remove_dir(&path).unwrap();
         settings.choose(Mode::Models);
-        assert!(!settings.save_failed);
         assert_eq!(
             profile_json::read::<serde_json::Value>(&path).unwrap(),
             serde_json::json!("models")

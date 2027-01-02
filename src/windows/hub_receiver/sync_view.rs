@@ -760,7 +760,7 @@ impl Receiver {
         });
         note(
             ui,
-            "Send the time, models and cost of each session and which one started it.",
+            "Send the time, models and cost of each session, which one started it and whether it is running.",
         );
         ui.add_enabled_ui(shares && sessions, |ui| {
             if switch_row(ui, "Project names", &mut projects) {
@@ -781,27 +781,35 @@ impl Receiver {
         });
         note(ui, "Let other devices display session titles.");
         self.confirm_titles &= shares && sessions;
-        if !self.confirm_titles {
-            return;
-        }
         let hub = self
             .profiles
             .hubs()
             .iter()
             .find(|hub| Some(hub.id) == self.active);
         let destination = hub.map_or(phrase(ui, "this Hub"), |hub| hub.name.as_str());
+        if ask_for_titles(ui, &mut self.confirm_titles, destination) {
+            self.share_titles(true);
+        }
+    }
+}
+
+/// Asks while `open` whether the titles may go to `destination`. True when the person agrees.
+pub(in crate::windows) fn ask_for_titles(ui: &mut Ui, open: &mut bool, destination: &str) -> bool {
+    let mut agreed = false;
+    if *open {
         ui.strong(phrase(ui, "Share session titles?"));
         ui.label(fill(ui, "Send session titles to {destination}? Titles may reveal project, client or work information. The server administrator and devices with shared access can read them. Message bodies are never uploaded.", &[("destination", &destination)]));
         ui.horizontal_wrapped(|ui| {
             if ui.button(phrase(ui, "Enable title sync")).clicked() {
-                self.confirm_titles = false;
-                self.share_titles(true);
+                *open = false;
+                agreed = true;
             }
             if ui.button(phrase(ui, "Cancel")).clicked() {
-                self.confirm_titles = false;
+                *open = false;
             }
         });
     }
+    agreed
 }
 
 const STOPS: &str = "Turning this off stops uploads of usage, plans and limits, and removes shared names. The totals on the Hub stay there.";

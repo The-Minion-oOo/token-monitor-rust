@@ -1,6 +1,7 @@
 use crate::calendar::week_start;
 use crate::desktop_locale::{Language, Text};
 use crate::history::RetainedSessions;
+use crate::scanner_report::ModelUsage;
 use crate::session_activity::Setup;
 use crate::transcripts::{SessionSource, Sources, Transcript};
 use crate::usage::{ByTool, Session, Tool, empty_tool_counts, month_start};
@@ -393,6 +394,25 @@ pub struct SessionTotals {
 }
 
 impl SessionTotals {
+    pub(crate) fn of(usage: &ModelUsage) -> Self {
+        Self {
+            tokens: u128::from(usage.tokens.total()),
+            cost_usd: usage.cost_usd,
+            unpriced: u128::from(usage.unpriced_tokens),
+            has_known_usage: true,
+            has_missing_usage: false,
+        }
+    }
+
+    pub(crate) fn and(self, other: Self) -> Self {
+        Self {
+            tokens: self.tokens + other.tokens,
+            cost_usd: self.cost_usd + other.cost_usd,
+            unpriced: self.unpriced + other.unpriced,
+            ..self
+        }
+    }
+
     fn add(&mut self, row: &IndexedSession, session: &Session, tokens: u64) {
         if !session.usage_available() {
             self.has_missing_usage = true;

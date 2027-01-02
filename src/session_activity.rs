@@ -106,9 +106,23 @@ pub(crate) struct Live {
     /// A subagent still works in the background.
     pub(crate) subagent: bool,
     pub(crate) context: Option<Context>,
-    /// When Claude's prompt cache runs out.
-    pub(crate) cache_ends_ms: Option<i64>,
+    pub(crate) cache: Option<PromptCache>,
     pub(crate) setup: Setup,
+}
+
+/// How long the session's next request can reuse what Claude read for the last one.
+#[cfg_attr(not(desktop), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PromptCache {
+    pub(crate) used_ms: i64,
+    pub(crate) seconds: i64,
+}
+
+#[cfg(desktop)]
+impl PromptCache {
+    pub(crate) fn ends_ms(self) -> i64 {
+        self.used_ms.saturating_add(self.seconds * 1000)
+    }
 }
 
 /// A transcript's reading, kept until the file changes.
@@ -490,7 +504,7 @@ pub(crate) fn read_live(
                 finished: turn.ended,
                 subagent: false,
                 context: turn.context,
-                cache_ends_ms: None,
+                cache: None,
                 setup: turn.setup,
             }
         }
@@ -617,7 +631,10 @@ impl Live {
             } else {
                 used("ephemeral_1h_input_tokens").then_some(3600)
             };
-            self.cache_ends_ms = seconds.map(|seconds| time.timestamp_millis() + seconds * 1000);
+            self.cache = seconds.map(|seconds| PromptCache {
+                used_ms: time.timestamp_millis(),
+                seconds,
+            });
         }
     }
 }
@@ -656,7 +673,7 @@ fn claude_live<'a>(rows: impl Iterator<Item = &'a [u8]>) -> Live {
             || entry["isCompactSummary"].as_bool() == Some(true)
         {
             live.context = None;
-            live.cache_ends_ms = None;
+            live.cache = None;
             last_message.clear();
         }
         let content = &entry["message"]["content"];
@@ -877,7 +894,7 @@ mod tests {
         assert_eq!(live.setup.model.as_deref(), Some("claude-opus-4-6"));
         assert_eq!(live.setup.effort.as_deref(), Some("high"));
         assert_eq!(live.context, Context::new(100_000, 200_000));
-        assert_eq!(live.cache_ends_ms, hour(first));
+        assert_eq!(live.cache.map(PromptCache::ends_ms), hour(first));
         // A row that is still being written changes nothing.
         let next = reply("m4", "2026-12-20T10:10:00Z", 1, json!({}));
         rows.push(next[..next.len() - 12].to_owned());
@@ -891,11 +908,14 @@ mod tests {
         ));
         let live = read(&rows);
         assert_eq!(live.setup.effort.as_deref(), Some("max"));
-        assert_eq!(live.cache_ends_ms, hour("2026-12-20T10:10:00Z"));
+        assert_eq!(
+            live.cache.map(PromptCache::ends_ms),
+            hour("2026-12-20T10:10:00Z")
+        );
 
         rows.push(json!({"type":"system","subtype":"compact_boundary"}).to_string());
         let live = read(&rows);
-        assert_eq!((live.context, live.cache_ends_ms), (None, None));
+        assert_eq!((live.context, live.cache), (None, None));
 
         rows.push(json!({"type":"user","message":{"content":"Next prompt"}}).to_string());
         let live = read(&rows);

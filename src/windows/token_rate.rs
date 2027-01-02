@@ -548,7 +548,7 @@ impl TrayApp {
             &self.retained_history_days,
         );
         let unit = self.home_settings.rate_unit();
-        title_rate(usage.pricing?.timing?, unit)
+        title_rate(usage.pricing?.timing.as_ref()?.all, unit)
     }
 
     /// The devices at work with their models, this one first.

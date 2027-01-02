@@ -419,6 +419,7 @@ pub(super) struct Dock {
     )>,
     last_forecast: Option<String>,
     switches: Buttons,
+    refresh: Option<&'static str>,
     /// Whether the monitor of the system is on.
     monitored: bool,
     system: Watch,
@@ -449,6 +450,7 @@ impl Dock {
             last_style: None,
             last_forecast: None,
             switches: Vec::new(),
+            refresh: None,
             monitored: false,
             system: Watch::default(),
             expiry: None,
@@ -819,6 +821,14 @@ impl Dock {
         }
     }
 
+    /// What the last refresh does.
+    pub(super) fn set_refresh(&mut self, told: Option<&'static str>) {
+        if self.refresh != told {
+            self.refresh = told;
+            self.invalidate();
+        }
+    }
+
     pub(super) fn update<'a>(
         &mut self,
         ctx: &Context,
@@ -885,6 +895,8 @@ impl Dock {
             mask_emails: masked,
             hidden: self.saved.hidden_accounts.clone(),
             switches: self.switches.clone(),
+            compact: motion.compact,
+            refresh: self.refresh,
             system: self.system.view(),
         };
         let facts = facts();

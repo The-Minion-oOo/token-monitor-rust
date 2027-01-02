@@ -2,7 +2,7 @@ use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 
 use super::{
     Error, MAX_KEY_LENGTH, cli,
-    readings::{Amount, Reading, Snapshot, meter, plan_name},
+    readings::{Amount, Reading, Snapshot, meter, plan_name, spent},
 };
 use crate::windows::limit_readings::{End, Foot};
 use std::path::PathBuf;
@@ -182,7 +182,7 @@ pub(super) fn import(report: &str, observed: DateTime<Utc>) -> Result<Snapshot, 
     );
     row.foot = Some(Foot::Count { used, limit: total });
     row.detail = Some(format!("{used} of {total} credits used"));
-    let rows = [Some(row), bonus(report, observed)];
+    let rows = [Some(row), bonus(report, observed), overage(report)];
     Ok(Snapshot {
         rows: rows.into_iter().flatten().collect(),
         observed,
@@ -215,6 +215,35 @@ fn bonus(report: &str, observed: DateTime<Utc>) -> Option<Reading> {
     row.end = End::Expiry;
     row.foot = Some(Foot::Count { used, limit: total });
     row.detail = Some(format!("{used} of {total} credits used"));
+    Some(row)
+}
+
+/// What was used beyond the plan, if that is paid for. The report gives the credits as
+/// `Credits used: 12.5` and their price as `Est. cost: $0.50 USD`.
+fn overage(report: &str) -> Option<Reading> {
+    let after = |name: &str| Some(report.split_once(name)?.1.trim_start());
+    let on = after("Overages:")?.get(..7)?;
+    if !on.eq_ignore_ascii_case("enabled") {
+        return None;
+    }
+    let amount = |text: &str| {
+        let text = text.trim_start_matches(['$', ' ']);
+        let end = text.find(|ch: char| !ch.is_ascii_digit() && !matches!(ch, '.' | ','));
+        credit_count(&text[..end.unwrap_or(text.len())]).ok()
+    };
+    let cost = after("Est. cost:").or_else(|| after("Est cost:"));
+    let used = after("Credits used:").and_then(amount);
+    let used = used.map(|used| format!("{used} credits used"));
+    let mut row = match cost.and_then(amount) {
+        Some(cost) => spent("Overage", cost),
+        None => {
+            let mut row = meter("Overage", Amount::QuotaUnits("—".into()), None);
+            used.as_ref()?;
+            row.note_only = true;
+            row
+        }
+    };
+    row.detail = used;
     Some(row)
 }
 
@@ -326,6 +355,33 @@ mod tests {
             "5/10 credits used",
         ] {
             assert_eq!(bonus(text), None);
+        }
+    }
+
+    #[test]
+    fn paid_credits_beyond_the_plan_have_a_row_while_they_are_allowed() {
+        let text = "Overages: Enabled billed at $0.04 per request\n\
+            Credits used: 12.50\nEst. cost: $0.50 USD";
+        let row = overage(text).unwrap();
+        let cost = Amount::Spent {
+            currency: "USD".into(),
+            total: "0.50".into(),
+        };
+        assert_eq!(
+            (row.amount, row.detail.unwrap()),
+            (cost, "12.5 credits used".into())
+        );
+        assert!(
+            overage("Overages: Enabled\nCredits used: 3")
+                .unwrap()
+                .note_only
+        );
+        for text in [
+            "Overages: Enabled",
+            "Overages: Disabled\nCredits used: 1\nEst. cost: $1 USD",
+            "Credits used: 1\nEst. cost: $1 USD",
+        ] {
+            assert_eq!(overage(text), None);
         }
     }
 

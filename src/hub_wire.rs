@@ -3,6 +3,8 @@ use crate::calendar::activity_start;
 use crate::history::{DailyTotal, History};
 #[cfg(desktop)]
 use crate::hub::{LOCAL_DEVICE_ID, Published};
+#[cfg(desktop)]
+use crate::scanner_report::Counters;
 use crate::scanner_report::{
     ByTool, Graph, ModelReport, ModelUsage, Tokens, Tool, empty_tool_counts,
 };
@@ -225,9 +227,35 @@ impl UploadLimit {
     }
 }
 
-/// An update with the recent days that fit, or without a history. A Hub then keeps the one it has.
+/// Takes the sessions out of the totals. A Hub has them in its pages too.
+pub(crate) fn leave_out_sessions(body: &mut Value) -> bool {
+    let mut any = false;
+    for period in ["today", "month"] {
+        let fields = body["periods"].get_mut(period);
+        let fields = fields.and_then(Value::as_object_mut);
+        let Some(rows) = fields.and_then(|fields| fields.remove("sessions")) else {
+            continue;
+        };
+        any = true;
+        let more = body["sessionDetailsOmitted"][period].as_u64().unwrap_or(0);
+        let count = more + rows.as_object().map_or(0, Map::len) as u64;
+        if count > 0 {
+            body["sessionDetailsOmitted"][period] = count.into();
+        }
+    }
+    any
+}
+
+/// An update without sessions and with the recent days that fit, or without a history. A Hub then
+/// keeps the one it has.
 fn with_fewer_days(bytes: &[u8], limit: usize) -> Option<Bytes> {
     let mut body: Value = serde_json::from_slice(bytes).ok()?;
+    if leave_out_sessions(&mut body) {
+        let smaller = serde_json::to_vec(&body).ok()?;
+        if smaller.len() <= limit {
+            return Some(smaller.into());
+        }
+    }
     let fields = body.as_object_mut()?;
     let history = fields.remove("history")?;
     fields.remove("historyAvailable");
@@ -1003,12 +1031,10 @@ pub(crate) fn name_tracked(device: &mut Value, tracks: impl Fn(Tool) -> bool) {
 }
 
 /// The names of projects have to fit beside the history, the limits and the totals.
-#[cfg(desktop)]
 const MAX_PROJECT_BYTES: usize = 192 * 1024;
 
-/// Adds the projects of all time, with the most used first if not all of them fit. The Hub works
-/// out those of today and the month from the sessions. Without the details of sessions, only the
-/// tokens are sent.
+/// Adds the projects of all time, with the most used first if not all of them fit. Those of today
+/// and the month come with the sessions. Without the details of sessions, only the tokens are sent.
 #[cfg(desktop)]
 pub(crate) fn add_projects(
     device: &mut Value,
@@ -1018,7 +1044,23 @@ pub(crate) fn add_projects(
     add_project_period(device, "allTime", projects, details, MAX_PROJECT_BYTES);
 }
 
-#[cfg(windows)]
+/// The same for today or this month.
+#[cfg(desktop)]
+pub(crate) fn add_recent_projects(
+    device: &mut Value,
+    period: &str,
+    projects: &crate::hub::projects::ProjectReport,
+    details: bool,
+) {
+    add_project_period(
+        device,
+        period,
+        Some(projects),
+        details,
+        MAX_PROJECT_BYTES / 2,
+    );
+}
+
 pub(crate) fn add_agent_projects(
     device: &mut Value,
     projects: Option<&[crate::hub::projects::ProjectReport; 3]>,
@@ -1036,7 +1078,6 @@ pub(crate) fn add_agent_projects(
     }
 }
 
-#[cfg(desktop)]
 fn add_project_period(
     device: &mut Value,
     key: &str,
@@ -1090,6 +1131,19 @@ struct LocalReport {
     days: BTreeMap<NaiveDate, Breakdown>,
 }
 
+/// The timed part of one model, as a Hub reads it.
+#[cfg(desktop)]
+fn speed((model, timed): (&String, &Counters)) -> Option<(String, Value)> {
+    let part = |value: u128| u64::try_from(value).ok();
+    let ms = part(timed.total_duration_ms).filter(|ms| *ms > 0)?;
+    let value = json!({
+        "timedTokens": part(timed.timed_tokens)?,
+        "timedOutputTokens": part(timed.timed_output_tokens)?,
+        "timedDurationMs": ms,
+    });
+    Some((model.clone(), value))
+}
+
 #[cfg(desktop)]
 fn local_report(id: &str, usage: Usage<'_>, observed: DateTime<Utc>) -> LocalReport {
     let Usage {
@@ -1117,7 +1171,8 @@ fn local_report(id: &str, usage: Usage<'_>, observed: DateTime<Utc>) -> LocalRep
     let recent = recent.filter(|reports| reports.today.matches_today(snapshot));
     let today_models = recent.map(|recent| &recent.today).and_then(model_period);
     if let Some(mut period) = today_models.or_else(|| today.period()) {
-        if let Some(sample) = recent.and_then(|recent| recent.today.timing) {
+        if let Some(timing) = recent.and_then(|recent| recent.today.timing.as_ref()) {
+            let sample = timing.all;
             let total = period["totalTokens"].as_u64().unwrap_or_default();
             let output = period["outputTokens"].as_u64().unwrap_or_default();
             if sample.total_duration_ms > 0
@@ -1129,6 +1184,10 @@ fn local_report(id: &str, usage: Usage<'_>, observed: DateTime<Utc>) -> LocalRep
                 period["timedOutputTokens"] = (sample.timed_output_tokens as u64).into();
                 period["timedDurationMs"] = (sample.total_duration_ms as u64).into();
                 period["capabilities"]["throughput"] = true.into();
+                let models: Map<_, _> = timing.models.iter().filter_map(speed).collect();
+                if !models.is_empty() {
+                    period["modelThroughput"] = models.into();
+                }
             }
         }
         periods["today"] = period;
@@ -1283,6 +1342,24 @@ mod tests {
         assert_eq!(limit.fit_at(payload.clone(), later(1)), shorter);
         assert_eq!(other_hub.fit_at(payload.clone(), later(1)), payload);
         assert_eq!(limit.fit_at(payload.clone(), later(3_600)), payload);
+    }
+
+    #[test]
+    fn a_hub_with_a_small_limit_loses_the_sessions_before_the_history() {
+        let sessions: Map<_, _> = (0..50)
+            .map(|id| (format!("codex:{id}"), json!({})))
+            .collect();
+        let body = json!({
+            "history": {"daily":[{"date":"2026-12-28","tokens":500}],"monthly":[]},
+            "periods": {"today": {"totalTokens": 9, "sessions": sessions}},
+            "sessionDetailsOmitted": {"today": 2},
+        });
+        let bytes = serde_json::to_vec(&body).unwrap();
+        let smaller = with_fewer_days(&bytes, bytes.len() / 2).unwrap();
+        let smaller: Value = serde_json::from_slice(&smaller).unwrap();
+        assert_eq!(smaller["history"], body["history"]);
+        assert_eq!(smaller["periods"]["today"], json!({"totalTokens": 9}));
+        assert_eq!(smaller["sessionDetailsOmitted"]["today"], 52);
     }
 
     #[test]
@@ -1617,6 +1694,13 @@ mod tests {
     #[test]
     fn sender_shares_only_timing_that_fits_the_current_snapshot() {
         let today = sample();
+        let mut timing = crate::scanner_report::Timing::default();
+        let counters = Counters {
+            timed_tokens: 8,
+            timed_output_tokens: 4,
+            total_duration_ms: 2000,
+        };
+        timing.add("gpt-5.4", counters);
         let models = ModelReport {
             day: today.day,
             tools: today
@@ -1633,11 +1717,7 @@ mod tests {
                 })
                 .collect(),
             models: Default::default(),
-            timing: Some(crate::scanner_report::Counters {
-                timed_tokens: 8,
-                timed_output_tokens: 4,
-                total_duration_ms: 2000,
-            }),
+            timing: Some(timing),
             unsorted: Default::default(),
         };
         let mut recent = RecentModelReports {
@@ -1664,7 +1744,17 @@ mod tests {
         assert_eq!(period["timedTokens"], 8);
         assert_eq!(period["timedOutputTokens"], 4);
         assert_eq!(period["timedDurationMs"], 2000);
-        recent.today.timing.as_mut().unwrap().timed_output_tokens = 6;
+        assert_eq!(
+            period["modelThroughput"],
+            json!({"gpt-5.4": {"timedTokens": 8, "timedOutputTokens": 4, "timedDurationMs": 2000}})
+        );
+        recent
+            .today
+            .timing
+            .as_mut()
+            .unwrap()
+            .all
+            .timed_output_tokens = 6;
         let invalid = send(&recent);
         assert_eq!(
             invalid["periods"]["today"]["capabilities"]["throughput"],

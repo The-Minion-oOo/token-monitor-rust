@@ -238,6 +238,7 @@ fn choose<A: Ask>(
     if settings.role != Some(role) {
         settings.limits_spend = false;
         settings.share_lifetime_history = false;
+        settings.sessions = false;
         settings.projects = false;
     }
     settings.role = Some(role);
@@ -320,12 +321,14 @@ fn own_hub<A: Ask>(
         settings.own_secret = Some(Secret::new(&secret)?);
         settings.limits_spend = false;
         settings.share_lifetime_history = false;
+        settings.sessions = false;
         settings.projects = false;
     }
     let bind = SocketAddrV4::new(ip, port);
     if saved != Some(bind) {
         settings.limits_spend = false;
         settings.share_lifetime_history = false;
+        settings.sessions = false;
         settings.projects = false;
     }
     settings.bind = bind.to_string();
@@ -394,6 +397,7 @@ fn remote_hub<A: Ask>(
         if !same_hub || entered.is_some() {
             settings.limits_spend = false;
             settings.share_lifetime_history = false;
+            settings.sessions = false;
             settings.projects = false;
         }
         settings.secret = match entered {
@@ -450,6 +454,8 @@ fn usage<A: Ask>(
     };
     settings.limits_spend =
         !settings.limits.is_empty() && questions.yes(Text::ShareSpend, settings.limits_spend)?;
+    settings.sessions = questions.yes(Text::ShareSessions, settings.sessions)?;
+    settings.projects = questions.yes(Text::ShareProjects, settings.projects)?;
     let scanner = if settings.scanner.as_os_str().is_empty() {
         &computer.scanner
     } else {
@@ -516,6 +522,12 @@ fn review(settings: &Settings, role: Role, language: Language) -> Vec<(&'static 
         }
         if settings.limits_spend {
             add(Text::Spend, Text::SpendShared.of(language).to_owned());
+        }
+        if settings.sessions {
+            add(Text::Sessions, Text::SessionsShared.of(language).to_owned());
+        }
+        if settings.projects {
+            add(Text::Projects, Text::SpendShared.of(language).to_owned());
         }
         add(Text::ScannerPath, settings.scanner.display().to_string());
         let interval = settings.interval.to_string();
@@ -622,6 +634,8 @@ mod tests {
             "",
             "codex",
             "",
+            "",
+            "",
             "60",
             "",
         ];
@@ -651,6 +665,8 @@ mod tests {
             "",
             "",
             "",
+            "",
+            "",
         ];
         let (saved, again) = answer(&folder, &same, &check);
         assert!(saved.unwrap());
@@ -662,6 +678,8 @@ mod tests {
             "https://hub.example",
             "",
             "generated-second",
+            "",
+            "",
             "",
             "",
             "",
@@ -704,6 +722,7 @@ mod tests {
                 secret: Some(Secret::new("generated-first").unwrap()),
                 limits_spend: true,
                 share_lifetime_history: true,
+                sessions: true,
                 projects: true,
                 ..Settings::default()
             };
@@ -718,6 +737,7 @@ mod tests {
             remote_hub(&mut questions, &mut settings, &computer).unwrap();
             assert_eq!(settings.limits_spend, retained, "{address}");
             assert_eq!(settings.share_lifetime_history, retained, "{address}");
+            assert_eq!(settings.sessions, retained, "{address}");
             assert_eq!(settings.projects, retained, "{address}");
             assert!(script.answers.is_empty());
         }
@@ -731,7 +751,7 @@ mod tests {
         // A Hub with its own agent, with every default up to the tools to read.
         let start = ["en", "3", "", "", "", "", "", ""];
         let set_up = |limits: &[&'static str], found: Option<Vec<&'static str>>| {
-            let answers = [&start[..], limits, &["", "", ""]].concat();
+            let answers = [&start[..], limits, &["", "", "", "", ""]].concat();
             let (saved, shown) = answer_with(root.path(), &answers, &never, found);
             assert!(saved.unwrap(), "{shown}");
             let settings = Settings::open(root.path()).unwrap();
@@ -766,12 +786,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("agent");
         let never = |_: &str, _: &str| -> Result<(), Text> { panic!("no Hub to check") };
-        let both = ["en", "3", "", "", "", "", "", "", "", "", ""];
+        let both = ["en", "3", "", "", "", "", "", "", "y", "", "", "", ""];
         assert!(answer(&folder, &both, &never).0.unwrap());
         let settings = Settings::open(&folder).unwrap();
         assert_eq!(settings.role, Some(Role::Both));
         assert_eq!(settings.bind, DEFAULT_BIND);
         assert!(!settings.session_titles);
+        assert!(settings.sessions && !settings.projects);
         let own = settings.own_secret.unwrap().open().unwrap();
         assert_eq!(own.len(), 64);
 
@@ -824,6 +845,8 @@ mod tests {
             "",
             "",
             "",
+            "",
+            "",
             "n",
         ];
         for length in 0..answers.len() {
@@ -843,7 +866,7 @@ mod tests {
         let newer = r#"{"role":"mirror","language":"fr","bind":"127.0.0.1:4711","ownSecret":null}"#;
         for (number, old) in ["{", newer].into_iter().enumerate() {
             std::fs::write(path(root.path()), old).unwrap();
-            let start = ["en", "3", "", "", "", "", "", "", "", ""];
+            let start = ["en", "3", "", "", "", "", "", "", "", "", "", ""];
             // Leaving early changes nothing.
             let (saved, shown) = answer(root.path(), &start, &never);
             assert!(!saved.unwrap() && shown.contains("Nothing was saved."));

@@ -88,24 +88,30 @@ pub(super) fn prepare(snapshot: &Snapshot) -> Result<View, Fault> {
         index: Arc::new(index),
         pages,
         bytes,
-        omitted_sessions: omitted_sessions(snapshot)?,
+        omitted_sessions: [
+            snapshot.index[&Key::Date(today)].sessions,
+            month_sessions(snapshot)?
+                .map(|(key, _)| key)
+                .collect::<BTreeSet<_>>()
+                .len(),
+        ],
+        titles: Arc::new(
+            month_sessions(snapshot)?
+                .filter_map(|(key, row)| Some((key.clone(), row.get("title")?.clone())))
+                .collect(),
+        ),
     })
 }
 
-fn omitted_sessions(snapshot: &Snapshot) -> Result<[usize; 2], Fault> {
+fn month_sessions(snapshot: &Snapshot) -> Result<impl Iterator<Item = (&String, &Value)>, Fault> {
     let today = snapshot.observed.day;
     let start = today.with_day(1).ok_or(Fault::Malformed)?;
-    let month = snapshot
-        .index
-        .range(Key::Date(start)..=Key::Date(today))
-        .flat_map(|(_, entry)| {
-            &snapshot.pages[entry.first_page..entry.first_page + entry.page_count]
-        })
-        .flat_map(|page| page.iter())
-        .filter_map(|Row(_, kind, key, _)| (*kind == Kind::Sessions).then_some(key))
-        .collect::<BTreeSet<_>>()
-        .len();
-    Ok([snapshot.index[&Key::Date(today)].sessions, month])
+    let days = snapshot.index.range(Key::Date(start)..=Key::Date(today));
+    let pages = days.flat_map(|(_, entry)| {
+        &snapshot.pages[entry.first_page..entry.first_page + entry.page_count]
+    });
+    let rows = pages.flat_map(|page| page.iter());
+    Ok(rows.filter_map(|Row(_, kind, key, row)| (*kind == Kind::Sessions).then_some((key, row))))
 }
 
 type RangeValues = (Map<String, Value>, BTreeMap<String, Value>, ProjectReport);
@@ -179,7 +185,7 @@ fn add(
     Ok(())
 }
 
-fn merge_session(existing: &mut Value, added: &Value) -> Result<(), Fault> {
+pub(in crate::hub) fn merge_session(existing: &mut Value, added: &Value) -> Result<(), Fault> {
     let current_time = devices::time(&existing["lastUsedAt"]);
     let source_time = devices::time(&added["lastUsedAt"]);
     let current_start = devices::time(&existing["startedAt"]);
@@ -200,6 +206,12 @@ fn merge_session(existing: &mut Value, added: &Value) -> Result<(), Fault> {
     }
     if source_time > current_time {
         target.insert("lastUsedAt".into(), added["lastUsedAt"].clone());
+    }
+    // The cache belongs to the latest use.
+    if (source_time > current_time || !target.contains_key("promptCache"))
+        && let Some(cache) = added.get("promptCache")
+    {
+        target.insert("promptCache".into(), cache.clone());
     }
     if source_time >= current_time {
         for field in ["latestModel", "reasoningEffort"] {
@@ -230,6 +242,13 @@ fn merge_session(existing: &mut Value, added: &Value) -> Result<(), Fault> {
             "contextTokens".into(),
             added.get("contextTokens").cloned().unwrap_or(0.into()),
         );
+    }
+    if devices::time(&added["liveActivity"]["observedAt"])
+        > target
+            .get("liveActivity")
+            .and_then(|known| devices::time(&known["observedAt"]))
+    {
+        target.insert("liveActivity".into(), added["liveActivity"].clone());
     }
     for field in ["title", "sessionKind", "projectId"] {
         if target

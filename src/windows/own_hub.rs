@@ -15,6 +15,7 @@ pub(super) struct Choices {
     pub sessions: bool,
     pub details: bool,
     pub projects: bool,
+    pub titles: bool,
 }
 
 impl Choices {
@@ -31,6 +32,8 @@ impl Choices {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Observed {
     pub version: u64,
+    /// Changes when a session starts or ends its turn.
+    pub turns: u64,
     pub day: NaiveDate,
     /// Whether the sessions are known.
     pub ready: bool,
@@ -45,6 +48,8 @@ pub(super) struct OwnHub {
     connection: uuid::Uuid,
     sent: Option<(Observed, Choices)>,
     remove_again: Option<Instant>,
+    /// Whether the Hub was told to drop the titles, which it can also have from before a restart.
+    untitled: bool,
 }
 
 impl OwnHub {
@@ -80,6 +85,15 @@ impl OwnHub {
             return;
         }
         self.remove_again = None;
+        if !choices.titles && !self.untitled {
+            if self.sent.take_if(|(_, sent)| sent.titles).is_some()
+                && let Some((_, _, producer)) = &self.producer
+            {
+                producer.offer(None);
+            }
+            hub.remove_titles(device);
+        }
+        self.untitled = !choices.titles;
         let address = hub.address.to_string();
         let current = self
             .producer
@@ -146,7 +160,8 @@ mod tests {
     #[test]
     fn the_own_hub_counts_this_computer_once_with_only_the_chosen_sessions() {
         let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
-        let hub = Hub::start(settings).unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let hub = Hub::start(settings.in_profile(profile.path())).unwrap();
         let day = Local::now().date_naive();
         let snapshot = Snapshot {
             day,
@@ -175,6 +190,7 @@ mod tests {
         let mut follow = |choices: Choices| {
             version += 1;
             let observed = Observed {
+                turns: 0,
                 version,
                 day,
                 ready: true,
@@ -185,7 +201,12 @@ mod tests {
                 choices,
                 Some(observed),
                 || Endpoint::new(&format!("http://{}", hub.address), SECRET).ok(),
-                |_| Some(offer([choices.details, choices.projects], Utc::now())),
+                |_| {
+                    Some(offer(
+                        [choices.details, choices.projects, choices.titles],
+                        Utc::now(),
+                    ))
+                },
             );
         };
         let until = |done: &dyn Fn(&Value) -> bool| {
@@ -204,6 +225,7 @@ mod tests {
         };
         let sent = |stats: &Value| stats["fixedRangeRevisions"]["laptop"].is_string();
         let names = |stats: &Value| stats["devices"].to_string().contains("Shop");
+        let titled = |stats: &Value| stats.to_string().contains("Write the release notes");
 
         follow(Choices::default());
         assert!(!sent(&until(&|stats| !stats["devices"].is_null())));
@@ -222,6 +244,44 @@ mod tests {
         until(&|stats| sent(stats) && names(stats));
         follow(sessions);
         until(&|stats| sent(stats) && !names(stats));
+        hub.accept_session_titles(true);
+        let with_titles = Choices {
+            details: true,
+            titles: true,
+            ..sessions
+        };
+        follow(with_titles);
+        until(&|stats| sent(stats) && titled(stats));
+        follow(Choices {
+            titles: false,
+            ..with_titles
+        });
+        until(&|stats| !titled(stats));
+        // They come back with the next choice, and go when the Hub takes no titles any more.
+        follow(with_titles);
+        until(&titled);
+        // After a restart the Hub still has them, and nothing is known yet to send without them.
+        let mut restarted = OwnHub::default();
+        let endpoint = || Endpoint::new(&format!("http://{}", hub.address), SECRET).ok();
+        let without = Choices {
+            titles: false,
+            ..with_titles
+        };
+        let secret: &[u8] = b"protected";
+        restarted.follow(
+            Some((&hub, secret)),
+            "laptop",
+            without,
+            None,
+            endpoint,
+            |_| None,
+        );
+        until(&|stats| sent(stats) && !titled(stats));
+        follow(without);
+        follow(with_titles);
+        until(&titled);
+        hub.accept_session_titles(false);
+        until(&|stats| !titled(stats));
         follow(Choices::default());
         let stats = until(&|stats| !sent(stats) && stats["devices"][0]["deviceId"] != "laptop");
         assert!(!names(&stats));

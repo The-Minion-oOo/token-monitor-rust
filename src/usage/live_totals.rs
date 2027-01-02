@@ -6,6 +6,7 @@
 //! be reconciled exactly is refused, and the caller asks for a full scan.
 
 use super::*;
+use crate::scanner_report::Timing;
 
 type Rows = BTreeMap<Tool, BTreeMap<String, ModelUsage>>;
 
@@ -23,7 +24,7 @@ fn add_row(models: &mut Rows, tool: Tool, model: &str, usage: ModelUsage) -> Opt
         .ok()
 }
 
-fn report(day: NaiveDate, models: Rows, timing: Option<Counters>) -> Option<ModelReport> {
+fn report(day: NaiveDate, models: Rows, timing: Option<Timing>) -> Option<ModelReport> {
     let mut tools = BTreeMap::<Tool, ModelUsage>::new();
     for (&tool, rows) in &models {
         let sum = tools.entry(tool).or_default();
@@ -44,11 +45,11 @@ fn report(day: NaiveDate, models: Rows, timing: Option<Counters>) -> Option<Mode
 /// provenance until [`price_today`] checks them against a verified report.
 pub(super) fn live_models(scan: &Report, day: NaiveDate) -> Option<ModelReport> {
     let mut models = Rows::new();
-    let mut timing = Counters::default();
+    let mut timing = Timing::default();
     for entry in &scan.entries {
         let tokens = entry.tokens().ok()?;
         if let Some(timed) = entry.timed(tokens) {
-            timing.add(timed);
+            timing.add(&entry.client.tool.shared_model(&entry.model), timed);
         }
         let usage = ModelUsage {
             tokens,
@@ -146,7 +147,7 @@ fn price_today(
             };
         }
     }
-    Some((report(live.day, models, live.timing)?, known))
+    Some((report(live.day, models, live.timing.clone())?, known))
 }
 
 /// Replaces the `before` reading of Today inside a wider report with `after`.
@@ -210,13 +211,16 @@ fn shift(wide: &ModelReport, before: &ModelReport, after: &ModelReport) -> Optio
         }
     }
     // Without both readings, the wider range keeps the timing it had.
-    let timing = wide.timing.map(|wide| {
-        let moved = before.timing.zip(after.timing).and_then(|(before, after)| {
-            let mut rest = wide.delta(before)?;
-            rest.add(after);
-            Some(rest)
-        });
-        moved.unwrap_or(wide)
+    let timing = wide.timing.clone().map(|mut wide| {
+        if let Some((before, after)) = before.timing.as_ref().zip(after.timing.as_ref())
+            && let Some(mut rest) = wide.all.delta(before.all)
+        {
+            rest.add(after.all);
+            wide.all = rest;
+            // Only the speed of the models today is ever used.
+            wide.models.clear();
+        }
+        wide
     });
     report(wide.day, models, timing)
 }
@@ -455,10 +459,14 @@ mod tests {
     #[test]
     fn wider_ranges_take_over_the_timing_of_today_once_it_is_known() {
         let timing = |tokens, ms| {
-            Some(Counters {
+            let all = Counters {
                 timed_tokens: tokens,
                 timed_output_tokens: tokens / 10,
                 total_duration_ms: ms,
+            };
+            Some(Timing {
+                all,
+                ..Default::default()
             })
         };
         let row = [("gpt-5.4", usage(100, 1.0, 0))];

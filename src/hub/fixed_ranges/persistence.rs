@@ -17,9 +17,9 @@ const VERSION: u8 = 1;
 const SCOPE_ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 
 pub(super) struct Storage {
-    path: PathBuf,
-    scope: OnceLock<Scope>,
-    secret: Arc<[u8]>,
+    pub(super) path: PathBuf,
+    pub(super) scope: OnceLock<Scope>,
+    pub(super) secret: Arc<[u8]>,
 }
 
 #[derive(Deserialize)]
@@ -51,15 +51,15 @@ struct Document<'a> {
     retired: &'a Retired,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Scope {
+pub(super) struct Scope {
     salt: uuid::Uuid,
     verifier: [u8; 32],
 }
 
 impl Scope {
-    fn new(secret: &[u8]) -> Self {
+    pub(super) fn new(secret: &[u8]) -> Self {
         let salt = uuid::Uuid::new_v4();
         let mut verifier = [0; 32];
         ring::pbkdf2::derive(
@@ -72,7 +72,7 @@ impl Scope {
         Self { salt, verifier }
     }
 
-    fn matches(&self, secret: &[u8]) -> bool {
+    pub(super) fn matches(&self, secret: &[u8]) -> bool {
         ring::pbkdf2::verify(
             ring::pbkdf2::PBKDF2_HMAC_SHA256,
             SCOPE_ROUNDS,
@@ -157,7 +157,7 @@ impl Storage {
     fn write(&self, ranges: Vec<Entry<'_>>, retired: &Retired) -> io::Result<()> {
         let bytes = serde_json::to_vec(&Document {
             version: VERSION,
-            scope: self.scope.get_or_init(|| Scope::new(&self.secret)),
+            scope: self.scope(),
             ranges,
             retired,
         })?;
@@ -331,7 +331,7 @@ impl Store {
             if without_pages {
                 next.forget(id);
             } else {
-                next.retain_observation(id, observation.as_ref());
+                next.retain_observation(id, observation.as_ref(), device.shares_titles());
             }
             if let Some(updated) = updated {
                 next.retained.insert(id.to_owned(), updated);
@@ -347,14 +347,15 @@ impl Store {
 
     fn changed_record(&self, device: &Device) -> Option<Arc<Value>> {
         let previous = self.retained.get(device.id())?;
-        let mut record = device.retained_record();
-        // A limits-only keepalive can advance receipt time without changing the published data.
-        let received = std::mem::replace(&mut record["receivedAt"], previous["receivedAt"].clone());
-        if &record == previous.as_ref() {
-            return None;
+        let record = device.retained_record();
+        // New limits alone aren't worth writing all pages again.
+        fn published(record: &Value) -> Vec<(&String, &Value)> {
+            let fields = record.as_object().into_iter().flatten();
+            fields
+                .filter(|(name, _)| !["receivedAt", "limits"].contains(&name.as_str()))
+                .collect()
         }
-        record["receivedAt"] = received;
-        Some(Arc::new(record))
+        (published(&record) != published(previous)).then(|| Arc::new(record))
     }
 
     pub(in crate::hub) fn revoke_and_flush(&mut self, device: &str) -> Result<(), Fault> {

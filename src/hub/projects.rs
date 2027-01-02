@@ -234,7 +234,6 @@ impl Project {
         shared_key(&self.label)
     }
 
-    #[cfg(desktop)]
     pub(crate) fn of(label: &str) -> Option<Self> {
         Some(Self {
             label: normalized_label(label)?,
@@ -301,7 +300,7 @@ pub(super) fn normalized_client(raw: &str) -> Option<String> {
     (!name.is_empty() && name.len() <= 128).then(|| name.to_owned())
 }
 
-#[derive(Default, PartialEq, Serialize)]
+#[derive(Default, PartialEq, Serialize, Clone)]
 pub(crate) struct ProjectReport {
     pub rows: BTreeMap<String, Project>,
     pub incomplete: bool,

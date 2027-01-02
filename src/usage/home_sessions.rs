@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use super::project_roots::Project;
 use super::wsl::RunningDistributions;
 use super::{Config, Session, Snapshot, Tool, claude_activity, month_start};
+use crate::hub::fixed_ranges::outbound::TurnState;
 use crate::platform::local_directory;
-use crate::session_activity::{Context, Live, Reading, Setup, State, recent_rollouts};
+use crate::session_activity::{Context, Live, PromptCache, Reading, Setup, State, recent_rollouts};
 use crate::session_history::GroupKind;
 use crate::transcripts::{
     ClaudeActivityCatalog, SessionSource, Sources, TitleCache, process_tool, t3, transcript_id,
@@ -221,9 +222,13 @@ impl HomeSession {
                 state: activity.map_or(State::Idle, |activity| activity.state),
                 finished: activity.is_some_and(|activity| activity.finished),
                 context: activity.and_then(|activity| activity.context),
+                cache: activity.and_then(|activity| activity.cache),
                 ..Live::default()
             },
-            by_use: activity.is_none() && !cloud(&row.session),
+            lease: activity
+                .and_then(|activity| activity.seen)
+                .map(|(state, at)| claude_activity::Lease::new(state, at)),
+            by_use: activity.is_none_or(|activity| !activity.known) && !cloud(&row.session),
             device: row.owner.clone(),
             ..Self::new(&row.session)
         }
@@ -277,6 +282,46 @@ impl HomeSession {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn seen_for_test(id: &str, state: State, used_ms: i64, seen_ms: i64) -> Self {
+        Self {
+            key: (Tool::Claude, id.into()),
+            tokens: 1,
+            last_active_ms: Some(used_ms),
+            models: Models::None,
+            title: None,
+            project: None,
+            parent: None,
+            setup: Setup::default(),
+            live: Live::default(),
+            lease: Some(claude_activity::Lease::new(state, seen_ms)),
+            by_use: false,
+            device: None,
+            device_name: None,
+        }
+    }
+
+    /// What another device may know about its turn. Without it, that device goes by the last use.
+    pub(crate) fn turn(&self, now: DateTime<Utc>) -> Option<((Tool, [u8; 32]), TurnState)> {
+        let now_ms = now.timestamp_millis();
+        let lease = self
+            .lease
+            .filter(|lease| lease.expires_after(now_ms).is_some());
+        let mut turn = TurnState {
+            state: self.state(now),
+            finished: self.finished(now),
+            seen_ms: lease.map(|lease| lease.observed_ms),
+            context: self.live.context,
+            setup: self.setup.clone(),
+            cache: self.live.cache,
+        };
+        if self.by_use && lease.is_none() {
+            (turn.state, turn.finished) = (State::Idle, false);
+        }
+        let key = (self.key.0, crate::history::session_identity(&self.key.1));
+        (self.device.is_none() && turn != TurnState::default()).then_some((key, turn))
+    }
+
     fn subagent_works(&self, now: DateTime<Utc>) -> bool {
         self.live.subagent && self.recently_active(now)
     }
@@ -307,11 +352,11 @@ impl HomeSession {
 
     /// When Claude's prompt cache runs out.
     pub(crate) fn cache_ends_ms(&self) -> Option<i64> {
-        self.live.cache_ends_ms
+        self.live.cache.map(PromptCache::ends_ms)
     }
 
     pub(crate) fn cache_minutes(&self, now: DateTime<Utc>) -> Option<i64> {
-        minutes_left(self.live.cache_ends_ms?, now)
+        minutes_left(self.cache_ends_ms()?, now)
     }
 
     /// When the state or the context next changes by itself.
@@ -331,7 +376,7 @@ impl HomeSession {
     /// The same with the cache minutes.
     pub(crate) fn changes_after(&self, now: DateTime<Utc>) -> Option<Duration> {
         let minute = self.cache_minutes(now).and_then(|minutes| {
-            let left = self.live.cache_ends_ms? - now.timestamp_millis();
+            let left = self.cache_ends_ms()? - now.timestamp_millis();
             Some(Duration::from_millis(
                 (left - (minutes - 1) * MINUTE_MS).max(1) as u64,
             ))
@@ -1423,9 +1468,20 @@ mod tests {
             device_name: None,
         };
         assert_eq!(row.state(now), State::Idle);
+        let (key, turn) = row.turn(now).unwrap();
+        assert_eq!(
+            key,
+            (Tool::Claude, crate::history::session_identity("generated"))
+        );
+        assert_eq!(
+            (turn.state, turn.seen_ms),
+            (State::Idle, Some(now.timestamp_millis()))
+        );
         assert_eq!(row.expires_after(now), Some(Duration::from_secs(30)));
         let elapsed = now + chrono::TimeDelta::seconds(30);
         assert_eq!(row.state(elapsed), State::Running);
+        let (_, turn) = row.turn(elapsed).unwrap();
+        assert_eq!((turn.state, turn.seen_ms), (State::Running, None));
         row.lease = Some(claude_activity::Lease::new(
             State::Waiting,
             now.timestamp_millis(),
@@ -1454,7 +1510,10 @@ mod tests {
             live: Live {
                 finished: true,
                 context: Some(context),
-                cache_ends_ms: Some(now_ms + 30 * MINUTE_MS + 20_000),
+                cache: Some(PromptCache {
+                    used_ms: now_ms - 30 * MINUTE_MS + 20_000,
+                    seconds: 3600,
+                }),
                 ..Live::default()
             },
             lease: None,

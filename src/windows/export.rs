@@ -417,6 +417,8 @@ impl Destination {
                 Ok(true)
             }
             Self::Folder(folder) => {
+                // It can be gone since the last time.
+                std::fs::create_dir_all(&folder)?;
                 let csv = Format::Csv.encode(data)?;
                 let json = Format::Json.encode(data)?;
                 let basename = format!("token-monitor-{}", data.period);

@@ -24,10 +24,20 @@ pub(super) struct Upload {
     pub device: Arc<str>,
     pub bytes: Bytes,
     pub daily_bytes: Option<Bytes>,
+    /// The same without the sessions beside the totals, for a Hub that doesn't add titles to them.
+    pub daily_without_live: Option<Bytes>,
     pub expires: DateTime<Utc>,
     pub session_pages: SessionPages,
     pub titles: Option<TitleOffer>,
     pub arrived: Arrived,
+}
+
+impl Upload {
+    /// The summary that says how many sessions are only in the pages.
+    fn counted(&self, adds_titles: bool) -> Option<&Bytes> {
+        let plain = self.daily_without_live.as_ref().filter(|_| !adds_titles);
+        plain.or(self.daily_bytes.as_ref())
+    }
 }
 
 /// Whether the Hub has taken the summary. It says nothing about what is in it.
@@ -55,6 +65,7 @@ impl Eq for Arrived {}
 #[derive(PartialEq, Eq)]
 pub(super) struct TitleOffer {
     pub owner: Arc<str>,
+    pub claims: bool,
     pub plans: SessionUploads,
 }
 
@@ -146,6 +157,7 @@ pub(super) async fn run(
     let mut completed = None;
     let mut binding = Binding::default();
     let mut supports_daily = false;
+    let mut adds_titles = false;
     let mut latest = requests.borrow_and_update().clone();
     'uploads: loop {
         let Some(upload) = latest.as_ref().filter(|upload| upload.expires > Utc::now()) else {
@@ -159,8 +171,9 @@ pub(super) async fn run(
         };
         report(&status, UploadStatus::Sending, wake);
         let sent = upload.clone();
-        let decorated = supports_daily && sent.daily_bytes.is_some();
-        let sending = deliver(client, endpoint, &sent, decorated);
+        let counted = sent.counted(adds_titles).filter(|_| supports_daily);
+        let decorated = counted.is_some();
+        let sending = deliver(client, endpoint, &sent, counted);
         tokio::pin!(sending);
         let ingest = loop {
             tokio::select! {
@@ -182,6 +195,7 @@ pub(super) async fn run(
             Ok(ack) => {
                 sent.arrived.set();
                 supports_daily = ack["dailySessionRanges"] == 1;
+                adds_titles = ack["liveSessionTitles"] == 1;
                 match &sent.session_pages {
                     SessionPages::Disabled => UploadStatus::Shared,
                     SessionPages::Preparing => UploadStatus::SessionPreparing,
@@ -221,15 +235,11 @@ pub(super) async fn run(
             }
         };
         report(&status, result.clone(), wake);
-        if result == UploadStatus::Unauthorized {
-            // Authentication cannot recover without replacing this connection.
-            std::future::pending::<()>().await;
-            return;
-        }
         if matches!(
             result,
             UploadStatus::Waiting
                 | UploadStatus::Rejected
+                | UploadStatus::Unauthorized
                 | UploadStatus::SessionWaiting
                 | UploadStatus::TitlesWaiting
         ) {
@@ -257,11 +267,12 @@ pub(super) async fn run(
                     }
                 }
             }
-            wait = (wait * 2).min(if result == UploadStatus::Rejected {
-                MAX_REJECTED_BACKOFF
-            } else {
-                MAX_BACKOFF
-            });
+            wait = match result {
+                // The secret can be right again once the Hub is set up anew.
+                UploadStatus::Unauthorized => MAX_REJECTED_BACKOFF,
+                UploadStatus::Rejected => (wait * 2).min(MAX_REJECTED_BACKOFF),
+                _ => (wait * 2).min(MAX_BACKOFF),
+            };
             continue;
         }
         if let Some(same) = latest.as_ref().filter(|upload| **upload == sent) {
@@ -314,7 +325,11 @@ async fn publish_observation(
             endpoint,
             &upload.device,
             &titles.owner,
-            Intent::Renew,
+            if titles.claims {
+                Intent::Claim
+            } else {
+                Intent::Renew
+            },
         )
         .await
         {
@@ -381,13 +396,9 @@ pub(super) async fn deliver(
     client: &Client,
     endpoint: &Endpoint,
     upload: &Upload,
-    with_daily_counts: bool,
+    counted: Option<&Bytes>,
 ) -> Result<Value, UploadStatus> {
-    let bytes = if with_daily_counts {
-        upload.daily_bytes.as_ref().unwrap_or(&upload.bytes)
-    } else {
-        &upload.bytes
-    };
+    let bytes = counted.unwrap_or(&upload.bytes);
     let post = |bytes: Bytes| {
         let mut request = client
             .post(endpoint.resource(&["ingest"]))
@@ -496,15 +507,17 @@ async fn publish_ranges(
     } else {
         UploadStatus::SessionUnavailable
     };
-    let want_counts = outcome == UploadStatus::DailySessionsShared && upload.daily_bytes.is_some();
+    let counted = upload
+        .counted(ack["liveSessionTitles"] == 1)
+        .filter(|_| outcome == UploadStatus::DailySessionsShared);
     let settled = matches!(
         outcome,
         UploadStatus::DailySessionsShared
             | UploadStatus::SessionShared
             | UploadStatus::SessionUnavailable
     );
-    if settled && decorated != want_counts {
-        match deliver(client, endpoint, upload, want_counts).await {
+    if settled && decorated != counted.is_some() {
+        match deliver(client, endpoint, upload, counted).await {
             Ok(ack) => {
                 let published = matches!(
                     outcome,
@@ -658,6 +671,7 @@ mod tests {
         Some(Arc::new(Upload {
             device: "generated-sender".into(),
             bytes: json!({"totalTokens":count}).to_string().into(),
+            daily_without_live: None,
             daily_bytes: None,
             expires: Utc::now() + chrono::TimeDelta::seconds(15),
             session_pages: SessionPages::Disabled,
@@ -716,7 +730,7 @@ mod tests {
         let update = crate::hub_wire::large_update("generated-sender");
         large.bytes = update.to_string().into();
         for _ in 0..2 {
-            assert!(deliver(&client, &endpoint, &large, false).await.is_ok());
+            assert!(deliver(&client, &endpoint, &large, None).await.is_ok());
         }
         let first = received.recv().await.unwrap();
         assert_eq!(first, (large.bytes.len(), 366));
@@ -827,11 +841,13 @@ mod tests {
         let (_send, requests) = watch::channel(Some(Arc::new(Upload {
             device: "generated-sender".into(),
             bytes: Bytes::from_static(b"{}"),
+            daily_without_live: None,
             daily_bytes: None,
             expires: Utc::now() + chrono::TimeDelta::seconds(15),
             session_pages: SessionPages::Ready(plans("plain")),
             titles: Some(TitleOffer {
                 owner: "generated-owner".into(),
+                claims: false,
                 plans: plans("titled"),
             }),
             arrived: Default::default(),
@@ -979,6 +995,7 @@ mod tests {
         let upload = Upload {
             device: "generated-sender".into(),
             bytes: Bytes::from_static(b"{}"),
+            daily_without_live: None,
             daily_bytes: Some(Bytes::from_static(
                 br#"{"sessionDetailsOmitted":{"today":1,"month":1}}"#,
             )),
@@ -1059,6 +1076,7 @@ mod tests {
         let upload = Upload {
             device: "generated-sender".into(),
             bytes: Bytes::from_static(b"{}"),
+            daily_without_live: None,
             daily_bytes: Some(Bytes::from_static(
                 br#"{"sessionDetailsOmitted":{"today":1}}"#,
             )),

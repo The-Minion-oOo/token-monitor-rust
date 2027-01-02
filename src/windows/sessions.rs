@@ -17,7 +17,7 @@ use crate::desktop_look::{
 };
 use crate::desktop_ui::Compact;
 use crate::device_kind::Kind;
-use crate::session_activity::{Context, Setup, State};
+use crate::session_activity::{Context, PromptCache, Setup, State};
 use crate::session_history::{
     GroupKind, IndexedSession, Owner, SessionGroup, SessionIndex, SessionRange, SessionTotals,
     local_time,
@@ -497,7 +497,12 @@ impl SessionView {
             && let Some(selected) = report.tools[tool.index()]
         {
             ui.add_space(4.0);
-            ui.scope(|ui| tool_subtotal(ui, tool, selected, report.total, currency));
+            // Usage without a session counts too.
+            let more = self
+                .tool_usage
+                .filter(|[all, _]| all.tokens >= selected.tokens);
+            let [selected, total] = more.unwrap_or([selected, report.total]);
+            ui.scope(|ui| tool_subtotal(ui, tool, selected, total, currency));
         }
         if self.home_target_missing {
             ui.small(phrase(
@@ -1728,11 +1733,18 @@ impl<'a> RowLive<'a> {
     }
 
     /// A session of another device, which shares its state and its context.
-    pub(super) fn shared(state: State, context: Option<Context>) -> Self {
+    pub(super) fn shared(
+        state: State,
+        context: Option<Context>,
+        cache: Option<PromptCache>,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let minutes = |cache: PromptCache| crate::usage::minutes_left(cache.ends_ms(), now);
         Self {
             state,
             context,
             size: context,
+            cache_minutes: cache.and_then(minutes),
             ..Self::default()
         }
     }
@@ -4153,7 +4165,10 @@ mod tests {
                 tokens,
                 window: 200_000,
             }),
-            cache_ends_ms: Some(now.timestamp_millis() + 299_000),
+            cache: Some(crate::session_activity::PromptCache {
+                used_ms: now.timestamp_millis() - 1_000,
+                seconds: 300,
+            }),
             ..Default::default()
         };
         // Transcripts spell a model in full, while the scanner shortens it.

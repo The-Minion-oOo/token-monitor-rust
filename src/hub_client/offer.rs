@@ -1,7 +1,9 @@
 use super::sender::{Arrived, MAX_UPLOAD_BYTES, SessionPages, TitleOffer, Upload};
 use crate::history::{SessionDay, SessionDayError, SharedDays};
-use crate::hub::fixed_ranges::outbound::{BuildError, Choices, SessionUploads};
-use crate::transcripts::SharedCodexTitles;
+use crate::hub::fixed_ranges::outbound::{
+    BuildError, Choices, SessionUploads, TurnStates, add_to_totals,
+};
+use crate::transcripts::SharedTitles;
 use axum::body::Bytes;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
@@ -36,12 +38,22 @@ pub(crate) struct SessionSource {
     pub today: SessionDay,
     pub days: Arc<SharedDays>,
     pub connection: uuid::Uuid,
-    /// The owner of the shared titles, and the titles.
-    pub titles: Option<(Arc<str>, Arc<SharedCodexTitles>)>,
+    /// Which of the sessions run or wait. This only goes along with the details.
+    pub states: Arc<TurnStates>,
+    pub titles: Option<Titles>,
     /// Whether times, models and costs go along.
     pub details: bool,
     /// Whether the names of the projects go along.
     pub projects: bool,
+}
+
+/// The titles that go along with the sessions.
+pub(crate) struct Titles {
+    /// Who shares them, for the Hub to tell two apps with one device ID apart.
+    pub owner: Arc<str>,
+    /// Takes the sharing over from an earlier owner, which only the app that runs the Hub does.
+    pub claims: bool,
+    pub names: Arc<SharedTitles>,
 }
 
 impl Offer {
@@ -82,7 +94,7 @@ impl Offer {
         let (owner, details) = match &self.sessions {
             Sessions::Ready(source) => {
                 let titles = source.titles.as_ref();
-                (titles.map(|(owner, _)| owner.clone()), source.details)
+                (titles.map(|titles| titles.owner.clone()), source.details)
             }
             _ => (None, false),
         };
@@ -98,14 +110,51 @@ impl Offer {
             Sessions::TooLarge => (SessionPages::TooLarge, None),
             Sessions::Ready(source) => source.pages(&self.device, &self.summary["updatedAt"]),
         };
+        const PERIODS: [&str; 2] = ["today", "month"];
+        let mut summary = self.summary.clone();
+        let mut bytes = self.bytes.clone();
+        let mut inline = [None; 2];
+        if let Sessions::Ready(source) = &self.sessions {
+            inline = source.add_to_totals(&self.device, &mut summary);
+            for (period, omitted) in PERIODS.iter().zip(inline) {
+                if let Some(omitted) = omitted.filter(|omitted| *omitted > 0) {
+                    summary["sessionDetailsOmitted"][period] = omitted.into();
+                }
+            }
+            if titles.is_some() {
+                // The Hub can keep the titles that it has until the next pages are there.
+                summary["sessionTitlesShared"] = true.into();
+            }
+            match serde_json::to_vec(&summary) {
+                Ok(more) if more.len() <= MAX_UPLOAD_BYTES => bytes = more.into(),
+                _ => {
+                    summary = self.summary.clone();
+                    inline = [None; 2];
+                }
+            }
+        }
         let mut daily_bytes = None;
+        let mut without_live = None;
         if let SessionPages::Ready(ranges) = &mut session_pages
             && ranges.daily.is_some()
         {
-            let mut summary = self.summary.clone();
-            for (period, count) in ["today", "month"].into_iter().zip(ranges.omitted) {
-                if count > 0 && summary["periods"][period].is_object() {
-                    summary["sessionDetailsOmitted"][period] = count.into();
+            if titles.is_some() {
+                // A reader of Javis's app prefers these sessions to the titled ones of the pages.
+                let mut plain = summary.clone();
+                if crate::hub_wire::leave_out_sessions(&mut plain) {
+                    without_live = Some(plain);
+                }
+            }
+            for ((period, all), inline) in PERIODS.iter().zip(ranges.omitted).zip(inline) {
+                // The titles are only in the pages, so then a reader still has to look there.
+                let count = inline.filter(|_| titles.is_none()).unwrap_or(all as u64);
+                for summary in [Some(&mut summary), without_live.as_mut()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if count > 0 && summary["periods"][period].is_object() {
+                        summary["sessionDetailsOmitted"][period] = count.into();
+                    }
                 }
             }
             if summary.get("sessionDetailsOmitted").is_some() {
@@ -127,7 +176,10 @@ impl Offer {
         }
         Upload {
             device: self.device.clone(),
-            bytes: self.bytes.clone(),
+            bytes,
+            daily_without_live: without_live
+                .filter(|_| daily_bytes.is_some())
+                .and_then(|summary| Some(serde_json::to_vec(&summary).ok()?.into())),
             daily_bytes,
             expires: self.expires,
             session_pages,
@@ -138,6 +190,16 @@ impl Offer {
 }
 
 impl SessionSource {
+    fn add_to_totals(&self, device: &str, summary: &mut Value) -> [Option<u64>; 2] {
+        let choices = Choices {
+            titles: None,
+            details: self.details,
+            projects: self.projects,
+        };
+        let (today, prior) = (&self.today, &self.days.prior);
+        add_to_totals(summary, device, today, prior, &self.states, choices)
+    }
+
     fn pages(&self, device: &str, observed_at: &Value) -> (SessionPages, Option<TitleOffer>) {
         let prepare = |titles| {
             SessionUploads::prepare(
@@ -158,11 +220,12 @@ impl SessionSource {
                 let titles = self
                     .titles
                     .as_ref()
-                    .filter(|(_, names)| !names.is_empty())
-                    .and_then(|(owner, names)| {
+                    .filter(|titles| !titles.names.is_empty())
+                    .and_then(|titles| {
                         Some(TitleOffer {
-                            owner: owner.clone(),
-                            plans: prepare(Some(names)).ok()?,
+                            owner: titles.owner.clone(),
+                            claims: titles.claims,
+                            plans: prepare(Some(&titles.names)).ok()?,
                         })
                     });
                 (SessionPages::Ready(plain), titles)
@@ -250,7 +313,7 @@ mod tests {
                     SessionCount {
                         tool: Tool::Codex,
                         identity,
-                        codex_title_key: Some(identity),
+                        title_key: Some(identity),
                         tokens: 10,
                         facts: Default::default(),
                     }
@@ -287,11 +350,13 @@ mod tests {
             }),
             details: false,
             projects: false,
+            states: Arc::default(),
             connection: uuid::Uuid::nil(),
-            titles: Some((
-                "generated-owner".into(),
-                Arc::new([([0; 32], "Generated title".to_owned())].into()),
-            )),
+            titles: Some(Titles {
+                owner: "generated-owner".into(),
+                claims: false,
+                names: Arc::new([([0; 32], "Generated title".to_owned())].into()),
+            }),
         }))
     }
 
@@ -320,6 +385,17 @@ mod tests {
         assert!(!has_title(plain) && has_title(titled));
         let read = |bytes: &Bytes| serde_json::from_slice::<Value>(bytes).unwrap();
         assert!(read(&upload.bytes).get("sessionDetailsOmitted").is_none());
+        // Javis's Hub doesn't add titles to live sessions, so it only gets those in the pages.
+        for (body, live) in [
+            (upload.daily_bytes.as_ref(), true),
+            (upload.daily_without_live.as_ref(), false),
+        ] {
+            let body = read(body.unwrap());
+            assert_eq!(body["sessionTitlesShared"], true);
+            assert_eq!(body["sessionDetailsOmitted"]["today"], 3);
+            assert_eq!(body["periods"]["today"].get("sessions").is_some(), live);
+            assert!(!body.to_string().contains("Generated title"));
+        }
         // This summary has no Month, so only Today can count sessions.
         assert_eq!(
             read(upload.daily_bytes.as_ref().unwrap())["sessionDetailsOmitted"],

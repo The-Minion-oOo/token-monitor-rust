@@ -124,13 +124,14 @@ async fn remove(client: &Client, job: &Job) -> Outcome {
     let upload = Upload {
         device: job.device.as_str().into(),
         bytes,
+        daily_without_live: None,
         daily_bytes: None,
         expires: Utc::now(),
         session_pages: SessionPages::Disabled,
         titles: None,
         arrived: Default::default(),
     };
-    match deliver(client, &job.endpoint, &upload, false).await {
+    match deliver(client, &job.endpoint, &upload, None).await {
         // Not every Hub says what it has now. Its answer is the only sign that they all give.
         Ok(_) => Outcome::Cleared,
         Err(_) => Outcome::Waiting,
@@ -206,6 +207,7 @@ mod tests {
         let upload = Upload {
             device: "laptop".into(),
             bytes: summary(true),
+            daily_without_live: None,
             daily_bytes: None,
             expires: Utc::now(),
             session_pages: SessionPages::Disabled,
@@ -213,7 +215,7 @@ mod tests {
             arrived: Default::default(),
         };
         let named = job(summary(true));
-        let sent = deliver(&client, &named.endpoint, &upload, false);
+        let sent = deliver(&client, &named.endpoint, &upload, None);
         assert!(runtime.block_on(sent).is_ok());
         assert!(device().to_string().contains("Shop"));
         // This Hub doesn't say that it has no names, and one answer is enough all the same.
@@ -234,7 +236,7 @@ mod tests {
         };
         assert!(
             runtime
-                .block_on(deliver(&client, &named.endpoint, &upload, false))
+                .block_on(deliver(&client, &named.endpoint, &upload, None))
                 .is_ok()
         );
         let old = json!({"deviceId": "laptop", "updatedAt": late - chrono::TimeDelta::hours(1),
@@ -250,7 +252,7 @@ mod tests {
             bytes: late.to_string().into(),
             ..upload
         };
-        let sent = deliver(&client, &named.endpoint, &upload, false);
+        let sent = deliver(&client, &named.endpoint, &upload, None);
         assert!(runtime.block_on(sent).is_ok());
         assert!(device().to_string().contains("Shop"));
         assert_eq!(remove(), Outcome::Cleared);

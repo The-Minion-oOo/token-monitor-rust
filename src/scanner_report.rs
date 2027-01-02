@@ -826,14 +826,15 @@ impl Tokens {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ModelReport {
     pub day: NaiveDate,
     pub tools: BTreeMap<Tool, ModelUsage>,
     pub models: BTreeMap<Tool, BTreeMap<String, ModelUsage>>,
     /// The part of the usage that has a duration, or `None` when it wasn't read.
-    pub timing: Option<Counters>,
+    pub timing: Option<Timing>,
     #[cfg_attr(not(desktop), allow(dead_code))]
+    #[serde(skip)]
     pub unsorted: Unsorted,
 }
 
@@ -850,7 +851,7 @@ pub struct Unsorted {
 }
 
 /// Usage with the time it took to generate. Only this usage counts toward a rate.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Counters {
     pub timed_tokens: u128,
     pub timed_output_tokens: u128,
@@ -875,6 +876,20 @@ impl Counters {
                 .total_duration_ms
                 .checked_sub(previous.total_duration_ms)?,
         })
+    }
+}
+
+/// The timed part of a report, in all and for each model.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Timing {
+    pub all: Counters,
+    pub models: BTreeMap<String, Counters>,
+}
+
+impl Timing {
+    pub(crate) fn add(&mut self, model: &str, timed: Counters) {
+        self.all.add(timed);
+        self.models.entry(model.to_owned()).or_default().add(timed);
     }
 }
 
@@ -908,7 +923,6 @@ impl Performance {
     }
 }
 
-#[cfg(desktop)]
 impl ModelReport {
     pub fn tool_totals(&self) -> ByTool<u128> {
         Tool::ALL.map(|tool| {
@@ -918,11 +932,13 @@ impl ModelReport {
         })
     }
 
+    #[cfg(desktop)]
     pub fn total_tokens(&self) -> u128 {
         let tools = self.tool_totals().into_iter().sum::<u128>();
         tools + u128::from(self.unsorted.rest.tokens.total())
     }
 
+    #[cfg(desktop)]
     pub fn pricing_totals(&self) -> (f64, u128) {
         if let Some(price) = self.unsorted.reported_price {
             return price;
@@ -937,7 +953,7 @@ impl ModelReport {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(Clone, Copy, Default, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ModelUsage {
     pub tokens: Tokens,
     pub cost_usd: f64,
@@ -1075,7 +1091,6 @@ pub(crate) struct ScannerRow {
     pub(crate) client: ScannerClient,
     pub(crate) session_id: Option<String>,
     pub(crate) model: String,
-    #[cfg(desktop)]
     pub(crate) workspace_key: Option<String>,
     input: i64,
     output: u64,
@@ -1153,13 +1168,11 @@ impl Row for ScannerRow {
 pub(crate) struct SessionTime {
     pub(crate) client: ScannerClient,
     pub(crate) session_id: String,
-    #[cfg(desktop)]
     pub(crate) first_active_ms: Option<i64>,
     pub(crate) last_active_ms: Option<i64>,
     #[cfg(desktop)]
     #[cfg_attr(desktop, serde(skip_serializing))]
     pub(crate) title: Option<String>,
-    #[cfg(desktop)]
     pub(crate) parent_session_id: Option<String>,
     #[cfg(desktop)]
     #[serde(skip)]
@@ -1413,17 +1426,17 @@ fn read_model_report_inner<'a>(
     let mut total_cost = 0.0;
     let mut graph_matches = true;
     let mut dated_subset = true;
-    let mut timing = Counters::default();
+    let mut timing = Timing::default();
     for row in report.entries {
         let tool = row.client.tool;
         let tokens = row.tokens()?;
+        let label = tool.shared_model(&row.model).into_owned();
         if let Some(timed) = row.timed(tokens) {
-            timing.add(timed);
+            timing.add(&label, timed);
         }
         total.add(tokens)?;
         let cost = row.cost.unwrap_or(0.0);
         add_cost(&mut total_cost, cost)?;
-        let label = tool.shared_model(&row.model).into_owned();
         // Only align graphs that reproduce this model report. Undated
         // usage and concurrent rewrites can make a dated graph incomplete.
         let graph_price = prices.remove(&(row.client, row.model));

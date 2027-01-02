@@ -199,19 +199,21 @@ def test(exe, directory):
         correction = dict(payload, history=None)
         assert request(port, '/api/ingest', secret, 'POST', correction)[0] == 200
         assert request(port, '/api/stats', secret)[1]['devices'][0]['historyAvailable'] is False
-        ephemeral = dict(payload, deviceId='fixture-without-ranges')
-        assert request(port, '/api/ingest', secret, 'POST', ephemeral)[0] == 200
+        plain = dict(payload, deviceId='fixture-without-ranges')
+        assert request(port, '/api/ingest', secret, 'POST', plain)[0] == 200
         with stream(port, secret) as active:
             assert len(event(active)[1]['stats']['devices']) == 2
             stop(process, active)
 
-    with service(exe, directory, secret, expected_devices=1) as (process, port, _, _):
+    with service(exe, directory, secret, expected_devices=2) as (process, port, _, _):
         assert request(port, route, secret) == (200, index)
         status, page = request(port, route + f"&revision={index['revision']}&page=0", secret)
         assert status == 200 and page['rows'][0][3]['totalTokens'] == 350
-        devices = request(port, '/api/stats', secret)[1]['devices']
-        assert [device['deviceId'] for device in devices] == [DEVICE]
-        assert devices[0]['historyAvailable'] is False
+        # The Hub keeps the last report of every device, also of one without ranges.
+        devices = {device['deviceId']: device for device in request(port, '/api/stats', secret)[1]['devices']}
+        assert set(devices) == {DEVICE, plain['deviceId']}
+        assert all(device['periods']['today']['totalTokens'] == 350 for device in devices.values())
+        assert devices[DEVICE]['historyAvailable'] is False
         assert request(port, STATE_ROUTE, secret)[1] == settings
         assert request(port, policy, secret, 'PUT', {'enabled': True, 'owner': owner})[1] == permit
         with stream(port, secret, v4=True) as active:

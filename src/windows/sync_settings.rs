@@ -264,9 +264,10 @@ impl TrayApp {
                 own.sessions,
                 own.details,
                 own.projects,
+                own.titles,
             ]
         });
-        let host_switches = host_switches.as_ref().map(<[bool; 6]>::as_slice);
+        let host_switches = host_switches.as_ref().map(<[bool; 7]>::as_slice);
         let mut change = Change::None;
         let listed = self.hub.is_some() || (client && self.hub_receiver.lists_this_device());
         wide_frame(ui, |ui| {
