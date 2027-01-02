@@ -1031,7 +1031,6 @@ pub(crate) fn name_tracked(device: &mut Value, tracks: impl Fn(Tool) -> bool) {
 }
 
 /// The names of projects have to fit beside the history, the limits and the totals.
-#[cfg(desktop)]
 const MAX_PROJECT_BYTES: usize = 192 * 1024;
 
 /// Adds the projects of all time, with the most used first if not all of them fit. Those of today
@@ -1062,7 +1061,6 @@ pub(crate) fn add_recent_projects(
     );
 }
 
-#[cfg(windows)]
 pub(crate) fn add_agent_projects(
     device: &mut Value,
     projects: Option<&[crate::hub::projects::ProjectReport; 3]>,
@@ -1080,7 +1078,6 @@ pub(crate) fn add_agent_projects(
     }
 }
 
-#[cfg(desktop)]
 fn add_project_period(
     device: &mut Value,
     key: &str,

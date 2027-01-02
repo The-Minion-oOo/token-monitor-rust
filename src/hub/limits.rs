@@ -725,6 +725,12 @@ impl Summary {
             row.retain(|name, _| {
                 !["accountEmail", "accountName", "usageSummary"].contains(&name.as_str())
             });
+            if let Some(windows) = row.get_mut("windows").and_then(Value::as_array_mut) {
+                windows.retain(|window| window["metric"] != "spend");
+                for window in windows.iter_mut().filter_map(Value::as_object_mut) {
+                    window.shift_remove("detail");
+                }
+            }
             if let Some(balance) = row.get_mut("balance").and_then(Value::as_object_mut) {
                 balance.retain(|name, _| ["amount", "currency"].contains(&name.as_str()));
             }
@@ -1483,6 +1489,27 @@ mod tests {
             )
         });
         rows.collect()
+    }
+
+    #[test]
+    fn a_file_keeps_no_address_and_nothing_that_was_spent() {
+        let kept = Summary::read(&json!({"providers": [{
+            "provider": "deepseek", "status": "ok", "accountEmail": "private@example.com",
+            "balance": {"amount": 12.5, "currency": "CNY", "todaySpend": 77.25},
+            "windows": [
+                {"kind": "billing", "metric": "spend", "used": 77.25, "currency": "CNY"},
+                {"kind": "billing", "metric": "credits", "remaining": 12.5, "detail": "77.25 used"},
+            ],
+        }]}))
+        .retained();
+        let row = &kept["providers"][0];
+        assert_eq!(row["windows"][0]["remaining"], 12.5);
+        assert_eq!(row["balance"]["amount"], 12.5);
+        let text = kept.to_string();
+        assert!(
+            !text.contains("77.25") && !text.contains("private"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -1,4 +1,5 @@
 pub(crate) use crate::calendar::activity_start;
+pub(crate) use crate::hub::fixed_ranges::session_identity;
 use crate::profile_json::{self, DirectoryLock};
 use crate::scanner_report::{Counters, ModelReport};
 use crate::transcripts::ClaudeSession;
@@ -11,7 +12,6 @@ use chrono::{Datelike, Days, NaiveDate};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -120,10 +120,6 @@ pub(crate) struct SessionFacts {
     pub kinds: Option<Tokens>,
     pub calls: Option<u64>,
     pub timed: Counters,
-}
-
-pub(crate) fn session_identity(id: &str) -> [u8; 32] {
-    Sha256::digest(id.as_bytes()).into()
 }
 
 impl SessionFacts {

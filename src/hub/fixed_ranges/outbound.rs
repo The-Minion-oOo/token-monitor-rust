@@ -1,6 +1,7 @@
 use super::{
     INLINE_BYTES, MAX_DAILY_PAGES, MAX_PAGES, PAGE_BYTES, REQUEST_BYTES, latest_within,
     schema::{Index, Key, Kind, Range, RangeEntry, Row, day_keys},
+    shared_session_id,
 };
 use crate::history::{SessionDay, SessionFacts};
 use crate::hub::projects::{Project, ProjectReport, shared_model};
@@ -445,14 +446,7 @@ impl<'a> SessionTotal<'a> {
 impl Encoder<'_> {
     /// An ID that says nothing about the session, and stays the same for this device.
     fn session_id(&self, tool: Tool, identity: &[u8; 32]) -> String {
-        let mut digest = Sha256::new();
-        digest.update(b"token-monitor-rust/shared-session\0");
-        digest.update(self.device.as_bytes());
-        digest.update(b"\0");
-        digest.update(tool.id().as_bytes());
-        digest.update(b"\0");
-        digest.update(identity);
-        format!("{:x}", digest.finalize())
+        shared_session_id(self.device, tool, identity)
     }
 
     fn add_details(&self, row: &mut Value, tool: Tool, session: &SessionTotal<'_>) {

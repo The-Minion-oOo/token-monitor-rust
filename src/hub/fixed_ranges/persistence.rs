@@ -347,14 +347,15 @@ impl Store {
 
     fn changed_record(&self, device: &Device) -> Option<Arc<Value>> {
         let previous = self.retained.get(device.id())?;
-        let mut record = device.retained_record();
-        // A limits-only keepalive can advance receipt time without changing the published data.
-        let received = std::mem::replace(&mut record["receivedAt"], previous["receivedAt"].clone());
-        if &record == previous.as_ref() {
-            return None;
+        let record = device.retained_record();
+        // New limits alone aren't worth writing all pages again.
+        fn published(record: &Value) -> Vec<(&String, &Value)> {
+            let fields = record.as_object().into_iter().flatten();
+            fields
+                .filter(|(name, _)| !["receivedAt", "limits"].contains(&name.as_str()))
+                .collect()
         }
-        record["receivedAt"] = received;
-        Some(Arc::new(record))
+        (published(&record) != published(previous)).then(|| Arc::new(record))
     }
 
     pub(in crate::hub) fn revoke_and_flush(&mut self, device: &str) -> Result<(), Fault> {

@@ -923,7 +923,6 @@ impl Performance {
     }
 }
 
-#[cfg(desktop)]
 impl ModelReport {
     pub fn tool_totals(&self) -> ByTool<u128> {
         Tool::ALL.map(|tool| {
@@ -933,11 +932,13 @@ impl ModelReport {
         })
     }
 
+    #[cfg(desktop)]
     pub fn total_tokens(&self) -> u128 {
         let tools = self.tool_totals().into_iter().sum::<u128>();
         tools + u128::from(self.unsorted.rest.tokens.total())
     }
 
+    #[cfg(desktop)]
     pub fn pricing_totals(&self) -> (f64, u128) {
         if let Some(price) = self.unsorted.reported_price {
             return price;
@@ -1090,7 +1091,6 @@ pub(crate) struct ScannerRow {
     pub(crate) client: ScannerClient,
     pub(crate) session_id: Option<String>,
     pub(crate) model: String,
-    #[cfg(desktop)]
     pub(crate) workspace_key: Option<String>,
     input: i64,
     output: u64,
@@ -1168,13 +1168,11 @@ impl Row for ScannerRow {
 pub(crate) struct SessionTime {
     pub(crate) client: ScannerClient,
     pub(crate) session_id: String,
-    #[cfg(desktop)]
     pub(crate) first_active_ms: Option<i64>,
     pub(crate) last_active_ms: Option<i64>,
     #[cfg(desktop)]
     #[cfg_attr(desktop, serde(skip_serializing))]
     pub(crate) title: Option<String>,
-    #[cfg(desktop)]
     pub(crate) parent_session_id: Option<String>,
     #[cfg(desktop)]
     #[serde(skip)]

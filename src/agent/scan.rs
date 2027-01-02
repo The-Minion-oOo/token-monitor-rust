@@ -22,9 +22,10 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-#[cfg(windows)]
 #[path = "scan_projects.rs"]
 mod projects;
+#[path = "scan_sessions.rs"]
+pub(super) mod shared_sessions;
 
 const MAX_REPORT_BYTES: u64 = 24 * 1024 * 1024;
 const SCAN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -126,6 +127,8 @@ pub(super) struct Overview {
     pub(super) graph: Option<Graph>,
     pub(super) graph_matched: bool,
     pub(super) sessions: Option<[Vec<SessionUse>; 3]>,
+    /// Those of today and this month for a Hub.
+    pub(super) shared: Option<[Vec<(String, Value)>; 2]>,
 }
 
 /// The usage of one session. Its title, its folder and its ID stay out.
@@ -153,6 +156,15 @@ impl SessionUse {
     }
 }
 
+/// A session with what only a Hub needs.
+struct Session {
+    id: String,
+    started_ms: Option<i64>,
+    parent: Option<String>,
+    models: BTreeMap<String, u64>,
+    shown: SessionUse,
+}
+
 #[derive(Deserialize)]
 struct SessionReport {
     entries: Rows<ScannerRow>,
@@ -160,7 +172,8 @@ struct SessionReport {
     sessions: Rows<SessionTime>,
 }
 
-fn latest_sessions(report: SessionReport) -> Vec<SessionUse> {
+/// The latest first.
+fn sessions(report: SessionReport) -> impl Iterator<Item = Session> {
     let mut rows: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for row in report.entries {
         if let Some(id) = row.session_id.clone() {
@@ -173,44 +186,55 @@ fn latest_sessions(report: SessionReport) -> Vec<SessionUse> {
         .into_iter()
         .filter_map(|time| {
             let last = time.last_active_ms.filter(|&ms| ms > 0)?;
-            Some((last, (time.client, time.session_id)))
+            let started = time.first_active_ms.filter(|&ms| ms > 0);
+            let parent = time.parent_session_id;
+            let parent = parent.filter(|id| !id.is_empty() && *id != time.session_id);
+            Some((last, (time.client, time.session_id), started, parent))
         })
         .collect();
     times.sort_unstable_by(|a, b| b.cmp(a));
-    let sessions = times.into_iter().filter_map(|(last_ms, key)| {
-        let rows = rows.remove(&key)?;
-        let mut session = SessionUse {
-            tool: key.0.tool,
-            model: String::new(),
-            models: 0,
-            last_ms,
-            tokens: Tokens::default(),
-            cost: 0.0,
-            unpriced: 0,
-            calls: Some(0),
-            timed: Counters::default(),
-        };
-        let mut models: BTreeMap<_, u64> = BTreeMap::new();
-        for row in rows {
-            let tokens = row.tokens().ok()?;
-            session.tokens.add(tokens).ok()?;
-            // The scanner writes a missing price as zero.
-            match row.cost.filter(|&cost| cost > 0.0) {
-                Some(cost) => session.cost += cost,
-                None => session.unpriced += tokens.total(),
+    times
+        .into_iter()
+        .filter_map(move |(last_ms, key, started_ms, parent)| {
+            let rows = rows.remove(&key)?;
+            let mut session = SessionUse {
+                tool: key.0.tool,
+                model: String::new(),
+                models: 0,
+                last_ms,
+                tokens: Tokens::default(),
+                cost: 0.0,
+                unpriced: 0,
+                calls: Some(0),
+                timed: Counters::default(),
+            };
+            let mut models: BTreeMap<_, u64> = BTreeMap::new();
+            for row in rows {
+                let tokens = row.tokens().ok()?;
+                session.tokens.add(tokens).ok()?;
+                // The scanner writes a missing price as zero.
+                match row.cost.filter(|&cost| cost > 0.0) {
+                    Some(cost) => session.cost += cost,
+                    None => session.unpriced += tokens.total(),
+                }
+                session.calls = session
+                    .calls
+                    .zip(row.message_count)
+                    .and_then(|(sum, count)| sum.checked_add(count));
+                session.timed.add(row.timed(tokens).unwrap_or_default());
+                let model = key.0.tool.shared_model(&row.model).into_owned();
+                *models.entry(model).or_default() += tokens.total();
             }
-            session.calls = session
-                .calls
-                .zip(row.message_count)
-                .and_then(|(sum, count)| sum.checked_add(count));
-            session.timed.add(row.timed(tokens).unwrap_or_default());
-            *models.entry(row.model).or_default() += tokens.total();
-        }
-        session.models = models.len();
-        session.model = models.into_iter().max_by_key(|(_, tokens)| *tokens)?.0;
-        (session.tokens.total() > 0).then_some(session)
-    });
-    sessions.take(LATEST).collect()
+            session.models = models.len();
+            session.model = models.iter().max_by_key(|(_, tokens)| **tokens)?.0.clone();
+            (session.tokens.total() > 0).then_some(Session {
+                id: key.1,
+                started_ms,
+                parent,
+                models,
+                shown: session,
+            })
+        })
 }
 
 fn first_of_month(day: NaiveDate) -> NaiveDate {
@@ -361,8 +385,9 @@ impl<'a> Scanner<'a> {
         self.clients.contains(&client)
     }
 
-    /// The usage with its days, and the latest sessions if someone wants to see them.
-    pub(super) async fn overview(&self, sessions: bool) -> io::Result<Overview> {
+    /// The usage with its days, the latest sessions if someone wants to see them, and those of
+    /// this month for a Hub that knows this computer as `share`.
+    pub(super) async fn overview(&self, latest: bool, share: Option<&str>) -> io::Result<Overview> {
         #[cfg(windows)]
         if let Some(archive) = self.archive.clone() {
             tokio::task::spawn_blocking(move || archive.refresh())
@@ -380,17 +405,21 @@ impl<'a> Scanner<'a> {
             self.wsl_input.replace(Some(inputs));
         }
         let (reports, graph, partial, graph_matched) = self.usage().await?;
-        let sessions = if sessions {
-            self.sessions().await
+        let (sessions, shared) = if latest || share.is_some() {
+            self.sessions(share).await.unzip()
         } else {
-            None
+            (None, None)
         };
+        // At midnight they can be of another day than the totals.
+        let same_day = reports[0].day == Local::now().date_naive();
+        let shared = shared.filter(|_| share.is_some() && same_day);
         Ok(Overview {
             partial,
             reports,
             graph,
             graph_matched,
             sessions,
+            shared,
         })
     }
 
@@ -476,15 +505,19 @@ impl<'a> Scanner<'a> {
         command
     }
 
-    /// The latest sessions of each period. Without them the rest is still worth showing.
-    async fn sessions(&self) -> Option<[Vec<SessionUse>; 3]> {
+    /// The latest sessions of each period, and all of today and this month for a Hub. Without
+    /// them the rest is still worth showing.
+    async fn sessions(
+        &self,
+        device: Option<&str>,
+    ) -> Option<([Vec<SessionUse>; 3], [Vec<(String, Value)>; 2])> {
         let zone = local_zone().unwrap_or_else(|| "UTC".to_owned());
         let day = Local::now().date_naive();
         let command = self.windows(&zone, day, "client,session,model");
         let mut batch = read::<WindowBatch<SessionReport>>(command, self)
             .await
             .ok()?;
-        let mut latest = |key| {
+        let mut period = |key, device: Option<&str>| {
             let report = batch.windows.remove(key)?;
             if report
                 .entries
@@ -497,12 +530,24 @@ impl<'a> Scanner<'a> {
             {
                 return None;
             }
-            Some(latest_sessions(report))
+            let mut latest = Vec::new();
+            let mut shared = Vec::new();
+            for session in sessions(report) {
+                if latest.len() < LATEST {
+                    latest.push(session.shown.clone());
+                } else if device.is_none() {
+                    break;
+                }
+                shared.extend(device.map(|device| shared_sessions::row(device, session)));
+            }
+            Some((latest, shared))
         };
-        Some([latest("today")?, latest("month")?, latest("allTime")?])
+        let (today, shared_today) = period("today", device)?;
+        let (month, shared_month) = period("month", device)?;
+        let (all, _) = period("allTime", None)?;
+        Some(([today, month, all], [shared_today, shared_month]))
     }
 
-    #[cfg(windows)]
     pub(super) async fn projects(
         &self,
         totals: &[ModelReport; 3],
@@ -892,14 +937,48 @@ mod tests {
                 time("claude", "third", 10), time("claude", "gone", 40), time("claude", "no time", 0),
             ],
         });
-        let sessions = latest_sessions(serde_json::from_value(report).unwrap());
-        let last: Vec<_> = sessions.iter().map(|session| session.last_ms).collect();
-        assert_eq!(last, [30, 20, 10]);
-        let first = &sessions[0];
+        let sessions: Vec<_> = sessions(serde_json::from_value(report).unwrap()).collect();
+        let last: Vec<_> = sessions.iter().map(|row| row.shown.last_ms).collect();
+        assert_eq!(last, [30, 20, 10, 5]);
+        let first = &sessions[0].shown;
         assert_eq!((first.model.as_str(), first.models), ("gpt-5.5", 2));
         assert_eq!((first.tokens.total(), first.calls), (290, Some(4)));
         assert_eq!((first.cost, first.unpriced), (0.5, 190));
         assert_eq!(first.rate(), Some(100));
+    }
+
+    #[test]
+    fn a_hub_gets_sessions_under_the_identifier_of_the_app_without_their_names() {
+        let report = json!({
+            "entries": [{
+                "client": "codex", "sessionId": "private-id", "model": "gpt-5.4", "input": 10,
+                "output": 40, "cacheRead": 50, "cacheWrite": 0, "reasoning": 5,
+                "messageCount": 2, "cost": 0.5,
+            }],
+            "sessions": [{
+                "client": "codex", "sessionId": "private-id", "title": "private title",
+                "firstActiveMs": 1_700_000_000_000_i64, "lastActiveMs": 1_700_000_060_000_i64,
+                "parentSessionId": "private-parent",
+            }],
+        });
+        let sessions = sessions(serde_json::from_value(report).unwrap());
+        let rows: Vec<_> = sessions
+            .map(|row| shared_sessions::row("pc", row))
+            .collect();
+        let identity = crate::hub::fixed_ranges::session_identity("private-id");
+        let id = crate::hub::fixed_ranges::shared_session_id("pc", Tool::Codex, &identity);
+        let mut update = json!({"periods": {"today": {}, "month": {}}});
+        shared_sessions::add(&mut update, [rows.clone(), rows]);
+        assert!(!update.to_string().contains("private"), "{update}");
+        let row = &update["periods"]["month"]["sessions"][format!("codex:{id}")];
+        assert_eq!(row["sessionId"], id);
+        assert_eq!(row["totalTokens"], 105);
+        assert_eq!(row["outputTokens"], 45);
+        assert_eq!(row["costUsd"], 0.5);
+        assert_eq!(row["models"], json!({"gpt-5.4": 105}));
+        assert_eq!(row["startedAt"], "2023-11-14T22:13:20.000Z");
+        assert_eq!(row["lastUsedAt"], "2023-11-14T22:14:20.000Z");
+        assert_eq!(row["parentClient"], "codex");
     }
 
     /// Each question of the terminal, about the usage, its days and the sessions, remembers its
@@ -951,7 +1030,7 @@ mod tests {
         let scanner = Scanner::new(&program, clients, cache).unwrap();
         // The tools with usage today, and how many sessions there are.
         let read = async || {
-            let overview = scanner.overview(true).await.ok()?;
+            let overview = scanner.overview(true, None).await.ok()?;
             let sessions = overview.sessions.map(|[today, ..]| today.len());
             Some((overview.reports[0].tools.len(), sessions))
         };
@@ -961,7 +1040,7 @@ mod tests {
         assert_eq!(read().await, Some((2, Some(2))));
         answers(&["codex"], None, 3);
         assert_eq!(read().await, None);
-        assert_eq!(scanner.sessions().await, None);
+        assert!(scanner.sessions(None).await.is_none());
         answers(&["codex", "claude"], None, 3);
         assert_eq!(read().await, Some((2, Some(2))));
         // The scanner finished, so the usage is really gone.
@@ -975,7 +1054,7 @@ mod tests {
             assert_eq!(scanner.newly_left_out(), told);
         }
         assert_eq!(scanner.left_out().as_deref(), Some("Tokscale"));
-        assert!(scanner.overview(false).await.unwrap().partial);
+        assert!(scanner.overview(false, None).await.unwrap().partial);
         answers(&["codex"], None, 0);
         assert_eq!(read().await, Some((1, Some(1))));
         assert_eq!(scanner.left_out(), None);

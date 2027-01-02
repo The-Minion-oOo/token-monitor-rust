@@ -2,7 +2,11 @@
 //! the running editor for them on this computer and keeps a copy that it then counts.
 
 use crate::desktop_look::rows::note;
-use crate::platform::{in_background, process_start};
+use crate::platform::in_background;
+#[cfg(not(target_os = "linux"))]
+use crate::platform::process_start as process_started_ms;
+#[cfg(target_os = "linux")]
+use crate::platform::process_started_ms;
 use crate::usage::Config;
 use chrono::{DateTime, Utc};
 use eframe::egui::Ui;
@@ -210,7 +214,8 @@ fn remove_left_lock(lock: &Path) {
     };
     let locked = fs::metadata(lock).and_then(|file| file.modified());
     let locked = locked.map_or(i64::MAX, |at| DateTime::<Utc>::from(at).timestamp_millis());
-    if process_start(owner).is_none_or(|started| started > locked) {
+    // Linux knows when the computer started to the second only.
+    if process_started_ms(owner).is_none_or(|started| started - 2_000 > locked) {
         let _ = fs::remove_file(lock);
     }
 }

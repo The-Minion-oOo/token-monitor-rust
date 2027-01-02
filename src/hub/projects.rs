@@ -234,7 +234,6 @@ impl Project {
         shared_key(&self.label)
     }
 
-    #[cfg(desktop)]
     pub(crate) fn of(label: &str) -> Option<Self> {
         Some(Self {
             label: normalized_label(label)?,

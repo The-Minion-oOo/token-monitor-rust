@@ -104,6 +104,8 @@ pub(super) struct Settings {
     pub(super) history: bool,
     pub(super) watch: bool,
     pub(super) scan_wsl: bool,
+    /// Today's and this month's sessions, without titles or folders.
+    pub(super) sessions: bool,
     pub(super) projects: bool,
     pub(super) session_archive: bool,
     pub(super) scanner: PathBuf,
@@ -131,6 +133,7 @@ impl Default for Settings {
             history: true,
             watch: false,
             scan_wsl: false,
+            sessions: false,
             projects: false,
             session_archive: false,
             scanner: PathBuf::new(),
@@ -321,7 +324,7 @@ impl Settings {
             watch: self.watch && cfg!(desktop),
             #[cfg(windows)]
             scan_wsl: self.scan_wsl,
-            #[cfg(windows)]
+            sessions: self.sessions,
             projects: self.projects,
             #[cfg(windows)]
             session_archive: self.session_archive,

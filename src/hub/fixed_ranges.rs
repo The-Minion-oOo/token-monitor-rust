@@ -1,4 +1,5 @@
 use super::{ServerState, authorized, devices::Device, reply, titles, unauthorized};
+use crate::scanner_report::Tool;
 use axum::body::to_bytes;
 use axum::extract::{Query, Request, State};
 use axum::response::Response;
@@ -6,6 +7,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -65,8 +67,24 @@ pub(crate) fn latest_within(
     (kept, omitted as u64)
 }
 
+pub(crate) fn session_identity(id: &str) -> [u8; 32] {
+    Sha256::digest(id.as_bytes()).into()
+}
+
+/// What other devices know a session by. It says nothing about the session itself.
+pub(crate) fn shared_session_id(device: &str, tool: Tool, identity: &[u8; 32]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"token-monitor-rust/shared-session\0");
+    digest.update(device.as_bytes());
+    digest.update(b"\0");
+    digest.update(tool.id().as_bytes());
+    digest.update(b"\0");
+    digest.update(identity);
+    format!("{:x}", digest.finalize())
+}
+
 /// Says how many sessions of a period are only in the pages.
-pub(super) fn say_omitted(device: &mut Value, period: &str, count: u64) {
+pub(crate) fn say_omitted(device: &mut Value, period: &str, count: u64) {
     if count > 0 {
         device["sessionDetailsOmitted"][period] = count.into();
     } else if let Some(fields) = device.as_object_mut()

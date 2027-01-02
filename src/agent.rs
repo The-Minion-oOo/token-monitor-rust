@@ -54,7 +54,7 @@ Without a terminal and with the secret in the environment, it ignores what setup
 
 With options, the agent uses only these and nothing from setup:
 
-  token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--system] [--share-lifetime-history | --no-history] [--watch] [--wsl] [--projects] [--session-archive] [--once | --dry-run]";
+  token-monitor-agent [--hub <URL>] [--scanner <path>] [--state-dir <directory>] [--clients <comma-separated IDs>] [--name <device name>] [--interval <seconds>] [--system] [--share-lifetime-history | --no-history] [--watch] [--wsl] [--sessions] [--projects] [--session-archive] [--once | --dry-run]";
 
 struct Options {
     hub: String,
@@ -74,7 +74,7 @@ struct Options {
     watch: bool,
     #[cfg(windows)]
     scan_wsl: bool,
-    #[cfg(windows)]
+    sessions: bool,
     projects: bool,
     #[cfg(windows)]
     session_archive: bool,
@@ -105,7 +105,7 @@ impl Options {
             watch: false,
             #[cfg(windows)]
             scan_wsl: false,
-            #[cfg(windows)]
+            sessions: false,
             projects: false,
             #[cfg(windows)]
             session_archive: false,
@@ -147,12 +147,8 @@ impl Options {
                 Some("--wsl") => options.scan_wsl = true,
                 #[cfg(not(windows))]
                 Some("--wsl") => return Err(invalid("WSL collection is available on Windows.")),
-                #[cfg(windows)]
+                Some("--sessions") => options.sessions = true,
                 Some("--projects") => options.projects = true,
-                #[cfg(not(windows))]
-                Some("--projects") => {
-                    return Err(invalid("Agent project sharing is available on Windows."));
-                }
                 #[cfg(windows)]
                 Some("--session-archive") => options.session_archive = true,
                 #[cfg(not(windows))]
@@ -855,7 +851,12 @@ impl Sender {
             if let Some(app) = &self.app_cache {
                 prices::update(app, &self.cache);
             }
-            let overview = scanner.overview(report.wants_sessions()).await?;
+            let mut overview = scanner
+                .overview(
+                    report.wants_sessions(),
+                    (self.options.sessions).then_some(self.device.as_str()),
+                )
+                .await?;
             if let Some(tools) = scanner.newly_left_out() {
                 report.note(Note::LeftOut(&tools))?;
             }
@@ -878,7 +879,9 @@ impl Sender {
                 name,
                 *interval,
             )?;
-            #[cfg(windows)]
+            if let Some(sessions) = overview.shared.take() {
+                scan::shared_sessions::add(&mut body, sessions);
+            }
             if self.options.projects {
                 let projects = scanner.projects(&overview.reports).await;
                 crate::hub_wire::add_agent_projects(&mut body, projects.as_ref());
