@@ -80,6 +80,13 @@ impl Store {
         self.enabled
     }
 
+    /// Whether the device shares its titles, so the Hub can have some.
+    #[cfg(desktop)]
+    pub(super) fn shares(&self, device: &str) -> bool {
+        let policies = self.policies.as_ref();
+        policies.is_none_or(|all| all.devices.get(device).is_some_and(|policy| policy.enabled))
+    }
+
     pub(super) fn permits(&self, device: &str, generation: Option<u64>) -> bool {
         self.enabled
             && generation.is_some_and(|generation| {

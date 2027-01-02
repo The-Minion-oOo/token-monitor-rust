@@ -4719,9 +4719,12 @@ impl TrayApp {
         let owner = sharing_sessions
             .then(|| self.hub_receiver.title_owner(own_hub))
             .flatten();
-        if owner != self.hub_title_owner.as_deref() || own.titles != self.own_hub_titles {
+        let other_owner = owner != self.hub_title_owner.as_deref();
+        let collected = self.hub_title_owner.is_some() || self.own_hub_titles;
+        self.own_hub_titles = own.titles;
+        // The titles stay while only one of the two Hubs starts or stops getting them.
+        if other_owner || collected != (owner.is_some() || own.titles) {
             self.hub_title_owner = owner.map(Arc::from);
-            self.own_hub_titles = own.titles;
             self.hub_title_epoch = self.hub_title_epoch.wrapping_add(1).max(1);
             self.hub_title_names = None;
             self.hub_usage_version = self.hub_usage_version.wrapping_add(1);

@@ -933,6 +933,9 @@ impl Hub {
     pub(crate) fn remove_titles(&self, id: &str) {
         let id = id.to_owned();
         self.remove(move |latest, uploads| {
+            if !latest.titles.shares(&id) {
+                return;
+            }
             let retired = latest.titles.retire(&id).is_ok();
             if uploads.invalidate_titles(&id).is_err() || !retired {
                 crate::output::warn("Could not remove titles from the Hub's retained ranges.");
