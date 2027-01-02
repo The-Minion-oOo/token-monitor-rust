@@ -164,8 +164,12 @@ pub(super) struct View {
 
 impl View {
     /// The switch for the open tool, for the row of buttons below the view.
-    pub(super) fn switch(&mut self, ui: &mut Ui) {
-        if let Some(models) = usage_rows::switch(ui, self.models) {
+    pub(super) fn switch(&mut self, ui: &mut Ui, room: f32) {
+        let names = [
+            desktop_locale::phrase(ui, "Tokens"),
+            desktop_locale::text(ui, desktop_locale::Text::Models),
+        ];
+        if let Some(models) = usage_rows::switch(ui, names, self.models, room) {
             self.models = models;
         }
     }
@@ -366,7 +370,7 @@ mod tests {
             let content = |ui: &mut Ui| {
                 view.show(ui, &tools, (totals, 0), Some(&report), currency, &aliases);
                 if view.switch {
-                    view.switch(ui);
+                    view.switch(ui, 200.0);
                 }
             };
             frame(&ctx, events, content).0
@@ -448,7 +452,7 @@ mod tests {
                     let content = |ui: &mut Ui| {
                         let tools = [Tool::Claude];
                         view.show(ui, &tools, (totals, 0), Some(&report), currency, &aliases);
-                        view.switch(ui);
+                        view.switch(ui, 200.0);
                     };
                     galleys(&ctx, RawInput::default(), content).0
                 };

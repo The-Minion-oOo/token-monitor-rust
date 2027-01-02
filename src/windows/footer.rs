@@ -254,6 +254,9 @@ impl Switcher {
 
 /// The least width of the view button that shows a name.
 const COMPACT: f32 = 100.0;
+/// What Settings and the switch of a view take, with the gaps.
+const SWITCH_ROOM: f32 = 150.0;
+const NOTICE_ROOM: f32 = 40.0;
 
 fn galley(ui: &Ui, text: &str, width: f32) -> Arc<egui::Galley> {
     // A placeholder color lets the text follow the button's state.
@@ -637,7 +640,7 @@ impl TrayApp {
         let breakdown = !settings
             && current == Page::Projects
             && self.project_view.show_breakdown(Local::now().date_naive());
-        let tool_switch = !settings && current == Page::Tools && self.tools_view.switch;
+        let over = breakdown || (!settings && current == Page::Tools && self.tools_view.switch);
         let margin = egui::Margin {
             top: 6,
             bottom: 14,
@@ -648,17 +651,6 @@ impl TrayApp {
             .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(margin))
             .show(ui, |ui| {
-                let picker = if breakdown {
-                    project_shares::picker_width(ui)
-                } else {
-                    0.0
-                };
-                let stacked = breakdown && !project_shares::fits_workspace_footer(ui, picker);
-                if stacked {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.project_view.breakdown.show(ui, picker);
-                    });
-                }
                 if sessions {
                     self.session_view.tool_filters(ui);
                 }
@@ -673,6 +665,9 @@ impl TrayApp {
                         true => (row.width() / 2.0 - 66.0).min(112.0),
                         false => (row.width() * 0.52).min(150.0),
                     };
+                    // The switch, Settings and the notice of a release come before the name.
+                    let beside = if over { SWITCH_ROOM } else { 0.0 };
+                    let width = width.min(row.width() - beside - self.notice_width());
                     match self.switcher.show(ui, &views, current, width) {
                         Some(Choice::View(page)) => {
                             if page == Page::Dashboard {
@@ -685,33 +680,34 @@ impl TrayApp {
                     }
                     if rate {
                         let covered = settings
-                            || (breakdown && !stacked)
-                            || tool_switch
+                            || over
                             || self.refresh_button.revealed
                             || self.refresh_button.state != State::Idle;
                         self.live_rate_ui(ui, row, covered);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.utility_buttons(ui, current, tool_switch);
+                        self.utility_buttons(ui, current, over);
                         ui.spacing_mut().item_spacing.x = 6.0;
                         self.release_check.notice(ui);
-                        if breakdown && !stacked {
-                            self.project_view.breakdown.show(ui, picker);
-                        }
                     });
                 });
             });
     }
 
-    fn utility_buttons(&mut self, ui: &mut Ui, current: Page, tool_switch: bool) {
+    fn notice_width(&self) -> f32 {
+        let shown = self.release_check.noticed().is_some();
+        if shown { NOTICE_ROOM } else { 0.0 }
+    }
+
+    /// `over` is whether the view has a switch here, which the second button covers.
+    fn utility_buttons(&mut self, ui: &mut Ui, current: Page, over: bool) {
         ui.spacing_mut().item_spacing.x = 6.0;
         let open = self.page == Page::Settings;
         if Options::of(ui.ctx()).swap_buttons {
-            return self.swapped_buttons(ui, current, tool_switch);
+            return self.swapped_buttons(ui, current, over);
         }
-        let settings = if tool_switch {
-            let tools = &mut self.tools_view;
-            settings_after(ui, open, |ui| tools.switch(ui))
+        let settings = if over {
+            settings_after(ui, open, |ui| self.page_switch(ui, current))
         } else {
             chrome::settings_button(ui, open)
         };
@@ -721,35 +717,46 @@ impl TrayApp {
         }
         self.poll_refresh();
         let refresh = &mut self.refresh_button;
-        if refresh.beside(ui, &settings, open, tool_switch, motion::allowed()) {
+        if refresh.beside(ui, &settings, open, over, motion::allowed()) {
             // Settings covers the view, so Refresh reads the usage there.
             self.refresh_page(self.page, ui.ctx());
         }
     }
 
+    /// The switch of the view that is open.
+    fn page_switch(&mut self, ui: &mut Ui, current: Page) {
+        let room = ui.available_width() - self.notice_width();
+        if current == Page::Projects {
+            self.project_view.breakdown.show(ui, room);
+        } else {
+            self.tools_view.switch(ui, room);
+        }
+    }
+
     /// Refresh in the corner, with Settings beside it when the pointer or the focus comes near.
-    fn swapped_buttons(&mut self, ui: &mut Ui, current: Page, tool_switch: bool) {
+    fn swapped_buttons(&mut self, ui: &mut Ui, current: Page, over: bool) {
         let open = self.page == Page::Settings;
         self.poll_refresh();
         let size = chrome::FOOTER_CONTROL;
         let right = ui.max_rect().right();
         let animated = motion::allowed();
+        if over {
+            ui.add_space(size.x + 6.0);
+            self.page_switch(ui, current);
+        }
         let refresh = &mut self.refresh_button;
         let shown = refresh.revealed;
         let mut clicked = false;
-        if tool_switch {
-            ui.add_space(size.x + 6.0);
-            self.tools_view.switch(ui);
-        } else {
+        if !over {
             clicked = refresh.show(ui, true, animated);
         }
         let center = egui::pos2(right - size.x / 2.0, ui.min_rect().center().y);
         let corner = Rect::from_center_size(center, size);
-        if tool_switch {
+        if over {
             let builder = egui::UiBuilder::new().max_rect(corner);
             clicked = refresh.show(&mut ui.new_child(builder), true, animated);
         }
-        let near = match tool_switch && !shown {
+        let near = match over && !shown {
             true => corner,
             false => corner.expand2(egui::vec2(40.0, 4.0)),
         };
@@ -761,9 +768,9 @@ impl TrayApp {
         let visible = refresh.revealed;
         refresh.settings_focused = false;
         // Something else is there, so Settings only takes its place while it's shown.
-        if visible || shown || !tool_switch {
+        if visible || shown || !over {
             let place = corner.translate(egui::vec2(-40.0, 0.0));
-            if tool_switch {
+            if over {
                 let fill = Palette::workspace(ui).panel;
                 ui.painter().rect_filled(place, 7, fill);
             }
@@ -1215,7 +1222,7 @@ mod tests {
     }
 
     #[test]
-    fn refresh_covers_the_tool_switch_only_near_settings_or_with_the_focus() {
+    fn refresh_covers_the_over_only_near_settings_or_with_the_focus() {
         let ctx = Context::default();
         ctx.enable_accesskit();
         let mut refresh = Refresh::default();
@@ -1231,7 +1238,9 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let settings = settings_after(ui, false, |ui| {
-                        if let Some(shown) = usage_rows::switch(ui, models) {
+                        if let Some(shown) =
+                            usage_rows::switch(ui, ["Tokens", "Models"], models, 200.0)
+                        {
                             models = shown;
                         }
                         spots[0] = ui.min_rect();
