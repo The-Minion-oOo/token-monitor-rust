@@ -3,6 +3,8 @@ use crate::calendar::activity_start;
 use crate::history::{DailyTotal, History};
 #[cfg(desktop)]
 use crate::hub::{LOCAL_DEVICE_ID, Published};
+#[cfg(desktop)]
+use crate::scanner_report::Counters;
 use crate::scanner_report::{
     ByTool, Graph, ModelReport, ModelUsage, Tokens, Tool, empty_tool_counts,
 };
@@ -1132,6 +1134,19 @@ struct LocalReport {
     days: BTreeMap<NaiveDate, Breakdown>,
 }
 
+/// The timed part of one model, as a Hub reads it.
+#[cfg(desktop)]
+fn speed((model, timed): (&String, &Counters)) -> Option<(String, Value)> {
+    let part = |value: u128| u64::try_from(value).ok();
+    let ms = part(timed.total_duration_ms).filter(|ms| *ms > 0)?;
+    let value = json!({
+        "timedTokens": part(timed.timed_tokens)?,
+        "timedOutputTokens": part(timed.timed_output_tokens)?,
+        "timedDurationMs": ms,
+    });
+    Some((model.clone(), value))
+}
+
 #[cfg(desktop)]
 fn local_report(id: &str, usage: Usage<'_>, observed: DateTime<Utc>) -> LocalReport {
     let Usage {
@@ -1159,7 +1174,8 @@ fn local_report(id: &str, usage: Usage<'_>, observed: DateTime<Utc>) -> LocalRep
     let recent = recent.filter(|reports| reports.today.matches_today(snapshot));
     let today_models = recent.map(|recent| &recent.today).and_then(model_period);
     if let Some(mut period) = today_models.or_else(|| today.period()) {
-        if let Some(sample) = recent.and_then(|recent| recent.today.timing) {
+        if let Some(timing) = recent.and_then(|recent| recent.today.timing.as_ref()) {
+            let sample = timing.all;
             let total = period["totalTokens"].as_u64().unwrap_or_default();
             let output = period["outputTokens"].as_u64().unwrap_or_default();
             if sample.total_duration_ms > 0
@@ -1171,6 +1187,10 @@ fn local_report(id: &str, usage: Usage<'_>, observed: DateTime<Utc>) -> LocalRep
                 period["timedOutputTokens"] = (sample.timed_output_tokens as u64).into();
                 period["timedDurationMs"] = (sample.total_duration_ms as u64).into();
                 period["capabilities"]["throughput"] = true.into();
+                let models: Map<_, _> = timing.models.iter().filter_map(speed).collect();
+                if !models.is_empty() {
+                    period["modelThroughput"] = models.into();
+                }
             }
         }
         periods["today"] = period;
@@ -1677,6 +1697,13 @@ mod tests {
     #[test]
     fn sender_shares_only_timing_that_fits_the_current_snapshot() {
         let today = sample();
+        let mut timing = crate::scanner_report::Timing::default();
+        let counters = Counters {
+            timed_tokens: 8,
+            timed_output_tokens: 4,
+            total_duration_ms: 2000,
+        };
+        timing.add("gpt-5.4", counters);
         let models = ModelReport {
             day: today.day,
             tools: today
@@ -1693,11 +1720,7 @@ mod tests {
                 })
                 .collect(),
             models: Default::default(),
-            timing: Some(crate::scanner_report::Counters {
-                timed_tokens: 8,
-                timed_output_tokens: 4,
-                total_duration_ms: 2000,
-            }),
+            timing: Some(timing),
             unsorted: Default::default(),
         };
         let mut recent = RecentModelReports {
@@ -1724,7 +1747,17 @@ mod tests {
         assert_eq!(period["timedTokens"], 8);
         assert_eq!(period["timedOutputTokens"], 4);
         assert_eq!(period["timedDurationMs"], 2000);
-        recent.today.timing.as_mut().unwrap().timed_output_tokens = 6;
+        assert_eq!(
+            period["modelThroughput"],
+            json!({"gpt-5.4": {"timedTokens": 8, "timedOutputTokens": 4, "timedDurationMs": 2000}})
+        );
+        recent
+            .today
+            .timing
+            .as_mut()
+            .unwrap()
+            .all
+            .timed_output_tokens = 6;
         let invalid = send(&recent);
         assert_eq!(
             invalid["periods"]["today"]["capabilities"]["throughput"],

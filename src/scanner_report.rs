@@ -832,7 +832,7 @@ pub struct ModelReport {
     pub tools: BTreeMap<Tool, ModelUsage>,
     pub models: BTreeMap<Tool, BTreeMap<String, ModelUsage>>,
     /// The part of the usage that has a duration, or `None` when it wasn't read.
-    pub timing: Option<Counters>,
+    pub timing: Option<Timing>,
     #[cfg_attr(not(desktop), allow(dead_code))]
     #[serde(skip)]
     pub unsorted: Unsorted,
@@ -876,6 +876,20 @@ impl Counters {
                 .total_duration_ms
                 .checked_sub(previous.total_duration_ms)?,
         })
+    }
+}
+
+/// The timed part of a report, in all and for each model.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Timing {
+    pub all: Counters,
+    pub models: BTreeMap<String, Counters>,
+}
+
+impl Timing {
+    pub(crate) fn add(&mut self, model: &str, timed: Counters) {
+        self.all.add(timed);
+        self.models.entry(model.to_owned()).or_default().add(timed);
     }
 }
 
@@ -1414,17 +1428,17 @@ fn read_model_report_inner<'a>(
     let mut total_cost = 0.0;
     let mut graph_matches = true;
     let mut dated_subset = true;
-    let mut timing = Counters::default();
+    let mut timing = Timing::default();
     for row in report.entries {
         let tool = row.client.tool;
         let tokens = row.tokens()?;
+        let label = tool.shared_model(&row.model).into_owned();
         if let Some(timed) = row.timed(tokens) {
-            timing.add(timed);
+            timing.add(&label, timed);
         }
         total.add(tokens)?;
         let cost = row.cost.unwrap_or(0.0);
         add_cost(&mut total_cost, cost)?;
-        let label = tool.shared_model(&row.model).into_owned();
         // Only align graphs that reproduce this model report. Undated
         // usage and concurrent rewrites can make a dated graph incomplete.
         let graph_price = prices.remove(&(row.client, row.model));

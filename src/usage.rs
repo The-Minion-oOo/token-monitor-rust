@@ -7232,7 +7232,7 @@ exec cat "${0%/*}/$kind.json""#;
         let models = serde_json::from_slice(models).unwrap();
         let (report, _) = read_model_report_with_coverage(models, [].iter(), day).unwrap();
         let live = parse_report(data, day, false).unwrap().models.unwrap();
-        let timing = report.timing.unwrap();
+        let timing = report.timing.as_ref().unwrap().all;
         assert_eq!((timing.timed_tokens, timing.total_duration_ms), (70, 2000));
         assert_eq!(live.timing, report.timing);
         assert_eq!(usage.total, 366);

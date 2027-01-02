@@ -819,14 +819,15 @@ pub(super) mod tests {
         let all = of(&json!([timed, untimed]), day);
         let mut own = own(day, 100);
         own.tools.get_mut(&Tool::Codex).unwrap().cost_usd = 0.25;
-        own.timing = Some(crate::live_rate::Counters {
+        own.timing = Some(Default::default());
+        own.timing.as_mut().unwrap().all = crate::live_rate::Counters {
             timed_tokens: 60,
             timed_output_tokens: 30,
             total_duration_ms: 1000,
-        });
+        };
         let usage = all.add(Period::Today, range(&own));
         let price = usage.pricing.unwrap();
-        let timing = price.timing.unwrap();
+        let timing = price.timing.as_ref().unwrap().all;
         assert_eq!(timing.timed_tokens, 100);
         assert_eq!(timing.timed_output_tokens, 50);
         assert_eq!(timing.total_duration_ms, 3000);
