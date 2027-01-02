@@ -1122,6 +1122,10 @@ impl Handler for State {
                     Message::Dark(dark) => self.unseen.dark = dark,
                     _ => (),
                 }
+                // Another window can have come above it meanwhile.
+                if self.geometry.is_some() && !self.unseen.is_now() {
+                    raise(window);
+                }
                 self.schedule_hover(window, Instant::now());
                 self.sync_turning(window);
             }
@@ -1574,7 +1578,7 @@ fn paint_content(dc: HDC, geometry: Geometry, state: &State, data: &Readouts) {
         let idle = cell.working.as_ref().is_some_and(Vec::is_empty);
         let known = !idle && !matches!(cell.value.as_str(), "—" | "--");
         let focused = state.hover.view.card() == Some(index);
-        let ink = quota_color(palette, cell.left).filter(|_| warn && !cell.stale);
+        let ink = quota_color(palette, cell.tightest).filter(|_| warn && !cell.stale);
         let ink = ink.unwrap_or(match (known && !cell.stale, focused) {
             (false, _) => palette.secondary,
             (true, true) => palette.accent,
@@ -2975,7 +2979,10 @@ mod tests {
                     tokens: 1_800 * minutes as u64,
                     window: 200_000,
                 }),
-                cache_ends_ms: Some((Utc::now() + TimeDelta::minutes(4)).timestamp_millis()),
+                cache: Some(crate::session_activity::PromptCache {
+                    used_ms: (Utc::now() - TimeDelta::minutes(1)).timestamp_millis(),
+                    seconds: 300,
+                }),
                 ..Live::default()
             };
             let mut row = HomeSession::fixture(&session, Default::default(), live);

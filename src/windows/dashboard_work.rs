@@ -151,7 +151,17 @@ impl Rows {
                 {
                     continue;
                 }
-                remote.insert(index, (activity.state, activity.finished));
+                let now_ms = data.now.timestamp_millis();
+                let seen = activity
+                    .seen
+                    .filter(|(_, at)| (0..30_000).contains(&(now_ms - at)));
+                if let Some((state, _)) = seen.filter(|(state, _)| *state != State::Idle) {
+                    remote.insert(index, (state, false));
+                } else if activity.known {
+                    remote.insert(index, (activity.state, activity.finished));
+                } else {
+                    continue;
+                }
                 next = Some(next.map_or(expiry, |current: DateTime<Utc>| current.min(expiry)));
             }
         }
@@ -351,9 +361,10 @@ impl Rows {
         }
         let source = self.source.as_ref()?;
         let &(state, finished) = source.remote_states.get(&session)?;
-        let context = source.report.remote_activity.get(&session)?.context;
+        let activity = source.report.remote_activity.get(&session)?;
         let shown = state != State::Idle || finished;
-        Some(RowLive::shared(state, context.filter(|_| shown)))
+        let context = activity.context.filter(|_| shown);
+        Some(RowLive::shared(state, context, activity.cache, data.now))
     }
 
     pub(super) fn live<'a>(&self, data: &Data<'a>, session: usize) -> Option<&'a HomeSession> {

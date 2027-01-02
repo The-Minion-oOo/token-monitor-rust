@@ -615,6 +615,10 @@ impl Receiver {
         self.titles_hidden = hidden;
     }
 
+    pub(super) fn hides_titles(&self) -> bool {
+        self.titles_hidden
+    }
+
     pub(super) fn title_owner(&self, own_hub: Option<SocketAddr>) -> Option<&str> {
         if self.titles_hidden || !self.shares_sessions(own_hub) {
             return None;

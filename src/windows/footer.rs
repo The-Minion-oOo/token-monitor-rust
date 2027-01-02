@@ -530,6 +530,38 @@ impl Refresh {
         })
     }
 
+    /// Ends a state once its time is over.
+    fn tick(&mut self, ctx: &Context, now: f64) {
+        if let State::Busy(source) = self.state {
+            let rest = LIMIT - (now - *self.since.get_or_insert(now));
+            if rest > 0.0 {
+                ctx.request_repaint_after(Duration::from_secs_f64(rest));
+            } else {
+                self.settle(source, false);
+            }
+        }
+        if let State::Settled(ok, until) = self.state {
+            let until = until.unwrap_or(now + SETTLED);
+            if now < until {
+                self.state = State::Settled(ok, Some(until));
+                ctx.request_repaint_after(Duration::from_secs_f64(until - now));
+            } else {
+                self.state = State::Idle;
+            }
+        }
+    }
+
+    /// What the last refresh does, for a button of another window.
+    pub(super) fn told(&mut self, ctx: &Context) -> Option<&'static str> {
+        self.tick(ctx, ctx.input(|input| input.time));
+        match self.state {
+            State::Idle => None,
+            State::Busy(_) => Some("Refreshing…"),
+            State::Settled(true, _) => Some("Refreshed"),
+            State::Settled(false, _) => Some("Refresh failed"),
+        }
+    }
+
     /// `rest` draws what is behind the icon while there's nothing to report, and returns
     /// the icon's color.
     fn draw(
@@ -541,25 +573,7 @@ impl Refresh {
         rest: impl FnOnce(&Ui, &Response) -> egui::Color32,
     ) -> bool {
         let now = ui.input(|input| input.time);
-        if let State::Busy(source) = self.state {
-            let rest = LIMIT - (now - *self.since.get_or_insert(now));
-            if rest > 0.0 {
-                ui.ctx()
-                    .request_repaint_after(Duration::from_secs_f64(rest));
-            } else {
-                self.settle(source, false);
-            }
-        }
-        if let State::Settled(ok, until) = self.state {
-            let until = until.unwrap_or(now + SETTLED);
-            if now < until {
-                self.state = State::Settled(ok, Some(until));
-                ui.ctx()
-                    .request_repaint_after(Duration::from_secs_f64(until - now));
-            } else {
-                self.state = State::Idle;
-            }
-        }
+        self.tick(ui.ctx(), now);
         let busy = matches!(self.state, State::Busy(_));
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let name = self.name(ui);

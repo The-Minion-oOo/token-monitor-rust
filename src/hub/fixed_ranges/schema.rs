@@ -388,6 +388,12 @@ fn safe_session(
             "models" | "providers" => numeric_map(&value, false, false),
             "modelCosts" => numeric_map(&value, true, false),
             "turnEnded" | "waitingForInput" | "archived" | "t3ParentLink" => value.is_boolean(),
+            "promptCache" => {
+                value.is_null()
+                    || value.as_object().is_some_and(|cache| cache.len() == 2)
+                        && devices::time(&value["observedAt"]).is_some()
+                        && matches!(value["ttlSeconds"].as_u64(), Some(300 | 1800 | 3600))
+            }
             _ => false,
         };
         if keep {

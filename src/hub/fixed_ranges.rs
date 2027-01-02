@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(super) mod daily;
+pub(super) mod kept;
 #[cfg(desktop)]
 pub(crate) mod outbound;
 mod persistence;

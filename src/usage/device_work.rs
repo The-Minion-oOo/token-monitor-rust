@@ -6,6 +6,7 @@ use super::{HomeSession, Session, SessionCost, SessionMetadata, Tokens, Tool, em
 use crate::hub::projects::Project as SharedProject;
 use crate::hub_client::work::DeviceWork;
 use crate::projects::{Project, ProjectRange, ProjectReport};
+use crate::session_activity::{PromptCache, Setup};
 use crate::transcripts::SessionSource;
 use chrono::{DateTime, NaiveDate};
 use serde_json::Value;
@@ -15,6 +16,11 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 pub(crate) struct Activity {
     pub(crate) at: DateTime<chrono::Utc>,
+    /// Whether the device says if a turn runs. Otherwise only the last use does.
+    pub(crate) known: bool,
+    /// What its app said, and when. That holds for a short time.
+    pub(crate) seen: Option<(crate::session_activity::State, i64)>,
+    pub(crate) cache: Option<PromptCache>,
     pub(crate) state: crate::session_activity::State,
     pub(crate) finished: bool,
     pub(crate) context: Option<crate::session_activity::Context>,
@@ -27,24 +33,57 @@ fn remote_activity(row: &Value, session: &Session) -> Option<Activity> {
     }
     let at = DateTime::from_timestamp_millis(session.last_active_ms?)?;
     let ended = row["turnEnded"].as_bool();
-    let state = if ended == Some(true) {
-        State::Idle
-    } else if session.tool == Tool::Codex && row["waitingForInput"].as_bool() == Some(true) {
-        State::Waiting
-    } else if ended == Some(false) {
-        State::Running
-    } else {
-        return None;
+    let waits = session.tool == Tool::Codex && row["waitingForInput"].as_bool() == Some(true);
+    let state = match ended {
+        Some(true) => State::Idle,
+        _ if waits => State::Waiting,
+        Some(false) => State::Running,
+        None => State::Idle,
     };
-    Some(Activity {
+    let time = |value: &Value| {
+        let time = DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
+        Some(time.timestamp_millis())
+    };
+    let seen = &row["liveActivity"];
+    let seen = match seen["state"].as_str() {
+        Some("idle") => Some(State::Idle),
+        Some("running") => Some(State::Running),
+        Some("waiting") => Some(State::Waiting),
+        _ => None,
+    }
+    .zip(time(&seen["observedAt"]));
+    let cache = time(&row["promptCache"]["observedAt"])
+        .zip(row["promptCache"]["ttlSeconds"].as_i64())
+        .filter(|(_, seconds)| matches!(seconds, 300 | 1800 | 3600))
+        .map(|(used_ms, seconds)| PromptCache { used_ms, seconds });
+    let activity = Activity {
         at,
+        known: ended.is_some() || waits,
+        seen,
+        cache,
         state,
         finished: ended == Some(true),
         context: row["contextTokens"]
             .as_u64()
             .zip(row["contextWindow"].as_u64())
             .and_then(|(tokens, window)| crate::session_activity::Context::new(tokens, window)),
-    })
+    };
+    let says = activity.known || activity.seen.is_some() || cache.is_some();
+    (says || activity.context.is_some()).then_some(activity)
+}
+
+/// The title, the last model and its effort, if the device shares them.
+fn read_source(row: &Value) -> SessionSource {
+    SessionSource {
+        title: crate::hub::titles::canonical_title(&row["title"]).filter(|title| !title.is_empty()),
+        setup: Setup {
+            model: (row["latestModel"].as_str())
+                .filter(|model| !model.is_empty() && model.len() <= 256)
+                .map(str::to_owned),
+            effort: (row["reasoningEffort"].as_str()).and_then(crate::session_activity::effort),
+        },
+        ..SessionSource::default()
+    }
 }
 
 pub(crate) struct DevicesWork {
@@ -65,6 +104,7 @@ impl DevicesWork {
         let mut partial = range == ProjectRange::AllTime && !devices.is_empty();
         let mut sessions = Vec::new();
         let mut owners = Vec::new();
+        let mut sources = BTreeMap::new();
         let mut activity = BTreeMap::new();
         let mut shared = Projects::default();
         for work in devices {
@@ -76,6 +116,8 @@ impl DevicesWork {
                         if let Some(state) = remote_activity(row, &session) {
                             activity.insert(sessions.len(), state);
                         }
+                        let key = (session.tool, session.id.clone());
+                        sources.insert(key, read_source(row));
                         sessions.push(session);
                         owners.push(Arc::clone(&owner));
                     }
@@ -97,7 +139,7 @@ impl DevicesWork {
         let mut rows: Vec<_> = shared.0.into_values().chain(unassigned).collect();
         rows.sort_by_key(|project| std::cmp::Reverse(project.tokens.total()));
         let projects = ProjectReport::new(day, range, rows, totals);
-        let mut report = WorkReport::new(projects, sessions, Default::default(), false);
+        let mut report = WorkReport::new(projects, sessions, sources, false);
         {
             report.remote_activity = activity;
         }

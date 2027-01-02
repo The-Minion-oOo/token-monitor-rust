@@ -1,5 +1,6 @@
 pub(crate) use crate::calendar::activity_start;
 use crate::profile_json::{self, DirectoryLock};
+use crate::scanner_report::{Counters, ModelReport};
 use crate::transcripts::ClaudeSession;
 use crate::usage::opencode_claims::OpenCodeClaims;
 use crate::usage::{
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 const ARCHIVE_PREFIX: &str = "history-v1-";
 const LOCK_FILE: &str = "write.lock";
 const TODAY_FILE: &str = "today.json";
+const MODELS_FILE: &str = "models.json";
 const STAGING_FILE: &str = "pending.tmp";
 /// What is known of the sessions that the scanner can move to another day.
 const SETTLED_FILE: &str = "settled.json";
@@ -98,7 +100,7 @@ pub(crate) struct SessionCount {
     pub tool: Tool,
     pub identity: [u8; 32],
     pub tokens: u64,
-    pub codex_title_key: Option<[u8; 32]>,
+    pub title_key: Option<[u8; 32]>,
     pub facts: SessionFacts,
 }
 
@@ -114,6 +116,10 @@ pub(crate) struct SessionFacts {
     pub unpriced: u64,
     pub models: BTreeMap<String, u64>,
     pub project: Option<String>,
+    /// Unless the tool only says how many tokens there were.
+    pub kinds: Option<Tokens>,
+    pub calls: Option<u64>,
+    pub timed: Counters,
 }
 
 pub(crate) fn session_identity(id: &str) -> [u8; 32] {
@@ -142,6 +148,9 @@ impl SessionFacts {
                 .filter(|(_, tokens)| *tokens > 0)
                 .collect(),
             project: session.projects.first().cloned(),
+            kinds: session.native_total.is_none().then_some(session.tokens),
+            calls: session.recorded_calls,
+            timed: session.metadata.timed,
         }
     }
 }
@@ -224,9 +233,7 @@ impl SessionDay {
                     identity: session_identity(&session.id),
                     tokens,
                     facts: SessionFacts::read(session),
-                    codex_title_key: (session.tool == Tool::Codex)
-                        .then(|| crate::transcripts::codex_title_key(&session.id))
-                        .flatten(),
+                    title_key: crate::transcripts::title_key(session.tool, &session.id),
                 });
             }
         }
@@ -782,7 +789,7 @@ fn is_archive(name: &OsStr) -> bool {
 
 fn is_archive_file(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| {
-        [TODAY_FILE, STAGING_FILE, SETTLED_FILE].contains(&name)
+        [TODAY_FILE, MODELS_FILE, STAGING_FILE, SETTLED_FILE].contains(&name)
             || name.strip_suffix(".json").is_some_and(|day| {
                 day.parse::<NaiveDate>()
                     .is_ok_and(|date| date.to_string() == day)
@@ -1219,6 +1226,27 @@ impl Store {
                 scanner_key: scanner_key.into(),
             })?,
         )
+    }
+
+    /// The models of All Time as they last were, for the time until they are read again.
+    pub(crate) fn load_models(&self, scanner_key: &str) -> Option<ModelReport> {
+        if self.live.is_some() {
+            return None;
+        }
+        let saved: Today<ModelReport> = self.read(&self.dir.join(MODELS_FILE)).ok()?;
+        (saved.scanner_key == scanner_key).then_some(saved.snapshot)
+    }
+
+    pub(crate) fn save_models(&self, report: &ModelReport, scanner_key: &str) -> io::Result<()> {
+        if self.live.is_some() {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
+        let saved = Today {
+            snapshot: report,
+            scanner_key: scanner_key.into(),
+        };
+        self.write(&self.dir.join(MODELS_FILE), &self.encode(saved)?)
     }
 
     pub fn record(&mut self, snapshot: &Snapshot) -> io::Result<DailyTotal> {

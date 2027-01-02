@@ -1,4 +1,4 @@
-use super::fixed_ranges;
+use super::fixed_ranges::{self, kept::Kept};
 use super::history::{HistoryDocument, parse_date};
 use super::project_pages::{self, PageQuery, PageRequest};
 use super::titles;
@@ -61,6 +61,7 @@ pub(super) struct Uploads {
     projected_bytes: usize,
     project_pages: project_pages::Store,
     fixed_ranges: fixed_ranges::Store,
+    kept: Kept,
     /// The secret that all of this came with, once something has.
     secret: Option<Arc<[u8]>>,
 }
@@ -75,9 +76,12 @@ impl Uploads {
         secret: &Arc<[u8]>,
         titles: &titles::Store,
     ) -> Self {
-        let (fixed_ranges, devices) = fixed_ranges::Store::open(profile, secret, titles);
+        let (fixed_ranges, mut devices) = fixed_ranges::Store::open(profile, secret, titles);
+        let (kept, others) = Kept::open(&fixed_ranges);
+        devices.extend(others);
         let mut uploads = Self {
             fixed_ranges,
+            kept,
             secret: Some(Arc::clone(secret)),
             ..Self::default()
         };
@@ -117,6 +121,7 @@ impl Uploads {
             let mut fixed_ranges = std::mem::take(&mut self.fixed_ranges);
             fixed_ranges.rotate(secret);
             *self = Self {
+                kept: fixed_ranges::kept::clear(&fixed_ranges),
                 fixed_ranges,
                 secret: self.secret.take(),
                 ..Self::default()
@@ -136,7 +141,25 @@ impl Uploads {
     }
 
     pub(super) fn persist_removal(&mut self, id: &str) -> Result<(), fixed_ranges::Fault> {
+        if self.kept.has(id) {
+            let others = self.entries.iter().map(|entry| &entry.device);
+            let others = others.filter(|device| device.id() != id);
+            self.kept.write(&self.fixed_ranges, others)?;
+        }
         self.fixed_ranges.remove_durable(id)
+    }
+
+    /// Before the Hub ends.
+    pub(super) fn save_devices(&mut self) {
+        if self.kept.changed() {
+            self.write_devices();
+        }
+    }
+
+    fn write_devices(&mut self) {
+        let devices = self.entries.iter().map(|entry| &entry.device);
+        // The next round tries again.
+        let _ = self.kept.write(&self.fixed_ranges, devices);
     }
 
     pub(super) fn project_revisions(&self) -> Value {
@@ -215,11 +238,14 @@ impl Uploads {
     }
 
     pub(super) fn retry_range_flush(&mut self) -> Result<(), fixed_ranges::Fault> {
+        if self.kept.due() {
+            self.write_devices();
+        }
         self.fixed_ranges.retry_flush()
     }
 
     pub(super) fn range_maintenance_needed(&self) -> bool {
-        self.fixed_ranges.maintenance_needed()
+        self.fixed_ranges.maintenance_needed() || self.kept.due()
     }
 
     pub(super) fn invalidate_titles(&mut self, id: &str) -> Result<(), fixed_ranges::Fault> {
@@ -273,6 +299,7 @@ impl Uploads {
                 prepared.snapshot = serde_json::to_vec(&raw).map_err(|_| Fault::BadRequest)?;
             }
         }
+        let takes_back = self.kept.has_more_than(&prepared.device);
         let projected_bytes = prepared.device.projection_size();
         if projected_bytes > PROJECTION_LIMIT {
             return Err(Fault::BodyTooLarge);
@@ -316,6 +343,7 @@ impl Uploads {
         }
         self.bytes += prepared.snapshot.len();
         self.projected_bytes += projected_bytes;
+        self.kept.change(&self.fixed_ranges, id);
         self.entries.push_back(Producer {
             device: prepared.device,
             revision,
@@ -323,6 +351,9 @@ impl Uploads {
             projected_bytes,
             has_titles: keep_titles,
         });
+        if takes_back {
+            self.write_devices();
+        }
         Ok(ack)
     }
 

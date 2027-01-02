@@ -17,12 +17,16 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 /// The only address the plugin uses. The switch for the updates names it.
 pub(crate) const ADDRESS: &str =
     "https://raw.githubusercontent.com/Javis603/token-monitor/model-data/v1.json";
 const INTERVAL: TimeDelta = TimeDelta::hours(1);
+/// After a check that failed.
+const RETRY: TimeDelta = TimeDelta::minutes(15);
+/// Between two checks that the reader asks for.
+const SPACING: TimeDelta = TimeDelta::seconds(30);
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// The days before the current publication.
 const HISTORY: usize = 89;
@@ -149,6 +153,7 @@ struct State {
     package: Arc<Scores>,
     kept: Kept,
     history: io::Result<Vec<Arc<Scores>>>,
+    check: Arc<Notify>,
 }
 
 impl State {
@@ -158,6 +163,7 @@ impl State {
             // The next attempt reads it again.
             kept: files.read_kept().unwrap_or_default(),
             history: files.read_history(),
+            check: Arc::default(),
             files,
         })
     }
@@ -186,22 +192,35 @@ impl State {
             checking,
             failed: online && self.kept.failed,
             online,
+            check: Arc::clone(&self.check),
         }
     }
 
     /// How long to wait before the address may be asked again.
     fn wait(&self, now: DateTime<Utc>) -> TimeDelta {
+        self.wait_for(now, false)
+    }
+
+    /// `asked` is whether the reader wants a check now.
+    fn wait_for(&self, now: DateTime<Utc>, asked: bool) -> TimeDelta {
         let last = DateTime::from_timestamp_millis(self.kept.attempted_at).unwrap_or_default();
         // A time in the future was saved before the clock of this computer went back. `attempt`
         // starts the hour again.
         if last > now {
             return TimeDelta::zero();
         }
-        (last + INTERVAL - now).max(TimeDelta::zero())
+        let interval = if asked {
+            SPACING
+        } else if self.kept.failed {
+            RETRY
+        } else {
+            INTERVAL
+        };
+        (last + interval - now).max(TimeDelta::zero())
     }
 
     /// Notes the attempt before anything is sent. Nothing may be sent when this fails.
-    fn attempt(&mut self, now: DateTime<Utc>) -> io::Result<bool> {
+    fn attempt(&mut self, now: DateTime<Utc>, asked: bool) -> io::Result<bool> {
         let _lock = self.files.lock()?;
         // Another window may have asked in the meantime.
         self.kept = match self.files.read_kept() {
@@ -220,7 +239,7 @@ impl State {
             return Err(error.kind().into());
         }
         self.history = history;
-        if self.wait(now) > TimeDelta::zero() {
+        if self.wait_for(now, asked) > TimeDelta::zero() {
             return Ok(false);
         }
         // Nothing tells how long ago a time in the future was.
@@ -388,14 +407,16 @@ async fn run(
     publish: impl Fn(Option<Status>) -> bool,
 ) {
     let mut wait = state.wait(Utc::now());
+    let check = Arc::clone(&state.check);
     loop {
         // The sender is dropped with the page and never sends anything.
-        tokio::select! {
+        let asked = tokio::select! {
             biased;
             _ = closed.changed() => return,
-            () = tokio::time::sleep(wait.to_std().unwrap_or_default()) => {}
-        }
-        match state.attempt(Utc::now()) {
+            () = check.notified() => true,
+            () = tokio::time::sleep(wait.to_std().unwrap_or_default()) => false,
+        };
+        match state.attempt(Utc::now(), asked) {
             Ok(true) => {}
             Ok(false) => {
                 wait = state.wait(Utc::now());
@@ -404,7 +425,7 @@ async fn run(
             }
             Err(_) => {
                 state.kept.failed = true;
-                wait = INTERVAL;
+                wait = RETRY;
                 publish(Some(state.status(true, false)));
                 continue;
             }
@@ -465,19 +486,21 @@ mod tests {
         let now = at("2026-12-10");
         let mut state = State::load(files.clone()).unwrap();
         let mut other = State::load(files.clone()).unwrap();
-        assert!(state.attempt(now).unwrap());
-        assert!(!state.attempt(now).unwrap() && !other.attempt(now).unwrap());
+        assert!(state.attempt(now, false).unwrap());
+        assert!(!state.attempt(now, false).unwrap() && !other.attempt(now, false).unwrap());
         assert_eq!(other.wait(now), TimeDelta::hours(1));
+        // The reader can ask for it earlier.
+        assert_eq!(other.wait_for(now, true), SPACING);
         // An answer that never came and a new start count as well.
         let mut later = State::load(files).unwrap();
-        assert!(!later.attempt(now + TimeDelta::minutes(59)).unwrap());
-        assert!(later.attempt(now + TimeDelta::minutes(60)).unwrap());
+        assert!(!later.attempt(now + TimeDelta::minutes(59), false).unwrap());
+        assert!(later.attempt(now + TimeDelta::minutes(60), false).unwrap());
         // A clock that went back neither allows a second request nor stops the checks for long.
         let back = now - TimeDelta::days(30);
-        assert!(!state.attempt(back).unwrap());
+        assert!(!state.attempt(back, false).unwrap());
         assert_eq!(state.wait(back), TimeDelta::hours(1));
-        assert!(!other.attempt(back + TimeDelta::minutes(59)).unwrap());
-        assert!(other.attempt(back + TimeDelta::minutes(60)).unwrap());
+        assert!(!other.attempt(back + TimeDelta::minutes(59), false).unwrap());
+        assert!(other.attempt(back + TimeDelta::minutes(60), false).unwrap());
     }
 
     #[test]
@@ -485,7 +508,7 @@ mod tests {
         let (_profile, files) = installed("2026-12-01");
         let mut state = State::load(files.clone()).unwrap();
         std::fs::create_dir(files.kept()).unwrap();
-        assert!(state.attempt(at("2026-12-10")).is_err());
+        assert!(state.attempt(at("2026-12-10"), false).is_err());
     }
 
     #[test]
@@ -493,7 +516,7 @@ mod tests {
         let (_profile, files) = installed("2026-12-01");
         let mut state = State::load(files.clone()).unwrap();
         for day in ["2026-12-04", "2026-12-05"] {
-            assert!(state.attempt(at(day)).unwrap());
+            assert!(state.attempt(at(day), false).unwrap());
             state.finish(body(&publication(day)), at(day), || true);
         }
         for file in [files.kept(), files.history()] {
@@ -501,13 +524,13 @@ mod tests {
             // Another program holds the file for a moment.
             let held = crate::platform::testing::shut(&file);
             let mut state = State::load(files.clone()).unwrap();
-            assert!(state.attempt(at("2026-12-06")).is_err());
+            assert!(state.attempt(at("2026-12-06"), false).is_err());
             drop(held);
             assert_eq!(std::fs::read(&file).unwrap(), before);
         }
         let mut later = State::load(files.clone()).unwrap();
         assert_eq!(days(&later), ["2026-12-04", "2026-12-05"]);
-        assert!(later.attempt(at("2026-12-06")).unwrap());
+        assert!(later.attempt(at("2026-12-06"), false).unwrap());
     }
 
     #[test]
@@ -525,10 +548,10 @@ mod tests {
             std::fs::write(files.kept(), damaged).unwrap();
             let mut state = State::load(files.clone()).unwrap();
             let now = at("2026-12-08");
-            assert!(state.attempt(now).unwrap());
+            assert!(state.attempt(now, false).unwrap());
             assert_eq!(std::fs::read(aside(number)).unwrap(), damaged);
             // The hour counts again from this attempt.
-            assert!(!state.attempt(now).unwrap());
+            assert!(!state.attempt(now, false).unwrap());
             let next = publication("2026-12-08");
             state.finish(body(&next), now, || true);
             assert!(!state.kept.failed);

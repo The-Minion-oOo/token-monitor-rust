@@ -659,7 +659,10 @@ mod tests {
                     tokens,
                     window: 200_000,
                 }),
-                cache_ends_ms: Some(now.timestamp_millis() + 290_000),
+                cache: Some(crate::session_activity::PromptCache {
+                    used_ms: now.timestamp_millis() - 10_000,
+                    seconds: 300,
+                }),
                 ..Live::default()
             };
             HomeSession::fixture(&session, setup, live)

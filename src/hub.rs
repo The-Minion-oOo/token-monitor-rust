@@ -600,14 +600,18 @@ impl Server {
         stopping: impl Future<Output = io::Result<()>>,
     ) -> io::Result<()> {
         let aging = self.state.clone();
-        tokio::select! {
+        let uploads = Arc::clone(&self.state.uploads);
+        let ended = tokio::select! {
             result = axum::serve(
                 self.listener,
                 routes(self.state).into_make_service_with_connect_info::<listener::LocalAddress>(),
             ) => result,
             result = stopping => result,
             _ = update_staleness(aging) => Ok(()),
-        }
+        };
+        let mut uploads = uploads.lock().unwrap_or_else(|poison| poison.into_inner());
+        uploads.save_devices();
+        ended
     }
 }
 
@@ -1064,7 +1068,50 @@ fn routes(state: ServerState) -> Router {
         state.phones.clone(),
         phones::notice,
     ));
+    let routes = routes.layer(axum::middleware::from_fn(compress));
     routes.with_state(state)
+}
+
+/// Makes larger answers smaller for a reader that can take it, as most of them are text that says
+/// the same again and again.
+async fn compress(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let accepted = request.headers().get_all(header::ACCEPT_ENCODING).iter();
+    let mut accepted = accepted.filter_map(|value| value.to_str().ok());
+    let accepted = accepted.any(|value| {
+        let mut names = value.split(',').map(str::trim);
+        names.any(|name| name == "gzip" || name.starts_with("gzip;") && !name.ends_with("q=0"))
+    });
+    let response = next.run(request).await;
+    let json = response.headers().get(header::CONTENT_TYPE);
+    if !accepted || json.is_none_or(|kind| !kind.as_bytes().starts_with(b"application/json")) {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
+        return reply(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": "internal"}),
+        );
+    };
+    if body.len() < 1024 {
+        return Response::from_parts(parts, body.into());
+    }
+    let plain = body.clone();
+    let packed = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        packed.write_all(&plain)?;
+        packed.finish()
+    });
+    let Ok(Ok(packed)) = packed.await else {
+        return Response::from_parts(parts, body.into());
+    };
+    parts.headers.remove(header::CONTENT_LENGTH);
+    let gzip = HeaderValue::from_static("gzip");
+    parts.headers.insert(header::CONTENT_ENCODING, gzip);
+    let vary = HeaderValue::from_static("accept-encoding");
+    parts.headers.insert(header::VARY, vary);
+    Response::from_parts(parts, packed.into())
 }
 
 fn authorized(headers: &HeaderMap, secret: &[u8]) -> bool {
@@ -2352,6 +2399,120 @@ mod tests {
         // A day that has ended isn't there at all, and its pages don't bring it back.
         upload(6, -1, false);
         assert!(device()["periods"].get("today").is_none());
+    }
+
+    #[test]
+    fn devices_are_there_after_a_restart_and_only_with_what_they_share() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let profile = tempfile::tempdir().unwrap();
+        let start = |secret: &str| {
+            let settings = HubSettings::new("127.0.0.1:0", secret.into()).unwrap();
+            Hub::start(settings.in_profile(profile.path())).unwrap()
+        };
+        let file = profile.path().join("hub-devices.json");
+        let written = || std::fs::read_to_string(&file).unwrap_or_default();
+        let now = Utc::now();
+        let today = Local::now().date_naive();
+        let upload = |hub: &Hub, id: &str, sessions: bool| {
+            let mut body = json!({"deviceId":id,"updatedAt":now,"syncUploadIntervalMs":600_000,
+                "clientStatus":{"codex":"active","C:/private":"active"},
+                "clientHealth":{"version":1,"clients":{"codex":{"data":"C:/private/log"}}},
+                "periodWindows":{"today":{"key":today,"endsAt":now + TimeDelta::hours(1)}},
+                "periods":{"today":{"totalTokens":7,
+                    "modelThroughput":{"gpt-5.6-sol":{"timedTokens":5,"timedDurationMs":9}},
+                    "sessions":{"codex:one":{"client":"codex","sessionId":"one","totalTokens":7}}}},
+                "history":{"daily":[{"date":today,"tokens":7}]}});
+            if !sessions {
+                body["periods"]["today"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("sessions");
+            }
+            let answer = send(hub, "POST", "/api/ingest", &auth, &body);
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        };
+        let stats = |hub: &Hub| json_reply(&response(hub, "GET", "/api/stats", &auth)).1;
+
+        let hub = start(SECRET);
+        upload(&hub, "one", true);
+        upload(&hub, "two", true);
+        let limits = json!({"deviceId":"one","updatedAt":now,"limitsOnly":true,"limits":{
+            "updatedAt":now, "providers":[{"provider":"codex","status":"ok","updatedAt":now,
+                "accountEmail":"private@example.com",
+                "windows":[{"kind":"session","usedPercent":28,"windowMinutes":300}]}]}});
+        send(&hub, "POST", "/api/ingest", &auth, &limits);
+        let before = stats(&hub);
+        drop(hub);
+        assert!(!written().contains("private") && !written().contains(SECRET));
+        let hub = start(SECRET);
+        let after = stats(&hub);
+        assert_eq!(before["periods"]["today"]["totalTokens"], 14);
+        for field in ["periods", "historyPreview"] {
+            assert_eq!(after[field], before[field]);
+        }
+        let limits = |stats: &Value| stats["limits"]["providers"][0]["windows"].clone();
+        assert_eq!(limits(&before)[0]["usedPercent"], 28);
+        assert_eq!(limits(&after), limits(&before));
+        let device = &after["devices"][0];
+        assert_eq!(device["syncUploadIntervalMs"], 600_000);
+        assert_eq!(device["clientStatus"], json!({"codex":"active"}));
+        let speed = &device["periods"]["today"]["modelThroughput"]["gpt-5.6-sol"];
+        assert_eq!(*speed, json!({"timedTokens":5,"timedDurationMs":9}));
+
+        // What a device takes back, and a device that is removed, leave the file at once.
+        assert_eq!(written().matches("codex:one").count(), 2);
+        upload(&hub, "one", false);
+        assert_eq!(written().matches("codex:one").count(), 1);
+        hub.remove_device("two");
+        hub.settle();
+        assert!(!written().contains("codex:one") && !written().contains("two"));
+        drop(hub);
+
+        let hub = start("another-generated-hub-secret");
+        let other = "Authorization: Bearer another-generated-hub-secret\r\n";
+        let answer = response(&hub, "GET", "/api/stats", other);
+        assert!(!answer.contains("\"one\""), "{answer}");
+        drop(hub);
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_reader_that_can_take_it_gets_a_smaller_answer() {
+        let auth = format!("Authorization: Bearer {SECRET}\r\n");
+        let hub = Hub::start(HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap()).unwrap();
+        let models: serde_json::Map<_, _> = (0..200)
+            .map(|id| (format!("model-{id}"), 1.into()))
+            .collect();
+        let body = json!({"deviceId":"one","today":{"totalTokens":200,"models":models}});
+        send(&hub, "POST", "/api/ingest", &auth, &body);
+        let get = |accept: &str| {
+            let mut stream = request(&hub, "GET", "/api/stats", &format!("{auth}{accept}"));
+            let mut answer = Vec::new();
+            stream.read_to_end(&mut answer).unwrap();
+            let end = answer
+                .windows(4)
+                .position(|part| part == b"\r\n\r\n")
+                .unwrap();
+            let head = String::from_utf8(answer[..end].to_vec()).unwrap();
+            (head.to_lowercase(), answer[end + 4..].to_vec())
+        };
+        let (head, plain) = get("");
+        assert!(!head.contains("content-encoding"));
+        assert!(
+            !get("Accept-Encoding: gzip;q=0\r\n")
+                .0
+                .contains("content-encoding")
+        );
+        let (head, packed) = get("Accept-Encoding: br, gzip\r\n");
+        assert!(head.contains("content-encoding: gzip"), "{head}");
+        assert!(packed.len() < plain.len() / 2);
+        let mut text = Vec::new();
+        flate2::read::GzDecoder::new(&*packed)
+            .read_to_end(&mut text)
+            .unwrap();
+        let [text, plain] =
+            [text, plain].map(|text| serde_json::from_slice::<Value>(&text).unwrap());
+        assert_eq!(text["periods"], plain["periods"]);
     }
 
     #[test]

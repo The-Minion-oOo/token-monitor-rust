@@ -277,11 +277,18 @@ impl Plugins {
             ui,
             "Notify when quota recovers from below the threshold or returns to 100%. Starting the plugin records the current quota without sending a recovery alert.",
         );
-        if changed {
-            self.change_preferences(|preferences| *preferences = next);
-        }
         let mut page = self.saved.windows_quota_delivery;
         let mut deliver = self.saved.quota_notifications;
+        if changed {
+            let now = self.saved.preferences;
+            let first = next.low_quota && !now.low_quota || next.recovery && !now.recovery;
+            self.change_preferences(|preferences| *preferences = next);
+            // An alert that shows nowhere would do nothing.
+            if first && !page && !deliver {
+                deliver = true;
+                self.set_delivery(page, deliver);
+            }
+        }
         let moved = switch_row(ui, "Show alerts in Codex Limits", &mut page);
         if switch_row(ui, "Show alerts as Windows notifications", &mut deliver) || moved {
             self.set_delivery(page, deliver);

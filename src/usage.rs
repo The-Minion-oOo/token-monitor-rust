@@ -3232,6 +3232,8 @@ pub enum Update {
     SourceIdle,
     TrayQuota(Option<Observation>),
     Cached(Snapshot),
+    /// All Time as it was saved.
+    CachedLifetime(ModelReport),
     Data {
         snapshot: Snapshot,
         partial: bool,
@@ -3260,7 +3262,7 @@ pub enum Update {
         NaiveDate,
         Result<history::SharedDays, history::SessionDayError>,
     ),
-    HubTitles(u64, Option<crate::transcripts::SharedCodexTitles>),
+    HubTitles(u64, Option<crate::transcripts::SharedTitles>),
     Detail {
         surface: DetailSurface,
         revision: u64,
@@ -3556,6 +3558,9 @@ impl Collector {
                 let mut kept_failures = 0;
                 let mut kept_waiting: Option<Instant> = None;
                 let mut next_shared_titles = None;
+                let mut shared_titles = TitleCache::default();
+                // The sessions of this month.
+                let mut shared_keys = BTreeSet::new();
                 let mut titles = TitleCache::default();
                 let mut project_roots = ProjectRoots::new(&config);
                 let mut home = HomeSessions::default();
@@ -3669,6 +3674,11 @@ impl Collector {
                         {
                             uncached_start = false;
                             send(Update::Cached(cached));
+                        }
+                        if let Some(key) = scanner_key(&config)
+                            && let Some(models) = store.load_models(&key)
+                        {
+                            send(Update::CachedLifetime(models));
                         }
                         send(Update::History {
                             history: store.history(calendar.day),
@@ -3911,6 +3921,13 @@ impl Collector {
                                 });
                                 home.today(&snapshot);
                                 next_home = Some(Instant::now());
+                                if next_shared_titles.is_some() {
+                                    for row in &snapshot.sessions {
+                                        if shared_keys.insert((row.tool, row.id.clone())) {
+                                            next_shared_titles = Some(Instant::now());
+                                        }
+                                    }
+                                }
                                 {
                                     today_sequence = today_sequence.wrapping_add(1);
                                 }
@@ -4059,18 +4076,16 @@ impl Collector {
                         if epoch != 0 {
                             let cancelled =
                                 || interrupted() || share_titles.load(Ordering::Relaxed) != epoch;
-                            let names = crate::transcripts::shared_codex_titles(
+                            let names = shared_titles.shared(
                                 &config,
+                                shared_keys.iter().cloned(),
                                 &Default::default(),
                                 cancelled,
                             );
                             if share_titles.load(Ordering::Relaxed) == epoch {
-                                let delay = if names.is_some() {
-                                    interval
-                                } else {
-                                    HISTORY_RETRY
-                                };
-                                send(Update::HubTitles(epoch, names));
+                                let whole = names.as_ref().is_some_and(|(_, more)| !more);
+                                let delay = if whole { interval } else { HISTORY_RETRY };
+                                send(Update::HubTitles(epoch, names.map(|(names, _)| names)));
                                 next_shared_titles = Some(Instant::now() + delay);
                             }
                         }
@@ -4407,6 +4422,12 @@ impl Collector {
                                 let settled = matched || *attempts > UNMATCHED_RETRIES;
                                 if succeeded || settled || *published != Some(revision) {
                                     *published = succeeded.then_some(revision);
+                                    if matched
+                                        && let Update::Lifetime(_, Ok(report)) = &update
+                                        && let Some(key) = scanner_key(&config)
+                                    {
+                                        let _ = store.save_models(&report.models, &key);
+                                    }
                                     send(update);
                                 }
                                 if succeeded && !pending.load(Ordering::Relaxed) {
@@ -4500,6 +4521,12 @@ impl Collector {
                                     let mut shared = beside.is_some().then(|| Ok(Vec::new()));
                                     let mut room = history::MAX_SHARED_SESSIONS;
                                     claim_sessions(&config, store);
+                                    let rows = days.iter().flat_map(|day| &day.sessions);
+                                    shared_keys =
+                                        rows.map(|row| (row.tool, row.id.clone())).collect();
+                                    if next_shared_titles.is_some() {
+                                        next_shared_titles = Some(Instant::now());
+                                    }
                                     for day in days {
                                         if cancelled() {
                                             break;

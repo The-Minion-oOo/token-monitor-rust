@@ -43,6 +43,7 @@ const COUNT_MAPS: &[(&str, usize)] = &[
     ("modelOutputs", 1),
     ("clientModels", 2),
     ("clientModelUnpricedTokens", 2),
+    ("modelThroughput", 2),
 ];
 const COST_MAPS: &[(&str, usize)] = &[
     ("clientCosts", 1),
@@ -81,6 +82,29 @@ pub(super) struct Device {
     os_name: Option<String>,
     os_version: Option<String>,
     limits: Option<limits::Summary>,
+    /// Which tools it reads, and why one of them shows what it shows.
+    health: [Option<Value>; 2],
+}
+
+const HEALTH: [&str; 2] = ["clientStatus", "clientHealth"];
+
+/// Numbers and short names without anything that could be a path or a text.
+fn plain(value: &Value, depth: usize) -> Option<Value> {
+    let name = |text: &str, most: usize| {
+        let safe = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.:+".contains(&byte);
+        text.len() <= most && text.bytes().all(safe)
+    };
+    match value {
+        Value::Object(fields) if depth > 0 && fields.len() <= 128 => {
+            let fields = fields.iter().filter(|(key, _)| name(key, 64));
+            let fields =
+                fields.filter_map(|(key, value)| Some((key.clone(), plain(value, depth - 1)?)));
+            Some(Value::Object(fields.collect()))
+        }
+        Value::String(text) => name(text, 64).then(|| value.clone()),
+        Value::Number(_) | Value::Bool(_) | Value::Null => Some(value.clone()),
+        _ => None,
+    }
 }
 
 /// The size of the totals. Their sessions aren't counted, because all devices share one limit.
@@ -159,6 +183,11 @@ impl Device {
             omitted_sessions,
             shares_titles: raw["sessionTitlesShared"] == true,
             history: HistoryUpdate::read(raw),
+            health: HEALTH.map(|key| {
+                raw.get(key)
+                    .filter(|value| value.is_object())
+                    .and_then(|value| plain(value, 6))
+            }),
             history_day: raw["periodWindows"]["today"]["key"]
                 .as_str()
                 .and_then(history::parse_date),
@@ -210,6 +239,14 @@ impl Device {
             self.fixed_stamp.clone_from(&previous.fixed_stamp);
             self.fixed_watermark = previous.fixed_watermark;
             self.ends_at = previous.ends_at;
+            if self.interval_ms == 0 {
+                self.interval_ms = previous.interval_ms;
+            }
+            for (new, known) in self.health.iter_mut().zip(&previous.health) {
+                if new.is_none() {
+                    new.clone_from(known);
+                }
+            }
             self.time_zone.clone_from(&previous.time_zone);
             self.periods.clone_from(&previous.periods);
             self.period_bytes = previous.period_bytes;
@@ -363,6 +400,13 @@ impl Device {
                 .is_some_and(|limits| limits.aged(self.interval_ms, [earlier, now]))
     }
 
+    /// Whether it shares its sessions and its projects.
+    pub(super) fn shares(&self) -> [bool; 2] {
+        let mut periods = self.periods[..2].iter().flatten();
+        let sessions = periods.any(|period| period.contains_key("sessions"));
+        [sessions, self.project_info.enabled()]
+    }
+
     /// Whether the pages that follow have titles again.
     pub(super) fn shares_titles(&self) -> bool {
         self.shares_titles
@@ -436,6 +480,9 @@ impl Device {
                 }
             }
         }
+        if let Some(limits) = &self.limits {
+            record["limits"] = limits.retained();
+        }
         if let Some(stamp) = &self.fixed_stamp {
             record["updatedAt"] = json!(stamp);
         }
@@ -451,7 +498,12 @@ impl Device {
         record
     }
 
+    /// The same for a device with pages, which have to fit to it.
     pub(super) fn restore_record(record: &Value) -> Option<Self> {
+        Self::restore(record).filter(|device| device.fixed_observation().is_some())
+    }
+
+    pub(super) fn restore(record: &Value) -> Option<Self> {
         let id = record["deviceId"]
             .as_str()
             .filter(|id| super::uploads::valid_device(id))?;
@@ -459,7 +511,6 @@ impl Device {
         device.history_cutoff = record["historyThrough"]
             .as_str()
             .and_then(history::parse_date);
-        device.fixed_observation()?;
         Some(device)
     }
 
@@ -505,6 +556,11 @@ impl Device {
         for (key, omitted) in PERIODS.iter().zip(self.omitted_sessions) {
             if omitted > 0 && object["periods"][key].is_object() {
                 object["sessionDetailsOmitted"][key] = omitted.into();
+            }
+        }
+        for (key, health) in HEALTH.iter().zip(&self.health) {
+            if let Some(health) = health {
+                object[key] = health.clone();
             }
         }
         self.project_info.write(&mut object);

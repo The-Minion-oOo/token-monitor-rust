@@ -32,6 +32,7 @@ use crate::desktop_locale::{Language, fill, language, language_of, phrase};
 use crate::desktop_look::marks::{self, Mark};
 use crate::desktop_look::{Look, icons, paint};
 use crate::desktop_plugins::QuotaReading;
+use crate::desktop_ui::Compact;
 use crate::hub::shared_settings::has_address;
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use eframe::egui::{self, Align, Color32, FontId, Rect, Sense, Ui, vec2};
@@ -289,22 +290,27 @@ impl Account {
         let account = account.map(|account| own_key(&["alerts", self.entry().id, &account]));
         let quota = self.quota.iter().filter(|quota| !quota.stale);
         let windows = quota.flat_map(|quota| quota.windows.iter().map(move |own| (quota, own)));
-        let sessions = windows.filter(|(_, window)| window.kind == Kind::Session);
-        let sessions = sessions.filter_map(|(quota, window)| {
-            let remaining = 100.0 - window.used?;
-            let mut text = format!(
-                "{}: {}",
-                language.phrase("Session"),
-                reading(language, window, false)
-            );
+        let line = |label: &str, window: &Window| {
+            let mut text = format!("{label}: {}", reading(language, window, false));
             if let Some(reset) = window.reset {
                 text = format!("{text} · {}", reset_text(language, window.end, reset, now));
             }
+            text
+        };
+        let others = windows
+            .clone()
+            .filter(|(_, own)| own.kind != Kind::Session && own.used.is_some());
+        let others = others.map(|(_, own)| line(language.phrase(&own.label), own));
+        let others = others.collect::<Vec<_>>().join("\n");
+        let sessions = windows.filter(|(_, window)| window.kind == Kind::Session);
+        let sessions = sessions.filter_map(|(quota, window)| {
+            let remaining = 100.0 - window.used?;
             Some(QuotaReading {
                 window: own_key(&["alerts", self.provider.id(), &window.label]),
                 account: account.clone(),
                 name: name.clone(),
-                text,
+                text: line(language.phrase("Session"), window),
+                others: others.clone(),
                 checked: quota.checked,
                 reset: window.reset,
                 remaining,
@@ -1383,6 +1389,22 @@ fn window_rows<'a>(
         }
     }
     info
+}
+
+/// What a window counted, for a card that names the window beside it.
+pub(super) fn amount(
+    language: Language,
+    compact: Compact,
+    window: &Window,
+    show_used: bool,
+) -> Option<String> {
+    if window.reset.is_some_and(|reset| reset <= Utc::now()) {
+        return None;
+    }
+    let foot = window.foot.as_ref();
+    let foot = foot.map(|foot| foot.text(show_used, |count| compact.count(count)));
+    let detail = || Some(language.refill(&DETAILS, window.detail.as_ref()?));
+    foot.or_else(detail).filter(|text| !text.is_empty())
 }
 
 fn meter(

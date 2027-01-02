@@ -826,7 +826,7 @@ impl Tokens {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ModelReport {
     pub day: NaiveDate,
     pub tools: BTreeMap<Tool, ModelUsage>,
@@ -834,6 +834,7 @@ pub struct ModelReport {
     /// The part of the usage that has a duration, or `None` when it wasn't read.
     pub timing: Option<Counters>,
     #[cfg_attr(not(desktop), allow(dead_code))]
+    #[serde(skip)]
     pub unsorted: Unsorted,
 }
 
@@ -850,7 +851,7 @@ pub struct Unsorted {
 }
 
 /// Usage with the time it took to generate. Only this usage counts toward a rate.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Counters {
     pub timed_tokens: u128,
     pub timed_output_tokens: u128,
@@ -937,7 +938,7 @@ impl ModelReport {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(Clone, Copy, Default, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ModelUsage {
     pub tokens: Tokens,
     pub cost_usd: f64,

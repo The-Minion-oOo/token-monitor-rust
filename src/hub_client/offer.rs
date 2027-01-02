@@ -3,7 +3,7 @@ use crate::history::{SessionDay, SessionDayError, SharedDays};
 use crate::hub::fixed_ranges::outbound::{
     BuildError, Choices, SessionUploads, TurnStates, add_to_totals,
 };
-use crate::transcripts::SharedCodexTitles;
+use crate::transcripts::SharedTitles;
 use axum::body::Bytes;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
@@ -41,7 +41,7 @@ pub(crate) struct SessionSource {
     /// Which of the sessions run or wait. This only goes along with the details.
     pub states: Arc<TurnStates>,
     /// The owner of the shared titles, and the titles.
-    pub titles: Option<(Arc<str>, Arc<SharedCodexTitles>)>,
+    pub titles: Option<(Arc<str>, Arc<SharedTitles>)>,
     /// Whether times, models and costs go along.
     pub details: bool,
     /// Whether the names of the projects go along.
@@ -304,7 +304,7 @@ mod tests {
                     SessionCount {
                         tool: Tool::Codex,
                         identity,
-                        codex_title_key: Some(identity),
+                        title_key: Some(identity),
                         tokens: 10,
                         facts: Default::default(),
                     }

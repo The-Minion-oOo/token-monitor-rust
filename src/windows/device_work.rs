@@ -34,6 +34,7 @@ pub(super) struct Desk {
     asked: Option<(Request, Instant)>,
     ready: Option<(Request, Result<Works, &'static str>)>,
     combined: Option<(Works, Option<Arc<WorkReport>>, Arc<DevicesWork>)>,
+    titles_hidden: bool,
 }
 
 impl Desk {
@@ -44,14 +45,22 @@ impl Desk {
         range: ProjectRange,
         day: NaiveDate,
         endpoint: impl FnOnce() -> Option<Endpoint>,
+        titles_hidden: bool,
         ctx: &Context,
     ) -> Option<Result<Works, &'static str>> {
         let source = scope.source()?;
+        if self.titles_hidden != titles_hidden {
+            *self = Self {
+                titles_hidden,
+                ..Self::default()
+            };
+        }
         if self.reader.as_ref().is_none_or(|(held, _)| *held != source) {
             let ctx = ctx.clone();
             let wake = move || ctx.request_repaint_of(egui::ViewportId::ROOT);
             *self = Self {
                 reader: Some((source, Reader::start(endpoint()?, wake).ok()?)),
+                titles_hidden,
                 ..Self::default()
             };
         }
@@ -75,7 +84,16 @@ impl Desk {
         let Some((_, reader)) = &self.reader else {
             return;
         };
-        if let Some((answered, works)) = reader.reply() {
+        if let Some((answered, mut works)) = reader.reply() {
+            if self.titles_hidden
+                && let Ok(works) = &mut works
+            {
+                let works = works.iter_mut().map(Arc::make_mut);
+                let rows = works.flat_map(|work| work.sessions.values_mut());
+                for row in rows.filter_map(serde_json::Value::as_object_mut) {
+                    row.remove("title");
+                }
+            }
             self.ready = Some((answered, works.map(Arc::new)));
         }
         if let Some((asked, at)) = &self.asked

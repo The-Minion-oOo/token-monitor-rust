@@ -28,6 +28,8 @@ pub(crate) struct Reading {
     pub(crate) name: String,
     /// The window with what is left and its reset, in the language of the app.
     pub(crate) text: String,
+    /// The same for the other windows of the account, one on each line.
+    pub(crate) others: String,
     pub(crate) checked: DateTime<Utc>,
     pub(crate) reset: Option<DateTime<Utc>>,
     pub(crate) remaining: f64,
@@ -355,7 +357,11 @@ impl Monitor {
             alerts.extend(kind.map(|kind| Alert {
                 kind,
                 name: reading.name,
-                text: reading.text,
+                text: if kind == Kind::Low && !reading.others.is_empty() {
+                    format!("{}\n{}", reading.text, reading.others)
+                } else {
+                    reading.text
+                },
                 codex: reading.codex,
             }));
         }
@@ -407,6 +413,7 @@ mod tests {
             account: Some("first".into()),
             name: "Codex".into(),
             text: format!("Session: {remaining}% left"),
+            others: String::new(),
             checked,
             reset: Some(checked + TimeDelta::hours(1)),
             remaining,

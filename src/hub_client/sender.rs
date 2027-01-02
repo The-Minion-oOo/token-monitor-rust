@@ -234,15 +234,11 @@ pub(super) async fn run(
             }
         };
         report(&status, result.clone(), wake);
-        if result == UploadStatus::Unauthorized {
-            // Authentication cannot recover without replacing this connection.
-            std::future::pending::<()>().await;
-            return;
-        }
         if matches!(
             result,
             UploadStatus::Waiting
                 | UploadStatus::Rejected
+                | UploadStatus::Unauthorized
                 | UploadStatus::SessionWaiting
                 | UploadStatus::TitlesWaiting
         ) {
@@ -270,11 +266,12 @@ pub(super) async fn run(
                     }
                 }
             }
-            wait = (wait * 2).min(if result == UploadStatus::Rejected {
-                MAX_REJECTED_BACKOFF
-            } else {
-                MAX_BACKOFF
-            });
+            wait = match result {
+                // The secret can be right again once the Hub is set up anew.
+                UploadStatus::Unauthorized => MAX_REJECTED_BACKOFF,
+                UploadStatus::Rejected => (wait * 2).min(MAX_REJECTED_BACKOFF),
+                _ => (wait * 2).min(MAX_BACKOFF),
+            };
             continue;
         }
         if let Some(same) = latest.as_ref().filter(|upload| **upload == sent) {

@@ -322,8 +322,8 @@ pub(super) fn own_key(parts: &[&str]) -> String {
 
 fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
     let status = match state.status {
-        // The last good reading stays until it is too old.
-        _ if quota.is_some() => "ok",
+        // The last good reading goes along with why there is no newer one.
+        Status::Ready | Status::Idle | Status::Pending if quota.is_some() => "ok",
         Status::Ready | Status::Idle | Status::Pending => return None,
         Status::SignedOut | Status::ClineSignedOut | Status::Rejected => "unauthorized",
         Status::NotSetUp | Status::AppSessionEncrypted => "notConfigured",
@@ -334,10 +334,7 @@ fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
     let account = quota.and_then(|quota| quota.accounts.first());
     let key = account.and_then(|account| account.key.as_ref());
     let entry = state.provider.entry().id;
-    // These plan names are derived for the local Limits view.
-    let plan = account
-        .and_then(|account| account.plan.as_deref())
-        .filter(|_| !matches!(entry, "claude" | "volcengine" | "zaiteam"));
+    let plan = account.and_then(|account| account.plan.as_deref());
     let mut windows: Vec<_> = quota
         .iter()
         .flat_map(|quota| &quota.windows)
@@ -384,9 +381,13 @@ fn write_account(state: &State, quota: Option<&Quota>) -> Option<Value> {
             "monthSinceTracking": since.is_some_and(|own| own.format("%Y-%m").to_string() == month),
         });
     }
-    // When they expire stays on this computer.
-    if let Some(resets) = account.and_then(|account| account.reset_credits) {
+    if let Some((account, resets)) = account.and_then(|own| Some((own, own.reset_credits?))) {
         row["resetCredits"] = json!({"availableCount": resets});
+        let ends: Vec<_> = account.reset_ends.iter().copied().map(stamp).collect();
+        if let Some(first) = ends.first() {
+            row["resetCredits"]["nextExpiresAt"] = first.as_str().into();
+            row["resetCredits"]["expirations"] = ends.into();
+        }
     }
     if id.ends_with("-cn") {
         row["region"] = "cn".into();
@@ -1657,14 +1658,19 @@ mod tests {
         assert_eq!(account.plan.as_deref(), Some("Pro 200"));
         assert_eq!(account.credits.as_deref(), Some("12.5"));
         assert_eq!(account.reset_credits, Some(2));
-        assert!(account.reset_ends.is_empty());
+        let sent = own[0].quota.as_ref().unwrap().accounts[0].reset_ends[0];
+        assert_eq!(account.reset_ends.len(), 1);
+        assert_eq!(
+            account.reset_ends[0].timestamp_millis(),
+            sent.timestamp_millis()
+        );
         let origin = account.origin.as_ref().unwrap();
         assert_eq!(origin.device.as_deref(), Some("Laptop"));
         assert_eq!(origin.source, Some("RPC"));
     }
 
     #[test]
-    fn new_local_plan_labels_and_trae_credit_components_are_not_shared() {
+    fn plan_names_are_shared_but_trae_credit_components_are_not() {
         for (id, title) in [
             ("claude", "Ultra"),
             ("volcengine", "Agent Plan"),
@@ -1676,7 +1682,7 @@ mod tests {
                 ..Default::default()
             }];
             let wire = write(&[own], PC, AGAIN);
-            assert_eq!(wire["providers"][0]["accountLabel"], "", "{id}");
+            assert_eq!(wire["providers"][0]["accountLabel"], title, "{id}");
             assert_eq!(wire["providers"][0]["windows"][0]["usedPercent"], 20.0);
         }
         let mut trae = state("trae", Status::Ready, session(100.0), 1);

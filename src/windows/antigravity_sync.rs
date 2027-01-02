@@ -2,8 +2,9 @@
 //! the running editor for them on this computer and keeps a copy that it then counts.
 
 use crate::desktop_look::rows::note;
-use crate::platform::in_background;
+use crate::platform::{in_background, process_start};
 use crate::usage::Config;
+use chrono::{DateTime, Utc};
 use eframe::egui::Ui;
 use std::fs;
 use std::io::Read;
@@ -170,6 +171,7 @@ fn start(config: &Config, wake: impl Fn() + Send + 'static) -> Option<Receiver<A
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let before = stamp([kept.clone()]);
+    remove_left_lock(&cache.join("sync.lock"));
     let mut child = in_background(&mut command).spawn().ok()?;
     let (send, answer) = mpsc::channel();
     let worker = thread::Builder::new().name("antigravity-sync".into());
@@ -195,12 +197,28 @@ fn start(config: &Config, wake: impl Fn() + Send + 'static) -> Option<Receiver<A
 /// A scanner that crashed leaves its lock behind. It is removed only when it names the one that
 /// was started here and has ended.
 fn remove_own_lock(lock: &Path, ended: u32) {
-    let regular = fs::symlink_metadata(lock).is_ok_and(|file| file.is_file() && file.len() < 128);
-    let owner = fs::read_to_string(lock).ok().filter(|_| regular);
-    let owner = owner.as_deref().and_then(|text| text.split(' ').next());
-    if owner.and_then(|own| own.parse().ok()) == Some(ended) {
+    if lock_owner(lock) == Some(ended) {
         let _ = fs::remove_file(lock);
     }
+}
+
+/// The computer or the app may have stopped during an earlier question, which leaves a lock that
+/// nobody else removes. Its number can belong to a younger program by now.
+fn remove_left_lock(lock: &Path) {
+    let Some(owner) = lock_owner(lock) else {
+        return;
+    };
+    let locked = fs::metadata(lock).and_then(|file| file.modified());
+    let locked = locked.map_or(i64::MAX, |at| DateTime::<Utc>::from(at).timestamp_millis());
+    if process_start(owner).is_none_or(|started| started > locked) {
+        let _ = fs::remove_file(lock);
+    }
+}
+
+fn lock_owner(lock: &Path) -> Option<u32> {
+    let regular = fs::symlink_metadata(lock).is_ok_and(|file| file.is_file() && file.len() < 128);
+    let owner = fs::read_to_string(lock).ok().filter(|_| regular)?;
+    owner.split(' ').next()?.parse().ok()
 }
 
 #[cfg(test)]
@@ -218,6 +236,25 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(20));
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_lock_goes_once_its_program_ended() {
+        let root = tempfile::tempdir().unwrap();
+        let lock = root.path().join("sync.lock");
+        remove_left_lock(&lock);
+        fs::write(&lock, format!("{} 1", std::process::id())).unwrap();
+        remove_left_lock(&lock);
+        assert!(lock.exists());
+        // The number belongs to a program that started after the lock.
+        let file = fs::File::options().write(true).open(&lock).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + HOUR).unwrap();
+        drop(file);
+        remove_left_lock(&lock);
+        assert!(!lock.exists());
+        fs::write(&lock, "text").unwrap();
+        remove_left_lock(&lock);
+        assert!(lock.exists());
     }
 
     #[test]

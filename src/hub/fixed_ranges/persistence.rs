@@ -17,9 +17,9 @@ const VERSION: u8 = 1;
 const SCOPE_ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 
 pub(super) struct Storage {
-    path: PathBuf,
-    scope: OnceLock<Scope>,
-    secret: Arc<[u8]>,
+    pub(super) path: PathBuf,
+    pub(super) scope: OnceLock<Scope>,
+    pub(super) secret: Arc<[u8]>,
 }
 
 #[derive(Deserialize)]
@@ -51,15 +51,15 @@ struct Document<'a> {
     retired: &'a Retired,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Scope {
+pub(super) struct Scope {
     salt: uuid::Uuid,
     verifier: [u8; 32],
 }
 
 impl Scope {
-    fn new(secret: &[u8]) -> Self {
+    pub(super) fn new(secret: &[u8]) -> Self {
         let salt = uuid::Uuid::new_v4();
         let mut verifier = [0; 32];
         ring::pbkdf2::derive(
@@ -72,7 +72,7 @@ impl Scope {
         Self { salt, verifier }
     }
 
-    fn matches(&self, secret: &[u8]) -> bool {
+    pub(super) fn matches(&self, secret: &[u8]) -> bool {
         ring::pbkdf2::verify(
             ring::pbkdf2::PBKDF2_HMAC_SHA256,
             SCOPE_ROUNDS,
@@ -157,7 +157,7 @@ impl Storage {
     fn write(&self, ranges: Vec<Entry<'_>>, retired: &Retired) -> io::Result<()> {
         let bytes = serde_json::to_vec(&Document {
             version: VERSION,
-            scope: self.scope.get_or_init(|| Scope::new(&self.secret)),
+            scope: self.scope(),
             ranges,
             retired,
         })?;

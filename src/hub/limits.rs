@@ -715,6 +715,23 @@ impl Summary {
         self
     }
 
+    /// What a file keeps of them, without an address, a name or what was spent.
+    pub(super) fn retained(&self) -> Value {
+        let mut kept = self.0.clone();
+        for row in kept["providers"].as_array_mut().into_iter().flatten() {
+            let Some(row) = row.as_object_mut() else {
+                continue;
+            };
+            row.retain(|name, _| {
+                !["accountEmail", "accountName", "usageSummary"].contains(&name.as_str())
+            });
+            if let Some(balance) = row.get_mut("balance").and_then(Value::as_object_mut) {
+                balance.retain(|name, _| ["amount", "currency"].contains(&name.as_str()));
+            }
+        }
+        kept
+    }
+
     fn rows(&self) -> &[Value] {
         self.0["providers"].as_array().map_or(&[], Vec::as_slice)
     }

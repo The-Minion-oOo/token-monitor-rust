@@ -5,7 +5,7 @@ use crate::hub::fixed_ranges::outbound::TurnStates;
 use crate::hub_client::{Offer, PriorDays, SessionSource, Sessions};
 use crate::hub_wire::Usage;
 use crate::session_activity::State;
-use crate::transcripts::SharedCodexTitles;
+use crate::transcripts::SharedTitles;
 use crate::usage::{HomeSession, SessionSharing, Tool};
 use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
@@ -46,7 +46,7 @@ impl Turns {
         });
         let states: TurnStates = sessions.iter().filter_map(|row| row.turn(now)).collect();
         let turns = |states: &TurnStates| -> Vec<_> {
-            let rows = states.iter();
+            let rows = states.iter().filter(|(_, turn)| turn.has_turn());
             rows.map(|(key, turn)| (*key, turn.state, turn.finished))
                 .collect()
         };
@@ -69,7 +69,7 @@ pub(super) struct For<'a> {
     /// The longest time between two uploads.
     pub interval: Duration,
     pub states: Arc<TurnStates>,
-    pub titles: Option<(Arc<str>, Arc<SharedCodexTitles>)>,
+    pub titles: Option<(Arc<str>, Arc<SharedTitles>)>,
     pub limits: Option<Value>,
 }
 

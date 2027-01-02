@@ -207,6 +207,12 @@ pub(in crate::hub) fn merge_session(existing: &mut Value, added: &Value) -> Resu
     if source_time > current_time {
         target.insert("lastUsedAt".into(), added["lastUsedAt"].clone());
     }
+    // The cache belongs to the latest use.
+    if (source_time > current_time || !target.contains_key("promptCache"))
+        && let Some(cache) = added.get("promptCache")
+    {
+        target.insert("promptCache".into(), cache.clone());
+    }
     if source_time >= current_time {
         for field in ["latestModel", "reasoningEffort"] {
             let new = added.get(field);

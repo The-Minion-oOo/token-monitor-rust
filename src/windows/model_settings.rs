@@ -93,10 +93,26 @@ pub(super) fn label<'a>(aliases: &'a Aliases, model: &'a str) -> &'a str {
         .or_else(|| {
             aliases
                 .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(model))
+                .find(|(key, _)| same_model(key, model))
                 .map(|(_, alias)| alias)
         })
         .map_or(model, String::as_str)
+}
+
+/// Some tools write `4-5` for the `4.5` of others.
+fn same_model(one: &str, other: &str) -> bool {
+    fn parts(name: &str) -> impl Iterator<Item = &str> {
+        let split = |letter: char| ".-_".contains(letter) || letter.is_whitespace();
+        name.split(split).filter(|part| !part.is_empty())
+    }
+    let (mut one, mut other) = (parts(one), parts(other));
+    loop {
+        match (one.next(), other.next()) {
+            (None, None) => return true,
+            (Some(one), Some(other)) if one.eq_ignore_ascii_case(other) => {}
+            _ => return false,
+        }
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -862,6 +878,17 @@ mod tests {
     use serde_json::json;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn an_alias_counts_for_every_way_to_write_the_model() {
+        let aliases = Aliases::from([("Model-4.5".to_owned(), "Name".to_owned())]);
+        for model in ["Model-4.5", "model-4-5", "model_4 5"] {
+            assert_eq!(label(&aliases, model), "Name", "{model}");
+        }
+        for model in ["model-45", "model-4.5-mini", "model"] {
+            assert_eq!(label(&aliases, model), model);
+        }
+    }
 
     #[test]
     fn models_keep_the_current_ranking_when_the_preference_cannot_be_written() {

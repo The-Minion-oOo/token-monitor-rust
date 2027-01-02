@@ -8,7 +8,7 @@ use crate::hub::history::parse_date;
 use crate::hub::projects::{ProjectReport, active_period};
 use crate::projects::ProjectRange;
 use chrono::{DateTime, NaiveDate, Utc};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, mpsc};
@@ -40,6 +40,7 @@ impl Request {
 }
 
 /// The sessions and the projects that a device shared for a range.
+#[derive(Clone)]
 pub(crate) struct DeviceWork {
     pub device: String,
     pub sessions: BTreeMap<String, Value>,
@@ -255,7 +256,9 @@ impl Source<'_> {
             return self.pages(range, None, request.day, now).await;
         }
         let sessions = period["sessions"].as_object();
-        let rows = sessions.map(untitled).unwrap_or_default();
+        let rows = sessions
+            .map(|rows| rows.clone().into_iter().collect())
+            .unwrap_or_default();
         let mut work = self.work(rows, self.projects(key, period).await);
         work.incomplete = sessions.is_none() && period["totalTokens"].as_u64().unwrap_or(0) > 0;
         Some(work)
@@ -298,18 +301,6 @@ impl Source<'_> {
     }
 }
 
-/// Another device's titles are only shown where the reader asked for them.
-fn untitled(sessions: &Map<String, Value>) -> BTreeMap<String, Value> {
-    let rows = sessions.iter().map(|(key, row)| {
-        let mut row = row.clone();
-        if let Some(fields) = row.as_object_mut() {
-            fields.remove("title");
-        }
-        (key.clone(), row)
-    });
-    rows.collect()
-}
-
 #[cfg(all(test, desktop))]
 pub(crate) mod tests {
     use super::*;
@@ -317,7 +308,7 @@ pub(crate) mod tests {
     use crate::hub::fixed_ranges::outbound::TurnState;
     use crate::hub::{Hub, HubSettings};
     use crate::hub_client::{Connection, Offer, SessionSource, Sessions, Status, UploadStatus};
-    use crate::session_activity::State;
+    use crate::session_activity::{Context, PromptCache, Setup, State};
     use crate::usage::{DevicesWork, Snapshot, Tool, core_counts};
     use chrono::{Datelike, Days, Local, SecondsFormat, TimeDelta};
     use serde_json::json;
@@ -338,6 +329,7 @@ pub(crate) mod tests {
             ]
             .into(),
             project: Some(project.to_owned()),
+            ..SessionFacts::default()
         }
     }
 
@@ -347,7 +339,7 @@ pub(crate) mod tests {
         let session = |identity: u8, parent: Option<u8>| SessionCount {
             tool: Tool::Codex,
             identity: [identity; 32],
-            codex_title_key: None,
+            title_key: None,
             tokens: 100,
             facts: SessionFacts {
                 parent: parent.map(|parent| [parent; 32]),
@@ -389,6 +381,15 @@ pub(crate) mod tests {
             state: State::Running,
             finished: false,
             seen_ms: Some(now.timestamp_millis()),
+            context: Context::new(50, 200),
+            setup: Setup {
+                model: Some("GPT-6".into()),
+                effort: Some("high".into()),
+            },
+            cache: Some(PromptCache {
+                used_ms: now.timestamp_millis(),
+                seconds: 3600,
+            }),
         };
         let source = SessionSource {
             today: day(today, now),
@@ -621,7 +622,7 @@ pub(crate) mod tests {
         let work = source.read(&request, now).await;
         assert!(!work.incomplete && !work.projects.incomplete);
         assert_eq!(work.projects.rows["shop"].tokens, 100);
-        assert!(!format!("{:?}", work.sessions).contains("Private title"));
+        assert!(format!("{:?}", work.sessions).contains("Private title"));
         let shown = DevicesWork::new(None, &[Arc::new(work)], request.range, request.day);
         // This app doesn't know the third tool.
         assert!(shown.partial);

@@ -578,6 +578,28 @@ impl TitleCache {
         catalog
     }
 
+    /// The names of `keys` that other devices may show, and whether some are still to be read.
+    pub(crate) fn shared(
+        &mut self,
+        config: &Config,
+        keys: impl Iterator<Item = (Tool, String)>,
+        running: &RunningDistributions,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<(SharedTitles, bool)> {
+        let mut names = shared_codex_titles(config, running, &cancelled)?;
+        let catalog = self.scan_home(config, keys, running, &cancelled);
+        for ((tool, id), source) in catalog.sources {
+            // A title that is only the first prompt is the text of a message.
+            if let Some(title) = source.title.filter(|_| !source.prompted)
+                && let Some(title) = crate::hub::titles::canonical_title(&title.into())
+                && let Some(key) = title_key(tool, &id)
+            {
+                names.entry(key).or_insert(title);
+            }
+        }
+        Some((names, catalog.more_titles))
+    }
+
     /// Adds the names that T3 Code gave to sessions without usage yet.
     pub(crate) fn add_t3(
         &mut self,
@@ -1276,7 +1298,19 @@ pub(crate) fn process_tool(id: &str) -> Tool {
     }
 }
 
-pub(crate) type SharedCodexTitles = BTreeMap<[u8; 32], String>;
+/// The titles that other devices may show, by `title_key`.
+pub(crate) type SharedTitles = BTreeMap<[u8; 32], String>;
+
+pub(crate) fn title_key(tool: Tool, id: &str) -> Option<[u8; 32]> {
+    if tool == Tool::Codex {
+        return codex_title_key(id);
+    }
+    let mut digest = Sha256::new();
+    digest.update(tool.id().as_bytes());
+    digest.update(b"\0");
+    digest.update(id.as_bytes());
+    Some(digest.finalize().into())
+}
 
 pub(crate) fn codex_title_key(id: &str) -> Option<[u8; 32]> {
     let id = transcript_id(Tool::Codex, id);
@@ -1294,11 +1328,11 @@ fn codex_title_source_is_local(config: &Config) -> bool {
             .is_none_or(Vec::is_empty)
 }
 
-pub(crate) fn shared_codex_titles(
+fn shared_codex_titles(
     config: &Config,
     running: &RunningDistributions,
     cancelled: impl Fn() -> bool,
-) -> Option<SharedCodexTitles> {
+) -> Option<SharedTitles> {
     // With more than one Codex source, the scanner's accounting IDs do not
     // reliably identify the native index that supplied the title.
     if !codex_title_source_is_local(config) || !running.reaches(&config.codex_home) {

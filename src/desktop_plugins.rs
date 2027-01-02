@@ -801,6 +801,7 @@ pub(crate) mod tests {
             account: Some(name.into()),
             name: name.into(),
             text: "Session".into(),
+            others: String::new(),
             checked: now,
             reset: Some(now + chrono::TimeDelta::hours(1)),
             remaining,

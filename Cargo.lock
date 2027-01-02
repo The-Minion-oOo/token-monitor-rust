@@ -4517,6 +4517,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui-winit",
+ "flate2",
  "global-hotkey",
  "glutin",
  "http",
