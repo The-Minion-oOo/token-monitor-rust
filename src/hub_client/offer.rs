@@ -40,12 +40,20 @@ pub(crate) struct SessionSource {
     pub connection: uuid::Uuid,
     /// Which of the sessions run or wait. This only goes along with the details.
     pub states: Arc<TurnStates>,
-    /// The owner of the shared titles, and the titles.
-    pub titles: Option<(Arc<str>, Arc<SharedTitles>)>,
+    pub titles: Option<Titles>,
     /// Whether times, models and costs go along.
     pub details: bool,
     /// Whether the names of the projects go along.
     pub projects: bool,
+}
+
+/// The titles that go along with the sessions.
+pub(crate) struct Titles {
+    /// Who shares them, for the Hub to tell two apps with one device ID apart.
+    pub owner: Arc<str>,
+    /// Takes the sharing over from an earlier owner, which only the app that runs the Hub does.
+    pub claims: bool,
+    pub names: Arc<SharedTitles>,
 }
 
 impl Offer {
@@ -86,7 +94,7 @@ impl Offer {
         let (owner, details) = match &self.sessions {
             Sessions::Ready(source) => {
                 let titles = source.titles.as_ref();
-                (titles.map(|(owner, _)| owner.clone()), source.details)
+                (titles.map(|titles| titles.owner.clone()), source.details)
             }
             _ => (None, false),
         };
@@ -212,11 +220,12 @@ impl SessionSource {
                 let titles = self
                     .titles
                     .as_ref()
-                    .filter(|(_, names)| !names.is_empty())
-                    .and_then(|(owner, names)| {
+                    .filter(|titles| !titles.names.is_empty())
+                    .and_then(|titles| {
                         Some(TitleOffer {
-                            owner: owner.clone(),
-                            plans: prepare(Some(names)).ok()?,
+                            owner: titles.owner.clone(),
+                            claims: titles.claims,
+                            plans: prepare(Some(&titles.names)).ok()?,
                         })
                     });
                 (SessionPages::Ready(plain), titles)
@@ -343,10 +352,11 @@ mod tests {
             projects: false,
             states: Arc::default(),
             connection: uuid::Uuid::nil(),
-            titles: Some((
-                "generated-owner".into(),
-                Arc::new([([0; 32], "Generated title".to_owned())].into()),
-            )),
+            titles: Some(Titles {
+                owner: "generated-owner".into(),
+                claims: false,
+                names: Arc::new([([0; 32], "Generated title".to_owned())].into()),
+            }),
         }))
     }
 

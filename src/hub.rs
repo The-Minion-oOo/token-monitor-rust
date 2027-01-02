@@ -929,6 +929,18 @@ impl Hub {
         });
     }
 
+    /// Removes the titles of one device, whose next upload has none.
+    pub(crate) fn remove_titles(&self, id: &str) {
+        let id = id.to_owned();
+        self.remove(move |latest, uploads| {
+            let retired = latest.titles.retire(&id).is_ok();
+            if uploads.invalidate_titles(&id).is_err() || !retired {
+                crate::output::warn("Could not remove titles from the Hub's retained ranges.");
+            }
+            latest.refresh(Local::now().date_naive(), Utc::now(), uploads);
+        });
+    }
+
     pub(crate) fn devices(&self) -> Vec<DeviceSummary> {
         let frame = self.latest.borrow().current().cloned();
         frame.map_or_else(Vec::new, |frame| {

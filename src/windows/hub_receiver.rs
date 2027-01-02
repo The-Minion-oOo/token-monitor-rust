@@ -27,7 +27,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 pub(super) use sync_view::{
-    AGE_REFRESH, Devices, SPEND, lifetime_history_row, online, spend_row, synced, this_icon,
+    AGE_REFRESH, Devices, SPEND, ask_for_titles, lifetime_history_row, online, spend_row, synced,
+    this_icon,
 };
 use title_sharing::Sharing;
 use zeroize::{Zeroize, Zeroizing};

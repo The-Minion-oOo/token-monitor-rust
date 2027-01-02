@@ -65,6 +65,7 @@ impl Eq for Arrived {}
 #[derive(PartialEq, Eq)]
 pub(super) struct TitleOffer {
     pub owner: Arc<str>,
+    pub claims: bool,
     pub plans: SessionUploads,
 }
 
@@ -324,7 +325,11 @@ async fn publish_observation(
             endpoint,
             &upload.device,
             &titles.owner,
-            Intent::Renew,
+            if titles.claims {
+                Intent::Claim
+            } else {
+                Intent::Renew
+            },
         )
         .await
         {
@@ -842,6 +847,7 @@ mod tests {
             session_pages: SessionPages::Ready(plans("plain")),
             titles: Some(TitleOffer {
                 owner: "generated-owner".into(),
+                claims: false,
                 plans: plans("titled"),
             }),
             arrived: Default::default(),

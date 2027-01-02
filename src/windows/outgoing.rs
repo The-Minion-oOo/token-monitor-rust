@@ -2,10 +2,9 @@
 
 use crate::history::{SessionDay, SessionDayError};
 use crate::hub::fixed_ranges::outbound::TurnStates;
-use crate::hub_client::{Offer, PriorDays, SessionSource, Sessions};
+use crate::hub_client::{Offer, PriorDays, SessionSource, Sessions, Titles};
 use crate::hub_wire::Usage;
 use crate::session_activity::State;
-use crate::transcripts::SharedTitles;
 use crate::usage::{HomeSession, SessionSharing, Tool};
 use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
@@ -69,7 +68,7 @@ pub(super) struct For<'a> {
     /// The longest time between two uploads.
     pub interval: Duration,
     pub states: Arc<TurnStates>,
-    pub titles: Option<(Arc<str>, Arc<SharedTitles>)>,
+    pub titles: Option<Titles>,
     pub limits: Option<Value>,
 }
 

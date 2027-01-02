@@ -1,6 +1,6 @@
 use super::appearance::Palette;
 use super::hub_networks::{self, Network, is_tailscale};
-use super::hub_receiver::{SPEND, lifetime_history_row, spend_row};
+use super::hub_receiver::{SPEND, ask_for_titles, lifetime_history_row, spend_row};
 use super::keyring_gate::Gate;
 use super::own_hub::Choices;
 use super::pair_phone::{self, PairPhone, Reach, State};
@@ -57,6 +57,8 @@ struct SavedPairing {
     share_details: bool,
     #[serde(default)]
     share_projects: bool,
+    #[serde(default)]
+    share_titles: bool,
     /// Whether the Hub is open on the home network and Tailscale together. `address` is then the
     /// one at home, which is also what an earlier version of this app opens.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -112,6 +114,7 @@ impl SavedPairing {
             sessions: self.share_sessions,
             details: self.share_sessions && self.share_details,
             projects: self.share_sessions && self.share_projects,
+            titles: self.share_sessions && self.accept_titles && self.share_titles,
         }
     }
 
@@ -121,6 +124,7 @@ impl SavedPairing {
         self.share_sessions = choices.sessions;
         self.share_details = choices.sessions && choices.details;
         self.share_projects = choices.sessions && choices.projects;
+        self.share_titles = choices.sessions && choices.titles;
     }
 
     fn secret(&self) -> io::Result<Zeroizing<String>> {
@@ -252,6 +256,8 @@ pub struct AndroidSync {
     retry: Option<(Instant, Duration)>,
     revealed_secret: Option<Zeroizing<String>>,
     confirm_reset: bool,
+    /// Asks before the titles of this computer go to its Hub.
+    confirm_titles: bool,
     /// The QR code for a phone.
     pair: PairPhone,
     waiting: Option<Waiting>,
@@ -296,6 +302,7 @@ impl AndroidSync {
             retry: None,
             revealed_secret: None,
             confirm_reset: false,
+            confirm_titles: false,
             pair: PairPhone::default(),
             waiting: None,
             gate: Gate::default(),
@@ -656,6 +663,7 @@ impl AndroidSync {
             share_sessions: false,
             share_details: false,
             share_projects: false,
+            share_titles: false,
             networks: self.networks && https.is_empty(),
             router,
             phone: self.saved.as_ref().map_or(0, |saved| saved.phone),
@@ -819,6 +827,24 @@ impl AndroidSync {
             ui,
             "Let other devices show the tokens, models and cost of each project. Folders are never sent.",
         );
+        let accepts = self.accepts_titles();
+        ui.add_enabled_ui(choices.sessions && accepts, |ui| {
+            if switch_row(ui, "Session titles", &mut choices.titles) {
+                self.confirm_titles = choices.titles;
+                choices.titles = false;
+            }
+        });
+        note(
+            ui,
+            if accepts {
+                "Let other devices display session titles."
+            } else {
+                "Title sync is not enabled on the server."
+            },
+        );
+        self.confirm_titles &= choices.sessions && accepts;
+        let destination = phrase(ui, "this Hub");
+        choices.titles |= ask_for_titles(ui, &mut self.confirm_titles, destination);
         if choices != old {
             self.choose(choices);
         }
@@ -839,6 +865,7 @@ impl AndroidSync {
                 sessions: both(old.sessions, choices.sessions),
                 details: both(old.details, choices.details),
                 projects: both(old.projects, choices.projects),
+                titles: both(old.titles, choices.titles),
             });
             self.message = Some((true, "Could not save the Hub permission. Try again."));
         }
@@ -861,6 +888,7 @@ impl AndroidSync {
             return;
         };
         saved.accept_titles = accept;
+        saved.share_titles &= accept;
         let stored = saved.save(&self.path).is_ok();
         if !stored {
             saved.accept_titles = !accept;
@@ -1451,11 +1479,24 @@ mod tests {
             sessions: true,
             details: true,
             projects: true,
+            titles: true,
         };
         sync.choose(all);
         assert_eq!(AndroidSync::open(&profile.0).0.choices(), all);
         let labels = rows::drawn(|ui| sync.sessions_ui(ui));
         assert!(labels["Session details"] && labels["Project names"]);
+        assert!(labels["Session titles"]);
+        // A Hub that takes no titles has none of this computer, also when it takes them again.
+        sync.accept_titles(false, None);
+        assert!(!sync.choices().titles);
+        assert!(!rows::drawn(|ui| sync.sessions_ui(ui))["Session titles"]);
+        sync.accept_titles(true, None);
+        assert!(!sync.choices().titles);
+        sync.choose(all);
+        // Turning them on asks first.
+        sync.confirm_titles = true;
+        let labels = rows::drawn(|ui| sync.sessions_ui(ui));
+        assert!(labels["Enable title sync"]);
         // Without the sessions, their details and projects are off as well.
         sync.choose(Choices {
             sessions: false,
@@ -1483,6 +1524,7 @@ mod tests {
             share_sessions: false,
             share_details: false,
             share_projects: false,
+            share_titles: false,
             networks: false,
             router: String::new(),
             phone: 0,

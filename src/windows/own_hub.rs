@@ -15,6 +15,7 @@ pub(super) struct Choices {
     pub sessions: bool,
     pub details: bool,
     pub projects: bool,
+    pub titles: bool,
 }
 
 impl Choices {
@@ -82,6 +83,13 @@ impl OwnHub {
             return;
         }
         self.remove_again = None;
+        if !choices.titles && self.sent.is_some_and(|(_, sent)| sent.titles) {
+            self.sent = None;
+            if let Some((_, _, producer)) = &self.producer {
+                producer.offer(None);
+            }
+            hub.remove_titles(device);
+        }
         let address = hub.address.to_string();
         let current = self
             .producer
@@ -148,7 +156,8 @@ mod tests {
     #[test]
     fn the_own_hub_counts_this_computer_once_with_only_the_chosen_sessions() {
         let settings = HubSettings::new("127.0.0.1:0", SECRET.into()).unwrap();
-        let hub = Hub::start(settings).unwrap();
+        let profile = tempfile::tempdir().unwrap();
+        let hub = Hub::start(settings.in_profile(profile.path())).unwrap();
         let day = Local::now().date_naive();
         let snapshot = Snapshot {
             day,
@@ -188,7 +197,12 @@ mod tests {
                 choices,
                 Some(observed),
                 || Endpoint::new(&format!("http://{}", hub.address), SECRET).ok(),
-                |_| Some(offer([choices.details, choices.projects], Utc::now())),
+                |_| {
+                    Some(offer(
+                        [choices.details, choices.projects, choices.titles],
+                        Utc::now(),
+                    ))
+                },
             );
         };
         let until = |done: &dyn Fn(&Value) -> bool| {
@@ -207,6 +221,7 @@ mod tests {
         };
         let sent = |stats: &Value| stats["fixedRangeRevisions"]["laptop"].is_string();
         let names = |stats: &Value| stats["devices"].to_string().contains("Shop");
+        let titled = |stats: &Value| stats.to_string().contains("Write the release notes");
 
         follow(Choices::default());
         assert!(!sent(&until(&|stats| !stats["devices"].is_null())));
@@ -225,6 +240,24 @@ mod tests {
         until(&|stats| sent(stats) && names(stats));
         follow(sessions);
         until(&|stats| sent(stats) && !names(stats));
+        hub.accept_session_titles(true);
+        let with_titles = Choices {
+            details: true,
+            titles: true,
+            ..sessions
+        };
+        follow(with_titles);
+        until(&|stats| sent(stats) && titled(stats));
+        follow(Choices {
+            titles: false,
+            ..with_titles
+        });
+        until(&|stats| !titled(stats));
+        // They come back with the next choice, and go when the Hub takes no titles any more.
+        follow(with_titles);
+        until(&titled);
+        hub.accept_session_titles(false);
+        until(&|stats| !titled(stats));
         follow(Choices::default());
         let stats = until(&|stats| !sent(stats) && stats["devices"][0]["deviceId"] != "laptop");
         assert!(!names(&stats));

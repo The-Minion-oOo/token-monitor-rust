@@ -307,7 +307,9 @@ pub(crate) mod tests {
     use crate::history::{DailyTotal, SessionCount, SessionDay, SessionFacts, SharedDays};
     use crate::hub::fixed_ranges::outbound::TurnState;
     use crate::hub::{Hub, HubSettings};
-    use crate::hub_client::{Connection, Offer, SessionSource, Sessions, Status, UploadStatus};
+    use crate::hub_client::{
+        Connection, Offer, SessionSource, Sessions, Status, Titles, UploadStatus,
+    };
     use crate::session_activity::{Context, PromptCache, Setup, State};
     use crate::usage::{DevicesWork, Snapshot, Tool, core_counts};
     use chrono::{Datelike, Days, Local, SecondsFormat, TimeDelta};
@@ -339,7 +341,7 @@ pub(crate) mod tests {
         let session = |identity: u8, parent: Option<u8>| SessionCount {
             tool: Tool::Codex,
             identity: [identity; 32],
-            title_key: None,
+            title_key: Some([identity; 32]),
             tokens: 100,
             facts: SessionFacts {
                 parent: parent.map(|parent| [parent; 32]),
@@ -353,7 +355,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn offer([details, projects]: [bool; 2], now: DateTime<Utc>) -> Offer {
+    pub(crate) fn offer([details, projects, titles]: [bool; 3], now: DateTime<Utc>) -> Offer {
         let today = Local::now().date_naive();
         let used = |tokens: u64| json!({"totalTokens": tokens, "costUsd": 1, "clients": {"codex": tokens}});
         let end = |days| (now + TimeDelta::days(days)).to_rfc3339();
@@ -399,7 +401,11 @@ pub(crate) mod tests {
             }),
             connection: uuid::Uuid::new_v4(),
             states: Arc::new([((Tool::Codex, [200; 32]), turn)].into()),
-            titles: None,
+            titles: titles.then(|| Titles {
+                owner: uuid::Uuid::new_v4().to_string().into(),
+                claims: true,
+                names: Arc::new([([200; 32], "Write the release notes".to_owned())].into()),
+            }),
             details,
             projects,
         };
@@ -484,7 +490,7 @@ pub(crate) mod tests {
         let month_days = u64::from(today.day());
 
         // Only the number of tokens of each session.
-        share([false, false]);
+        share([false; 3]);
         let month = live("month");
         assert_eq!(
             month["sessions"].as_object().unwrap().len() as u64,
@@ -503,7 +509,7 @@ pub(crate) mod tests {
             assert_eq!(fields, before);
         }
 
-        share([true, false]);
+        share([true, false, false]);
         let works = read(ProjectRange::Yesterday);
         assert!(!works[0].incomplete && works[0].projects.incomplete);
         assert!(works[0].projects.rows.is_empty());
@@ -516,7 +522,7 @@ pub(crate) mod tests {
         assert!(shown.partial);
         assert_eq!(shown.report.sessions.len(), 2);
 
-        share([true, true]);
+        share([true, true, false]);
         for (period, days) in [("today", 1), ("month", month_days)] {
             let shown = live(period);
             let rows = shown["sessions"].as_object().unwrap();
@@ -576,7 +582,7 @@ pub(crate) mod tests {
         assert!(shown.partial);
 
         // The next summary takes the names back.
-        share([true, false]);
+        share([true, false, false]);
         let devices = hub.dashboard_inventory().unwrap().devices.to_string();
         assert!(!devices.contains("Shop") && !devices.contains("docs"));
         let works = read(ProjectRange::Last7);

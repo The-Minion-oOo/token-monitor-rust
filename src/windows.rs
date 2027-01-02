@@ -2671,6 +2671,8 @@ struct TrayApp {
     own_hub: own_hub::OwnHub,
     hub_session_days: Option<(NaiveDate, crate::hub_client::PriorDays)>,
     hub_title_owner: Option<Arc<str>>,
+    /// Whether the Hub in this app gets the titles of this computer.
+    own_hub_titles: bool,
     hub_title_epoch: u64,
     hub_title_names: Option<Arc<crate::transcripts::SharedTitles>>,
     actions: Receiver<Action>,
@@ -2998,6 +3000,7 @@ impl TrayApp {
             own_hub: own_hub::OwnHub::default(),
             hub_session_days: None,
             hub_title_owner: None,
+            own_hub_titles: false,
             hub_title_epoch: 0,
             hub_title_names: None,
             actions,
@@ -4619,6 +4622,11 @@ impl TrayApp {
         }
     }
 
+    /// Whether the connected Hub or the one in this app gets titles.
+    fn shares_titles(&self) -> bool {
+        self.own_hub_titles || self.hub_title_owner.is_some()
+    }
+
     /// Sends this computer's usage from the app, unless an agent on it sends the same.
     fn follow_usage_sender(&mut self, own_hub: Option<std::net::SocketAddr>, ctx: &Context) {
         if self.quitting {
@@ -4680,9 +4688,10 @@ impl TrayApp {
             device["limits"] = self.shared_limits.upload(false)?;
             Some(device)
         });
-        let own = (self.android_sync.as_ref())
+        let mut own = (self.android_sync.as_ref())
             .filter(|_| own_hub.is_some())
             .map_or_else(own_hub::Choices::default, |sync| sync.choices());
+        own.titles &= !self.session_settings.titles_hidden();
         self.collector
             .watch_hub_session_days(sharing.max(own.sharing()));
         let details = self.hub_receiver.shares_details();
@@ -4710,16 +4719,18 @@ impl TrayApp {
         let owner = sharing_sessions
             .then(|| self.hub_receiver.title_owner(own_hub))
             .flatten();
-        if owner != self.hub_title_owner.as_deref() {
+        if owner != self.hub_title_owner.as_deref() || own.titles != self.own_hub_titles {
             self.hub_title_owner = owner.map(Arc::from);
+            self.own_hub_titles = own.titles;
             self.hub_title_epoch = self.hub_title_epoch.wrapping_add(1).max(1);
             self.hub_title_names = None;
             self.hub_usage_version = self.hub_usage_version.wrapping_add(1);
         }
-        let epoch = self
-            .hub_title_owner
-            .as_ref()
-            .map_or(0, |_| self.hub_title_epoch);
+        let epoch = if self.shares_titles() {
+            self.hub_title_epoch
+        } else {
+            0
+        };
         self.collector.watch_hub_title_index(epoch);
         let freshness = self.usage_freshness();
         let observed = self
@@ -4787,10 +4798,13 @@ impl TrayApp {
                     connection,
                     interval: upload_interval,
                     states: Arc::clone(&self.hub_turns.states),
-                    titles: self
-                        .hub_title_owner
-                        .clone()
-                        .zip(self.hub_title_names.clone()),
+                    titles: (self.hub_title_owner.clone())
+                        .zip(self.hub_title_names.clone())
+                        .map(|(owner, names)| crate::hub_client::Titles {
+                            owner,
+                            claims: false,
+                            names,
+                        }),
                     limits: self.shared_limits.upload(spend),
                 })
             },
@@ -4810,7 +4824,7 @@ impl TrayApp {
                 version: self.hub_usage_version,
                 turns: self.hub_turns.version,
                 day: view.usage.snapshot.day,
-                ready: days_known,
+                ready: days_known && (!own.titles || self.hub_title_names.is_some()),
             }),
             || hub.and_then(|(hub, sync)| sync.endpoint(hub)),
             |connection| {
@@ -4822,7 +4836,13 @@ impl TrayApp {
                     connection,
                     interval: std::time::Duration::ZERO,
                     states: Arc::clone(&self.hub_turns.states),
-                    titles: None,
+                    titles: (self.hub_title_names.clone())
+                        .filter(|_| own.titles)
+                        .map(|names| crate::hub_client::Titles {
+                            owner: connection.to_string().into(),
+                            claims: true,
+                            names,
+                        }),
                     // The Hub has them from this app already.
                     limits: None,
                 })
@@ -5779,7 +5799,7 @@ impl eframe::App for TrayApp {
                 }
                 Update::HubTitles(epoch, names) => {
                     let names = names.map(Arc::new);
-                    if self.hub_title_owner.is_some()
+                    if self.shares_titles()
                         && epoch == self.hub_title_epoch
                         && self.hub_title_names != names
                     {

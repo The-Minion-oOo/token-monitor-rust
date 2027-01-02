@@ -29,7 +29,7 @@ const MAX_FRAME: usize = 32 * 1024 * 1024;
 mod find;
 pub(crate) mod names;
 mod offer;
-pub(crate) use offer::{Offer, PriorDays, SessionSource, Sessions};
+pub(crate) use offer::{Offer, PriorDays, SessionSource, Sessions, Titles};
 mod projects;
 mod sender;
 pub(crate) use sender::UploadStatus;
